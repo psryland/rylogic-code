@@ -166,6 +166,53 @@ namespace pr::game_systems::tests
 			PR_EXPECT(stats.m_rms_divergence < 0.002f);
 		}
 
+		PRUnitTestMethod(SlopedProjectionPreservesExactPressure, Quick)
+		{
+			// A pressure that exactly removes a gradient wind must not acquire an error during smoothing, even on steep, stretched layers.
+			auto& gpu = SharedTestGpu();
+			auto job = GpuJob{ gpu.m_gpu, "AtmosphereTests.SlopePressure", 0xFF00AAFF, 1 };
+			auto config = FlatOpenConfig();
+			auto& grid = config.m_grid;
+			grid.m_lid_z = 20.0f;
+			grid.m_floor_heights.resize(grid.m_cell_count.x * grid.m_cell_count.y);
+			for (int y = 0; y != grid.m_cell_count.y; ++y)
+			{
+				// Tilt both axes so both horizontal pressure gradients include the vertical pressure difference.
+				for (int x = 0; x != grid.m_cell_count.x; ++x)
+					grid.m_floor_heights[y * grid.m_cell_count.x + x] = 0.75f * (x + y);
+			}
+
+			// From rest, applying a known pressure without solving gives exactly its negative face gradient.
+			config.m_pressure_vcycles = 0;
+			auto gradient = AtmosphereSolver{ gpu, config, &SharedTestShaderCache() };
+			gpu.m_job.Run();
+			auto state = gradient.ReadBack(job);
+			state.m_pressure[grid.CellIndex(iv3{ 4, 4, 0 })] = 1.0f;
+			gradient.UploadState(job, state);
+			state = Run(gradient, job, 1, 0.0f);
+			auto before = gradient.Stats(state);
+			PR_EXPECT(before.m_max_speed > 0.1f);
+
+			// The opposite pressure is now an exact warm start. One projection should leave only rounding error in the air.
+			config.m_pressure_vcycles = 1;
+			auto solver = AtmosphereSolver{ gpu, config, &SharedTestShaderCache() };
+			gpu.m_job.Run();
+			for (auto& pressure : state.m_pressure)
+				pressure = -pressure;
+
+			solver.UploadState(job, state);
+			state = Run(solver, job, 1, 0.0f);
+
+			// Check faces directly: neighbouring face errors can cancel in a cell-centred speed.
+			auto at_rest = [tolerance = 1.0e-5f * before.m_max_speed](float speed)
+			{
+				return std::abs(speed) < tolerance;
+			};
+			PR_EXPECT(std::ranges::all_of(state.m_u_faces, at_rest));
+			PR_EXPECT(std::ranges::all_of(state.m_v_faces, at_rest));
+			PR_EXPECT(std::ranges::all_of(state.m_w_faces, at_rest));
+		}
+
 		PRUnitTestMethod(LargeOpenGridProjectionConverges, Quick)
 		{
 			// Deep, odd-sized multigrid hierarchies with open sides must keep the coarse levels' zero-pressure boundary at the fine domain edge.

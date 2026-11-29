@@ -1258,29 +1258,14 @@ float OpenBoundaryDistance(MgLevel level, int2 n)
 	return g.dx * ((float)count + 0.5f - 0.5f * (float)(first + end));
 }
 
-// Accumulate one horizontal pressure neighbour and its coefficient for the column smoother.
-// Open sides hold zero perturbation pressure outside the domain, so they add to the coefficient sum but not to the neighbour sum.
-// Solid columns are walls with no flow through them, so they add to neither sum.
-void AddPressureNeighbourLevel(MgLevel level, int3 n, int boundary, float coeff, inout float sum, inout float denom)
+// Horizontal diagonal contribution with the neighbouring pressure correction held fixed. Walls have zero normal gradient.
+float HorizontalDiagonal(MgLevel level, int2 n, int boundary)
 {
-	if (InLevelCells(level, n))
-	{
-		if (LevelColumnSolid(level, n.xy))
-			return;
-		if (!LevelColumnActive(level, n.xy))
-		{
-			denom += coeff;
-			return;
-		}
+	float h = LevelDx(level);
+	if (InLevelColumns(level, n))
+		return LevelColumnSolid(level, n) ? 0.0f : 1.0f / (h * h);
 
-		sum += coeff * g_pressure[LevelIndex(level, n)];
-		denom += coeff;
-	}
-	else if (boundary == BoundaryOpen)
-	{
-		// 'coeff' is 1/h², so scale it to 1/(h·d) for the open-boundary distance 'd'. See OpenBoundaryDistance.
-		denom += coeff * LevelDx(level) / OpenBoundaryDistance(level, n.xy);
-	}
+	return boundary == BoundaryOpen ? 1.0f / (h * OpenBoundaryDistance(level, n)) : 0.0f;
 }
 
 // Return the metric-corrected X pressure gradient at a face on 'level'. Faces beside a solid column are walls with no gradient.
@@ -1695,8 +1680,11 @@ void RelaxColumn(MgLevel level, int2 xy)
 		return;
 	}
 
-	float h = LevelDx(level);
-	float idx2 = 1.0f / (h * h);
+	// Solve for an increment, not a replacement pressure. Then a pressure that already satisfies the sloped projection is a fixed point of every sweep.
+	float horiz = HorizontalDiagonal(level, xy - int2(1, 0), BoundaryXMin()) + HorizontalDiagonal(level, xy + int2(1, 0), BoundaryXMax())
+		+ HorizontalDiagonal(level, xy - int2(0, 1), BoundaryYMin()) + HorizontalDiagonal(level, xy + int2(0, 1), BoundaryYMax());
+	float2 slope = LevelFloorSlope(level, xy);
+	float vertical = 1.0f + dot(slope, slope);
 	float cp[ATMOSPHERE_MAX_LAYERS];
 	float dp[ATMOSPHERE_MAX_LAYERS];
 	float cp_lo = 0.0f;
@@ -1704,19 +1692,14 @@ void RelaxColumn(MgLevel level, int2 xy)
 	float dz_lo = 0.0f;
 	for (int z = 0; z != g.cell_count.z; ++z)
 	{
-		// Row 'z' couples the layer to the layers above and below; the horizontal neighbours move to the right-hand side.
+		// The full residual includes mixed horizontal/vertical derivatives. Use a tridiagonal approximation only to scale the correction.
+		// A vertical pressure difference also drives horizontal flow across sloped layers, giving a vertical coefficient proportional to 1 + |slope|².
 		int3 cz = int3(xy, z);
-		float sum = 0.0f;
-		float denom = 0.0f;
-		AddPressureNeighbourLevel(level, cz + int3(-1, 0, 0), BoundaryXMin(), idx2, sum, denom);
-		AddPressureNeighbourLevel(level, cz + int3( 1, 0, 0), BoundaryXMax(), idx2, sum, denom);
-		AddPressureNeighbourLevel(level, cz + int3(0, -1, 0), BoundaryYMin(), idx2, sum, denom);
-		AddPressureNeighbourLevel(level, cz + int3(0,  1, 0), BoundaryYMax(), idx2, sum, denom);
 		float dz = CellDzLevel(level, xy, z);
-		float lower = z != 0 ? -1.0f / (dz * dz_lo) : 0.0f;
-		float upper = z + 1 != g.cell_count.z ? -1.0f / (dz * dz) : 0.0f;
-		float diag = denom - lower - upper;
-		float rhs = sum - g_divergence[LevelIndex(level, cz)];
+		float lower = z != 0 ? -vertical / (dz * dz_lo) : 0.0f;
+		float upper = z + 1 != g.cell_count.z ? -vertical / (dz * dz) : 0.0f;
+		float diag = horiz - lower - upper;
+		float rhs = -g_divergence[LevelIndex(level, cz)] - PressureOperatorLevel(level, cz);
 
 		// Eliminate the lower diagonal using the previous row.
 		float m = 1.0f / max(diag - lower * cp_lo, AtmosphereSmallDiagonal);
@@ -1725,13 +1708,13 @@ void RelaxColumn(MgLevel level, int2 xy)
 		dz_lo = dz;
 	}
 
-	// Back substitution writes the relaxed pressures from the top layer down.
+	// All rows must read the old column before any pressure increment is applied.
 	float p = dp_lo;
-	g_pressure[LevelIndex(level, int3(xy, g.cell_count.z - 1))] = p;
+	g_pressure[LevelIndex(level, int3(xy, g.cell_count.z - 1))] += p;
 	for (int z = g.cell_count.z - 2; z >= 0; --z)
 	{
 		p = dp[z] - cp[z] * p;
-		g_pressure[LevelIndex(level, int3(xy, z))] = p;
+		g_pressure[LevelIndex(level, int3(xy, z))] += p;
 	}
 }
 
