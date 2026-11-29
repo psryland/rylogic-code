@@ -64,21 +64,24 @@ namespace pr::compute
 				--m_page->m_ref_count;
 		}
 
+		// Read 'count' elements from 'start'. An omitted count includes all remaining elements; starting at the end gives an empty span.
 		template <typename T> std::span<T const> span(int64_t start = 0, int64_t count = std::numeric_limits<int64_t>::max()) const
 		{
-			assert(is_valid_range<T>(start, count));
-			return std::span<T const>{ ptr<T>() + start, s_cast<size_t>(std::min<int64_t>(count, m_size / sizeof(T))) };
+			// A const allocation exposes only read access to its mapped memory.
+			return checked_span<T const>(start, count);
 		}
+		// Write access to the same range as the const overload.
 		template <typename T> std::span<T> span(int64_t start = 0, int64_t count = std::numeric_limits<int64_t>::max())
 		{
-			assert(is_valid_range<T>(start, count));
-			return std::span<T>{ ptr<T>() + start, s_cast<size_t>(std::min<int64_t>(count, m_size / sizeof(T))) };
+			// Keep the element type writable without changing the range rules.
+			return checked_span<T>(start, count);
 		}
 
+		// Return the address at element 'offset', which may be one past the last element.
 		template <typename T> T const* ptr(int64_t offset = 0) const
 		{
-			assert(is_valid_range<T>(offset, 0));
-			return type_ptr<T>(m_mem + m_ofs) + offset;
+			// Taking an address does not require an element at that address.
+			return span<T>(offset, 0).data();
 		}
 		template <typename T> T* ptr(int64_t offset = 0)
 		{
@@ -93,18 +96,78 @@ namespace pr::compute
 			return const_call(end<T>());
 		}
 
-		// Check that '[start, start + count)' is within the valid range
-		template <typename T> bool is_valid_range(int64_t start, int64_t count) const
+	private:
+
+		// Return a typed view contained in the allocation, or throw if the requested range does not fit.
+		template <typename T> std::span<T> checked_span(int64_t start, int64_t count) const
 		{
-			if (m_size % sizeof(T) != 0)
+			// Work in elements, not bytes. A start at the end leaves zero elements available.
+			constexpr auto elem_size = static_cast<int64_t>(sizeof(T));
+			if (m_size % elem_size != 0)
 				throw std::runtime_error("Buffer size is not a multiple of sizeof(T)");
-			if (start < 0 || start > s_cast<int64_t>(m_size / sizeof(T)))
+
+			// Check the start before subtracting so 'remaining' is non-negative and representable.
+			auto const size = m_size / elem_size;
+			if (start < 0 || start > size)
 				throw std::runtime_error("'start' is out of range");
-			if (count != std::numeric_limits<int64_t>::max() && (start + count < 0 || start + count > s_cast<int64_t>(m_size / sizeof(T))))
+
+			// Compare lengths rather than adding an unchecked count to the start.
+			auto const remaining = size - start;
+			if (count == std::numeric_limits<int64_t>::max())
+				count = remaining;
+			else if (count < 0 || count > remaining)
 				throw std::runtime_error("'count' is out of range");
 
-			return true;
+			// The range is valid before either its address or its unsigned length is formed.
+			return { type_ptr<T>(m_mem + m_ofs) + start, static_cast<size_t>(count) };
 		}
 	};
 }
+
+#if PR_UNITTESTS
+#include "pr/common/unittests.h"
+namespace pr::compute::tests
+{
+	PRUnitTestClass(GpuTransferAllocationTests)
+	{
+		// Mutable and const suffixes end at the allocation boundary, not the end of the backing page.
+		PRUnitTestMethod(SuffixAndEmptyEndpoint, Quick)
+		{
+			// Place a four-element allocation inside a larger mapped page.
+			uint32_t page[6] = {};
+			auto alloc = GpuTransferAllocation(nullptr, nullptr, type_ptr<uint8_t>(page), sizeof(uint32_t), 4 * sizeof(uint32_t));
+			auto const& read = alloc;
+			auto tail = alloc.span<uint32_t>(2);
+			auto const_tail = read.span<uint32_t>(2);
+			static_assert(std::is_same_v<decltype(const_tail), std::span<uint32_t const>>);
+			PR_EXPECT(tail.data() == page + 3 && tail.size() == 2);
+			PR_EXPECT(const_tail.data() == tail.data() && const_tail.size() == tail.size());
+
+			// Exact-fit ranges and one-past addresses are valid; neither empty view grants access to another element.
+			PR_EXPECT(read.span<uint32_t>(1, 3).size() == 3);
+			PR_EXPECT(alloc.span<uint32_t>(4).empty());
+			PR_EXPECT(read.span<uint32_t>(4, 0).data() == page + 5);
+			PR_EXPECT(alloc.ptr<uint32_t>(4) == page + 5);
+		}
+
+		// Invalid lengths and element offsets are rejected before creating a pointer or a span.
+		PRUnitTestMethod(RejectInvalidRanges, Quick)
+		{
+			// Exercise both access modes and counts that cannot safely be added to the start.
+			uint32_t page[4] = {};
+			auto alloc = GpuTransferAllocation(nullptr, nullptr, type_ptr<uint8_t>(page), 0, sizeof(page));
+			auto const& read = alloc;
+			PR_THROWS(alloc.span<uint32_t>(2, -1), std::runtime_error);
+			PR_THROWS(read.span<uint32_t>(2, std::numeric_limits<int64_t>::max() - 1), std::runtime_error);
+			PR_THROWS(alloc.span<uint32_t>(4, 1), std::runtime_error);
+			PR_THROWS(read.ptr<uint32_t>(-1), std::runtime_error);
+			PR_THROWS(alloc.ptr<uint32_t>(5), std::runtime_error);
+
+			// A partial final element must not disappear through integer division.
+			auto partial = GpuTransferAllocation(nullptr, nullptr, type_ptr<uint8_t>(page), 0, sizeof(page) - 1);
+			PR_THROWS(partial.span<uint32_t>(), std::runtime_error);
+		}
+	};
+}
+#endif
 

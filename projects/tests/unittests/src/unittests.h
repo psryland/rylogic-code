@@ -95,6 +95,7 @@
 #include "pr/compute/gpu_job.h"
 #include "pr/compute/gpu.h"
 #include "pr/compute/radix_sort/radix_sort.h"
+#include "pr/compute/resource/gpu_transfer_allocation.h"
 #include "pr/compute/shaders/source_resolver.h"
 #include "pr/container/bit_array.h"
 #include "pr/container/byte_data.h"
