@@ -41,7 +41,10 @@ class CookTests(unittest.TestCase):
         self.root = Path.cwd()
         self.work = self.root / "obj" / ("p3d-texture-test-" + uuid.uuid4().hex)
         self.work.mkdir(parents=True)
-        self.addCleanup(shutil.rmtree, self.work)
+        # Inspect and clean the fixture even on Windows hosts with legacy path limits.
+        absolute = str(self.work)
+        self.verbatim_work = Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
+        self.addCleanup(shutil.rmtree, self.verbatim_work)
         self.tool = Path(os.environ.get("TEST_P3D_EXE", self.root / "projects/tools/p3d/obj/x64/Debug/p3d.exe"))
         self.env = {**os.environ, "OMP_NUM_THREADS": "2", "P3D_PACK_LINEAR_MAPS": "0", "P3D_COMPRESS_MATERIAL_MAPS": "0"}
         if "TEST_P3D_EXE" not in self.env:
@@ -104,7 +107,10 @@ class CookTests(unittest.TestCase):
                  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": i} for i in range(len(mats))]}], "materials": mats,
                  "images": [{"uri": f"{i}.png"} for i in range(len(assets))], "textures": [{"source": i} for i in range(len(assets))]}
         (self.work / "model.gltf").write_text(json.dumps(scene))
-        self.env.update(P3D_COMPRESS_MATERIAL_MAPS="1", P3D_TEXTURE_CACHE=str(self.work / "cache"))
+        # A normal caller path, not a verbatim path: both cold staging files and warm records exceed legacy MAX_PATH.
+        cache = Path("cache", "first-" + "a"*74, "second-" + "b"*74, "third-" + "c"*74)
+        self.env.update(P3D_COMPRESS_MATERIAL_MAPS="1", P3D_TEXTURE_CACHE=str(Path("unused", "..") / cache))
+        cache_dir = self.verbatim_work / cache
         self.run_tool("-TextureDir", "payloads", "-fi", "model.gltf", "-fo", "model.p3d")
         model = (self.work / "model.p3d").read_bytes()
         entries = [(m[0].decode(), *struct.unpack_from("<BxH", model, m.end())) for m in re.finditer(rb"[0-9a-f]{16}\.(?:dds|png)", model)]
@@ -117,10 +123,10 @@ class CookTests(unittest.TestCase):
         self.assertIn((1, 0, "png", 0), by_slot)       # true grayscale colour keeps the original shading
         self.assertIn((1, 0, "dds", 99), by_slot)
         self.assertEqual(next(n for n, t, f in entries if t == 1 and n.endswith("dds")), next(n for n, t, f in entries if t == 8))
-        stamps = {p.name: p.stat().st_mtime_ns for p in (self.work/"cache").glob("*.cook")}
+        stamps = {p.name: p.stat().st_mtime_ns for p in cache_dir.glob("*.cook")}
         self.run_tool("-TextureDir", "fresh", "-fi", "model.gltf", "-fo", "again.p3d")
         self.assertTrue(stamps)
-        self.assertEqual(stamps, {p.name: p.stat().st_mtime_ns for p in (self.work/"cache").glob("*.cook")})
+        self.assertEqual(stamps, {p.name: p.stat().st_mtime_ns for p in cache_dir.glob("*.cook")})
         self.assertEqual((self.work/"again.p3d").read_bytes(), model)
 
         # A previous-generation P3D references a lossless RG backing, but the material actually consumes those bytes as GB.

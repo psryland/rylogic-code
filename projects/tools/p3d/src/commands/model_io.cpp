@@ -309,7 +309,23 @@ namespace
 		{
 			// A caller-owned cache can be shared by independent model conversions without sharing their output directories.
 			if (auto dir = _wgetenv(L"P3D_TEXTURE_CACHE"); m_compress && dir && *dir)
-				m_cache_dir = dir;
+				m_cache_dir = CacheDirectory(dir);
+		}
+
+		// Resolve the cache once so reads, temporary writes and renames all address the same directory without the legacy MAX_PATH limit.
+		static path CacheDirectory(path dir)
+		{
+			// A caller-supplied device path already uses verbatim Win32 semantics.
+			auto const& name = dir.make_preferred().native();
+			if (name.starts_with(LR"(\\?\)") || name.starts_with(LR"(\\.\)"))
+				return dir;
+
+			// Resolve relative paths and dot components before adding the prefix: Win32 does not resolve them inside the verbatim namespace.
+			auto full = absolute(dir).lexically_normal().native();
+			if (full.starts_with(LR"(\\)"))
+				return LR"(\\?\UNC\)" + full.substr(2);
+
+			return LR"(\\?\)" + full;
 		}
 
 		// Unset and zero are opt-out. Reject unknown values rather than silently changing the recipe.
@@ -330,16 +346,27 @@ namespace
 			// The cache record has one additional byte for its component mapping; an empty payload records a lossless decision.
 			if (!file.parent_path().empty()) create_directories(file.parent_path());
 			auto stage = path(file).concat(std::format(L".{}.part", GetCurrentProcessId()));
+			std::ofstream out(stage, std::ios::binary);
+			if (!out.is_open())
+				throw filesystem_error("Opening cooked image for writing", stage, std::error_code(errno, std::generic_category()));
+
 			try
 			{
 				// Closing before the rename makes a partial write invisible to readers.
-				std::ofstream out(stage, std::ios::binary);
-				out.exceptions(std::ios::badbit | std::ios::failbit);
 				if (omitted) out.put(char(*omitted));
 				if (!bytes.empty()) out.write(reinterpret_cast<char const*>(bytes.data()), s_cast<std::streamsize>(bytes.size()));
 				out.close();
-				if (!MoveFileExW(stage.c_str(), file.c_str(), 0) && GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS)
-					throw std::system_error(int(GetLastError()), std::system_category(), "Publishing cooked image");
+				if (!out)
+					throw filesystem_error("Writing cooked image", stage, std::make_error_code(std::errc::io_error));
+
+				// A concurrent publisher may already have installed the same content-addressed file.
+				if (!MoveFileExW(stage.c_str(), file.c_str(), 0))
+				{
+					// Preserve the Win32 failure and both filenames for any other rename error.
+					auto error = GetLastError();
+					if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+						throw filesystem_error("Publishing cooked image", stage, file, std::error_code(int(error), std::system_category()));
+				}
 			}
 			catch (...)
 			{
@@ -384,7 +411,7 @@ namespace
 			auto colour = type == Type::Diffuse || type == Type::Emissive;
 			auto linear = type == Type::NormalMap || type == Type::MetallicRoughness;
 			auto hash = uint64_t(hash::HashBytes64(source.data(), source.data() + source.size()));
-			auto key = std::format("dxtex211-v1-{:016x}-{}-{}{}", hash, int(colour ? Type::Diffuse : type), int(flags & White), ext);
+			auto key = std::format("dxtex211-v2-{:016x}-{}-{}{}", hash, int(colour ? Type::Diffuse : type), int(flags & White), ext);
 			auto [it, first] = m_names.try_emplace(key);
 			auto& [name, omitted] = it->second;
 			if (first)

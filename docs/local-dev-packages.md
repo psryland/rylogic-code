@@ -59,13 +59,17 @@ Building a single native project in Visual Studio does not refresh the package. 
 ## Cooking material textures
 
 The SDK's `tools\win-x64\p3d.exe` ships with an optimized CPU encoder, its app-local VC/OpenMP libraries and the DirectXTex MIT notice.
-They are offline tools, not game runtime dependencies. The build restores the pinned `directxtex_desktop_win10` package from the protected source.
+They are offline tools, not game runtime dependencies. `Build.csx` prepares DirectXTex from pinned upstream source for each p3d platform.
+For a direct Visual Studio/MSBuild build, run `dotnet-script sdk\directxtex\_get.csx -- x64` first (use `x86` for Win32).
+The script uses Git, CMake with the VS 2026 generator, and v145 to build only the optimized static CPU/OpenMP library, also used by Debug cooks.
 
 - Set `P3D_COMPRESS_MATERIAL_MAPS=1` **for the converter process** to try BC7 sRGB for diffuse/emissive and BC7 linear for full XYZ normals.
   Packed scalar lanes use BC4/BC5, keeping the P3D view's original lane order and white-component flags; compact normals require constant white Z.
   Unsupported pixel layouts keep the lossless backing. `P3D_PACK_LINEAR_MAPS=1` alone still selects lossless material packing.
 - Set `P3D_TEXTURE_CACHE` to a writable directory to reuse encoded backings and rejection decisions across model conversions. Entries are
-  content- and recipe-addressed. It is safe to remove the directory between runs. This cache is not part of the shipped game assets.
+  content- and recipe-addressed. The source-built encoder uses a new recipe because compressed blocks can differ from the prebuilt library;
+  existing entries do not need to be deleted. Ordinary local and UNC cache paths support long filenames, including the temporary suffix used before publishing.
+  It is safe to remove the directory between runs. This cache is not part of the shipped game assets.
 - For standalone assets, run `p3d -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]`. `mask` uses **red**
   (not luminance); `normal` preserves linear XYZ without reconstructing or normalizing Z. `colour` uses sRGB RGB and straight linear A.
   A same-size roughness bitmap can supply the alpha channel for a WIC colour input. Supported sources are 8-bit RGB(A) bitmaps or compatible
