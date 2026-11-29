@@ -575,6 +575,18 @@ namespace pr::compute
 			return true;
 		}
 
+		// Return the supplied levels of one array slice, in subresource order.
+		std::span<Image const> InitialMips(int slice) const
+		{
+			// An explicit mip chain must contain exactly the declared levels for every slice.
+			auto levels = AllSet(MiscFlags, EMiscFlags::MipData) ? int(MipLevels) : 1;
+			auto slices = Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : int(DepthOrArraySize);
+			if (levels == 0 || Data.ssize() != levels * slices || slice < 0 || slice >= slices)
+				throw std::runtime_error("Initial data does not match the resource subresources");
+
+			return std::span<Image const>(Data.data() + slice * levels, levels);
+		}
+
 		ResDesc& init_data(Image data, bool partial_init = false)
 		{
 			if (data.m_data.vptr != nullptr)

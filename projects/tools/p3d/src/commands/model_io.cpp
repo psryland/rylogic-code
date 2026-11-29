@@ -4,6 +4,7 @@
 //**********************************************
 
 #include "src/forward.h"
+#include "encoder/encoder.h"
 #include "pr/geometry/p3d.h"
 #include "pr/geometry/3ds.h"
 #include "pr/geometry/stl.h"
@@ -15,14 +16,6 @@ using namespace pr::script;
 using namespace pr::geometry;
 
 static_assert(std::is_move_constructible_v<p3d::File>);
-
-// Populate the p3d data structures from a p3d file
-std::unique_ptr<p3d::File> CreateFromP3D(std::filesystem::path const& filepath)
-{
-	std::ifstream src(filepath, std::ifstream::binary);
-	auto p3d = p3d::Read(src);
-	return std::unique_ptr<p3d::File>(new p3d::File(std::move(p3d)));
-}
 
 // Populates the p3d data structures from a 3ds file
 std::unique_ptr<p3d::File> CreateFrom3DS(std::filesystem::path const& filepath)
@@ -178,9 +171,8 @@ namespace
 		return ".bin";
 	}
 
-	// Cook one linear material image as a single-level R8 or RG8 DDS if the omitted components are exactly opaque white.
-	// Other source formats stay on their normal decoder path; converting higher precision or a grayscale view to RGBA could change its sampled values.
-	std::vector<uint8_t> PackLinearPng(std::span<uint8_t const> encoded, p3d::Texture::EFlags& flags)
+	// Cook one material bitmap. Unsupported pixel layouts retain their renderer decoder, including its precision and grayscale sampling semantics.
+	std::vector<uint8_t> CookBitmap(std::span<uint8_t const> encoded, p3d::Texture::EType type, bool compress, p3d::Texture::EFlags& flags)
 	{
 		// Match the renderer's WIC decode without applying a colour profile, premultiplying, or reducing precision.
 		InitCom com;
@@ -211,6 +203,33 @@ namespace
 		auto pixels = std::vector<uint32_t>(static_cast<size_t>(count));
 		Check(rgba->CopyPixels(nullptr, width * 4, static_cast<UINT>(count * 4), reinterpret_cast<BYTE*>(pixels.data())));
 
+		// Copy a quality-approved DDS out of the isolated, optimised encoder's allocation.
+		auto block_encode = [&](uint8_t const* data, DXGI_FORMAT src_format, DXGI_FORMAT dst_format, bool normal)
+		{
+			// A rejected cook is not an encoder failure. Keep the existing source or packed layout instead.
+			void* dds = nullptr;
+			size_t size = 0;
+			auto hr = EncodeMaterial(width, height, src_format, dst_format, data, normal, &dds, &size);
+			Check(hr);
+			auto owner = std::unique_ptr<void, decltype(&CoTaskMemFree)>(dds, CoTaskMemFree);
+			auto bytes = static_cast<uint8_t const*>(dds);
+			return hr == S_FALSE ? std::vector<uint8_t>{} : std::vector<uint8_t>(bytes, bytes + size);
+		};
+
+		// Colour is sampled as sRGB. Never drop a colour lane, even when it happens to be white in every texel.
+		auto normal = false;
+		switch (type)
+		{
+			case p3d::Texture::EType::Diffuse:
+			case p3d::Texture::EType::Emissive:
+			{
+				return compress ? block_encode(reinterpret_cast<uint8_t const*>(pixels.data()), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_BC7_UNORM_SRGB, false) : std::vector<uint8_t>{};
+			}
+			case p3d::Texture::EType::NormalMap: { normal = true; break; }
+			case p3d::Texture::EType::MetallicRoughness: { break; }
+			default: throw std::invalid_argument("Unknown texture cook purpose");
+		}
+
 		// A byte survives this intersection as 255 only if it was white in every texel.
 		uint32_t white = 0xffffffffu;
 		for (auto pixel : pixels)
@@ -229,8 +248,18 @@ namespace
 			else
 				shifts[channels++] = 8 * c;
 		}
-		if ((white >> 24) != 255 || channels == 0 || channels == 3)
-			return {};
+		if ((white >> 24) != 255 || channels == 0 || channels == 3 || (compress && normal && !AllSet(omitted, Flag::WhiteBlue)))
+		{
+			// Changing normal Z is never replaced by a reconstructed component. Try XYZ BC7; if rejected, use the usual lossless packing when possible.
+			if (compress)
+			{
+				// Full-colour numerical data must remain linear.
+				auto bytes = block_encode(reinterpret_cast<uint8_t const*>(pixels.data()), DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_BC7_UNORM, normal);
+				if (!bytes.empty()) return bytes;
+			}
+			if ((white >> 24) != 255 || channels == 0 || channels == 3) return {};
+			compress = false;
+		}
 
 		// Use a standard DDS DX10 header. The input material path loads one mip, so no additional levels are generated or discarded.
 		constexpr uint32_t magic = 0x20534444; // "DDS "
@@ -254,8 +283,180 @@ namespace
 				*dst++ = static_cast<uint8_t>(pixel >> shifts[1]);
 		}
 		flags |= omitted;
+		if (compress)
+		{
+			// BC4/5 store the same one or two active lanes, in exactly the same order, as the lossless DDS.
+			auto bytes = block_encode(result.data() + prefix, ext.dxgiFormat, channels == 1 ? DXGI_FORMAT_BC4_UNORM : DXGI_FORMAT_BC5_UNORM, normal);
+			if (!bytes.empty()) return bytes;
+		}
 		return result;
 	}
+
+	// Own one model conversion's material payloads. P3D stores sampling flags per use and names backings by content.
+	struct MaterialImages
+	{
+		using Type = p3d::Texture::EType;
+		using Flag = p3d::Texture::EFlags;
+		static constexpr auto White = Flag::WhiteRed | Flag::WhiteGreen | Flag::WhiteBlue;
+		std::filesystem::path m_source_dir, m_texture_dir, m_cache_dir;
+		bool m_pack, m_compress;
+		std::map<std::string, std::pair<std::string, Flag>> m_names;
+
+		// Read the child process's opt-in settings once per imported model.
+		MaterialImages(path source_dir, path texture_dir)
+			:m_source_dir(std::move(source_dir)), m_texture_dir(std::move(texture_dir))
+			,m_pack(Enabled(L"P3D_PACK_LINEAR_MAPS")), m_compress(Enabled(L"P3D_COMPRESS_MATERIAL_MAPS"))
+		{
+			// A caller-owned cache can be shared by independent model conversions without sharing their output directories.
+			if (auto dir = _wgetenv(L"P3D_TEXTURE_CACHE"); m_compress && dir && *dir)
+				m_cache_dir = dir;
+		}
+
+		// Unset and zero are opt-out. Reject unknown values rather than silently changing the recipe.
+		static bool Enabled(wchar_t const* variable)
+		{
+			// Use a bounded buffer because only a single character is valid.
+			wchar_t setting[2] = {};
+			auto size = GetEnvironmentVariableW(variable, setting, _countof(setting));
+			if (size != 0 && (size != 1 || (setting[0] != L'1' && setting[0] != L'0')))
+				throw std::runtime_error(Narrow(variable) + " must be 0 or 1");
+
+			return size == 1 && setting[0] == L'1';
+		}
+
+		// Publish only complete payloads, even when two converter processes produce the same content at once.
+		static void Publish(path const& file, std::span<uint8_t const> bytes, std::optional<uint8_t> omitted = {})
+		{
+			// The cache record has one additional byte for its component mapping; an empty payload records a lossless decision.
+			if (!file.parent_path().empty()) create_directories(file.parent_path());
+			auto stage = path(file).concat(std::format(L".{}.part", GetCurrentProcessId()));
+			try
+			{
+				// Closing before the rename makes a partial write invisible to readers.
+				std::ofstream out(stage, std::ios::binary);
+				out.exceptions(std::ios::badbit | std::ios::failbit);
+				if (omitted) out.put(char(*omitted));
+				if (!bytes.empty()) out.write(reinterpret_cast<char const*>(bytes.data()), s_cast<std::streamsize>(bytes.size()));
+				out.close();
+				if (!MoveFileExW(stage.c_str(), file.c_str(), 0) && GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS)
+					throw std::system_error(int(GetLastError()), std::system_category(), "Publishing cooked image");
+			}
+			catch (...)
+			{
+				// Preserve the original failure while discarding only this process's private staging file.
+				std::error_code ec;
+				remove(stage, ec);
+				throw;
+			}
+			remove(stage);
+		}
+
+		// A pre-packed DDS retains its original swizzle. Do not treat a grayscale or arbitrary RG texture as replicated RGB.
+		static std::vector<uint8_t> CookDDS(std::span<uint8_t const> data, Type type, Flag flags)
+		{
+			// Determine the requested GPU encoding from the *view*; the encoder checks the backing really has these source lanes.
+			auto normal = type == Type::NormalMap;
+			auto format = normal || type == Type::MetallicRoughness ? DXGI_FORMAT_BC7_UNORM : DXGI_FORMAT_BC7_UNORM_SRGB;
+			if (AnySet(flags, White))
+			{
+				// BC5 normals are valid only when their original Z lane is exactly white.
+				if (format != DXGI_FORMAT_BC7_UNORM || (normal && !AllSet(flags, Flag::WhiteBlue))) return {};
+				switch (std::popcount(unsigned(flags & White)))
+				{
+					case 1: { format = DXGI_FORMAT_BC5_UNORM; break; }
+					case 2: { format = DXGI_FORMAT_BC4_UNORM; break; }
+					default: { return {}; }
+				}
+			}
+			void* dds = nullptr;
+			size_t size = 0;
+			auto hr = EncodeMaterialDDS(data.data(), data.size(), format, normal, &dds, &size);
+			Check(hr);
+			auto owner = std::unique_ptr<void, decltype(&CoTaskMemFree)>(dds, CoTaskMemFree);
+			auto bytes = static_cast<uint8_t const*>(dds);
+			return hr == S_FALSE ? std::vector<uint8_t>{} : std::vector<uint8_t>(bytes, bytes + size);
+		}
+
+		// Extract one image or reuse a previous result for the same source, slot recipe and packed mapping.
+		std::string ImageName(std::span<uint8_t const> source, std::string_view ext, Type type, Flag& flags)
+		{
+			// Material alpha flags and sampler choices cannot affect this recipe: all accepted colour images retain alpha exactly.
+			auto colour = type == Type::Diffuse || type == Type::Emissive;
+			auto linear = type == Type::NormalMap || type == Type::MetallicRoughness;
+			auto hash = uint64_t(hash::HashBytes64(source.data(), source.data() + source.size()));
+			auto key = std::format("dxtex211-v1-{:016x}-{}-{}{}", hash, int(colour ? Type::Diffuse : type), int(flags & White), ext);
+			auto [it, first] = m_names.try_emplace(key);
+			auto& [name, omitted] = it->second;
+			if (first)
+			{
+				// Cache only encoded derivatives or rejection decisions; originals are already identified by their source bytes.
+				auto bytes = source;
+				std::vector<uint8_t> cooked;
+				if ((m_compress && (linear || colour)) || (m_pack && linear && ext == ".png"))
+				{
+					// The recipe version above must change when encoder, gate, mapping or DDS layout changes.
+					auto cache = m_cache_dir / (key + ".cook");
+					if (!m_cache_dir.empty() && exists(cache))
+					{
+						// Only a complete record is published. Do not interpret an unrelated file as a cached view.
+						auto record = filesys::FileSnapshot(cache);
+						auto s = record.str();
+						if (s.empty() || (uint8_t(s.front()) & ~uint8_t(White)) || (s.size() != 1 && !s.substr(1).starts_with("DDS ")))
+							throw std::runtime_error("Invalid texture cache record: " + cache.string());
+
+						omitted = Flag(uint8_t(s.front()));
+						cooked.assign(s.begin() + 1, s.end());
+					}
+					else
+					{
+						// A bitmap has no authored mips; a DDS can carry an entire chain.
+						if (ext == ".dds" && m_compress)
+							cooked = CookDDS(source, type, flags);
+						else if ((ext == ".png" || ext == ".jpg") && !AnySet(flags, White))
+							cooked = CookBitmap(source, type, m_compress, omitted);
+
+						if (!m_cache_dir.empty()) Publish(cache, cooked, uint8_t(omitted));
+					}
+				}
+				if (!cooked.empty())
+				{
+					// Content identity follows the delivered backing, not the input or its recipe.
+					bytes = cooked;
+					hash = uint64_t(pr::hash::HashBytes64(bytes.data(), bytes.data() + bytes.size()));
+					ext = ".dds";
+				}
+				name = std::format("{:016x}{}", hash, ext);
+				if (!exists(m_texture_dir / name)) Publish(m_texture_dir / name, bytes);
+			}
+			flags |= omitted;
+			return name;
+		}
+
+		// Cook a local authored reference when its bytes are available; unresolved content identifiers stay under caller ownership.
+		std::string External(std::string const& uri, Type type, Flag& flags)
+		{
+			// External references remain untouched in the legacy extraction mode.
+			if (!m_compress || uri.empty()) return uri;
+			for (auto [prefix, ext] : {std::pair{"data:image/png;base64,"sv, ".png"sv}, std::pair{"data:image/jpeg;base64,"sv, ".jpg"sv}})
+			{
+				// glTF also permits the same embedded bitmap as a base64 data URI.
+				if (!uri.starts_with(prefix)) continue;
+				auto text = std::string_view(uri).substr(prefix.size());
+				auto len = s_cast<unsigned>(text.size());
+				auto bytes = std::vector<uint8_t>(base64::DecodeSize(len));
+				base64::Decode(text.data(), len, bytes.data(), len);
+				return ImageName(std::span(bytes).first(len), ext, type, flags);
+			}
+			if (uri.find(':') != std::string::npos || uri.starts_with("//") || uri.starts_with("\\\\")) return uri;
+			auto file = m_source_dir / path(std::u8string_view(reinterpret_cast<char8_t const*>(uri.data()), uri.size()));
+			auto ext = file.extension().string();
+			str::LowerCase(ext);
+			if (ext == ".jpeg") ext = ".jpg";
+			if ((ext != ".png" && ext != ".jpg" && ext != ".dds") || !is_regular_file(file)) return uri;
+			auto snap = filesys::FileSnapshot(file);
+			return ImageName({reinterpret_cast<uint8_t const*>(snap.str().data()), snap.str().size()}, ext, type, flags);
+		}
+	};
 
 	// Builds a p3d file from the meshes and materials emitted by the glTF reader.
 	struct GltfToP3d :gltf::IReadOutput
@@ -264,8 +465,7 @@ namespace
 		// out beside the model and named by a hash of their content. Two models that share an image
 		// then name the same file, which is what allows a packaging step to store it only once.
 		p3d::File& m_p3d;
-		std::filesystem::path m_texture_dir;
-		bool m_pack_linear_maps;
+		MaterialImages m_images;
 		std::unordered_map<uint32_t, size_t> m_mesh_index;
 		std::unordered_map<uint32_t, p3d::Str16> m_mat_ids;
 
@@ -288,10 +488,9 @@ namespace
 		};
 		std::unordered_map<uint32_t, SkeletonRef> m_skeletons;
 
-		GltfToP3d(p3d::File& out, std::filesystem::path texture_dir, bool pack_linear_maps)
+		GltfToP3d(p3d::File& out, path source_dir, path texture_dir)
 			:m_p3d(out)
-			,m_texture_dir(std::move(texture_dir))
-			,m_pack_linear_maps(pack_linear_maps)
+			,m_images(std::move(source_dir), std::move(texture_dir))
 			,m_mesh_index()
 			,m_mat_ids()
 			,m_skins()
@@ -336,26 +535,9 @@ namespace
 			if (!src)
 				return;
 
-			// Only linear data maps may use R8/RG8 UNORM. The same bytes used for sRGB colour must keep their separate colour view.
-			auto packed = std::vector<uint8_t>{};
-			if (m_pack_linear_maps && !src.m_data.empty() && src.m_mime_type == "image/png")
-			{
-				switch (type)
-				{
-					case p3d::Texture::EType::MetallicRoughness:
-					case p3d::Texture::EType::NormalMap:
-						packed = PackLinearPng(src.m_data, flags);
-						break;
-					case p3d::Texture::EType::Diffuse:
-					case p3d::Texture::EType::Emissive:
-						break;
-					default: throw std::runtime_error("Unhandled glTF texture slot");
-				}
-			}
-
 			// The byte identity names the backing; the flags belong to this use, not to the image file.
 			p3d::Texture tex;
-			tex.m_filepath = src.m_data.empty() ? src.m_uri : !packed.empty() ? ExtractImage(packed, ".dds") : ExtractImage(src.m_data, ImageExtension(src.m_mime_type));
+			tex.m_filepath = src.m_data.empty() ? m_images.External(src.m_uri, type, flags) : m_images.ImageName(src.m_data, ImageExtension(src.m_mime_type), type, flags);
 			tex.m_type = type;
 			tex.m_addr_mode = ToAddrMode(src.m_wrap_s);
 			tex.m_flags = flags;
@@ -367,25 +549,6 @@ namespace
 			tex.m_scale = src.m_scale;
 			tex.m_uv_transform = src.m_uv_transform;
 			mat.m_textures.push_back(std::move(tex));
-		}
-
-		// Write an embedded image to the texture directory and return the id that names it.
-		std::string ExtractImage(std::span<uint8_t const> data, std::string_view extension)
-		{
-			auto hash = s_cast<uint64_t>(hash::HashBytes64(data.data(), data.data() + data.size()));
-			auto name = std::format("{:016x}{}", hash, extension);
-			auto filepath = m_texture_dir / name;
-
-			// The name is derived from the content, so an existing file is already the right image.
-			if (!exists(filepath))
-			{
-				create_directories(m_texture_dir);
-				std::ofstream out(filepath, std::ofstream::binary);
-				out.exceptions(std::ios::badbit | std::ios::failbit);
-				out.write(reinterpret_cast<char const*>(data.data()), s_cast<std::streamsize>(data.size()));
-				out.close();
-			}
-			return name;
 		}
 
 		// Convert one glTF mesh into a p3d mesh
@@ -527,16 +690,28 @@ std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath,
 	opts.m_parts = gltf::EParts::Materials | gltf::EParts::Meshes | gltf::EParts::NodeHierarchy | gltf::EParts::Skins;
 
 	// Packing requires a consumer that understands the omitted-channel flags. Only opt in for this tool process.
-	wchar_t setting[2] = {};
-	auto size = GetEnvironmentVariableW(L"P3D_PACK_LINEAR_MAPS", setting, _countof(setting));
-	if (size != 0 && (size != 1 || (setting[0] != L'1' && setting[0] != L'0')))
-		throw std::runtime_error("P3D_PACK_LINEAR_MAPS must be 0 or 1");
-
-	GltfToP3d out(p3d, texture_dir, setting[0] == L'1');
+	GltfToP3d out(p3d, filepath.parent_path(), texture_dir);
 	scene.Read(out, opts);
 	out.ResolveSkins();
 
 	return std::make_unique<p3d::File>(std::move(p3d));
+}
+
+// Read a P3D model and optionally cook the backing images resolved beside it.
+std::unique_ptr<p3d::File> CreateFromP3D(path const& filepath, path const& texture_dir)
+{
+	// Unknown content ids remain available to the consumer's own resolver.
+	std::ifstream src(filepath, std::ios::binary);
+	auto file = std::make_unique<p3d::File>(p3d::Read(src));
+	MaterialImages images(filepath.parent_path(), texture_dir);
+	if (images.m_compress)
+	{
+		// A texture's existing sampler and omitted-channel flags survive a backing change.
+		for (auto& mat : file->m_scene.m_materials)
+			for (auto& tex : mat.m_textures)
+				tex.m_filepath = images.External(tex.m_filepath, tex.m_type, tex.m_flags);
+	}
+	return file;
 }
 
 // Populates the p3d data structures from a STL file

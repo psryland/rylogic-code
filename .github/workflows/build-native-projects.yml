@@ -16,6 +16,8 @@ on:
       - '**/*.rc'
       - '**/*.vcxproj'
       - '**/*.vcxproj.filters'
+      - '**/packages.config'
+      - 'projects/tools/p3d/tests/**'
       - '**/*.props'
       - '**/*.targets'
       - 'include/**'
@@ -34,6 +36,8 @@ on:
       - '**/*.rc'
       - '**/*.vcxproj'
       - '**/*.vcxproj.filters'
+      - '**/packages.config'
+      - 'projects/tools/p3d/tests/**'
       - '**/*.props'
       - '**/*.targets'
       - 'include/**'
@@ -54,16 +58,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Install dotnet-script
-        run: dotnet tool install -g dotnet-script --version 2.0.0
-
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
         with:
           vs-version: '[18.0,19.0)'
           msbuild-architecture: x64
 
-      # GitHub-hosted runners restore public dependencies directly from nuget.org.
+      # Use the same approved public-package proxy as the native cooker build.
       - name: Configure NuGet for CI
         shell: pwsh
         run: |
@@ -79,10 +80,13 @@ jobs:
             </packageRestore>
             <packageSources>
               <clear />
-              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="MicrosoftProtectedNuGet" value="https://packagefeedproxy.microsoft.io/nuget/v3/index.json" />
             </packageSources>
           </configuration>
           '@ | Set-Content -Path nuget.config
+
+      - name: Install dotnet-script
+        run: dotnet tool install -g dotnet-script --version 2.0.0 --configfile nuget.config
 
       # Fetch external SDK dependencies that are git-ignored in the repo.
       # Each _get.csx script clones/downloads its SDK if not already present.
@@ -126,3 +130,10 @@ jobs:
       # Directory.Build.props selects the VS 2026 v145 toolset.
       - name: Build
         run: msbuild Rylogic.sln /p:Configuration=Release /p:Platform=x64 /m
+
+      - name: Check offline texture cooking
+        shell: pwsh
+        run: |
+          $env:TEST_P3D_EXE = (Resolve-Path 'projects\tools\p3d\obj\x64\Release\p3d.exe').Path
+          $env:PATH = "$(Resolve-Path 'lib\x64\Release');$env:PATH"
+          python projects\tools\p3d\tests\test_texture_cook.py -v

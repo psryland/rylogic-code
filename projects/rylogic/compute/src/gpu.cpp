@@ -117,17 +117,17 @@ namespace pr::compute
 			auto array_length = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : s_cast<int>(desc.DepthOrArraySize);
 			for (auto i = 0; i != array_length; ++i)
 			{
-				// Note: here 'desc.Data' is an array of mip-level-zero images.
-				// The span of images expected by 'UpdateSubresource' is for each mip level.
-				UpdateSubresourceScope map(job.m_cmd_list, job.m_upload, res.get(), i, 0, 1, desc.DataAlignment);
-				map.Write(desc.Data[i], AllSet(desc.MiscFlags, ResDesc::EMiscFlags::PartialInitData));
+				// Upload every supplied mip of this slice without generating replacements.
+				auto images = desc.InitialMips(i);
+				UpdateSubresourceScope map(job.m_cmd_list, job.m_upload, res.get(), i, 0, s_cast<int>(images.size()), desc.DataAlignment);
+				map.Write(images, AllSet(desc.MiscFlags, ResDesc::EMiscFlags::PartialInitData));
 				map.Commit(EFinalState::Override, desc.DefaultState);
 			}
 			
 			// Generate mip maps for the texture (if needed)
 			// 'm_mipmap_gen' should use the same cmd-list as the resource manager, so that mips are generated as
 			// textures are created. Remember cmd-lists are executed serially.
-			if (desc.MipLevels != 1)
+			if (desc.MipLevels != 1 && !AllSet(desc.MiscFlags, ResDesc::EMiscFlags::MipData))
 				throw std::runtime_error("Mip map generation not supported");
 		}
 

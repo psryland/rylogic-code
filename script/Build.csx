@@ -711,6 +711,9 @@ public class P3d : Native
 				var dst_dir = Tools.Path([UserVars.Root, "lib", p, c], check_exists: false);
 				Directory.CreateDirectory(dst_dir);
 				File.Copy(src, Tools.Path([dst_dir, "p3d.exe"], check_exists: false), overwrite: true);
+				foreach (var file in NativeRuntimePackage.EncoderFiles(p))
+					File.Copy(IOPath.Combine(IOPath.GetDirectoryName(src)!, file), IOPath.Combine(dst_dir, file), overwrite: true);
+				File.Copy(IOPath.Combine(ProjDir, "DirectXTex-LICENSE.txt"), IOPath.Combine(dst_dir, "DirectXTex-LICENSE.txt"), overwrite: true);
 			}
 		}
 	}

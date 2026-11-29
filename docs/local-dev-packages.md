@@ -56,6 +56,26 @@ flowchart LR
 
 Building a single native project in Visual Studio does not refresh the package. Build `Rylogic.Native.Dev` (or the solution) to publish.
 
+## Cooking material textures
+
+The SDK's `tools\win-x64\p3d.exe` ships with an optimized CPU encoder, its app-local VC/OpenMP libraries and the DirectXTex MIT notice.
+They are offline tools, not game runtime dependencies. The build restores the pinned `directxtex_desktop_win10` package from the protected source.
+
+- Set `P3D_COMPRESS_MATERIAL_MAPS=1` **for the converter process** to try BC7 sRGB for diffuse/emissive and BC7 linear for full XYZ normals.
+  Packed scalar lanes use BC4/BC5, keeping the P3D view's original lane order and white-component flags; compact normals require constant white Z.
+  Unsupported pixel layouts keep the lossless backing. `P3D_PACK_LINEAR_MAPS=1` alone still selects lossless material packing.
+- Set `P3D_TEXTURE_CACHE` to a writable directory to reuse encoded backings and rejection decisions across model conversions. Entries are
+  content- and recipe-addressed. It is safe to remove the directory between runs. This cache is not part of the shipped game assets.
+- For standalone assets, run `p3d -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]`. `mask` uses **red**
+  (not luminance); `normal` preserves linear XYZ without reconstructing or normalizing Z. `colour` uses sRGB RGB and straight linear A.
+  A same-size roughness bitmap can supply the alpha channel for a WIC colour input. Supported sources are 8-bit RGB(A) bitmaps or compatible
+  uncompressed 2D DDS; a mask/roughness source can also be 8-bit grayscale. WIC bitmaps get a full chain (box filtering for power-of-two
+  dimensions); every DDS level is retained rather than regenerated. Model conversion does not add levels to material bitmaps.
+- Compression is accepted only if all levels pass round-trip checks: exact alpha, at most 16 codes peak error and 3 codes RMS per stored
+  RGB/data component, and at most 3° normal direction error at each texel. A quality failure or non-block-aligned base size keeps the
+  source/losslessly packed backing for models, or writes an uncompressed full DDS for standalone assets. Both standalone outcomes succeed;
+  decoding, unsupported input and I/O errors fail. Use `View3d.Texture.FromMemory(dds, options)` to upload the result without restating its layout.
+
 ## Opting out
 
 Set `RylogicGeneratePackageOnBuild=false` to skip local package publishing, for example in `Directory.Build.user.props` (see

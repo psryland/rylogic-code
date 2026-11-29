@@ -5,6 +5,7 @@
 
 #include "src/forward.h"
 #include "src/commands/model_io.h"
+#include "encoder/encoder.h"
 #include "src/commands/remove_degenerates.h"
 #include "src/commands/rig_cook.h"
 #include "src/commands/generate_normals.h"
@@ -64,6 +65,13 @@ struct Main
 			"    Environment: P3D_PACK_LINEAR_MAPS=1\n"
 			"        Pack opaque 8-bit PNG data with white channels in glTF normal and metallic-roughness slots.\n"
 			"        Requires a P3D renderer that supports packed material views. Unset by default.\n"
+			"    Environment: P3D_COMPRESS_MATERIAL_MAPS=1\n"
+			"        Try quality-screened BC7 colour/XYZ and BC4/5 packed linear data. Retain lossless on rejection.\n"
+			"        Optional P3D_TEXTURE_CACHE=<directory> shares encoding decisions and DDS bytes between cooks.\n"
+			"    p3d.exe -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]\n"
+			"        Cook red-only masks, linear XYZ normals or sRGB colour. WIC images get a full mip chain;\n"
+			"        uncompressed DDS inputs retain their levels. Optional same-size roughness red replaces colour alpha before filtering.\n"
+			"        Quality or alignment rejection writes the uncompressed chain instead. Both outcomes return success.\n"
 			"\n"
 			"    -fo <filepath> [flags] [Code|Ldr]\n"
 			"        Export a p3d format model file.\n"
@@ -310,6 +318,20 @@ struct Main
 
 		try
 		{
+			// An authored DDS cook is independent of model and script state.
+			if (argc >= 2 && str::EqualI(argv[1], L"-CookTexture"))
+			{
+				// Format names specify the sampled channels, not a generic RGB-to-luminance conversion.
+				if (argc != 5 && argc != 6) throw std::invalid_argument("Expected -CookTexture mask|normal|colour <input> <output.dds> [roughness-image]");
+				auto format = str::EqualI(argv[2], L"mask") ? DXGI_FORMAT_BC4_UNORM : str::EqualI(argv[2], L"normal") ? DXGI_FORMAT_BC7_UNORM :
+					str::EqualI(argv[2], L"colour") ? DXGI_FORMAT_BC7_UNORM_SRGB : throw std::invalid_argument("Unknown texture cook purpose");
+				InitCom com;
+				auto hr = CookTextureFile(argv[3], argv[4], format, argc == 6 ? argv[5] : nullptr);
+				if (FAILED(hr)) throw std::runtime_error(std::format("Texture cook failed (HRESULT 0x{:08x})", uint32_t(hr)));
+				std::cout << (hr == S_FALSE ? "Uncompressed DDS" : "Block-compressed DDS") << '\n';
+				return 0;
+			}
+
 			// Get the script source from the command line
 			auto source = ParseCommandLine(argc, argv);
 			if (source.empty())
@@ -408,7 +430,7 @@ struct Main
 			auto texture_dir = !m_texture_dir.empty() ? m_texture_dir : m_infile.parent_path();
 
 			m_model =
-				str::EqualI(extn, ".p3d") ? CreateFromP3D(m_infile) :
+				str::EqualI(extn, ".p3d") ? CreateFromP3D(m_infile, texture_dir) :
 				str::EqualI(extn, ".3ds") ? CreateFrom3DS(m_infile) :
 				str::EqualI(extn, ".stl") ? CreateFromSTL(m_infile) :
 				str::EqualI(extn, ".gltf") ? CreateFromGLTF(m_infile, texture_dir) :

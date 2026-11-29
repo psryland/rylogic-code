@@ -223,10 +223,26 @@ namespace render_tests
 			default: { throw std::runtime_error("Unexpected frame format " + std::to_string(desc.Format)); }
 		}
 
+		// Present image comparisons use RGBA byte order regardless of the swap-chain format.
+		auto pixels = ReadTexture(frame.m_render_target, 0, D3D12_RESOURCE_STATE_PRESENT);
+		if (width != nullptr)
+			*width = static_cast<int>(desc.Width);
+
+		if (bgra)
+			for (auto i = size_t{}; i != pixels.size(); i += 4)
+				std::swap(pixels[i], pixels[i+2]);
+
+		return pixels;
+	}
+
+	std::vector<unsigned char> Fixture::ReadTexture(ID3D12Resource* resource, UINT subresource, D3D12_RESOURCE_STATES state)
+	{
 		// Copy into one readback allocation with the device's required row pitch.
+		auto desc = resource->GetDesc();
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-		UINT64 size{};
-		m_device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &size);
+		UINT rows{};
+		UINT64 size{}, row_bytes{};
+		m_device->GetCopyableFootprints(&desc, subresource, 1, 0, &footprint, &rows, &row_bytes, &size);
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_READBACK;
 		D3D12_RESOURCE_DESC buffer{};
@@ -246,11 +262,12 @@ namespace render_tests
 		Check(m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition = {frame.m_render_target, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE};
+		barrier.Transition = {resource, subresource, state, D3D12_RESOURCE_STATE_COPY_SOURCE};
 		list->ResourceBarrier(1, &barrier);
 		D3D12_TEXTURE_COPY_LOCATION source{};
-		source.pResource = frame.m_render_target;
+		source.pResource = resource;
 		source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		source.SubresourceIndex = subresource;
 		D3D12_TEXTURE_COPY_LOCATION destination{};
 		destination.pResource = readback.Get();
 		destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -274,20 +291,11 @@ namespace render_tests
 		unsigned char* mapped{};
 		D3D12_RANGE range{0, static_cast<SIZE_T>(size)};
 		Check(readback->Map(0, &range, reinterpret_cast<void**>(&mapped)));
-		auto const image_w = static_cast<int>(desc.Width);
-		auto const image_h = static_cast<int>(desc.Height);
-		std::vector<unsigned char> pixels(size_t(image_w) * image_h * 4);
-		for (auto y = 0; y != image_h; ++y)
-			std::memcpy(pixels.data() + size_t(y) * image_w * 4, mapped + footprint.Offset + y * footprint.Footprint.RowPitch, size_t(image_w) * 4);
-
-		if (width != nullptr)
-			*width = image_w;
+		std::vector<unsigned char> pixels(size_t(row_bytes) * rows);
+		for (auto y = 0u; y != rows; ++y)
+			std::memcpy(pixels.data() + y * row_bytes, mapped + footprint.Offset + y * footprint.Footprint.RowPitch, size_t(row_bytes));
 
 		readback->Unmap(0, nullptr);
-		if (bgra)
-			for (auto i = size_t{}; i != pixels.size(); i += 4)
-				std::swap(pixels[i], pixels[i+2]);
-
 		return pixels;
 	}
 

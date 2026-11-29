@@ -23,6 +23,7 @@
 #include "pr/view3d-12/resource/resource_factory.h"
 #include "pr/view3d-12/texture/texture_desc.h"
 #include "pr/view3d-12/texture/texture_2d.h"
+#include "pr/view3d-12/texture/texture_loader.h"
 #include "pr/view3d-12/texture/texture_cube.h"
 #include "pr/game-systems/sky/celestial_clock.h"
 #include "pr/game-systems/sky/procedural_sky.h"
@@ -5623,6 +5624,38 @@ VIEW3D_API view3d::Texture __stdcall View3D_TextureCreate(int width, int height,
 		return tex.release();
 	}
 	CatchAndReport(View3D_TextureCreate, , nullptr);
+}
+
+// Create a 2D texture from an authored DDS in memory without substituting a caller format or generating mip levels.
+VIEW3D_API view3d::Texture __stdcall View3D_TextureCreateFromMemory(void const* dds, size_t size, view3d::TextureOptions const& options)
+{
+	// Report decoder or allocation failures through the normal DLL error callback.
+	try
+	{
+		// Linear leaves both explicit sRGB and linear DDS formats intact.
+		if (!dds) throw std::invalid_argument("No DDS image data provided");
+		auto [images, desc] = LoadDDS({static_cast<uint8_t const*>(dds), size}, AuthoredMipLevels, false, 0, rdr12::EColourSpace::Linear);
+		if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1)
+			throw std::invalid_argument("Expected a single 2D DDS texture");
+
+		// Apply only the caller-owned resource properties; the DDS owns the complete subresource layout.
+		desc.Data = images;
+		desc.Flags = options.m_usage;
+		desc.def_state(options.m_resource_state);
+		if ((options.m_usage & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0)
+			desc.clear(options.m_clear_value);
+
+		// Keep the allocation's debug identity as well as the sampling transform.
+		auto transform = To<m4x4>(options.m_t2s);
+		if (All(transform == m4x4::Zero())) transform = m4x4::Identity();
+		if (!IsAffine(transform)) throw std::invalid_argument("Invalid texture to surface transform");
+		DllLockGuard;
+		ResourceFactory factory(Dll().m_rdr);
+		auto tex = factory.CreateTexture2D(TextureDesc(rdr12::AutoId, desc).has_alpha(options.m_has_alpha != 0).name(options.m_dbg_name ? options.m_dbg_name : ""));
+		tex->m_t2s = transform;
+		return tex.release();
+	}
+	CatchAndReport(View3D_TextureCreateFromMemory, , nullptr);
 }
 
 // Return one of the stock textures. The renderer owns stock textures for its lifetime, so the handle is borrowed and must not be released.

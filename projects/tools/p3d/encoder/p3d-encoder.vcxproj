@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+	<PropertyGroup Label="Globals">
+		<ConfigurationType>DynamicLibrary</ConfigurationType>
+		<ProjectGuid>{DB14A52C-8AC2-4F05-B743-428F1AEB329A}</ProjectGuid>
+		<ProjectName>p3d-encoder</ProjectName>
+	</PropertyGroup>
+	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+	<Import Project="$(PropsPath)build_configurations.props" />
+	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+	<!-- DirectXTex's exhaustive CPU search needs its optimised static library even for a Debug cook.
+	     This DLL's C interface keeps its release CRT and STL separate from the model converter's configuration. -->
+	<PropertyGroup>
+		<EncoderSdk>$(RylogicRoot)packages\directxtex_desktop_win10.2026.5.8.1</EncoderSdk>
+		<VCToolsRedistDir Condition="'$(VCToolsRedistDir)' == ''">$(VCInstallDir)Redist\MSVC\$(VCToolsRedistVersion)\</VCToolsRedistDir>
+		<OutDir>$(ProjectDir)..\obj\$(PlatformTarget)\$(Configuration)\</OutDir>
+		<IntDir>$(ProjectDir)obj\$(PlatformTarget)\$(Configuration)\</IntDir>
+	</PropertyGroup>
+	<ItemDefinitionGroup>
+		<ClCompile>
+			<AdditionalIncludeDirectories>$(EncoderSdk)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+			<PreprocessorDefinitions>P3D_BUILD_ENCODER;NDEBUG;NOMINMAX;_ITERATOR_DEBUG_LEVEL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+			<Optimization>MaxSpeed</Optimization>
+			<BasicRuntimeChecks>Default</BasicRuntimeChecks>
+			<DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+			<RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+			<LanguageStandard>stdcpp20</LanguageStandard>
+			<ExceptionHandling>Sync</ExceptionHandling>
+		</ClCompile>
+		<Link>
+			<AdditionalDependencies>$(EncoderSdk)\native\lib\$(PlatformTarget)\Release\DirectXTex.lib;windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+			<ImportLibrary>$(OutDir)$(TargetName).lib</ImportLibrary>
+		</Link>
+	</ItemDefinitionGroup>
+	<ItemGroup>
+		<ClCompile Include="encoder.cpp" />
+		<ClInclude Include="encoder.h" />
+	</ItemGroup>
+	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+	<Target Name="RequireOfflineEncoder" BeforeTargets="PrepareForBuild">
+		<Error Condition="!Exists('$(EncoderSdk)\include\DirectXTex.h')" Text="Restore projects\tools\p3d\packages.config into the repository packages directory before building p3d." />
+	</Target>
+	<Target Name="StageEncoderRedist" AfterTargets="Build">
+		<ItemGroup>
+			<EncoderRedist Include="$(VCToolsRedistDir)$(PlatformTarget)\Microsoft.VC*.OpenMP\vcomp140.dll;$(VCToolsRedistDir)$(PlatformTarget)\Microsoft.VC*.CRT\msvcp140.dll;$(VCToolsRedistDir)$(PlatformTarget)\Microsoft.VC*.CRT\vcruntime140.dll" />
+			<EncoderRedist Include="$(VCToolsRedistDir)$(PlatformTarget)\Microsoft.VC*.CRT\vcruntime140_1.dll" Condition="'$(PlatformTarget)' == 'x64'" />
+		</ItemGroup>
+		<Copy SourceFiles="@(EncoderRedist)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+	</Target>
+</Project>

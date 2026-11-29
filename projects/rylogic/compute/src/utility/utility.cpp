@@ -452,7 +452,12 @@ namespace pr::compute
 			row_bytes = (width * bpp + 7) / 8; // round up to nearest byte
 			num_rows = height;
 		}
-		return iv3(row_bytes, row_bytes * num_rows, row_bytes * num_rows * depth);
+		// Image pitches are signed 32-bit byte offsets. Reject a layout that this API cannot represent.
+		auto slice_bytes = int64_t(row_bytes) * num_rows;
+		if (slice_bytes > INT_MAX || slice_bytes * depth > INT_MAX)
+			throw std::overflow_error("Image pitch exceeds the supported size");
+
+		return iv3(row_bytes, int(slice_bytes), int(slice_bytes * depth));
 	}
 	iv2 Pitch(iv2 size, DXGI_FORMAT fmt)
 	{

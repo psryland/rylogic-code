@@ -19,6 +19,30 @@ public static class NativeRuntimePackage
 	public static readonly IReadOnlyList<string> PackagedToolNames = ["p3d"];
 	public static readonly IReadOnlyList<string> PackagedToolLibraries = ["gltf.dll"];
 
+	// App-local files imported by the offline encoder; these must not enter the game runtime closure.
+	public static IReadOnlyList<string> EncoderFiles(string platform)
+	{
+		// x86 exception handling is included in vcruntime140.dll.
+		return platform == "x64"
+			? ["p3d-encoder.dll", "msvcp140.dll", "vcomp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+			: ["p3d-encoder.dll", "msvcp140.dll", "vcomp140.dll", "vcruntime140.dll"];
+	}
+
+	// List tool-owned files shared by the completeness check, fingerprint and SDK staging.
+	private static IEnumerable<string> ToolFiles(string workspace, string platform, string config)
+	{
+		// Native runtime dependencies are checked and staged from their own manifests, not the converter's build directory.
+		foreach (var name in PackagedToolNames)
+			yield return PackagedToolPath(workspace, name, platform, config);
+
+		// The encoder and its legal notice ship only with the offline converter.
+		var output = IOPath.GetDirectoryName(PackagedToolPath(workspace, "p3d", platform, config))!;
+		foreach (var file in EncoderFiles(platform))
+			yield return IOPath.Combine(output, file);
+
+		yield return IOPath.Combine(workspace, "projects", "tools", "p3d", "DirectXTex-LICENSE.txt");
+	}
+
 	// The Blender add-ons carried by the package, as directories under 'projects/tools/blender'. They are platform
 	// independent Python, so they are staged once under 'tools/blender' rather than per runtime identifier.
 	public static readonly IReadOnlyList<string> PackagedBlenderAddons = ["rylogic-procedural-animation"];
@@ -90,8 +114,8 @@ public static class NativeRuntimePackage
 			foreach (var source_path in File.ReadLines(manifest_path).Select(x => x.Trim()).Where(x => x.Length != 0))
 				inputs[$"link/{IOPath.GetFileName(source_path)}"] = source_path;
 		}
-		foreach (var tool_name in PackagedToolNames)
-			inputs[$"tools/{tool_name}.exe"] = PackagedToolPath(workspace, tool_name, platform, config);
+		foreach (var file in ToolFiles(workspace, platform, config))
+			inputs[$"tools/{IOPath.GetFileName(file)}"] = file;
 		foreach (var addon_file in BlenderAddonFiles(workspace))
 			inputs[$"tools/blender/{addon_file.Key}"] = addon_file.Value;
 
@@ -185,9 +209,9 @@ public static class NativeRuntimePackage
 	public static bool HasCompleteToolSet(string workspace, string platform, string config, out IReadOnlyList<string> unavailable_tools)
 	{
 		var unavailable = new List<string>();
-		foreach (var tool_name in PackagedToolNames)
+		foreach (var source_path in ToolFiles(workspace, platform, config))
 		{
-			var source_path = PackagedToolPath(workspace, tool_name, platform, config);
+			// A partial tool closure must not advance the consumer's version selector.
 			if (!File.Exists(source_path))
 				unavailable.Add($"missing tool: {source_path}");
 		}
@@ -480,11 +504,11 @@ public static class NativeRuntimePackage
 			File.Copy(source_path, IOPath.Combine(target_dir, library), overwrite: true);
 		}
 
-		foreach (var tool_name in PackagedToolNames)
+		foreach (var source_path in ToolFiles(workspace, platform, config))
 		{
-			var source_path = PackagedToolPath(workspace, tool_name, platform, config);
+			// Each SDK tool directory is independently usable, without the source tree or installed development tools.
 			if (!File.Exists(source_path))
-				throw new FileNotFoundException($"Packaged tool has not been built for {platform}|{config}: {tool_name}", source_path);
+				throw new FileNotFoundException($"Packaged tool file is missing for {platform}|{config}: {source_path}", source_path);
 
 			File.Copy(source_path, IOPath.Combine(target_dir, IOPath.GetFileName(source_path)), overwrite: true);
 		}

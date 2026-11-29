@@ -22,9 +22,12 @@ namespace pr::rdr12
 		using ImageWithData = ::pr::compute::ImageWithData;
 		using ResDesc = ::pr::compute::ResDesc;
 
-		vector<ImageWithData> images; // Each image is an array slice (not a mip map)
+		vector<ImageWithData> images; // Slice-major, then mip-major when the descriptor specifies MipData.
 		ResDesc desc;
 	};
+
+	// Load the levels present in the input: a DDS chain or a single WIC bitmap, without generating levels.
+	inline constexpr int AuthoredMipLevels = -1;
 
 	// True if 'data' points at DDS data (probably)
 	bool IsDDSData(std::span<uint8_t const> img);
@@ -71,7 +74,7 @@ namespace pr::rdr12
 			if (is_cube_map && filepaths.size() != 6)
 				throw std::runtime_error("Expected 6 images for a cube map");
 
-			return LoadWIC(filepaths, mips, max_dimension, features, colour_space);
+			return LoadWIC(filepaths, mips == AuthoredMipLevels ? 1 : mips, max_dimension, features, colour_space);
 		}
 	}
 	inline LoadedImageResult LoadImageData(std::filesystem::path const& filepath, int mips = 0, bool is_cube_map = false, int max_dimension = 0, FeatureSupport const* features = nullptr, EColourSpace colour_space = EColourSpace::Srgb)
@@ -97,7 +100,7 @@ namespace pr::rdr12
 			if (is_cube_map && images.size() != 6)
 				throw std::runtime_error("Expected 6 images for a cube map");
 
-			return LoadWIC(images, mips, max_dimension, features, colour_space);
+			return LoadWIC(images, mips == AuthoredMipLevels ? 1 : mips, max_dimension, features, colour_space);
 		}
 	}
 	inline LoadedImageResult LoadImageData(std::span<uint8_t const> data, int mips = 0, bool is_cube_map = false, int max_dimension = 0, FeatureSupport const* features = nullptr, EColourSpace colour_space = EColourSpace::Srgb)

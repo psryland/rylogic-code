@@ -347,13 +347,13 @@ namespace pr::rdr12
 		}
 
 		// Create the texture description.
-		// Note: this is returning a description of each image in the array, not a description of the array itself.
+		// Each WIC frame supplies the top level of one array slice.
 		result.desc = D3D12_RESOURCE_DESC{
 			.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
 			.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
 			.Width = s_cast<UINT64>(dim.x),
 			.Height = s_cast<UINT>(dim.y),
-			.DepthOrArraySize = s_cast<UINT16>(is_array ? 1 : dim.z),
+			.DepthOrArraySize = s_cast<UINT16>(result.images.size()),
 			.MipLevels = s_cast<UINT16>(mips),
 			.Format = format,
 			.SampleDesc = {1, 0},

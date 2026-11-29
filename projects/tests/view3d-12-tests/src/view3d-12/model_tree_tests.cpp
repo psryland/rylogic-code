@@ -3,6 +3,72 @@
 
 namespace render_tests
 {
+	// Verify authored BC4 blocks on the GPU and skipped DDS levels across array slices on the CPU.
+	void AuthoredBlockMipTests()
+	{
+		// A 12x8 base has six blocks, its 6x4 mip has two, and each tail level consumes one whole block.
+		Fixture fixture(1);
+		auto header = pr::gfx::dds::Header{.size = 124, .flags = 0xa1007, .height = 8, .width = 12, .pitchOrLinearSize = 48, .mipMapCount = 4,
+			.ddspf = {.size = 32, .flags = 4, .fourCC = 0x30315844}, .caps = 0x401008};
+		auto ext = pr::gfx::dds::HeaderDXT10{.dxgiFormat = DXGI_FORMAT_BC4_UNORM, .resourceDimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .array_size = 1};
+		auto bytes = std::string("DDS ", 4);
+		bytes.append(reinterpret_cast<char const*>(&header), sizeof(header)).append(reinterpret_cast<char const*>(&ext), sizeof(ext));
+		std::array<size_t, 4> sizes = {48, 16, 8, 8};
+		std::array<std::vector<uint8_t>, 4> levels;
+		for (size_t i = 0; i != levels.size(); ++i)
+		{
+			// Every block byte differs between levels and rows, including endpoint indices.
+			for (size_t j = 0; j != sizes[i]; ++j)
+				levels[i].push_back(uint8_t(i * 51 + j));
+
+			bytes.append(reinterpret_cast<char const*>(levels[i].data()), levels[i].size());
+		}
+
+		// Exercise the exact packaged memory entry point, then read the uploaded blocks back independently from each GPU subresource.
+		auto opts = api::TextureOptions{};
+		opts.m_resource_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+		opts.m_dbg_name = "AuthoredBC4";
+		auto tex = api::TexturePtr(View3D_TextureCreateFromMemory(bytes.data(), bytes.size(), opts));
+		fixture.CheckErrors();
+		Require(tex.get() != nullptr, "DDS memory texture creation failed");
+		auto desc = tex->m_res->GetDesc();
+		Require(desc.MipLevels == 4 && desc.Format == DXGI_FORMAT_BC4_UNORM, "DDS metadata did not reach the resource");
+		View3D_WindowGSyncWait(fixture.m_window);
+		for (UINT mip = 0; mip != levels.size(); ++mip)
+			Require(fixture.ReadTexture(tex->m_res.get(), mip, opts.m_resource_state) == levels[mip], "GPU block rows or mip offsets differ from DDS");
+
+		// BC1 has the same block size as BC4 and both linear and sRGB GPU formats. One file can back both material roles.
+		{
+			// Keep both interpretations alive to exercise the resource store, not just the DDS decoder.
+			using namespace pr::rdr12;
+			auto path = std::filesystem::current_path() / std::format("view3d12-mip-colour-{}.dds", GetCurrentProcessId());
+			auto cleanup = pr::Scope<void>([&] { std::error_code ec; std::filesystem::remove(path, ec); });
+			ext.dxgiFormat = DXGI_FORMAT_BC1_UNORM;
+			std::memcpy(bytes.data() + 4 + sizeof(header), &ext, sizeof(ext));
+			std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
+			ResourceFactory factory(*fixture.m_window->m_rdr);
+			auto view = TextureDesc(AutoId, {});
+			auto colour = factory.CreateTexture2D(path, view, false, EColourSpace::Srgb);
+			auto linear = factory.CreateTexture2D(path, view, false, EColourSpace::Linear);
+			auto reused = factory.CreateTexture2D(path, view, false, EColourSpace::Linear);
+			Require(colour->m_res->GetDesc().Format == DXGI_FORMAT_BC1_UNORM_SRGB && linear->m_res->GetDesc().Format == DXGI_FORMAT_BC1_UNORM, "Disk texture cache aliased its colour spaces");
+			Require(linear->m_res.get() == reused->m_res.get(), "Matching disk texture decodes did not reuse their backing");
+		}
+
+		// Both discarded leading and trailing levels must advance the byte cursor before the next array slice.
+		ext.dxgiFormat = DXGI_FORMAT_BC4_UNORM;
+		ext.array_size = 2;
+		std::memcpy(bytes.data() + 4 + sizeof(header), &ext, sizeof(ext));
+		for (auto const& level : levels)
+			for (auto b : level)
+				bytes.push_back(char(~b));
+
+		auto [images, rd] = pr::rdr12::LoadDDS({reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size()}, 1, false, 6);
+		Require(rd.Width == 6 && rd.Height == 4 && rd.MipLevels == 1 && rd.DepthOrArraySize == 2, "Wrong selected DDS subresources");
+		Require(images.size() == 2 && images[0].m_bits[0] == 51 && images[1].m_bits[0] == uint8_t(~51), "Skipped mip data reused for a retained level");
+		fixture.CheckDebugLayer();
+	}
+
 	// Compare actual P3D material views with an unpacked RGBA texture. Two different swizzles must share the RG8 backing.
 	void PackedMaterialViewTests()
 	{
@@ -153,6 +219,12 @@ namespace render_tests
 
 namespace pr::unittests::view3d12
 {
+	PRUnitTest(View3d12_AuthoredBlockMips, Extended | Serial)
+	{
+		// Require the public upload and authored subresource selection to agree.
+		render_tests::AuthoredBlockMipTests();
+	}
+
 	PRUnitTest(View3d12_PackedMaterialViews, Extended | Serial)
 	{
 		render_tests::PackedMaterialViewTests();
