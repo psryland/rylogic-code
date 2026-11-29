@@ -394,6 +394,11 @@ namespace pr::geometry::p3d
 
 			// A tangent-space normal map whose +Y points up the image (OpenGL/glTF convention). Without it, +Y points down the image (DirectX).
 			NormalGreenUp = 1 << 1,
+
+			// A packed linear RGB image stores the non-constant components in RGB order. Restore these omitted components and opaque alpha to one.
+			WhiteRed = 1 << 2,
+			WhiteGreen = 1 << 3,
+			WhiteBlue = 1 << 4,
 			_flags_enum = 0,
 		};
 

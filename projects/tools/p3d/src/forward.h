@@ -12,7 +12,12 @@
 #include <sdkddkver.h>
 #include <windows.h>
 #include <consoleapi.h>
+#include <wincodec.h>
+#include <d3d12.h>
 
+#include "pr/common/refptr.h"
+#include "pr/gfx/dds.h"
+#include "pr/win32/windows_com.h"
 #include "pr/common/assert.h"
 #include "pr/common/fmt.h"
 #include "pr/common/cast.h"

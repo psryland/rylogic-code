@@ -17,6 +17,7 @@ namespace pr::rdr12
 		RdrId       m_uri;         // An id for the source of this texture. Replaced by a hash of the resource path name for loaded textures
 		bool        m_has_alpha;   // True if the texture contains alpha pixels and should be rendered in the alpha group
 		DXGI_FORMAT m_srv_format;  // Optional SRV format override. If UNKNOWN, the resource format is used. Use this to cast UNORM <-> UNORM_SRGB on the SRV.
+		UINT        m_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; // Mapping from stored components to the four values returned by a sample.
 		DXGI_FORMAT m_rtv_format;  // Optional RTV format override. If UNKNOWN, the resource format is used. Use this to cast UNORM <-> UNORM_SRGB on the RTV.
 		DXGI_FORMAT m_dsv_format;  // Optional DSV format override. If UNKNOWN, the resource format is used. Required for depth resources with TYPELESS formats.
 		string32    m_name;        // Debugging name for the texture. Replaced by the file name for loaded textures if empty
@@ -66,6 +67,13 @@ namespace pr::rdr12
 		TextureDesc& srv_format(DXGI_FORMAT format)
 		{
 			m_srv_format = format;
+			return *this;
+		}
+
+		// Select the components returned by a shader sample using a D3D12 component mapping.
+		TextureDesc& components(UINT mapping)
+		{
+			m_components = mapping;
 			return *this;
 		}
 

@@ -239,18 +239,18 @@ namespace pr::rdr12
 		}
 
 		// Return a texture that views the live GPU resource 'uri', or null when no such resource is loaded.
-		static Texture2DPtr FindImageTexture(ResourceFactory& factory, RdrId uri, bool has_alpha, std::string_view name)
+		static Texture2DPtr FindImageTexture(ResourceFactory& factory, RdrId uri, bool has_alpha, std::string_view name, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
 		{
 			// The store lock is held until the texture is created, so the resource cannot be released in between.
 			ResourceStore::Access store(factory.rdr());
 			if (store.FindRes(uri) == nullptr)
 				return nullptr;
 
-			return factory.CreateTexture2D(TextureDesc(AutoId, ResDesc()).uri(uri).has_alpha(has_alpha).name(name));
+			return factory.CreateTexture2D(TextureDesc(AutoId, ResDesc()).uri(uri).has_alpha(has_alpha).components(components).name(name));
 		}
 
 		// Decode 'data' and create the GPU resource 'uri' with a texture that views it.
-		static Texture2DPtr DecodeImageTexture(ResourceFactory& factory, RdrId uri, std::span<uint8_t const> data, bool has_alpha, std::string_view name, EColourSpace colour_space)
+		static Texture2DPtr DecodeImageTexture(ResourceFactory& factory, RdrId uri, std::span<uint8_t const> data, bool has_alpha, std::string_view name, EColourSpace colour_space, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
 		{
 			// Decode outside the store lock. If another thread creates the resource first, CreateTexture2D finds it and ignores the decoded data.
 			auto [images, rdesc] = LoadImageData(data, 1, false, 0, &factory.rdr().Features(), colour_space);
@@ -260,6 +260,7 @@ namespace pr::rdr12
 			auto desc = TextureDesc(AutoId, rdesc)
 				.uri(uri)
 				.has_alpha(has_alpha)
+				.components(components)
 				.name(name);
 
 			return factory.CreateTexture2D(desc);
@@ -284,13 +285,13 @@ namespace pr::rdr12
 		// Textures with the same content id and colour space share one GPU resource, and the bytes are only requested for the first texture to use it.
 		// Returns null when the content is unknown so the caller can try the reference's URI instead.
 		template <typename Material>
-		static Texture2DPtr CreateResolvedTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space)
+		static Texture2DPtr CreateResolvedTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space, UINT components)
 		{
 			// The content id names immutable content, so a live resource for the id can be reused without requesting or hashing the bytes.
 			auto id = std::span(reinterpret_cast<uint8_t const*>(texture.m_content_id.data()), texture.m_content_id.size());
 			auto uri = ImageResourceId(id, colour_space);
 			auto name = texture.name();
-			if (auto existing = FindImageTexture(factory, uri, has_alpha, name))
+			if (auto existing = FindImageTexture(factory, uri, has_alpha, name, components))
 				return existing;
 
 			// Request the bytes only for the first use of the content.
@@ -298,17 +299,18 @@ namespace pr::rdr12
 			if (data.empty())
 				return nullptr;
 
-			return DecodeImageTexture(factory, uri, data, has_alpha, name, colour_space);
+			return DecodeImageTexture(factory, uri, data, has_alpha, name, colour_space, components);
 		}
 
 		// Create a renderer texture from a file path or URI.
 		// 'colour_space' tags how the texels should be sampled (Srgb for colour textures, Linear for normal maps / scalar masks).
 		template <typename Material>
-		static Texture2DPtr CreateFileTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space)
+		static Texture2DPtr CreateFileTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space, UINT components)
 		{
 			auto name = texture.name();
 			auto desc = TextureDesc(AutoId, ResDesc())
 				.has_alpha(has_alpha)
+				.components(components)
 				.name(name);
 
 			return factory.CreateTexture2D(std::filesystem::path(texture.m_uri), desc, false, colour_space);
@@ -364,7 +366,7 @@ namespace pr::rdr12
 
 		// Create a material texture slot from an imported texture reference, returning an empty slot when the texture cannot be used.
 		template <typename Material>
-		static materials::TextureSlot CreateTextureSlot(ResourceFactory& factory, Material const& material, std::string_view slot_name, geometry::TextureRef const& texture, materials::ETextureColourSpace colour_space, bool has_alpha)
+		static materials::TextureSlot CreateTextureSlot(ResourceFactory& factory, Material const& material, std::string_view slot_name, geometry::TextureRef const& texture, materials::ETextureColourSpace colour_space, bool has_alpha, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
 		{
 			materials::TextureSlot slot = {};
 			slot.m_colour_space = colour_space;
@@ -391,12 +393,12 @@ namespace pr::rdr12
 			{
 				slot.m_texture =
 					!texture.m_data.empty() ? CreateEmbeddedTexture<Material>(factory, texture, has_alpha, colour_space) :
-					!texture.m_content_id.empty() && texture.m_resolve ? CreateResolvedTexture<Material>(factory, texture, has_alpha, colour_space) :
+					!texture.m_content_id.empty() && texture.m_resolve ? CreateResolvedTexture<Material>(factory, texture, has_alpha, colour_space, components) :
 					nullptr;
 
 				// Unknown content falls back to the reference's URI.
 				if (slot.m_texture == nullptr && texture.m_data.empty() && !texture.m_uri.empty())
-					slot.m_texture = CreateFileTexture<Material>(factory, texture, has_alpha, colour_space);
+					slot.m_texture = CreateFileTexture<Material>(factory, texture, has_alpha, colour_space, components);
 
 				if (slot.m_texture == nullptr)
 					return {};
@@ -416,14 +418,15 @@ namespace pr::rdr12
 		// Fill in the standard PBR texture slots of a renderer material from imported texture references.
 		// All formats describe the same set of slots, so the mapping onto the renderer material is shared.
 		template <typename Material>
-		static void ApplyPbrTextures(ResourceFactory& factory, MaterialPBR& material, Material const& src, geometry::TextureRef const& base, geometry::TextureRef const& metallic_roughness, geometry::TextureRef const& emissive, geometry::TextureRef const& normal, materials::ENormalMapConvention normal_convention, bool base_has_alpha)
+		static void ApplyPbrTextures(ResourceFactory& factory, MaterialPBR& material, Material const& src, geometry::TextureRef const& base, geometry::TextureRef const& metallic_roughness, geometry::TextureRef const& emissive, geometry::TextureRef const& normal, materials::ENormalMapConvention normal_convention, bool base_has_alpha,
+			UINT scalar_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, UINT normal_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
 		{
 			auto base_texture = CreateTextureSlot(factory, src, "base-colour", base, materials::ETextureColourSpace::Srgb, base_has_alpha);
 			if (base_texture)
 				material.base_texture(base_texture);
 
 			// One texture supplies both scalars, with metallic in blue and roughness in green.
-			auto metallic_roughness_texture = CreateTextureSlot(factory, src, "metallic-roughness", metallic_roughness, materials::ETextureColourSpace::Linear, false);
+			auto metallic_roughness_texture = CreateTextureSlot(factory, src, "metallic-roughness", metallic_roughness, materials::ETextureColourSpace::Linear, false, scalar_components);
 			if (metallic_roughness_texture)
 			{
 				material.metallic_texture(materials::ScalarTextureSlot{
@@ -440,7 +443,7 @@ namespace pr::rdr12
 			if (emissive_texture)
 				material.emissive_texture(emissive_texture);
 
-			auto normal_texture = CreateTextureSlot(factory, src, "normal", normal, materials::ETextureColourSpace::Linear, false);
+			auto normal_texture = CreateTextureSlot(factory, src, "normal", normal, materials::ETextureColourSpace::Linear, false, normal_components);
 			if (normal_texture)
 				material.normal_texture(normal_texture, normal.m_scale, materials::ENormalMapSpace::Tangent, normal_convention);
 		}
@@ -679,7 +682,20 @@ namespace pr::rdr12
 			auto normal = slot(geometry::p3d::Texture::EType::NormalMap);
 			auto const* normal_tex = src.find_texture(geometry::p3d::Texture::EType::NormalMap);
 			auto normal_convention = normal_tex != nullptr && AllSet(normal_tex->m_flags, geometry::p3d::Texture::EFlags::NormalGreenUp) ? materials::ENormalMapConvention::OpenGL : materials::ENormalMapConvention::DirectX;
-			ApplyPbrTextures(factory, material, src, base, metallic_roughness, emissive, normal, normal_convention, src.m_alpha_mode != geometry::p3d::Material::EAlphaMode::Opaque);
+			// Restore omitted white channels in the SRV, including on views of an already cached backing.
+			auto components = [](geometry::p3d::Texture const* tex) -> UINT
+			{
+				using Flag = geometry::p3d::Texture::EFlags;
+				if (tex == nullptr || !AnySet(tex->m_flags, Flag::WhiteRed | Flag::WhiteGreen | Flag::WhiteBlue))
+					return D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+
+				UINT next = 0;
+				auto r = AllSet(tex->m_flags, Flag::WhiteRed) ? UINT(D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) : next++;
+				auto g = AllSet(tex->m_flags, Flag::WhiteGreen) ? UINT(D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) : next++;
+				auto b = AllSet(tex->m_flags, Flag::WhiteBlue) ? UINT(D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) : next;
+				return D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(r, g, b, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+			};
+			ApplyPbrTextures(factory, material, src, base, metallic_roughness, emissive, normal, normal_convention, src.m_alpha_mode != geometry::p3d::Material::EAlphaMode::Opaque, components(src.find_texture(geometry::p3d::Texture::EType::MetallicRoughness)), components(normal_tex));
 		}
 	}
 
