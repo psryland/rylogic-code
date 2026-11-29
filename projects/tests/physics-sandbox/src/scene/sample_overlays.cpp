@@ -574,7 +574,7 @@ namespace physics_sandbox::tests
 					object->AddToScene(scene);
 				}
 				opaque->AddToScene(scene);
-				auto& frame = window.NewFrame();
+				auto& frame = window.NewFrame({&scene});
 				scene.Render(frame);
 				window.Present(frame, rdr12::EGpuFlush::Block);
 

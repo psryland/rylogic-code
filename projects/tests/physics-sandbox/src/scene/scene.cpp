@@ -2401,7 +2401,7 @@ namespace physics_sandbox::tests
 			auto render_image = [&]
 			{
 				// Submit the normal renderer, including classification, indirect draws and final colour composition.
-				auto& frame = window.NewFrame();
+				auto& frame = window.NewFrame({&render_scene});
 				render_scene.Render(frame);
 				window.Present(frame, rdr12::EGpuFlush::Block);
 				auto* texture = window.FrameOutput().m_render_target.get();

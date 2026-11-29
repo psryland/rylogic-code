@@ -503,8 +503,7 @@ namespace pr::rdr12
 		{
 			BindFrameResources(m_cmd_list);
 
-			// The RT reflection sidecar describes the opaque raster-visible surface only. Alpha continues through the K-buffer unchanged;
-			// future alpha-aware RT passes should add matching sidecar payloads beside the alpha layer buffers rather than bypassing them.
+			// Opaque reflections read the visible surface from an extra render target. Transparent reflections use the sorted K-buffer layers.
 			auto* ray_tracing = scn().FindRStep<RenderRayTracing>();
 			auto* reflection_attrs = ray_tracing != nullptr ? ray_tracing->PrepareReflectionAttributes(frame) : nullptr;
 			auto const& pipe_state = reflection_attrs != nullptr ? m_reflection_pipe_state : m_default_pipe_state;
@@ -558,7 +557,9 @@ namespace pr::rdr12
 			bb.Transition(frame.bb_main().m_depth_stencil.get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 			bb.Transition(kbuf.m_alpha_colour->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Transition(kbuf.m_alpha_depth->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			bb.Transition(kbuf.m_alpha_rt_attrs->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			if (kbuf.m_alpha_rt_attrs != nullptr)
+				bb.Transition(kbuf.m_alpha_rt_attrs->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
 			bb.Commit();
 
 			BindAlphaResources(frame, m_alp_list);
@@ -635,10 +636,7 @@ namespace pr::rdr12
 	void RenderForward::CollectPipelines(std::vector<PipeStateDesc>& descs) const
 	{
 		// Choose the sub-pass defaults in the same way as 'Execute'. The opaque pass uses the reflection sidecar when ray traced reflections are on.
-		auto const* ray_tracing = scn().FindRStep<RenderRayTracing>();
-		auto const rt_pass = ray_tracing != nullptr ? ray_tracing->ScreenPass() : ERayTracingScreenPass::None;
-		auto const reflections = ray_tracing != nullptr && rdr().RayTracing().Available() && (rt_pass == ERayTracingScreenPass::Reflections || rt_pass == ERayTracingScreenPass::ReflectionsAndCaustics);
-		auto const& opaque_state = reflections ? m_reflection_pipe_state : m_default_pipe_state;
+		auto const& opaque_state = scn().RayTracedReflections() ? m_reflection_pipe_state : m_default_pipe_state;
 		auto const kbuf = static_cast<bool>(wnd().m_alpha_kbuffer);
 
 		// The reflection's mirror view redraws the opaques with the default state and reversed culling. Whether it is drawn depends on the camera,
@@ -1217,7 +1215,9 @@ namespace pr::rdr12
 
 		auto alpha_colour = wnd().m_heap_view.Add(kbuf.m_alpha_colour->m_uav);
 		auto alpha_depth = wnd().m_heap_view.Add(kbuf.m_alpha_depth->m_uav);
-		auto alpha_rt_attrs = wnd().m_heap_view.Add(kbuf.m_alpha_rt_attrs->m_uav);
+		auto alpha_rt_attrs = kbuf.m_alpha_rt_attrs != nullptr
+			? wnd().m_heap_view.Add(kbuf.m_alpha_rt_attrs->m_uav)
+			: wnd().m_heap_view.Add(nullptr, D3D12_UNORDERED_ACCESS_VIEW_DESC{.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D});
 		auto opaque_depth = wnd().m_heap_view.Add(frame.bb_main().m_depth_srv);
 		cmd_list.SetGraphicsRootDescriptorTable(shaders::fwd::ERootParam::OpaqueDepth, opaque_depth);
 		cmd_list.SetGraphicsRootDescriptorTable(shaders::fwd::ERootParam::AlphaColour, alpha_colour);

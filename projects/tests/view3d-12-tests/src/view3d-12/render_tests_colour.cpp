@@ -477,6 +477,64 @@ namespace render_tests
 		std::cout << "PASS alpha layering (" << samples << "x)\n";
 	}
 
+	// Check raster transparency and the first reflected frame as the view's optional layer payload changes.
+	void AlphaReflectionTests()
+	{
+		// The green target is behind the camera. Only the half-transparent mirror can show it; the red layer behind the mirror is not on the reflected ray.
+		auto fixture = Fixture(1);
+		auto const& kbuf = fixture.m_window->m_wnd.m_alpha_kbuffer;
+		Require(kbuf.m_alpha_rt_attrs == nullptr, "New window allocated transparent reflection attributes");
+		auto mirror = View3D_ObjectCreateLdrA("*Plane Mirror 80000000 {*Data{90 90} *Reflectivity{1} *o2w{*pos{0 0 -50}}}", FALSE, nullptr, nullptr);
+		Require(mirror != nullptr, "Transparent mirror creation failed");
+		fixture.m_objects.push_back(mirror);
+		View3D_WindowAddObject(fixture.m_window, mirror);
+		fixture.Quad(-10, 0xFF00FF00);
+		fixture.Quad(60, 0x80FF0000);
+		fixture.Quad(80, 0xFF000000);
+		auto raster = fixture.Image();
+		Expect(raster, 0.25f, 0, 0);
+		Require(kbuf.m_alpha_rt_attrs == nullptr, "Raster-only view allocated transparent reflection attributes");
+
+		// The first frame of each mode must use exactly the backing that its consumer needs, without changing ordinary compositing.
+		if (View3D_WindowRayTracingInfoGet(fixture.m_window).m_available)
+		{
+			// A caustics-only dispatch must accept a typed null attribute view.
+			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::Caustics, 1});
+			View3D_WindowRayTracingEnabledSet(fixture.m_window, TRUE);
+			fixture.Image();
+			Require(kbuf.m_alpha_rt_attrs == nullptr, "Caustics-only view allocated transparent reflection attributes");
+			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::Reflections, 1});
+			Expect(fixture.Image(), 0.25f, 0.5f, 0);
+			Require(kbuf.m_alpha_rt_attrs != nullptr, "First reflected view has no layer attributes");
+
+			// The first frame after disabling must recover the byte-identical raster image.
+			View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);
+			Require(fixture.Image() == raster && kbuf.m_alpha_rt_attrs == nullptr, "Disabling reflections retained or changed transparent layers");
+			View3D_WindowBackBufferSizeSet(fixture.m_window, SIZE{ImageSize + 16, ImageSize}, FALSE);
+			View3D_WindowViewportSet(fixture.m_window, api::Viewport{0, 0, ImageSize + 16, ImageSize, 0, 1, ImageSize + 16, ImageSize});
+
+			// Compare against the same caustic lighting at the new size. Only the half-transparent mirror adds the hidden target's green.
+			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::Caustics, 1});
+			View3D_WindowRayTracingEnabledSet(fixture.m_window, TRUE);
+			auto caustics = fixture.Image();
+			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::All, 1});
+			int width;
+			auto resized = fixture.Image(&width);
+			Require(width == ImageSize + 16 && kbuf.m_alpha_rt_attrs != nullptr && kbuf.m_alpha_rt_attrs->m_dim.x == width, "Re-enabled attributes did not match the resized view");
+			auto pixel = (width * (ImageSize / 2) + ImageSize / 2) * 4;
+			auto reflected_green = Linear(resized[pixel + 1]) - Linear(caustics[pixel + 1]);
+			if (std::abs(reflected_green - 0.5f) > 0.025f)
+				throw std::runtime_error(std::format("Expected a half-strength green reflection after resize, got {} above caustics", reflected_green));
+		}
+		else
+		{
+			// Raster allocation and pixel checks still run without DXR.
+			std::cout << "SKIP transparent reflected-hit checks: DXR unavailable\n";
+		}
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
 	// Check that weighted transparency is order independent, is hidden by opaque surfaces, and composites in front of or behind the K-buffer layers by depth.
 	void AlphaWeightedTests(int samples)
 	{
@@ -603,6 +661,10 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::AlphaWeightedTests(1);
 		render_tests::AlphaWeightedTests(4);
+	}
+	PRUnitTest(View3d12_AlphaReflections, Extended | Serial)
+	{
+		render_tests::AlphaReflectionTests();
 	}
 	PRUnitTest(View3d12_SoftDepth, Extended | Serial)
 	{

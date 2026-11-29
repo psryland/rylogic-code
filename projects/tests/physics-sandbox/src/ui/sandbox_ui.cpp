@@ -844,7 +844,7 @@ namespace physics_sandbox
 		m_view3d.OnAddToScene(m_view3d, m_view3d.m_scene);
 
 		auto const new_frame_beg = Clock::now();
-		auto& frame = m_view3d.m_wnd.NewFrame();
+		auto& frame = m_view3d.m_wnd.NewFrame({&m_view3d.m_scene});
 		auto const new_frame_end = Clock::now();
 
 		auto const scene_render_beg = Clock::now();

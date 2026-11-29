@@ -621,7 +621,7 @@ namespace pr::rdr12
 	}
 
 	// Start rendering a new frame. Returns an object that scenes can render into
-	Frame& Window::NewFrame()
+	Frame& Window::NewFrame(std::initializer_list<Scene const*> scenes)
 	{
 		m_frame_output = nullptr;
 		m_draw_counts = {};
@@ -646,12 +646,12 @@ namespace pr::rdr12
 			m_d2d_dc->SetTarget(bb_swap.m_d2d_target.get());
 
 		// Start recording the first view
-		BeginView(0);
+		BeginView(0, scenes);
 		return m_frame;
 	}
 
 	// Submit the recorded view and start recording the next view of the same frame
-	Frame& Window::NextView(Frame& frame)
+	Frame& Window::NextView(Frame& frame, std::initializer_list<Scene const*> scenes)
 	{
 		// Views are recorded in order into the window's frame
 		assert(&frame == &m_frame && frame.m_view + 1 < ViewCount());
@@ -659,12 +659,12 @@ namespace pr::rdr12
 
 		// Command allocators handed out from here on belong to the next view, so give them a later sync point than the submitted view's
 		m_gsync.AddSyncPoint(rdr().GfxQueue());
-		BeginView(frame.m_view + 1);
+		BeginView(frame.m_view + 1, scenes);
 		return m_frame;
 	}
 
 	// Start recording 'view' of the current frame
-	void Window::BeginView(int view)
+	void Window::BeginView(int view, std::initializer_list<Scene const*> scenes)
 	{
 		// With one view, the scene is resolved straight into the swap chain buffer. With more, each view is resolved
 		// into the view target, which SubmitView copies into the view's part of the swap chain buffer.
@@ -686,6 +686,14 @@ namespace pr::rdr12
 
 		// Each view records its own depth resolve, since each view has its own depth content
 		m_resolved_depth_frame = -1;
+
+		// All contributing scenes share one set of sorted layers, including ones drawn before the reflecting scene.
+		auto collect_reflections = rdr().RayTracing().Available() && std::ranges::any_of(scenes, [](Scene const* scene)
+		{
+			// Update handlers can replace render steps after the view starts. Preserve payloads if the final configuration is not yet known.
+			return scene->OnUpdateScene || scene->RayTracedReflections();
+		});
+		m_alpha_kbuffer.SetReflectionAttributes(rdr(), collect_reflections);
 
 		// Create the frame object to be passed to the scenes
 		m_frame.Reset(bb_main, bb_post, view);

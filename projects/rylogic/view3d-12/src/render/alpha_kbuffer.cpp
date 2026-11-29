@@ -76,7 +76,7 @@ namespace pr::rdr12
 		m_opaque_colour_1x = factory.CreateTexture2D(TextureDesc(AutoId, colour_desc).name("KBuffer-OpaqueColour1x").srv_format(srgb_format).rtv_format(srgb_format));
 		m_alpha_colour = factory.CreateTexture2D(TextureDesc(AutoId, kbuffer_desc).name("KBuffer-AlphaColour"));
 		m_alpha_depth = factory.CreateTexture2D(TextureDesc(AutoId, kbuffer_desc).name("KBuffer-AlphaDepth"));
-		m_alpha_rt_attrs = factory.CreateTexture2D(TextureDesc(AutoId, kbuffer_desc).name("KBuffer-AlphaRtAttrs"));
+		m_alpha_rt_attrs = nullptr;
 
 		// Weighted transparency accumulates in linear float targets. Half precision is enough for the sums, and the reveal targets clear to one (nothing hidden).
 		auto accum_desc = ResDesc::Tex2D(Image{ size.x, size.y, nullptr, WeightedAccumFormat }, 1U, EUsage::RenderTarget)
@@ -126,6 +126,25 @@ namespace pr::rdr12
 		m_pso_alpha_resolve = std::move(pso_alpha_resolve);
 	}
 
+	// Select the transparent reflection payload before recording any commands for a view.
+	void AlphaKBuffer::SetReflectionAttributes(Renderer& rdr, bool required)
+	{
+		// Release through the texture's normal deferred GPU lifetime when the previous view was the last consumer.
+		if (!required)
+		{
+			m_alpha_rt_attrs = nullptr;
+			return;
+		}
+		if (m_alpha_rt_attrs != nullptr || !*this)
+			return;
+
+		// No initial data or creation barrier is needed: the view's clear is the first GPU writer.
+		auto const size = m_alpha_depth->m_dim;
+		auto desc = ResDesc::Tex2D(Image{size.x, size.y, nullptr, DXGI_FORMAT_R32G32B32A32_UINT}, 1U, EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_COMMON);
+		ResourceFactory factory(rdr);
+		m_alpha_rt_attrs = factory.CreateTexture2D(TextureDesc(AutoId, desc).name("KBuffer-AlphaRtAttrs"));
+	}
+
 	// Clear the buffers for the next frame
 	void AlphaKBuffer::Clear(GfxCmdList& cmd_list, GpuViewHeap& heap_view)
 	{
@@ -135,7 +154,9 @@ namespace pr::rdr12
 		BarrierBatch bb(cmd_list);
 		bb.Transition(m_alpha_colour->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		bb.Transition(m_alpha_depth->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		bb.Transition(m_alpha_rt_attrs->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		if (m_alpha_rt_attrs != nullptr)
+			bb.Transition(m_alpha_rt_attrs->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
 		bb.Transition(m_weighted_behind->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 		bb.Transition(m_weighted_front->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 		bb.Transition(m_weighted_reveal->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -150,12 +171,12 @@ namespace pr::rdr12
 
 		auto alpha_colour_uav = heap_view.Add(m_alpha_colour->m_uav);
 		auto alpha_depth_uav = heap_view.Add(m_alpha_depth->m_uav);
-		auto alpha_rt_attrs_uav = heap_view.Add(m_alpha_rt_attrs->m_uav);
 		UINT const clear_colour[4] = {};
 		UINT const clear_depth[4] = {0x00FFFFFFu, 0x00FFFFFFu, 0x00FFFFFFu, 0x00FFFFFFu};
 		cmd_list.ClearUnorderedAccessViewUint(alpha_colour_uav, m_alpha_colour->m_uav.m_cpu, m_alpha_colour->m_res.get(), clear_colour);
 		cmd_list.ClearUnorderedAccessViewUint(alpha_depth_uav, m_alpha_depth->m_uav.m_cpu, m_alpha_depth->m_res.get(), clear_depth);
-		cmd_list.ClearUnorderedAccessViewUint(alpha_rt_attrs_uav, m_alpha_rt_attrs->m_uav.m_cpu, m_alpha_rt_attrs->m_res.get(), clear_colour);
+		if (m_alpha_rt_attrs != nullptr)
+			cmd_list.ClearUnorderedAccessViewUint(heap_view.Add(m_alpha_rt_attrs->m_uav), m_alpha_rt_attrs->m_uav.m_cpu, m_alpha_rt_attrs->m_res.get(), clear_colour);
 	}
 
 	// Copy the opaque buffer 'source' into the 1x resolved buffer using resolve or direct copy
@@ -188,7 +209,6 @@ namespace pr::rdr12
 		bb.Transition(m_opaque_colour_1x->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_alpha_colour->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_alpha_depth->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-		bb.Transition(m_alpha_rt_attrs->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_weighted_behind->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_weighted_front->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_weighted_reveal->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -212,8 +232,8 @@ namespace pr::rdr12
 	// True if this AlphaKBuffer is valid and ready for use
 	AlphaKBuffer::operator bool() const
 	{
-		// It should be all non-null or all null
-		return m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_alpha_rt_attrs != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr;
+		// The raster path does not depend on reflection attributes.
+		return m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr;
 	}
 }
 

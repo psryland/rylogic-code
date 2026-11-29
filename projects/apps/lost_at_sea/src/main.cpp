@@ -346,7 +346,7 @@ namespace las
 		m_render_graph.Reset();
 
 		// Scene population and presentation happen on the main thread after the graph completes
-		auto& frame = m_window.NewFrame();
+		auto& frame = m_window.NewFrame({&m_scene});
 		m_scene.Render(frame);
 		RenderUI(frame);
 		m_window.Present(frame);

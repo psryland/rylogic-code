@@ -56,7 +56,7 @@ struct CBufFrame// :reg(b0)
 	int4 light_info;   // x = light count
 
 	// Output settings
-	float4 output;     // x = dither amount applied before 8-bit colour output (see DitherSrgb8); 0 disables dithering
+	float4 output;     // x = dither amount before 8-bit output (0 disables dithering); y = collect transparent RT reflection attributes
 
 	// Scene-wide surface wetness. xyz = the world-space unit up direction, w = how wet surfaces are, in [0,1]. 0 leaves PBR surfaces unchanged.
 	float4 wetness;

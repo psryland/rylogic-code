@@ -22,7 +22,7 @@ namespace pr::rdr12
 		Texture2DPtr m_opaque_colour_1x; // 1x resolved opaque colour used as the base for alpha resolve
 		Texture2DPtr m_alpha_colour;     // Per-pixel nearest four alpha colours, RGBA8 packed in uint lanes
 		Texture2DPtr m_alpha_depth;      // Per-pixel nearest four D24 depths, with packed OIA bytes in high bits
-		Texture2DPtr m_alpha_rt_attrs;   // Per-pixel nearest four RT alpha attributes, matching m_alpha_colour/depth layer order
+		Texture2DPtr m_alpha_rt_attrs;   // Optional normals and reflectivities for the same four layers, used only by ray traced reflections
 		Texture2DPtr m_weighted_behind;  // Weighted transparency accumulation (premultiplied rgb, alpha) of fragments behind the nearest K-buffer layer
 		Texture2DPtr m_weighted_front;   // Weighted transparency accumulation (premultiplied rgb, alpha) of fragments in front of the nearest K-buffer layer
 		Texture2DPtr m_weighted_reveal;  // Product of (1 - alpha) of the weighted fragments: r = behind group, g = front group
@@ -36,6 +36,9 @@ namespace pr::rdr12
 
 		// Resize the buffers to 'size'
 		void Resize(Renderer& rdr, iv2 size, ClearValue rt_clear);
+
+		// Select the transparent reflection payload before recording any commands for a view.
+		void SetReflectionAttributes(Renderer& rdr, bool required);
 
 		// Clear the buffers for the next frame
 		void Clear(GfxCmdList& cmd_list, GpuViewHeap& heap_view);

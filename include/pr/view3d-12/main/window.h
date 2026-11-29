@@ -156,11 +156,12 @@ namespace pr::rdr12
 		void CustomSwapChain(std::span<Texture2D*> back_buffers);
 
 		// Start rendering a new frame. Returns an object that scenes can render into. The frame starts by recording view 0.
-		Frame& NewFrame();
+		// Supply all contributing scenes so the view can prepare shared targets before the first scene draws.
+		Frame& NewFrame(std::initializer_list<Scene const*> scenes);
 
 		// Submit the view recorded in 'frame' and start recording the next view of the same frame. Only valid while 'frame.m_view + 1 < ViewCount()'.
 		// Each view renders into the same render targets at RenderTargetSize, and the GPU completes one view before the next view uses them.
-		Frame& NextView(Frame& frame);
+		Frame& NextView(Frame& frame, std::initializer_list<Scene const*> scenes);
 
 		// Present the frame to the display. A frame that is not 'display'ed is executed on the GPU but not shown, and the next frame reuses its back buffer.
 		// Every view of the frame must have been recorded before calling Present.
@@ -211,7 +212,7 @@ namespace pr::rdr12
 		iv2 RenderTargetSize(iv2 bb_size) const;
 
 		// Start recording 'view' of the current frame
-		void BeginView(int view);
+		void BeginView(int view, std::initializer_list<Scene const*> scenes);
 
 		// Copy the recorded view into its part of the output, then execute the frame's command lists
 		void SubmitView(Frame& frame);
