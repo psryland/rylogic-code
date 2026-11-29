@@ -17,6 +17,7 @@
 // http://go.microsoft.com/fwlink/?LinkId=248926
 // http://go.microsoft.com/fwlink/?LinkId=248929
 #include "pr/view3d-12/texture/texture_loader.h"
+#include "pr/gfx/dds.h"
 #include <d3d9types.h>
 //#include <memory>
 //#include <filesystem>
@@ -82,42 +83,9 @@ namespace pr::rdr12
 			_flags_enum = 0,
 		};
 
-		struct PixelFormat
-		{
-			uint32_t    size;
-			uint32_t    flags;
-			uint32_t    fourCC;
-			uint32_t    RGBBitCount;
-			uint32_t    RBitMask;
-			uint32_t    GBitMask;
-			uint32_t    BBitMask;
-			uint32_t    ABitMask;
-		};
-		struct Header
-		{
-			uint32_t    size;
-			uint32_t    flags;
-			uint32_t    height;
-			uint32_t    width;
-			uint32_t    pitchOrLinearSize;
-			uint32_t    depth; // only if DDS_HEADER_FLAGS_VOLUME is set in flags
-			uint32_t    mipMapCount;
-			uint32_t    reserved1[11];
-			PixelFormat ddspf;
-			uint32_t    caps;
-			uint32_t    caps2;
-			uint32_t    caps3;
-			uint32_t    caps4;
-			uint32_t    reserved2;
-		};
-		struct HeaderDXT10
-		{
-			DXGI_FORMAT dxgiFormat;
-			uint32_t    resourceDimension;
-			uint32_t    miscFlag; // D3D10_RESOURCE_MISC_FLAG
-			uint32_t    array_size;
-			uint32_t    reserved;
-		};
+		using gfx::dds::PixelFormat;
+		using gfx::dds::Header;
+		using gfx::dds::HeaderDXT10;
 
 		struct Image
 		{
@@ -517,7 +485,7 @@ namespace pr::rdr12
 			auto dim = iv3{
 				s_cast<int>(img.header->width),
 				s_cast<int>(img.header->height),
-				is_array ? 1 : s_cast<int>(img.header->depth)
+				resource_dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? s_cast<int>(img.header->depth) : 1
 			};
 
 			// Split into mips
@@ -561,7 +529,7 @@ namespace pr::rdr12
 			.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
 			.Width = s_cast<UINT64>(img.header->width),
 			.Height = s_cast<UINT>(img.header->height),
-			.DepthOrArraySize = s_cast<UINT16>(is_array ? 1 : img.header->depth),
+			.DepthOrArraySize = s_cast<UINT16>(resource_dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? img.header->depth : 1),
 			.MipLevels = s_cast<UINT16>(result.images.ssize() / array_size), // The new mip count (as a result of the 'max_dimension' limit),
 			.Format = format,
 			.SampleDesc = {1, 0},

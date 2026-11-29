@@ -77,7 +77,7 @@ namespace pr::rdr12
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
 				.Format = srv_format,
 				.ViewDimension = desc.m_rdesc.SrvDimension(),
-				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+				.Shader4ComponentMapping = desc.m_components,
 				.Texture2D = {
 					.MostDetailedMip = 0,
 					.MipLevels = s_cast<UINT>(-1),

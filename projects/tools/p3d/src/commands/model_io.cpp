@@ -178,6 +178,85 @@ namespace
 		return ".bin";
 	}
 
+	// Cook one linear material image as a single-level R8 or RG8 DDS if the omitted components are exactly opaque white.
+	// Other source formats stay on their normal decoder path; converting higher precision or a grayscale view to RGBA could change its sampled values.
+	std::vector<uint8_t> PackLinearPng(std::span<uint8_t const> encoded, p3d::Texture::EFlags& flags)
+	{
+		// Match the renderer's WIC decode without applying a colour profile, premultiplying, or reducing precision.
+		InitCom com;
+		RefPtr<IWICImagingFactory> wic;
+		Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.address_of())));
+		RefPtr<IWICStream> stream;
+		Check(wic->CreateStream(stream.address_of()));
+		Check(stream->InitializeFromMemory(const_cast<BYTE*>(encoded.data()), s_cast<DWORD>(encoded.size())));
+		RefPtr<IWICBitmapDecoder> decoder;
+		Check(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.address_of()));
+		RefPtr<IWICBitmapFrameDecode> frame;
+		Check(decoder->GetFrame(0, frame.address_of()));
+		WICPixelFormatGUID format;
+		Check(frame->GetPixelFormat(&format));
+		if (format != GUID_WICPixelFormat24bppBGR && format != GUID_WICPixelFormat24bppRGB && format != GUID_WICPixelFormat32bppRGBA && format != GUID_WICPixelFormat32bppBGRA)
+			return {};
+
+		// The WIC copy size is a UINT, including all four decoded bytes per pixel.
+		UINT width, height;
+		Check(frame->GetSize(&width, &height));
+		auto count = uint64_t(width) * height;
+		if (count > UINT_MAX / 4)
+			return {};
+
+		RefPtr<IWICFormatConverter> rgba;
+		Check(wic->CreateFormatConverter(rgba.address_of()));
+		Check(rgba->Initialize(frame.get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeErrorDiffusion, nullptr, 0, WICBitmapPaletteTypeCustom));
+		auto pixels = std::vector<uint32_t>(static_cast<size_t>(count));
+		Check(rgba->CopyPixels(nullptr, width * 4, static_cast<UINT>(count * 4), reinterpret_cast<BYTE*>(pixels.data())));
+
+		// A byte survives this intersection as 255 only if it was white in every texel.
+		uint32_t white = 0xffffffffu;
+		for (auto pixel : pixels)
+			white &= pixel;
+
+		using Flag = p3d::Texture::EFlags;
+		auto omitted = Flag::None;
+		std::array<int, 3> shifts = {};
+		int channels = 0;
+		for (int c = 0; c != 3; ++c)
+		{
+			// Remaining channels keep their RGB order on disk; the sampler restores white in each omitted lane.
+			constexpr Flag white_flags[] = { Flag::WhiteRed, Flag::WhiteGreen, Flag::WhiteBlue };
+			if (((white >> (8 * c)) & 255) == 255)
+				omitted |= white_flags[c];
+			else
+				shifts[channels++] = 8 * c;
+		}
+		if ((white >> 24) != 255 || channels == 0 || channels == 3)
+			return {};
+
+		// Use a standard DDS DX10 header. The input material path loads one mip, so no additional levels are generated or discarded.
+		constexpr uint32_t magic = 0x20534444; // "DDS "
+		auto header = gfx::dds::Header{
+			.size = sizeof(gfx::dds::Header), .flags = 0x100f, .height = height, .width = width, .pitchOrLinearSize = width * channels,
+			.ddspf = { .size = sizeof(gfx::dds::PixelFormat), .flags = 4, .fourCC = 0x30315844 }, // "DX10"
+			.caps = 0x1000, // DDSCAPS_TEXTURE
+		};
+		auto ext = gfx::dds::HeaderDXT10{ .dxgiFormat = channels == 1 ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8_UNORM, .resourceDimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .array_size = 1 };
+		constexpr size_t prefix = sizeof(magic) + sizeof(header) + sizeof(ext);
+		auto result = std::vector<uint8_t>(prefix + pixels.size() * channels);
+		auto dst = result.data();
+		std::memcpy(dst, &magic, sizeof(magic)); dst += sizeof(magic);
+		std::memcpy(dst, &header, sizeof(header)); dst += sizeof(header);
+		std::memcpy(dst, &ext, sizeof(ext)); dst += sizeof(ext);
+		for (auto pixel : pixels)
+		{
+			// Copy the actual source bytes, not a luminance or a reconstructed normal.
+			*dst++ = static_cast<uint8_t>(pixel >> shifts[0]);
+			if (channels == 2)
+				*dst++ = static_cast<uint8_t>(pixel >> shifts[1]);
+		}
+		flags |= omitted;
+		return result;
+	}
+
 	// Builds a p3d file from the meshes and materials emitted by the glTF reader.
 	struct GltfToP3d :gltf::IReadOutput
 	{
@@ -186,6 +265,7 @@ namespace
 		// then name the same file, which is what allows a packaging step to store it only once.
 		p3d::File& m_p3d;
 		std::filesystem::path m_texture_dir;
+		bool m_pack_linear_maps;
 		std::unordered_map<uint32_t, size_t> m_mesh_index;
 		std::unordered_map<uint32_t, p3d::Str16> m_mat_ids;
 
@@ -208,9 +288,10 @@ namespace
 		};
 		std::unordered_map<uint32_t, SkeletonRef> m_skeletons;
 
-		GltfToP3d(p3d::File& out, std::filesystem::path texture_dir)
+		GltfToP3d(p3d::File& out, std::filesystem::path texture_dir, bool pack_linear_maps)
 			:m_p3d(out)
 			,m_texture_dir(std::move(texture_dir))
+			,m_pack_linear_maps(pack_linear_maps)
 			,m_mesh_index()
 			,m_mat_ids()
 			,m_skins()
@@ -255,8 +336,26 @@ namespace
 			if (!src)
 				return;
 
+			// Only linear data maps may use R8/RG8 UNORM. The same bytes used for sRGB colour must keep their separate colour view.
+			auto packed = std::vector<uint8_t>{};
+			if (m_pack_linear_maps && !src.m_data.empty() && src.m_mime_type == "image/png")
+			{
+				switch (type)
+				{
+					case p3d::Texture::EType::MetallicRoughness:
+					case p3d::Texture::EType::NormalMap:
+						packed = PackLinearPng(src.m_data, flags);
+						break;
+					case p3d::Texture::EType::Diffuse:
+					case p3d::Texture::EType::Emissive:
+						break;
+					default: throw std::runtime_error("Unhandled glTF texture slot");
+				}
+			}
+
+			// The byte identity names the backing; the flags belong to this use, not to the image file.
 			p3d::Texture tex;
-			tex.m_filepath = src.m_data.empty() ? src.m_uri : ExtractImage(src);
+			tex.m_filepath = src.m_data.empty() ? src.m_uri : !packed.empty() ? ExtractImage(packed, ".dds") : ExtractImage(src.m_data, ImageExtension(src.m_mime_type));
 			tex.m_type = type;
 			tex.m_addr_mode = ToAddrMode(src.m_wrap_s);
 			tex.m_flags = flags;
@@ -271,10 +370,10 @@ namespace
 		}
 
 		// Write an embedded image to the texture directory and return the id that names it.
-		std::string ExtractImage(geometry::TextureRef const& src)
+		std::string ExtractImage(std::span<uint8_t const> data, std::string_view extension)
 		{
-			auto hash = s_cast<uint64_t>(hash::HashBytes64(src.m_data.data(), src.m_data.data() + src.m_data.size()));
-			auto name = std::format("{:016x}{}", hash, ImageExtension(src.m_mime_type));
+			auto hash = s_cast<uint64_t>(hash::HashBytes64(data.data(), data.data() + data.size()));
+			auto name = std::format("{:016x}{}", hash, extension);
 			auto filepath = m_texture_dir / name;
 
 			// The name is derived from the content, so an existing file is already the right image.
@@ -282,7 +381,9 @@ namespace
 			{
 				create_directories(m_texture_dir);
 				std::ofstream out(filepath, std::ofstream::binary);
-				out.write(reinterpret_cast<char const*>(src.m_data.data()), s_cast<std::streamsize>(src.m_data.size()));
+				out.exceptions(std::ios::badbit | std::ios::failbit);
+				out.write(reinterpret_cast<char const*>(data.data()), s_cast<std::streamsize>(data.size()));
+				out.close();
 			}
 			return name;
 		}
@@ -425,7 +526,13 @@ std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath,
 	gltf::ReadOptions opts = {};
 	opts.m_parts = gltf::EParts::Materials | gltf::EParts::Meshes | gltf::EParts::NodeHierarchy | gltf::EParts::Skins;
 
-	GltfToP3d out(p3d, texture_dir);
+	// Packing requires a consumer that understands the omitted-channel flags. Only opt in for this tool process.
+	wchar_t setting[2] = {};
+	auto size = GetEnvironmentVariableW(L"P3D_PACK_LINEAR_MAPS", setting, _countof(setting));
+	if (size != 0 && (size != 1 || (setting[0] != L'1' && setting[0] != L'0')))
+		throw std::runtime_error("P3D_PACK_LINEAR_MAPS must be 0 or 1");
+
+	GltfToP3d out(p3d, texture_dir, setting[0] == L'1');
 	scene.Read(out, opts);
 	out.ResolveSkins();
 
