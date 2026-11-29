@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <map>
 #include <bit>
+#include <cerrno>
 
 #include <sdkddkver.h>
 #include <windows.h>

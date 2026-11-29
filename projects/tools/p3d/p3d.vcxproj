@@ -75,7 +75,6 @@
 		<ClInclude Include="src\commands\rig_cook.h" />
 		<ClCompile Include="src\commands\rig_cook.cpp" />
 		<None Include="example_script.ldr" />
-		<None Include="packages.config" />
 		<ClInclude Include="encoder\encoder.h" />
 	</ItemGroup>
 

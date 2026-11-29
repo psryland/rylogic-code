@@ -1547,6 +1547,13 @@ void Main(IList<string> args)
 		foreach (var builder in builders)
 			builder.Build(plan);
 
+		// Bootstrap only the architectures that build p3d. Debug and Release converters share the same optimized SDK library.
+		var p3d_project = IOPath.GetFullPath(IOPath.Combine(workspace, "projects", "tools", "p3d", "p3d.vcxproj"));
+		var encoder_platforms = plan.Builds(EPhase.Native).Where(x => x.Projects.Contains(p3d_project, StringComparer.OrdinalIgnoreCase)).Select(x => x.Platform).Distinct().ToArray();
+		if (encoder_platforms.Length != 0)
+			Tools.Run(["dotnet-script", IOPath.Combine(workspace, "sdk", "directxtex", "_get.csx"), "--", ..encoder_platforms], return_output: false);
+
+		// All selected native SDKs are ready before the parallel build starts.
 		ParallelBuild.Run(workspace, plan);
 	}
 

@@ -11,14 +11,15 @@
 	<!-- DirectXTex's exhaustive CPU search needs its optimised static library even for a Debug cook.
 	     This DLL's C interface keeps its release CRT and STL separate from the model converter's configuration. -->
 	<PropertyGroup>
-		<EncoderSdk>$(RylogicRoot)packages\directxtex_desktop_win10.2026.5.8.1</EncoderSdk>
+		<EncoderSdk>$(RylogicRoot)sdk\directxtex\</EncoderSdk>
+		<EncoderLibrary>$(EncoderSdk)build\$(PlatformTarget)\lib\Release\DirectXTex.lib</EncoderLibrary>
 		<VCToolsRedistDir Condition="'$(VCToolsRedistDir)' == ''">$(VCInstallDir)Redist\MSVC\$(VCToolsRedistVersion)\</VCToolsRedistDir>
 		<OutDir>$(ProjectDir)..\obj\$(PlatformTarget)\$(Configuration)\</OutDir>
 		<IntDir>$(ProjectDir)obj\$(PlatformTarget)\$(Configuration)\</IntDir>
 	</PropertyGroup>
 	<ItemDefinitionGroup>
 		<ClCompile>
-			<AdditionalIncludeDirectories>$(EncoderSdk)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+			<AdditionalIncludeDirectories>$(EncoderSdk)upstream\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
 			<PreprocessorDefinitions>P3D_BUILD_ENCODER;NDEBUG;NOMINMAX;_ITERATOR_DEBUG_LEVEL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 			<Optimization>MaxSpeed</Optimization>
 			<BasicRuntimeChecks>Default</BasicRuntimeChecks>
@@ -28,7 +29,7 @@
 			<ExceptionHandling>Sync</ExceptionHandling>
 		</ClCompile>
 		<Link>
-			<AdditionalDependencies>$(EncoderSdk)\native\lib\$(PlatformTarget)\Release\DirectXTex.lib;windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+			<AdditionalDependencies>$(EncoderLibrary);windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
 			<ImportLibrary>$(OutDir)$(TargetName).lib</ImportLibrary>
 		</Link>
 	</ItemDefinitionGroup>
@@ -38,7 +39,7 @@
 	</ItemGroup>
 	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 	<Target Name="RequireOfflineEncoder" BeforeTargets="PrepareForBuild">
-		<Error Condition="!Exists('$(EncoderSdk)\include\DirectXTex.h')" Text="Restore projects\tools\p3d\packages.config into the repository packages directory before building p3d." />
+		<Error Condition="!Exists('$(EncoderSdk)upstream\DirectXTex\DirectXTex.h') Or !Exists('$(EncoderLibrary)')" Text="Run dotnet-script sdk\directxtex\_get.csx -- $(PlatformTarget) from the repository root before building p3d." />
 	</Target>
 	<Target Name="StageEncoderRedist" AfterTargets="Build">
 		<ItemGroup>

@@ -64,7 +64,7 @@ jobs:
           vs-version: '[18.0,19.0)'
           msbuild-architecture: x64
 
-      # Use the same approved public-package proxy as the native cooker build.
+      # Use the approved public-package proxy for NuGet dependencies.
       - name: Configure NuGet for CI
         shell: pwsh
         run: |
@@ -97,6 +97,7 @@ jobs:
           foreach ($script in $scripts) {
             Write-Host "Running $($script.FullName)..."
             dotnet-script $script.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       # Remove C# and VSIX projects, keeping only native (.vcxproj) projects.
