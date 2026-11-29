@@ -342,6 +342,13 @@ namespace pr::rdr12
 		}
 	}
 
+	// True when the configured render steps use ray traced reflections on this device.
+	bool Scene::RayTracedReflections() const
+	{
+		// Caustics alone do not consume the raster reflection payloads.
+		return AnySet(m_ray_tracing_props.m_features, ERayTracingFeature::Reflections) && FindRStep<RenderRayTracing>() != nullptr && rdr().RayTracing().Available();
+	}
+
 	// Get/Set the ray tracing render settings for this scene.
 	RayTracingProps Scene::RayTracingProperties() const
 	{

@@ -757,11 +757,20 @@ void CollectAlphaLayer(PSIn In, float4 diff, uint rt_attrs)
 	// Insert the transparent layer into the rasterizer-ordered K-buffer.
 	uint4 alpha_colour = g_alpha_colour[pix];
 	uint4 alpha_depth = g_alpha_depth[pix];
-	uint4 alpha_rt_attrs = g_alpha_rt_attrs[pix];
-	InsertKBufferLayer(alpha_colour, alpha_depth, alpha_rt_attrs, colour, depth, rt_attrs);
+	[branch] if (g_frame.output.y != 0)
+	{
+		// Move each reflection payload with its sorted colour and depth.
+		uint4 alpha_rt_attrs = g_alpha_rt_attrs[pix];
+		InsertKBufferLayer(alpha_colour, alpha_depth, alpha_rt_attrs, colour, depth, rt_attrs);
+		g_alpha_rt_attrs[pix] = alpha_rt_attrs;
+	}
+	else
+	{
+		// Raster-only views use the same ordering and overflow without touching the unbacked UAV.
+		InsertKBufferLayer(alpha_colour, alpha_depth, colour, depth);
+	}
 	g_alpha_colour[pix] = alpha_colour;
 	g_alpha_depth[pix] = alpha_depth;
-	g_alpha_rt_attrs[pix] = alpha_rt_attrs;
 }
 
 // Return the weighted transparency output for one transparent fragment with linear colour 'diff'.

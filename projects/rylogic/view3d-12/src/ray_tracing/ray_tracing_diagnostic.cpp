@@ -383,7 +383,9 @@ namespace pr::rdr12
 		if (use_reflections && (depth == nullptr || reflections == nullptr || !*reflections))
 			return;
 
-		auto const use_alpha_reflections = use_reflections && alpha_colour != nullptr && alpha_depth != nullptr && alpha_rt_attrs != nullptr;
+		auto const use_alpha_reflections = use_reflections && alpha_colour != nullptr && alpha_depth != nullptr;
+		if (use_alpha_reflections && alpha_rt_attrs == nullptr)
+			throw std::logic_error("The view was not prepared for this scene's transparent reflections");
 
 		// Dispatch rays into an intermediate UAV. The fullscreen present pass that follows keeps the UAV format independent of the swap-chain format.
 		{

@@ -227,7 +227,7 @@ namespace pr::rdr12
 				obj->AddToScene(m_scene);
 			}
 
-			auto& frame = m_wnd.NewFrame();
+			auto& frame = m_wnd.NewFrame({&m_scene});
 			m_scene.Render(frame);
 			m_wnd.Present(frame, EGpuFlush::Async);
 			m_scene.ClearDrawlists();
@@ -1185,7 +1185,7 @@ namespace pr::rdr12
 			AddToScene(logical_cam);
 
 			// Start the frame for the first view, then each later view of the same frame
-			frame = view == 0 ? &m_wnd.NewFrame() : &m_wnd.NextView(*frame);
+			frame = view == 0 ? &m_wnd.NewFrame({&m_scene}) : &m_wnd.NextView(*frame, {&m_scene});
 			auto& frm = *frame;
 
 			// Capture UI setup commands

@@ -85,8 +85,7 @@ namespace pr::rdr12
 	// Prepare the raster reflection side-buffer before the forward opaque pass writes it.
 	RayTracingReflectionBuffer* RenderRayTracing::PrepareReflectionAttributes(Frame& frame)
 	{
-		auto const pass = ScreenPass();
-		if (!rdr().RayTracing().Available() || (pass != ERayTracingScreenPass::Reflections && pass != ERayTracingScreenPass::ReflectionsAndCaustics))
+		if (!scn().RayTracedReflections())
 			return nullptr;
 
 		auto const size = frame.bb_main().rt_size();

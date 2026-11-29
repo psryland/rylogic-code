@@ -134,7 +134,7 @@ namespace pr::gui
 			// Allow the consuming code to add objects to the scene via OnAddToScene event
 			OnAddToScene(*this, m_scene);
 
-			auto& frame = m_wnd.NewFrame();
+			auto& frame = m_wnd.NewFrame({&m_scene});
 			m_scene.Render(frame);
 			m_wnd.Present(frame, flush);
 		}

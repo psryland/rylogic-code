@@ -160,6 +160,9 @@ namespace pr::rdr12
 		// Enable/disable ray tracing for this scene. Enabling validates resident sources before changing the pipeline.
 		void RayTracing(bool enable);
 
+		// True when the configured render steps use ray traced reflections on this device.
+		bool RayTracedReflections() const;
+
 		// Get/Set the ray tracing render settings for this scene.
 		RayTracingProps RayTracingProperties() const;
 		void RayTracingProperties(RayTracingProps props);
