@@ -2854,6 +2854,10 @@ extern "C"
 	// full chain down to 1x1 when 'm_mips' is zero. 'data_size' must be the total size of all the levels.
 	VIEW3D_API pr::view3d::Texture __stdcall View3D_TextureCreate(int width, int height, void const* data, size_t data_size, pr::view3d::TextureOptions const& options);
 
+	// Create a 2D texture from one encoded DDS in memory. The file owns the format, dimensions and mip chain.
+	// The options supply the resource usage/state, alpha classification, debug name and texture transform.
+	VIEW3D_API pr::view3d::Texture __stdcall View3D_TextureCreateFromMemory(void const* dds, size_t size, pr::view3d::TextureOptions const& options);
+
 	// Create one of the stock textures
 	VIEW3D_API pr::view3d::Texture __stdcall View3D_TextureCreateStock(pr::view3d::EStockTexture stock_texture);
 

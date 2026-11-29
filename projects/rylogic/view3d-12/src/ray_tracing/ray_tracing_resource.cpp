@@ -65,14 +65,16 @@ namespace pr::rdr12
 		// Initial data is uploaded through the frame upload buffer so the copy executes before the AS build that consumes it.
 		if (!desc.Data.empty())
 		{
-			if (desc.MipLevels != 1)
+			if (desc.MipLevels != 1 && !AllSet(desc.MiscFlags, ResDesc::EMiscFlags::MipData))
 				throw std::runtime_error("Ray tracing setup resources do not support generated mip maps");
 
 			auto array_length = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : s_cast<int>(desc.DepthOrArraySize);
 			for (auto i = 0; i != array_length; ++i)
 			{
-				GfxUpdateSubresourceScope map(cmd_list, upload, res.get(), i, 0, 1, desc.DataAlignment);
-				map.Write(desc.Data[i], AllSet(desc.MiscFlags, ResDesc::EMiscFlags::PartialInitData));
+				// Keep independently authored levels in their declared subresources.
+				auto images = desc.InitialMips(i);
+				GfxUpdateSubresourceScope map(cmd_list, upload, res.get(), i, 0, s_cast<int>(images.size()), desc.DataAlignment);
+				map.Write(images, AllSet(desc.MiscFlags, ResDesc::EMiscFlags::PartialInitData));
 				map.Commit(EFinalState::Override, desc.DefaultState);
 			}
 		}

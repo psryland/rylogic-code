@@ -8,6 +8,8 @@
 #include <string>
 #include <sstream>
 #include <filesystem>
+#include <map>
+#include <bit>
 
 #include <sdkddkver.h>
 #include <windows.h>
@@ -16,6 +18,8 @@
 #include <d3d12.h>
 
 #include "pr/common/refptr.h"
+#include "pr/common/base64.h"
+#include "pr/filesys/file_snapshot.h"
 #include "pr/gfx/dds.h"
 #include "pr/win32/windows_com.h"
 #include "pr/common/assert.h"

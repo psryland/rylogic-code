@@ -2556,6 +2556,9 @@ namespace Rylogic.Gfx
 		// Note: careful with stride, 'data' is expected to have the appropriate stride for BytesPerPixel(format) * width
 		[DllImport(Dll)] private static extern HTexture View3D_TextureCreate(int width, int height, IntPtr data, int data_size, ref TextureOptions options);
 
+		// Upload an encoded DDS including its authored subresources.
+		[DllImport(Dll)] private static extern HTexture View3D_TextureCreateFromMemory([In] byte[] dds, nuint size, ref TextureOptions options);
+
 		// Create one of the stock textures
 		[DllImport(Dll)] private static extern HTexture View3D_TextureCreateStock(EStockTexture stock_texture);
 		[DllImport(Dll)] private static extern void View3D_ResourceBatchBegin();

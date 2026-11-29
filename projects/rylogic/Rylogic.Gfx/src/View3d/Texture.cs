@@ -47,6 +47,16 @@ namespace Rylogic.Gfx
 				Info = View3D_TextureGetInfo(Handle);
 			}
 
+			/// <summary>Create a 2D texture from encoded DDS bytes. The file supplies its format and mip chain; options supply its state, usage, name, alpha flag and transform.</summary>
+			public static Texture FromMemory(byte[] dds, TextureOptions options)
+			{
+				// The native upload consumes the bytes during this call; the texture owns its GPU allocation.
+				if (dds == null) throw new ArgumentNullException(nameof(dds));
+				var handle = View3D_TextureCreateFromMemory(dds, (nuint)dds.Length, ref options);
+				if (handle == HTexture.Zero) throw new InvalidOperationException("Failed to load the DDS texture");
+				return new Texture(handle, owned: true);
+			}
+
 			/// <summary>Construct a texture from a resource (file, embedded resource, or stock asset)</summary>
 			public Texture(string resource)
 				:this(resource, 0, 0, new TextureOptions())

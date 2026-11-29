@@ -181,11 +181,14 @@ namespace pr::compute
 
 			// Return a pointer to the position on the mip
 			auto const& layout = m_layout[mip];
+			auto block = IsCompressed(layout.Footprint.Format) ? 4 : 1;
+			if (pos.x % block || pos.y % block)
+				throw std::runtime_error("A block format has no individually addressable texels");
+
+			// A compressed element is a complete block. Footprint height is in texels, not stored rows.
 			return type_ptr<TElement>(
-				slice + 
-				(layout.Footprint.RowPitch * layout.Footprint.Height) * pos.z +
-				(layout.Footprint.RowPitch) * pos.y +
-				sizeof(TElement) * pos.x);
+				slice + size_t(layout.Footprint.RowPitch) * ((layout.Footprint.Height + block - 1) / block) * pos.z +
+				layout.Footprint.RowPitch * (pos.y / block) + sizeof(TElement) * (pos.x / block));
 		}
 		template <typename TElement> TElement* ptr(iv3 pos, int mip = 0)
 		{
@@ -235,16 +238,19 @@ namespace pr::compute
 				// Copy from 'image' to the staging resource. Remember, 'image' and the staging buffer are logically
 				// the same size and represent a box within 'm_dest'. So, no position offset is needed here, we only
 				// need the position in the final UpdateResource call.
-				for (auto z = 0; z != size.z; ++z)
+				auto block = IsCompressed(layout.Footprint.Format) ? 4 : 1;
+				auto dst_rows = (layout.Footprint.Height + block - 1) / block;
+				auto src_rows = (image.m_dim.y + block - 1) / block;
+				for (auto z = 0; z != image.m_dim.z; ++z)
 				{
 					// The minimum row pitch for the staging memory seems to be 256 bytes. So don't assume
 					// bytes_per_element = Footprint.RowPitch / dim.x. This is why we need to copy row by row.
 					// 'layout.Offset' is the byte offset from the start of 'm_dest' to the current mip.
 					auto src_slice = image.Slice(z);
-					auto dst_slice = staging + (layout.Footprint.RowPitch * layout.Footprint.Height) * z;
+					auto dst_slice = staging + size_t(layout.Footprint.RowPitch) * dst_rows * z;
 
 					// Copy each row of the slice
-					for (auto y = 0; y != size.y; ++y)
+					for (auto y = 0; y != src_rows; ++y)
 					{
 						memcpy(
 							dst_slice + layout.Footprint.RowPitch * y,
@@ -299,6 +305,18 @@ namespace pr::compute
 
 					// 'Write' stages the update box at the origin of the mip's footprint, so copy from there to the box position in 'm_dest'
 					auto src_box = Box(iv3::Zero(), m_range.size(m_mip0 + i));
+					if (IsCompressed(layout.Footprint.Format))
+					{
+						// D3D copies whole blocks, including the padded edge of a small or non-multiple-of-four mip.
+						// Only an edge of the destination mip may include padding.
+						auto w = std::max(UINT(ddesc.Width >> (m_mip0 + i)), 1u);
+						auto h = std::max(ddesc.Height >> (m_mip0 + i), 1u);
+						if (box.left % 4 || box.top % 4 || (box.right % 4 && box.right != w) || (box.bottom % 4 && box.bottom != h))
+							throw std::runtime_error("A compressed texture update must cover whole blocks");
+
+						src_box.right = (src_box.right + 3) & ~3u;
+						src_box.bottom = (src_box.bottom + 3) & ~3u;
+					}
 
 					barriers.Transition(m_dest, D3D12_RESOURCE_STATE_COPY_DEST, sub);
 					barriers.Commit();

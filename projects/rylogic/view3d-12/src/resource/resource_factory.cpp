@@ -167,15 +167,13 @@ namespace pr::rdr12
 			// 'desc.Data' holds either one mip-level-zero image per array slice, or every mip level of each slice when 'MipData' is set.
 			// 'UpdateSubresourceScope' expects one image per mip level of a single slice.
 			auto const mip_data = AllSet(desc.MiscFlags, ResDesc::EMiscFlags::MipData);
-			auto const mips_per_slice = mip_data ? s_cast<int>(desc.MipLevels) : 1;
-			assert(mips_per_slice >= 1 && "'MipData' requires an explicit mip level count");
 
 			// Copy the initialisation data for each array slice into the resource
 			auto array_length = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : s_cast<int>(desc.DepthOrArraySize);
 			for (auto i = 0; i != array_length; ++i)
 			{
-				auto images = std::span<Image const>{ desc.Data.data(), desc.Data.size() }.subspan(s_cast<size_t>(i) * mips_per_slice, mips_per_slice);
-				UpdateSubresourceScope map(m_state->m_gfx_cmd_list, m_state->m_upload_buffer, res.get(), i, 0, mips_per_slice, desc.DataAlignment);
+				auto images = desc.InitialMips(i);
+				UpdateSubresourceScope map(m_state->m_gfx_cmd_list, m_state->m_upload_buffer, res.get(), i, 0, s_cast<int>(images.size()), desc.DataAlignment);
 				map.Write(images, AllSet(desc.MiscFlags, ResDesc::EMiscFlags::PartialInitData));
 				map.Commit(EFinalState::Override, desc.DefaultState);
 			}
@@ -559,7 +557,8 @@ namespace pr::rdr12
 		{
 			auto uri = resource_path.wstring();
 
-			desc.m_uri = MakeId(uri.c_str());
+			// A colour view and a data view of the same encoded image can require different GPU formats.
+			desc.m_uri = static_cast<RdrId>(hash::HashArgs64(uri.c_str(), colour_space, false));
 			if (desc.m_name.empty())
 				desc.m_name = To<string32>(str::FindLastOf(uri.c_str(), L":"));
 
@@ -576,7 +575,7 @@ namespace pr::rdr12
 				auto data = std::span{ emb.m_data, emb.m_len };
 
 				// Create the texture data
-				auto [images, rdesc] = LoadImageData(data, 1, false, 0, &rdr().Features(), colour_space);
+				auto [images, rdesc] = LoadImageData(data, AuthoredMipLevels, false, 0, &rdr().Features(), colour_space);
 				desc.m_rdesc = rdesc;
 				desc.m_rdesc.Data = images;
 				desc.m_rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -603,8 +602,8 @@ namespace pr::rdr12
 			if (filepath.empty())
 				return CreateTexture(EStockTexture::Black);
 
-			// Generate an id from the filepath
-			desc.m_uri = MakeId(filepath.c_str());
+			// Resource identity includes how the file is decoded. Component swizzles belong to individual texture views instead.
+			desc.m_uri = static_cast<RdrId>(hash::HashArgs64(filepath.c_str(), colour_space, false));
 			if (desc.m_name.empty())
 				desc.m_name = To<string32>(filepath.filename().c_str());
 
@@ -620,7 +619,7 @@ namespace pr::rdr12
 					return CreateTexture(EStockTexture::Black);
 
 				// Load the texture from disk
-				auto [images, rdesc] = LoadImageData(filepath, 1, false, 0, &rdr().Features(), colour_space);
+				auto [images, rdesc] = LoadImageData(filepath, AuthoredMipLevels, false, 0, &rdr().Features(), colour_space);
 				desc.m_rdesc = rdesc;
 				desc.m_rdesc.Data = images;
 				desc.m_rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -670,7 +669,7 @@ namespace pr::rdr12
 		// Create a texture from embedded resources ("@<module>:<res_type>:<res_name>")
 		if (resource_path.c_str()[0] == '@')
 		{
-			desc.m_uri = MakeId(resource_path.c_str());
+			desc.m_uri = static_cast<RdrId>(hash::HashArgs64(resource_path.c_str(), colour_space, true));
 			if (desc.m_name.empty())
 				desc.m_name = To<string32>(str::FindLastOf(resource_path.c_str(), ":"));
 
@@ -705,7 +704,7 @@ namespace pr::rdr12
 				}
 
 				// Create the texture data
-				auto [images, rdesc] = LoadImageData(source_images, 1, true, 0, &rdr().Features(), colour_space);
+				auto [images, rdesc] = LoadImageData(source_images, AuthoredMipLevels, true, 0, &rdr().Features(), colour_space);
 				desc.m_rdesc = rdesc;
 				desc.m_rdesc.Data = images;
 				desc.m_rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -730,7 +729,7 @@ namespace pr::rdr12
 			auto filepath = resource_path.lexically_normal();
 
 			// Generate an id from the filepath
-			desc.m_uri = MakeId(filepath.c_str());
+			desc.m_uri = static_cast<RdrId>(hash::HashArgs64(filepath.c_str(), colour_space, true));
 			if (desc.m_name.empty())
 				desc.m_name = To<string32>(filepath.filename().c_str());
 
@@ -763,10 +762,9 @@ namespace pr::rdr12
 				}
 
 				// Load the texture from disk (supports '??' in the filepath)
-				auto [images, rdesc] = LoadImageData(source_images, 1, true, 0, &rdr().Features(), colour_space);
+				auto [images, rdesc] = LoadImageData(source_images, AuthoredMipLevels, true, 0, &rdr().Features(), colour_space);
 				desc.m_rdesc = rdesc;
 				desc.m_rdesc.Data = images;
-				desc.m_rdesc.DepthOrArraySize = s_cast<UINT16>(images.ssize());
 				desc.m_rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
 				// Create the texture

@@ -46,7 +46,7 @@ jobs:
           vs-version: '[18.0,19.0)'
           msbuild-architecture: x64
 
-      # GitHub-hosted runners restore public dependencies directly from nuget.org.
+      # Stable SDK builds restore native tool dependencies from the approved public-package proxy.
       - name: Configure NuGet for CI
         shell: pwsh
         run: |
@@ -64,7 +64,7 @@ jobs:
             <packageSources>
               <clear />
               <add key="RylogicRelease" value="lib\packages\release" />
-              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="MicrosoftProtectedNuGet" value="https://packagefeedproxy.microsoft.io/nuget/v3/index.json" />
             </packageSources>
           </configuration>
           '@ | Set-Content -Path nuget.config
@@ -168,7 +168,7 @@ jobs:
             <packageSources>
               <clear />
               <add key="RylogicRelease" value="$release_dir" />
-              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="MicrosoftProtectedNuGet" value="https://packagefeedproxy.microsoft.io/nuget/v3/index.json" />
             </packageSources>
           </configuration>
           "@ | Set-Content -Path (Join-Path $consumer_dir 'nuget.config')

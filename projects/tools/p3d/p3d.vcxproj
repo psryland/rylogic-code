@@ -34,6 +34,7 @@
 			</AdditionalLibraryDirectories>
 			<AdditionalDependencies>
 				;gltf.imp
+				;$(OutDir)p3d-encoder.lib
 				;windowscodecs.lib
 				;%(AdditionalDependencies)
 			</AdditionalDependencies>
@@ -46,6 +47,9 @@
 	</ItemGroup>
 	<ItemGroup>
 		<ProjectReference Include="$(RylogicRoot)projects\rylogic\gltf\gltf.vcxproj" />
+		<ProjectReference Include="encoder\p3d-encoder.vcxproj">
+			<LinkLibraryDependencies>false</LinkLibraryDependencies>
+		</ProjectReference>
 	</ItemGroup>
 
 	<!-- Source -->
@@ -71,6 +75,8 @@
 		<ClInclude Include="src\commands\rig_cook.h" />
 		<ClCompile Include="src\commands\rig_cook.cpp" />
 		<None Include="example_script.ldr" />
+		<None Include="packages.config" />
+		<ClInclude Include="encoder\encoder.h" />
 	</ItemGroup>
 
 	<!-- Targets -->

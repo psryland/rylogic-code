@@ -336,9 +336,10 @@ namespace pr::rdr12
 			auto& d3d10ext = *reinterpret_cast<dds::HeaderDXT10 const *>(img.header + 1);
 
 			// Sanity checks
-			array_size = d3d10ext.array_size;
-			if (array_size == 0)
-				throw std::runtime_error("Corrupt DDS image. DXT10 Header claims array size of 0");
+			if (d3d10ext.array_size == 0 || d3d10ext.array_size > D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)
+				throw std::runtime_error("Unsupported DDS array size");
+
+			array_size = int(d3d10ext.array_size);
 
 			format = d3d10ext.dxgiFormat;
 			if (BitsPerPixel(format) == 0)
@@ -422,7 +423,7 @@ namespace pr::rdr12
 			format = ::pr::compute::ToSRGB(format);
 
 		// Bound sizes (for security purposes we don't trust DDS file metadata larger than the D3D 11.x hardware requirements)
-		auto mip_count = std::max(std::min(mips, s_cast<int>(img.header->mipMapCount)), 1);
+		auto mip_count = std::max(img.header->mipMapCount, 1u);
 		if (mip_count > D3D12_REQ_MIP_LEVELS)
 			throw std::runtime_error(FmtS("Unsupported DDS format. Texture contains (%d) mip levels which exceeds the DX11 limit (%d).", mip_count, D3D12_REQ_MIP_LEVELS));
 
@@ -466,8 +467,7 @@ namespace pr::rdr12
 			}
 		}
 
-		auto bits_beg = img.bits.data();
-		auto bits_end = bits_beg + img.bits.size();
+		auto bits = img.bits;
 		auto is_array = array_size > 1;
 		auto NextMip = [=](iv3 d)
 		{
@@ -488,48 +488,54 @@ namespace pr::rdr12
 				resource_dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? s_cast<int>(img.header->depth) : 1
 			};
 
-			// Split into mips
-			ImageWithData* parent = nullptr;
-			for (auto m = 0; m != mip_count; ++m, dim = NextMip(dim))
+			// DDS stores complete mip chains slice by slice, including levels not requested by the caller.
+			auto retained = 0;
+			for (auto m = 0u; m != mip_count; ++m, dim = NextMip(dim))
 			{
-				// Only add mips with dimensions <= 'max_dimension'
-				if (mip_count > 1 && // There are multiple mips
-					max_dimension != 0 && // There is a restriction on the mip size
-					(dim.x > max_dimension || dim.y > max_dimension || dim.z > max_dimension)) // One of the dimensions is too large
-					continue;
+				// A compressed header's linear size describes the entire first level, not a row stride. Each level has its own block footprint.
+				auto pitch = ::pr::compute::Pitch(dim, format);
+				if (pitch.x <= 0 || pitch.y <= 0 || pitch.z <= 0)
+					throw std::runtime_error("Invalid DDS dimensions");
 
-				// Get the frame size for this mip
-				auto frame_size = img.header->pitchOrLinearSize * dim.y * dim.z;
-				if (bits_beg + frame_size > bits_end)
+				// Legacy uncompressed files may explicitly pad rows at mip zero. DDS does not specify a stride for lower levels.
+				auto src_pitch = m == 0 && AllSet(img.header->flags, dds::EHeaderFlags::PITCH) ? img.header->pitchOrLinearSize : UINT(pitch.x);
+				auto rows = size_t(pitch.z / pitch.x);
+				if (src_pitch < UINT(pitch.x) || uint64_t(src_pitch) * rows > bits.size())
 					throw std::runtime_error("Insufficient image data provided");
 
-				// Copy the data into storage within 'image'
-				auto image = ImageWithData(dim.x, dim.y, dim.z, std::shared_ptr<uint8_t[]>(new uint8_t[frame_size]), format);
-				memcpy(image.m_data.as<uint8_t>(), bits_beg, frame_size);
-				bits_beg += frame_size;
+				// Consume even the omitted levels so every following mip and array slice starts at its own bytes.
+				auto frame = bits.first(src_pitch * rows);
+				bits = bits.subspan(frame.size());
+				if ((max_dimension != 0 && std::max({dim.x, dim.y, dim.z}) > max_dimension) || (mips > 0 && retained == mips))
+					continue;
 
-				// Attach the image to the mip chain
-				if (parent == nullptr)
-				{
-					result.images.push_back(std::move(image));
-					parent = &result.images.back();
-				}
+				// Resource initialisation expects tight CPU rows, in slice-major then mip-major order.
+				result.images.emplace_back(dim.x, dim.y, dim.z, std::make_shared_for_overwrite<uint8_t[]>(pitch.z), format);
+				auto& image = result.images.back();
+				if (src_pitch == UINT(pitch.x))
+					memcpy(image.m_data.as<uint8_t>(), frame.data(), frame.size());
 				else
 				{
-					parent->m_mip.reset(new ImageWithData(std::move(image)));
-					parent = parent->m_mip.get();
+					// Drop source row padding rather than exposing it as texels in the resource.
+					for (size_t y = 0; y != rows; ++y)
+						memcpy(image.m_data.as<uint8_t>() + y * pitch.x, frame.data() + y * src_pitch, pitch.x);
 				}
+				++retained;
 			}
 		}
 
-		// Generate the resource description
-		// Note: this is returning a description of each image in the array, not a description of the array itself.
+		// A restriction cannot manufacture a smaller mip when the file contains none.
+		if (result.images.empty())
+			throw std::runtime_error("DDS has no mip within the requested dimensions");
+
+		// Describe the retained top level and all supplied subresources, not the original file dimensions.
+		auto dim = result.images.front().m_dim;
 		result.desc = D3D12_RESOURCE_DESC {
 			.Dimension = resource_dimension,
 			.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
-			.Width = s_cast<UINT64>(img.header->width),
-			.Height = s_cast<UINT>(img.header->height),
-			.DepthOrArraySize = s_cast<UINT16>(resource_dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? img.header->depth : 1),
+			.Width = s_cast<UINT64>(dim.x),
+			.Height = s_cast<UINT>(dim.y),
+			.DepthOrArraySize = s_cast<UINT16>(resource_dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? dim.z : array_size),
 			.MipLevels = s_cast<UINT16>(result.images.ssize() / array_size), // The new mip count (as a result of the 'max_dimension' limit),
 			.Format = format,
 			.SampleDesc = {1, 0},
@@ -542,6 +548,7 @@ namespace pr::rdr12
 		// at zero the alignment math in 'Pad' silently wraps and successive uploads can be staged at
 		// overlapping offsets, corrupting texture content.
 		result.desc.data_alignment(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+		result.desc.MiscFlags |= ::pr::compute::ResDesc::EMiscFlags::MipData;
 
 		return result;
 	}

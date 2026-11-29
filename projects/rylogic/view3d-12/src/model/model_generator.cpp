@@ -253,7 +253,7 @@ namespace pr::rdr12
 		static Texture2DPtr DecodeImageTexture(ResourceFactory& factory, RdrId uri, std::span<uint8_t const> data, bool has_alpha, std::string_view name, EColourSpace colour_space, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
 		{
 			// Decode outside the store lock. If another thread creates the resource first, CreateTexture2D finds it and ignores the decoded data.
-			auto [images, rdesc] = LoadImageData(data, 1, false, 0, &factory.rdr().Features(), colour_space);
+			auto [images, rdesc] = LoadImageData(data, AuthoredMipLevels, false, 0, &factory.rdr().Features(), colour_space);
 			rdesc.Data = images;
 			rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 

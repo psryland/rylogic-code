@@ -85,6 +85,9 @@ namespace render_tests
 		// Rows are tightly packed at the output width, which is ImageSize unless a test resizes the back buffer. 'width' receives the output width.
 		std::vector<unsigned char> Image(int* width = nullptr);
 
+		// Read one synchronised 2D subresource as tight rows (block rows for a BC format), restoring its state afterwards.
+		std::vector<unsigned char> ReadTexture(ID3D12Resource* resource, UINT subresource, D3D12_RESOURCE_STATES state);
+
 		// Reject GPU debug-layer errors after all bounded render cases have completed.
 		void CheckDebugLayer();
 	};

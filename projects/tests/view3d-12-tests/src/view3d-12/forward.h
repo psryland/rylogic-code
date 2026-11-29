@@ -29,6 +29,8 @@
 #include "pr/view3d-12/material/material_simple.h"
 #include "pr/view3d-12/material/material_pbr.h"
 #include "pr/view3d-12/texture/texture_2d.h"
+#include "pr/view3d-12/texture/texture_desc.h"
+#include "pr/view3d-12/texture/texture_loader.h"
 #include "pr/gfx/dds.h"
 #include "pr/view3d-12/resource/resource_factory.h"
 #include "view3d-12/src/render/render_raycast.h"
