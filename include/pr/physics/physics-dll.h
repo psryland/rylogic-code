@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000A0000U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000B0000U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 4U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
 
@@ -1015,6 +1015,11 @@ extern "C"
 	// shader compiler. Blocks until done. 'progress' is optional; it is called on the calling thread with the number of completed and total kernels,
 	// and returning zero cancels the remaining work (the call still returns Success). Requires a shader cache directory to have been set.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShaderPrecompile(pr::physics::DllHandle context, int thread_count, int(__stdcall* progress)(void* ctx, int completed, int total), void* ctx);
+
+	// Write a crash dump of the process memory (heaps, stacks and module data, not mapped images) into 'directory' when an exception escapes an engine's step completion; null disables dumps.
+	// The dump is taken before the failure is unwound, so it shows the code that raised it. At most 'max_dumps' (at least one) are written after each call.
+	// Dumps can be several gigabytes and stop the process while they are written, so this is intended for debugging. The setting is shared by every context token.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps);
 
 	// ABI discovery and error reporting.
 	PHYSICS_API std::uint32_t __stdcall Physics_ApiVersion();

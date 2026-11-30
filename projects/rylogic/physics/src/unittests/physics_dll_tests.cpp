@@ -31,6 +31,7 @@ namespace pr::unittests
 			decltype(&Physics_CollectAbandoned) CollectAbandoned;
 			decltype(&Physics_ShaderCacheDirectorySet) ShaderCacheDirectorySet;
 			decltype(&Physics_ShaderPrecompile) ShaderPrecompile;
+			decltype(&Physics_FailureDumpDirectorySet) FailureDumpDirectorySet;
 			decltype(&Physics_ApiVersion) ApiVersion;
 			decltype(&Physics_StructSize) StructSize;
 			decltype(&Physics_LastError) LastError;
@@ -105,6 +106,7 @@ namespace pr::unittests
 				, CollectAbandoned(m_module.Proc<decltype(CollectAbandoned)>("Physics_CollectAbandoned"))
 				, ShaderCacheDirectorySet(m_module.Proc<decltype(ShaderCacheDirectorySet)>("Physics_ShaderCacheDirectorySet"))
 				, ShaderPrecompile(m_module.Proc<decltype(ShaderPrecompile)>("Physics_ShaderPrecompile"))
+				, FailureDumpDirectorySet(m_module.Proc<decltype(FailureDumpDirectorySet)>("Physics_FailureDumpDirectorySet"))
 				, ApiVersion(m_module.Proc<decltype(ApiVersion)>("Physics_ApiVersion"))
 				, StructSize(m_module.Proc<decltype(StructSize)>("Physics_StructSize"))
 				, LastError(m_module.Proc<decltype(LastError)>("Physics_LastError"))
@@ -2837,6 +2839,32 @@ namespace pr::unittests
 			// The cache is shared by the whole process, so restore the uncached default for later tests.
 			PR_EXPECT(api.ShaderCacheDirectorySet(fix.m_context, nullptr) == EStatus::Success);
 			std::filesystem::remove_all(cache_dir);
+		}
+	};
+
+	// Verify the process-wide failure dump setting through the public ABI.
+	PRUnitTestClass(PhysicsDllFailureDumpTests, Serial)
+	{
+		PRUnitTestMethod(FailureDumpDirectorySetValidatesAndCreatesDirectory, Extended)
+		{
+			auto fix = PhysicsFixture{};
+			auto& api = fix.m_api;
+			auto const dump_dir = std::filesystem::temp_directory_path() / std::format("physics-failure-dump-{}", GetCurrentProcessId()) / "nested";
+			std::filesystem::remove_all(dump_dir.parent_path());
+
+			// Contract errors: invalid context, empty directory, and no dump allowance.
+			PR_EXPECT(api.FailureDumpDirectorySet(nullptr, dump_dir.c_str(), 1) == EStatus::InvalidHandle);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, L"", 1) == EStatus::InvalidArgument);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 0) == EStatus::InvalidArgument);
+			PR_EXPECT(!std::filesystem::exists(dump_dir));
+
+			// Enabling creates the directory up front, so a failing thread never has to create it.
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 1) == EStatus::Success);
+			PR_EXPECT(std::filesystem::is_directory(dump_dir));
+
+			// The setting is shared by the whole process, so restore the disabled default for later tests.
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, nullptr, 0) == EStatus::Success);
+			std::filesystem::remove_all(dump_dir.parent_path());
 		}
 	};
 }

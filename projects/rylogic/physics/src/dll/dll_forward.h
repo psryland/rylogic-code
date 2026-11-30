@@ -3,10 +3,14 @@
 //  Copyright (C) Rylogic Ltd 2016
 //*********************************************
 #pragma once
+#include "pr/physics/forward.h"
 #include <bitset>
+#include <filesystem>
+#include <format>
 #include <unordered_set>
 #include <mutex>
 #include <memory>
+#include <dbghelp.h>
 
 namespace pr::physics
 {

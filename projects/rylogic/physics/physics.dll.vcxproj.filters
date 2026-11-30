@@ -21,6 +21,9 @@
     <ClCompile Include="src\dll\interop.cpp">
       <Filter>src\dll</Filter>
     </ClCompile>
+    <ClCompile Include="src\dll\failure_dump.cpp">
+      <Filter>src\dll</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\include\pr\physics\physics-dll.h">
@@ -30,6 +33,9 @@
       <Filter>src\dll</Filter>
     </ClInclude>
     <ClInclude Include="src\dll\dll_forward.h">
+      <Filter>src\dll</Filter>
+    </ClInclude>
+    <ClInclude Include="src\dll\failure_dump.h">
       <Filter>src\dll</Filter>
     </ClInclude>
     <ClInclude Include="src\dll\interop.h">
