@@ -65,6 +65,18 @@ public sealed class Physics :IDisposable
 	}
 
 	/// <summary>
+	/// Write a crash dump of the process memory (heaps, stacks and module data, not mapped images) into 'directory' when an exception escapes an engine's step completion; null disables dumps.
+	/// The dump is taken before the failure is unwound, so it shows the native code that raised it. At most 'max_dumps' (at least one) are written
+	/// after each call. Dumps can be several gigabytes and stop the process while they are written, so this is intended for debugging.
+	/// The setting is shared by every Physics instance in the process.
+	/// </summary>
+	public void SetFailureDumpDirectory(string? directory, uint max_dumps = 1)
+	{
+		EnsureOwner();
+		Native.Check(Native.Physics_FailureDumpDirectorySet(Context, directory, max_dumps));
+	}
+
+	/// <summary>
 	/// Compile every runtime GPU kernel into the current shader cache using 'thread_count' worker threads, so later engine creation does not
 	/// invoke the shader compiler. Blocks until done. 'progress' receives the completed and total kernel counts on the calling thread.
 	/// Requires a shader cache directory. Throws OperationCanceledException when 'cancel' stops the remaining work.

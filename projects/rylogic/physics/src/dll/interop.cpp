@@ -13,6 +13,7 @@
 #include "physics/src/dll/context.h"
 #include "physics/src/dll/interop.h"
 #include "physics/src/dll/api_exception.h"
+#include "physics/src/dll/failure_dump.h"
 #include "physics/src/utility/gpu.h"
 #include "physics/src/utility/shader_recipes.h"
 
@@ -1962,7 +1963,8 @@ namespace pr::physics
 
 			try
 			{
-				engine.m_engine->CompleteStep();
+				// Failures that escape step completion are often GPU-dependent and hard to reproduce, so they may be dumped while the throwing stack still exists.
+				RunWithFailureDump([](void* ctx) { static_cast<Engine*>(ctx)->CompleteStep(); }, engine.m_engine.get());
 			}
 			catch (...)
 			{
@@ -2383,6 +2385,24 @@ extern "C"
 			dll->m_interop->m_shader_cache = directory != nullptr
 				? std::make_shared<pr::compute::shader_cache::ShaderCacheFS>(std::filesystem::path(directory), "physics")
 				: nullptr;
+		});
+	}
+
+	PhysicsStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			// Validate under the registry lock; the dump settings have their own lock because the dump filter cannot take the registry lock.
+			auto dll = pr::physics::PinDll();
+			pr::physics::LockGuard lock(dll->m_mutex);
+			if (!dll->m_inits.contains(context))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidHandle, "DLL context handle is invalid");
+			if (directory != nullptr && *directory == L'\0')
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Failure dump directory is empty");
+			if (directory != nullptr && max_dumps == 0)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Failure dump limit must be at least one");
+
+			pr::physics::FailureDumpConfigure(directory != nullptr ? std::filesystem::path(directory) : std::filesystem::path{}, max_dumps);
 		});
 	}
 
