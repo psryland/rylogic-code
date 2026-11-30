@@ -275,6 +275,10 @@ namespace pr::compute
 	using GpuUploadBuffer = GpuTransferBuffer<D3D12_HEAP_TYPE_UPLOAD>;
 	using GpuReadbackBuffer = GpuTransferBuffer<D3D12_HEAP_TYPE_READBACK>;
 
+	// CPU-readable pages that compute shaders can write through a UAV, so a shader can copy a GPU-sized range for the CPU.
+	// Pages rest in the COMMON state; recorders transition them to UNORDERED_ACCESS or COPY_DEST before writing.
+	using GpuUavReadbackBuffer = GpuTransferBuffer<D3D12_HEAP_TYPE_CUSTOM>;
+
 	// Moving either buffer would leave its fence subscription bound to a different owner.
 	static_assert(!std::is_move_constructible_v<GpuUploadBuffer> && !std::is_move_assignable_v<GpuUploadBuffer>);
 	static_assert(!std::is_move_constructible_v<GpuReadbackBuffer> && !std::is_move_assignable_v<GpuReadbackBuffer>);

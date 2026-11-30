@@ -39,6 +39,27 @@ namespace pr::compute
 		{
 			HeapProps heap_props(heap_type);
 			ResDesc desc = ResDesc::Buf(size, 1, {}, alignment).def_state(D3D12_RESOURCE_STATE_GENERIC_READ);
+			switch (heap_type)
+			{
+				case D3D12_HEAP_TYPE_UPLOAD:
+				case D3D12_HEAP_TYPE_READBACK:
+				{
+					break;
+				}
+				case D3D12_HEAP_TYPE_CUSTOM:
+				{
+					// CUSTOM pages are CPU-readable pages that shaders can also write: cached CPU pages in system memory, like a READBACK heap, plus UAV access.
+					// Pages are in the COMMON state between command lists, so writers must transition them explicitly.
+					heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+					heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+					desc.usage(EUsage::UnorderedAccess);
+					break;
+				}
+				default:
+				{
+					throw std::runtime_error("Unsupported transfer buffer heap type");
+				}
+			}
 			assert(desc.Check());
 
 			// Create the transfer buffer resource
