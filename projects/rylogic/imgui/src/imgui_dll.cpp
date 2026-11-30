@@ -46,7 +46,7 @@ namespace dll
 	namespace bridge = pr::view3d::ui;
 
 	// Version of this DLL's exported functions. Must match the client header and the managed wrapper.
-	constexpr std::uint32_t ApiVersion = 0x00020002U;
+	constexpr std::uint32_t ApiVersion = 0x00020003U;
 
 	struct InitArgs
 	{
@@ -779,6 +779,22 @@ extern "C"
 	__declspec(dllexport) void __stdcall ImGui_SetItemDefaultFocus(Context& ctx)
 	{
 		Call(ctx, [&] { ImGui::SetItemDefaultFocus(); });
+	}
+	__declspec(dllexport) bool __stdcall ImGui_BeginTabBar(Context& ctx, char const* id, int flags)
+	{
+		return Call(ctx, [&] { return ImGui::BeginTabBar(id, static_cast<ImGuiTabBarFlags>(flags)); });
+	}
+	__declspec(dllexport) void __stdcall ImGui_EndTabBar(Context& ctx)
+	{
+		Call(ctx, [&] { ImGui::EndTabBar(); });
+	}
+	__declspec(dllexport) bool __stdcall ImGui_BeginTabItem(Context& ctx, char const* label, int flags)
+	{
+		return Call(ctx, [&] { return ImGui::BeginTabItem(label, nullptr, static_cast<ImGuiTabItemFlags>(flags)); });
+	}
+	__declspec(dllexport) void __stdcall ImGui_EndTabItem(Context& ctx)
+	{
+		Call(ctx, [&] { ImGui::EndTabItem(); });
 	}
 	__declspec(dllexport) bool __stdcall ImGui_ColorEdit3(Context& ctx, char const* label, float* col, int flags)
 	{
