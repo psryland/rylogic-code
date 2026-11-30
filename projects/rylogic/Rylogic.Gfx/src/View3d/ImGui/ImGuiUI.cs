@@ -84,6 +84,36 @@ public enum EComboFlags
 	WidthFitPreview = 1 << 7,
 }
 
+/// <summary>Tab bar flags. Values match ImGuiTabBarFlags.</summary>
+[Flags]
+public enum ETabBarFlags
+{
+	None = 0,
+	Reorderable = 1 << 0,
+	AutoSelectNewTabs = 1 << 1,
+	TabListPopupButton = 1 << 2,
+	NoCloseWithMiddleMouseButton = 1 << 3,
+	NoTabListScrollingButtons = 1 << 4,
+	NoTooltip = 1 << 5,
+	DrawSelectedOverline = 1 << 6,
+}
+
+/// <summary>Tab item flags. Values match ImGuiTabItemFlags.</summary>
+[Flags]
+public enum ETabItemFlags
+{
+	None = 0,
+	UnsavedDocument = 1 << 0,
+	SetSelected = 1 << 1,
+	NoCloseWithMiddleMouseButton = 1 << 2,
+	NoPushId = 1 << 3,
+	NoTooltip = 1 << 4,
+	NoReorder = 1 << 5,
+	Leading = 1 << 6,
+	Trailing = 1 << 7,
+	NoAssumedClosure = 1 << 8,
+}
+
 /// <summary>Selectable item flags. Values match ImGuiSelectableFlags.</summary>
 [Flags]
 public enum ESelectableFlags
@@ -131,7 +161,7 @@ public enum EColorEditFlags
 public sealed unsafe class ImGuiUI : IDisposable
 {
 	/// <summary>Version of the 'imgui.dll' exports that this wrapper expects.</summary>
-	internal const uint ApiVersion = 0x00020002U;
+	internal const uint ApiVersion = 0x00020003U;
 
 	private const string Dll = "imgui";
 	private static IntPtr s_module;
@@ -558,6 +588,33 @@ public sealed unsafe class ImGuiUI : IDisposable
 		ImGui_SetItemDefaultFocus(Ctx);
 	}
 
+	/// <summary>Begin a row of tabs identified by 'id'. Call 'EndTabBar' only if this returns true. Add the tabs with 'BeginTabItem'.</summary>
+	public bool BeginTabBar(string id, ETabBarFlags flags = ETabBarFlags.None)
+	{
+		return ImGui_BeginTabBar(Ctx, id, (int)flags);
+	}
+
+	/// <summary>End the row of tabs begun by 'BeginTabBar'.</summary>
+	public void EndTabBar()
+	{
+		ImGui_EndTabBar(Ctx);
+	}
+
+	/// <summary>
+	/// Add a tab to the current tab bar. Returns true while the tab is selected; then draw its content and call 'EndTabItem'.
+	/// The tab bar remembers the selected tab between frames.
+	/// </summary>
+	public bool BeginTabItem(string label, ETabItemFlags flags = ETabItemFlags.None)
+	{
+		return ImGui_BeginTabItem(Ctx, label, (int)flags);
+	}
+
+	/// <summary>End the tab content begun by a 'BeginTabItem' that returned true.</summary>
+	public void EndTabItem()
+	{
+		ImGui_EndTabItem(Ctx);
+	}
+
 	/// <summary>An RGB colour editor with a swatch that opens a colour picker. Returns true when the colour changed. The alpha of 'colour' is preserved.</summary>
 	public bool ColorEdit3(string label, ref Colour32 colour, EColorEditFlags flags = EColorEditFlags.None)
 	{
@@ -697,6 +754,10 @@ public sealed unsafe class ImGuiUI : IDisposable
 	[DllImport(Dll)] private static extern void ImGui_EndCombo(IntPtr ctx);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_Selectable(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, [MarshalAs(UnmanagedType.U1)] bool selected, int flags);
 	[DllImport(Dll)] private static extern void ImGui_SetItemDefaultFocus(IntPtr ctx);
+	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_BeginTabBar(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string id, int flags);
+	[DllImport(Dll)] private static extern void ImGui_EndTabBar(IntPtr ctx);
+	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_BeginTabItem(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, int flags);
+	[DllImport(Dll)] private static extern void ImGui_EndTabItem(IntPtr ctx);
 	[DllImport(Dll)] private static extern void ImGui_PushStyleColor(IntPtr ctx, int idx, float r, float g, float b, float a);
 	[DllImport(Dll)] private static extern void ImGui_PopStyleColor(IntPtr ctx, int count);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_ColorEdit3(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* col, int flags);

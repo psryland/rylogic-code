@@ -26,7 +26,7 @@ struct ID3D12GraphicsCommandList;
 namespace pr::rdr12::imgui
 {
 	// Version of the DLL's exported functions that this header expects
-	constexpr std::uint32_t ApiVersion = 0x00020002U;
+	constexpr std::uint32_t ApiVersion = 0x00020003U;
 
 	// Opaque DLL context handle. Defined within the DLL.
 	struct Context;
@@ -116,6 +116,10 @@ namespace pr::rdr12::imgui
 		x(, EndCombo           , void (__stdcall*)(Context& ctx))\
 		x(, Selectable         , bool (__stdcall*)(Context& ctx, char const* label, bool selected, int flags))\
 		x(, SetItemDefaultFocus, void (__stdcall*)(Context& ctx))\
+		x(, BeginTabBar        , bool (__stdcall*)(Context& ctx, char const* id, int flags))\
+		x(, EndTabBar          , void (__stdcall*)(Context& ctx))\
+		x(, BeginTabItem       , bool (__stdcall*)(Context& ctx, char const* label, int flags))\
+		x(, EndTabItem         , void (__stdcall*)(Context& ctx))\
 		x(, ColorEdit3         , bool (__stdcall*)(Context& ctx, char const* label, float* col, int flags))\
 		x(, PlotLines          , void (__stdcall*)(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h))
 		#define PR_IMGUI_FUNCTION_MEMBERS(prefix, name, function_type) using prefix##name##Fn = function_type; prefix##name##Fn prefix##name = {};
@@ -404,6 +408,24 @@ namespace pr::rdr12::imgui
 		void SetItemDefaultFocus()
 		{
 			ImGuiDll::get().SetItemDefaultFocus(*m_ctx);
+		}
+
+		// A row of tabs. Call 'EndTabBar' only if 'BeginTabBar' returns true, and 'EndTabItem' only if 'BeginTabItem' returns true (the tab is selected).
+		bool BeginTabBar(char const* id, int flags = 0)
+		{
+			return ImGuiDll::get().BeginTabBar(*m_ctx, id, flags);
+		}
+		void EndTabBar()
+		{
+			ImGuiDll::get().EndTabBar(*m_ctx);
+		}
+		bool BeginTabItem(char const* label, int flags = 0)
+		{
+			return ImGuiDll::get().BeginTabItem(*m_ctx, label, flags);
+		}
+		void EndTabItem()
+		{
+			ImGuiDll::get().EndTabItem(*m_ctx);
 		}
 		bool ColorEdit3(char const* label, float* col, int flags = 0)
 		{
