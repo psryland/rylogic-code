@@ -38,7 +38,7 @@ namespace pr::physics
 	// Readback allocation and the exact layout used to populate it.
 	struct GpuFrameOutputReadback
 	{
-		::pr::compute::GpuReadbackBuffer::Allocation m_allocation;
+		::pr::compute::GpuUavReadbackBuffer::Allocation m_allocation;
 		GpuFrameOutputLayout m_layout;
 	};
 
@@ -66,11 +66,10 @@ namespace pr::physics
 		ComputeStep m_cs_compact_events;
 		ComputeStep m_cs_append_events;
 		ComputeStep m_cs_gather_articulations;
-		ComputeStep m_cs_event_copy_predicates;
+		ComputeStep m_cs_copy_events;
 		D3DPtr<ID3D12CommandSignature> m_cmd_sig;
 		D3DPtr<ID3D12Resource> m_r_output;
 		D3DPtr<ID3D12Resource> m_r_substep_state;
-		D3DPtr<ID3D12Resource> m_r_event_copy_predicates;
 		GpuFrameOutputLayout m_layout;
 		int64_t m_capacity;
 		bool m_substep_state_active;
@@ -78,7 +77,13 @@ namespace pr::physics
 		int m_readback_count;
 		uint32_t m_frame_stamp; // Advanced by BeginFrame so stale event slots from an earlier frame are detectable.
 
+				// CPU-readable pages that the event copy shader can write. Pages are fenced by the engine job and recycled as frames complete.
+				::pr::compute::GpuUavReadbackBuffer m_readback;
+
 		explicit GpuFrameOutput(Gpu& gpu);
+				GpuFrameOutput(GpuFrameOutput const&) = delete;
+				GpuFrameOutput& operator=(GpuFrameOutput const&) = delete;
+				~GpuFrameOutput();
 
 		// Reset aggregate state and establish the packed layout before any substep writes output.
 		void BeginFrame(GpuJob& job, int body_count, int event_capacity, int substep_count);
@@ -94,7 +99,7 @@ namespace pr::physics
 		// Hidden-proxy filtering remains optional because rigid-only contact order already contains only public bodies.
 		void CaptureSubstep(GpuJob& job, int max_pairs, int max_contacts, int substep_index, int substep_count, bool collect_events, bool filter_hidden_proxies, ID3D12Resource* counters, ID3D12Resource* contacts, ID3D12Resource* contact_order, ID3D12Resource* contact_dispatch, ID3D12Resource* bodies);
 
-		// Gather final bodies and record one readback with a GPU-selected event prefix.
+		// Gather final bodies and record one readback. Only the frame's retained events are copied; the GPU sets that count.
 		GpuFrameOutputReadback GatherAndReadback(GpuJob& job, int body_count, ID3D12Resource* bodies);
 
 		// Gather final rigid and articulation state before recording the readback.
@@ -122,7 +127,7 @@ namespace pr::physics
 		static std::span<GpuConstraintBreakState const> ConstraintBreaks(GpuFrameOutputReadback const& readback);
 		static std::span<GpuCoupledConstraintFailureState const> CoupledFailures(GpuFrameOutputReadback const& readback);
 
-		// Report bytes copied into the completed readback, excluding event prefixes skipped by GPU predication.
+		// Report bytes copied into the completed readback. Unused event capacity is reserved but not copied.
 		static size_t TransferredBytes(GpuFrameOutputReadback const& readback);
 
 		// Return packed output usage, retained allocation, and work recorded for the current frame.
@@ -142,8 +147,8 @@ namespace pr::physics
 		// Create the optional articulation gather pipeline only when a frame first supplies a reduced-coordinate forest.
 		void EnsureArticulationGatherPipeline();
 
-		// Create the GPU event-prefix predicates only when event readback is requested.
-		void EnsureEventCopyPipeline(GpuJob& job);
+		// Create the GPU event copy pipeline only when event readback is requested.
+		void EnsureEventCopyPipeline();
 
 		// Grow resources before command recording references the current allocation.
 		void ResizeBuffers(GpuJob& job, int64_t capacity, bool requires_substep_state);

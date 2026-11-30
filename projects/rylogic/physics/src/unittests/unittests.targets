@@ -41,7 +41,7 @@
 			<PhysicsUnitTest>true</PhysicsUnitTest>
 			<Filter Condition="'$(MSBuildProjectExtension)' == '.filters'">src\physics</Filter>
 		</ClCompile>
-		<ClCompile Include="$(MSBuildThisFileDirectory)frame_output_predication_tests.cpp">
+		<ClCompile Include="$(MSBuildThisFileDirectory)frame_output_event_copy_tests.cpp">
 			<PhysicsUnitTest>true</PhysicsUnitTest>
 			<Filter Condition="'$(MSBuildProjectExtension)' == '.filters'">src\physics</Filter>
 		</ClCompile>

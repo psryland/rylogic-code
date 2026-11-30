@@ -20,6 +20,7 @@ static const int ConstraintThreadCount = 64;
 static const int ArticulationThreadCount = 64;
 static const int SelectiveRefreshThreadCount = 64;
 static const int FrameOutputThreadCount = 64;
+static const int FrameOutputEventCopyGroupCount = 64;
 static const int MaxColours = 32;
 static const int GpuContactMaxPoints = 4;
 static const int GpuConstraintRowsPerBlock = 6;

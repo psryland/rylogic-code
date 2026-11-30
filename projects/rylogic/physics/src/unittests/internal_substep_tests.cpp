@@ -580,7 +580,7 @@ namespace pr::physics::tests
 	};
 
 	// Check the engine's completed-frame event delivery and transferred-byte diagnostics with the normal configured capacity.
-	PRUnitTestClass(PredicatedEventEngineTests)
+	PRUnitTestClass(EventReadbackEngineTests)
 	{
 		// A sparse contact frame keeps all callbacks without transferring the reserved event tail.
 		PRUnitTestMethod(SparseContactsRetainCapacityButSkipUnusedReadback, Quick)
@@ -610,6 +610,127 @@ namespace pr::physics::tests
 			PR_EXPECT(output.m_readback_bytes < static_cast<uint64_t>(output.m_event_capacity) * sizeof(GpuCollisionEvent));
 			PR_EXPECT(output.m_readback_count == 1);
 			PR_EXPECT(engine.LastStepProfile().m_submission_count == 1);
+		}
+	};
+
+	// Measure how often the completed-frame event readback returns events written by an earlier frame.
+	PRUnitTestClass(EventReadbackStress)
+	{
+		// Sweep the per-frame event count on a log scale and count frames whose events are stale.
+		// The environment variable 'PR_PHYSICS_STRESS_SECONDS' sets the run time in seconds (default 60).
+		PRUnitTestMethod(EventReadbackIsNeverStale, Stress)
+		{
+			// Read the run time budget.
+			auto run_seconds = 60.0;
+			{
+				char* value = nullptr;
+				size_t length = 0;
+				if (_dupenv_s(&value, &length, "PR_PHYSICS_STRESS_SECONDS") == 0 && value != nullptr)
+					run_seconds = std::atof(value);
+
+				free(value);
+			}
+
+			// Lay out a grid of spheres over a static ground box. Spheres placed at 'contact_z' overlap the ground slightly; spheres at 'free_z' touch nothing.
+			constexpr int GridDim = 32;
+			constexpr int SphereCount = GridDim * GridDim;
+			constexpr float Spacing = 1.2f;
+			constexpr float ContactZ = 0.499f;
+			constexpr float FreeZ = 3.0f;
+			auto sphere_shape = collision::ShapeSphere{0.5f};
+			auto ground_shape = collision::ShapeBox{v4{GridDim * Spacing + 2.0f, GridDim * Spacing + 2.0f, 1.0f, 0.0f}};
+			auto bodies = std::vector<RigidBody>{};
+			bodies.reserve(SphereCount + 1);
+			for (int i = 0; i != SphereCount; ++i)
+			{
+				auto body = MakeSubstepSphere(sphere_shape, m4x4::Translation(0, 0, FreeZ));
+				body.NeverSleep(true);
+				bodies.push_back(std::move(body));
+			}
+			bodies.push_back(RigidBody{&ground_shape, m4x4::Translation(0.0f, 0.0f, -0.5f), Inertia::Infinite()});
+			auto body_ptrs = SubstepBodyPointers(bodies);
+			auto sphere_position = [&](int i, float z)
+			{
+				auto const x = (i % GridDim - 0.5f * (GridDim - 1)) * Spacing;
+				auto const y = (i / GridDim - 0.5f * (GridDim - 1)) * Spacing;
+				return m4x4::Translation(x, y, z);
+			};
+
+			// Prepare a fresh engine. A stale readback stops the engine, so this also runs after every recorded failure.
+			auto received = 0;
+			auto prepare_engine = [&]() -> Engine&
+			{
+				auto& engine = SharedEngine();
+				ResetEngineForNextTest(engine);
+				engine.Collisions += [&](Engine&, std::span<RbContact const> contacts)
+				{
+					received += isize(contacts);
+				};
+				return engine;
+			};
+			auto* engine = &prepare_engine();
+
+			// Choose the number of contacting spheres per frame on a log scale, so every power-of-two range of event counts is exercised about equally.
+			auto rng = std::mt19937{12345u};
+			auto log_count = std::uniform_real_distribution<double>{0.0, std::log2(double(SphereCount))};
+			auto start_index = std::uniform_int_distribution<int>{0, SphereCount - 1};
+			auto bucket_frames = std::array<int64_t, 16>{};
+			auto frames = int64_t{};
+			auto failures = std::vector<std::pair<int64_t, std::string>>{};
+			auto max_events = 0;
+			auto const start = std::chrono::steady_clock::now();
+			for (; std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < run_seconds; ++frames)
+			{
+				// Place a contiguous (wrapping) run of 'contact_count' spheres in ground contact and lift the rest clear, all at rest.
+				auto const contact_count = std::clamp(s_cast<int>(std::exp2(log_count(rng))), 0, SphereCount);
+				auto const first = start_index(rng);
+				for (int i = 0; i != SphereCount; ++i)
+				{
+					auto const in_contact = (i - first + SphereCount) % SphereCount < contact_count;
+					bodies[i].O2W(sphere_position(i, in_contact ? ContactZ : FreeZ));
+					bodies[i].VelocityWS({});
+				}
+
+				// Step one frame with two internal substeps, like the game. Count stale-event failures and continue on a replacement engine.
+				received = 0;
+				try
+				{
+					engine->Step(Engine::StepInput{
+						.m_bodies = body_ptrs,
+						.m_elapsed_seconds = 1.0f / 50.0f,
+						.m_substep_count = 2,
+					});
+				}
+				catch (std::exception const& ex)
+				{
+					if (std::string_view{ex.what()}.find("invalid collision endpoint") == std::string_view::npos)
+						throw;
+
+					failures.emplace_back(frames, ex.what());
+					PR_EXPECT(SUCCEEDED(engine->TryClose(INFINITE)));
+					engine = &prepare_engine();
+					continue;
+				}
+
+				// Record which power-of-two bucket this frame's event count fell into.
+				max_events = std::max(max_events, received);
+				auto const bucket = received == 0 ? 0 : std::min<int>(s_cast<int>(std::bit_width(s_cast<unsigned>(received))), isize(bucket_frames) - 1);
+				++bucket_frames[bucket];
+			}
+
+			// Report the measured failure rate and event-count coverage.
+			auto const elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			log_stream() << std::format("stale_event_stress frames={} seconds={:.1f} frames_per_second={:.0f} failures={} max_events={}\n",
+				frames, elapsed, frames / elapsed, failures.size(), max_events);
+			for (int b = 0; b != isize(bucket_frames); ++b)
+			{
+				if (bucket_frames[b] != 0)
+					log_stream() << std::format("  events < {:>6}: {} frames\n", b == 0 ? 1 : 1 << b, bucket_frames[b]);
+			}
+			for (auto const& [frame, message] : failures | std::views::take(8))
+				log_stream() << std::format("  failure at frame {}: {}\n", frame, message);
+
+			PR_EXPECT(failures.empty());
 		}
 	};
 }

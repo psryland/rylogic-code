@@ -15,9 +15,6 @@ namespace pr::physics
 
 	namespace
 	{
-		// A signed event capacity needs fewer than 32 geometrically growing copy prefixes.
-		constexpr auto MaxEventCopyPredicates = 32;
-
 		// Keep every typed section naturally aligned while preserving the legacy rigid-only offsets.
 		int64_t FrameOutputAlign(int64_t offset)
 		{
@@ -55,7 +52,7 @@ namespace pr::physics
 		inline static constexpr auto SubstepState = EUAVReg::u4;
 		inline static constexpr auto Events = EUAVReg::u5;
 		inline static constexpr auto Bodies = EUAVReg::u6;
-		inline static constexpr auto EventCopyPredicates = EUAVReg::u7;
+		inline static constexpr auto EventReadback = EUAVReg::u7;
 		inline static constexpr auto Articulations = EUAVReg::u8;
 		inline static constexpr auto ArticulationStates = EUAVReg::u9;
 		inline static constexpr auto ArticulationPositions = EUAVReg::u10;
@@ -73,17 +70,17 @@ namespace pr::physics
 		, m_cs_compact_events()
 		, m_cs_append_events()
 		, m_cs_gather_articulations()
-		, m_cs_event_copy_predicates()
+		, m_cs_copy_events()
 		, m_cmd_sig()
 		, m_r_output()
 		, m_r_substep_state()
-		, m_r_event_copy_predicates()
 		, m_layout()
 		, m_capacity()
 		, m_substep_state_active()
 		, m_dispatch_count()
 		, m_readback_count()
 		, m_frame_stamp()
+		, m_readback(gpu.m_job.m_gsync, 0)
 	{
 		// The serial reservation pass snapshots raw counters before the next substep resets them.
 		{
@@ -97,6 +94,11 @@ namespace pr::physics
 			m_cs_prepare_substep.m_sig = sig.Create(m_gpu, "Physics:PrepareSubstepOutputSig");
 			m_cs_prepare_substep.m_pso = ComputePSO(m_cs_prepare_substep.m_sig.get(), shader_code::prepare_substep_output).Create(m_gpu, "Physics:PrepareSubstepOutputPSO");
 		}
+	}
+	GpuFrameOutput::~GpuFrameOutput()
+	{
+		// A reservation recorded into a command list that was never submitted has no fence point to wait for, so release it before the pages are destroyed.
+		m_readback.CancelUnsubmitted();
 	}
 
 	// Create collision-event compaction and append pipelines only when a subscriber requests event capture.
@@ -171,21 +173,21 @@ namespace pr::physics
 		m_cs_gather_articulations.m_pso = ComputePSO(m_cs_gather_articulations.m_sig.get(), shader_code::gather_frame_articulations).Create(m_gpu, "Physics:GatherFrameArticulationsPSO");
 	}
 
-	// Create one predicate per candidate event prefix; the final prefix ends at the configured capacity.
-	void GpuFrameOutput::EnsureEventCopyPipeline(GpuJob& job)
+	// Create the event copy pipeline on first use; frames without event readback never need it.
+	void GpuFrameOutput::EnsureEventCopyPipeline()
 	{
-		// The predicate buffer remains allocated for future subscribed frames.
-		if (m_cs_event_copy_predicates.m_pso != nullptr)
+		// The pipeline remains available for future subscribed frames.
+		if (m_cs_copy_events.m_pso != nullptr)
 			return;
 
-		m_r_event_copy_predicates = m_gpu.CreateResource(ResDesc::Buf<uint64_t>(MaxEventCopyPredicates, {}).usage(EUsage::UnorderedAccess), job, "Physics:EventCopyPredicates");
 		auto sig = RootSig(ERootSigFlags::ComputeOnly)
 			.U32<cbFrameOutput>(EReg::Params)
 			.UAV(EReg::Header)
-			.UAV(EReg::EventCopyPredicates)
+			.UAV(EReg::Events)
+			.UAV(EReg::EventReadback)
 			;
-		m_cs_event_copy_predicates.m_sig = sig.Create(m_gpu, "Physics:EventCopyPredicatesSig");
-		m_cs_event_copy_predicates.m_pso = ComputePSO(m_cs_event_copy_predicates.m_sig.get(), shader_code::event_copy_predicates).Create(m_gpu, "Physics:EventCopyPredicatesPSO");
+		m_cs_copy_events.m_sig = sig.Create(m_gpu, "Physics:CopyCollisionEventsSig");
+		m_cs_copy_events.m_pso = ComputePSO(m_cs_copy_events.m_sig.get(), shader_code::copy_collision_events).Create(m_gpu, "Physics:CopyCollisionEventsPSO");
 	}
 
 	// Grow resources before command recording references the current allocation.
@@ -273,7 +275,7 @@ namespace pr::physics
 			EnsureArticulationGatherPipeline();
 		ResizeBuffers(job, resource_size, capture_substep_state);
 		if (event_capacity != 0)
-			EnsureEventCopyPipeline(job);
+			EnsureEventCopyPipeline();
 
 		// Only the header needs clearing; logical counts make stale body/event storage unreachable.
 		auto header = GpuFrameOutputHeader{
@@ -391,7 +393,7 @@ namespace pr::physics
 		job.m_barriers.Commit();
 	}
 
-	// Gather final bodies and record one readback with a GPU-selected event prefix.
+	// Gather final bodies and record one readback. Only the frame's retained events are copied; the GPU sets that count.
 	GpuFrameOutputReadback GpuFrameOutput::GatherAndReadback(GpuJob& job, int body_count, ID3D12Resource* bodies)
 	{
 		return GatherAndReadback(job, body_count, bodies, GpuArticulationMidpointOutput{});
@@ -533,46 +535,37 @@ namespace pr::physics
 			job.m_barriers.UAV(m_r_output.get()).Commit();
 		}
 
-		// Keep the header and bodies unconditional; derive event-copy decisions after all substeps have updated the frame-wide count.
+		// Keep the header and bodies unconditional. Event data is copied by a shader after all substeps have updated the frame-wide count,
+		// so only retained events are written and no CPU-side decision depends on a GPU value.
+		assert(m_readback.m_gsync == &job.m_gsync && "Frame output readback pages must be fenced by the recording job");
+		auto allocation = m_readback.Alloc(m_layout.m_readback_size, alignof(GpuFrameOutputHeader));
 		if (m_layout.m_event_capacity != 0)
 		{
 			job.m_barriers.Transition(m_r_output.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			job.m_barriers.Transition(m_r_event_copy_predicates.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			job.m_barriers.UAV(m_r_output.get());
+			job.m_barriers.Transition(allocation.m_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			job.m_barriers.Commit();
-			job.m_cmd_list.SetPipelineState(m_cs_event_copy_predicates.m_pso.get());
-			job.m_cmd_list.SetComputeRootSignature(m_cs_event_copy_predicates.m_sig.get());
+			job.m_cmd_list.SetPipelineState(m_cs_copy_events.m_pso.get());
+			job.m_cmd_list.SetComputeRootSignature(m_cs_copy_events.m_sig.get());
 			job.m_cmd_list.AddComputeRoot32BitConstants(cbFrameOutput{.event_capacity = m_layout.m_event_capacity});
 			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_output);
-			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_event_copy_predicates);
-			job.m_cmd_list.Dispatch(1, 1, 1);
+			job.m_cmd_list.AddComputeRootUnorderedAccessView({ m_r_output, m_layout.m_event_offset });
+			job.m_cmd_list.AddComputeRootUnorderedAccessView(GpuAddress(allocation.m_res, allocation.m_ofs + m_layout.m_event_offset));
+			job.m_cmd_list.Dispatch(FrameOutputEventCopyGroupCount, 1, 1);
 			++m_dispatch_count;
-			job.m_barriers.Transition(m_r_event_copy_predicates.get(), D3D12_RESOURCE_STATE_PREDICATION);
 		}
-		job.m_barriers.Transition(m_r_output.get(), D3D12_RESOURCE_STATE_COPY_SOURCE).Commit();
-		auto allocation = job.m_readback.Alloc(m_layout.m_readback_size, alignof(GpuFrameOutputHeader));
+		job.m_barriers.Transition(allocation.m_res, D3D12_RESOURCE_STATE_COPY_DEST);
+		job.m_barriers.Transition(m_r_output.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+		job.m_barriers.Commit();
 		if (m_layout.m_event_capacity == 0)
 		{
 			job.m_cmd_list.CopyBufferRegion(allocation, m_r_output.get(), 0);
 		}
 		else
 		{
+			// Copy the sections around the event range, which the shader has already written.
+			// Sections after the reserved event capacity keep their fixed offsets and must always be available to the caller.
 			job.m_cmd_list.CopyBufferRegion(allocation.m_res, allocation.m_ofs, m_r_output.get(), 0, m_layout.m_event_offset);
-
-			// Each candidate starts at the event base; only the smallest sufficient prefix is enabled by the GPU.
-			auto covered = int64_t{0};
-			auto prefix_capacity = int64_t{64};
-			for (auto index = int64_t{0}; covered < m_layout.m_event_capacity; ++index)
-			{
-				// D3D12 skips a predicated copy when EQUAL_ZERO matches the GPU flag.
-				covered = std::min(prefix_capacity, static_cast<int64_t>(m_layout.m_event_capacity));
-				auto bytes = covered * sizeof(GpuCollisionEvent);
-				job.m_cmd_list.get()->SetPredication(m_r_event_copy_predicates.get(), index * sizeof(uint64_t), D3D12_PREDICATION_OP_EQUAL_ZERO);
-				job.m_cmd_list.CopyBufferRegion(allocation.m_res, allocation.m_ofs + m_layout.m_event_offset, m_r_output.get(), m_layout.m_event_offset, bytes);
-				prefix_capacity *= 2;
-			}
-			job.m_cmd_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-
-			// Sections after the reserved event capacity retain their fixed offsets and must always be available to the caller.
 			if (m_layout.m_readback_size > m_layout.m_articulation_offset)
 			{
 				auto offset = m_layout.m_articulation_offset;
@@ -600,16 +593,16 @@ namespace pr::physics
 			.m_dispatch_count = m_dispatch_count,
 			.m_readback_count = m_readback_count,
 			.m_pad1 = 0,
-			.m_logical_bytes = static_cast<size_t>(m_layout.m_resource_size) + (m_substep_state_active ? sizeof(GpuSubstepOutputState) : 0) + (m_layout.m_event_capacity != 0 ? MaxEventCopyPredicates * sizeof(uint64_t) : 0),
-			.m_allocated_feature_bytes = static_cast<size_t>(m_capacity) + (m_r_substep_state != nullptr ? sizeof(GpuSubstepOutputState) : 0) + (m_r_event_copy_predicates != nullptr ? MaxEventCopyPredicates * sizeof(uint64_t) : 0),
+			.m_logical_bytes = static_cast<size_t>(m_layout.m_resource_size) + (m_substep_state_active ? sizeof(GpuSubstepOutputState) : 0),
+			.m_allocated_feature_bytes = static_cast<size_t>(m_capacity) + (m_r_substep_state != nullptr ? sizeof(GpuSubstepOutputState) : 0),
 			.m_readback_bytes = m_layout.m_event_capacity == 0 ? static_cast<size_t>(m_layout.m_readback_size) : 0,
 		};
 	}
 
-	// Calculate the fixed copies and the selected event prefix after the GPU count becomes CPU-visible.
+	// Calculate the bytes written into the readback after the GPU count becomes CPU-visible.
 	size_t GpuFrameOutput::TransferredBytes(GpuFrameOutputReadback const& readback)
 	{
-		// The completed count selects one prefix, but never changes the reserved readback allocation.
+		// The fixed sections are always copied; the event range holds exactly the retained events.
 		auto const& layout = readback.m_layout;
 		if (layout.m_event_capacity == 0)
 			return static_cast<size_t>(layout.m_readback_size);
@@ -618,15 +611,7 @@ namespace pr::physics
 		if (event_count < 0 || event_count > layout.m_event_capacity)
 			throw std::runtime_error("GPU frame output returned an invalid event count");
 
-		auto copied_events = int64_t{0};
-		if (event_count != 0)
-		{
-			copied_events = 64;
-			while (copied_events < event_count)
-				copied_events *= 2;
-			copied_events = std::min(copied_events, static_cast<int64_t>(layout.m_event_capacity));
-		}
-		return static_cast<size_t>(layout.m_event_offset + copied_events * sizeof(GpuCollisionEvent) + layout.m_readback_size - layout.m_articulation_offset);
+		return static_cast<size_t>(layout.m_event_offset + event_count * sizeof(GpuCollisionEvent) + layout.m_readback_size - layout.m_articulation_offset);
 	}
 
 	// Access the aggregate header after GPU completion.
