@@ -153,6 +153,7 @@ namespace pr::rdr12::ldraw
 		m_colour = m_base_colour;
 		m_emissive = 1.0f;
 		m_soft_depth = 0.0f;
+		m_additive = 0.0f;
 		PR_EXPAND(PR_DBG, g_ldr_object_tracker.add(this));
 	}
 	LdrObject::~LdrObject()
@@ -1149,6 +1150,29 @@ namespace pr::rdr12::ldraw
 		{
 			// Store the depth on the instance so it reaches the shader constants of every nugget drawn for it.
 			obj->m_soft_depth = depth;
+			return true;
+		}, name);
+	}
+
+	// Return the additive fraction of the first selected object.
+	float LdrObject::AdditiveFraction(char const* name) const
+	{
+		// A missing selection reports the normal blend of a new object.
+		auto obj = Child(name);
+		return obj ? obj->m_additive : 0.0f;
+	}
+
+	// Set the instance-owned fraction of weighted transparent light that adds to the scene rather than blending over it.
+	void LdrObject::AdditiveFraction(float fraction, char const* name)
+	{
+		// The fraction splits a fragment's alpha between blending and adding, so values outside [0,1] are caller errors.
+		assert(fraction >= 0.0f && fraction <= 1.0f);
+
+		// Each selected instance owns its fraction, even when models are shared.
+		Apply([&](LdrObject* obj)
+		{
+			// Store the fraction on the instance so it reaches the shader constants of every nugget drawn for it.
+			obj->m_additive = fraction;
 			return true;
 		}, name);
 	}

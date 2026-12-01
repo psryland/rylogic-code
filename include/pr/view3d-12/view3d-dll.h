@@ -1382,6 +1382,12 @@ namespace pr
 		struct ParticleDrawShaders
 		{
 			ShaderByteCode m_vertex;    // Procedural forward vertex shader. It reads the records at VIEW3D_PROCEDURAL_BUFFER0_REGISTER, one per instance.
+
+			// Optional simple-material forward pixel family that replaces the stock pixel shaders. The first three entries are all null, or all valid.
+			// The AlphaWeighted entry is required for EParticleBlend::Weighted batches. Order: Opaque, ReflectionAttrs, AlphaCollect, AlphaWeighted.
+			// See 'pr/view3d-12/shaders/forward_pixel.hlsli'.
+			ShaderByteCode m_pixel[ProceduralBinding::ForwardPixelCount];
+
 			uint32_t const* m_indices;  // Triangle list of logical vertex ids drawn for each record.
 			int m_index_count;          // Number of 'm_indices'. A positive multiple of 3.
 			int m_vertex_count;         // One more than the largest logical vertex id in 'm_indices'.
@@ -1407,7 +1413,7 @@ namespace pr
 		// indirect draw. Types with different particle states share a batch when they write the same render record.
 		struct ParticleBatchOptions
 		{
-			static constexpr int CurrentVersion = 1;
+			static constexpr int CurrentVersion = 2;
 
 			int m_struct_size;
 			int m_version;
@@ -2436,6 +2442,10 @@ extern "C"
 	// Its particles draw with the stock sprite batch. The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
+	// Fill 'out_sim' and 'out_draw' with the shaders of the stock atlas sprite type (see pr/game-systems/particles/particle_atlas_sprite.hlsli). It uses
+	// the stepped sprite's emitter parameters followed by a distortion rate, and its batch needs a texture: the atlas of cells. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+
 	// Fill 'out_preset' with the settings of a stock particle effect (see pr/game-systems/particles/particle_presets.h). The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticlePresetGet(pr::view3d::EParticlePreset preset, pr::view3d::ParticlePreset* out_preset);
 
@@ -2833,6 +2843,14 @@ extern "C"
 	// 'depth' must be non-negative. Name follows LdrObject::Apply; the getter returns the first match, or zero if absent.
 	VIEW3D_API float __stdcall View3D_ObjectSoftDepthGet(pr::view3d::Object object, char const* name);
 	VIEW3D_API void __stdcall View3D_ObjectSoftDepthSet(pr::view3d::Object object, float depth, char const* name);
+
+	// Get/Set the additive fraction of 'object': for its weighted transparent fragments, this fraction of each fragment's light (colour times
+	// alpha) adds to the scene behind it, and only the rest blends over it. Overlapping additive fragments therefore brighten each other
+	// rather than average, which suits glowing effects such as flames. Zero (the default) is a normal blend and one is purely additive.
+	// Sorted transparency ignores it. Applies to the stock weighted pixel shaders and to procedural families built with the stock entry-point
+	// macros. 'fraction' must be in [0,1]. Name follows LdrObject::Apply; the getter returns the first match, or zero if absent.
+	VIEW3D_API float __stdcall View3D_ObjectAdditiveFractionGet(pr::view3d::Object object, char const* name);
+	VIEW3D_API void __stdcall View3D_ObjectAdditiveFractionSet(pr::view3d::Object object, float fraction, char const* name);
 
 	// Resource batches ******************************
 

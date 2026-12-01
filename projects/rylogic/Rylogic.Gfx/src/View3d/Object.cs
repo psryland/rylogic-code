@@ -901,6 +901,24 @@ namespace Rylogic.Gfx
 				View3D_ObjectSoftDepthSet(Handle, depth, name);
 			}
 
+			/// <summary>Return the additive fraction of the first selected object, or zero when no object matches.</summary>
+			public float AdditiveFractionGet(string? name = null)
+			{
+				// Read the instance-owned fraction through the DLL boundary.
+				return View3D_ObjectAdditiveFractionGet(Handle, name);
+			}
+
+			/// <summary>
+			/// Set the fraction of the light (colour times alpha) of the selected objects' weighted transparent fragments that adds to the scene
+			/// behind them; only the rest blends over it. Overlapping additive fragments brighten each other rather than average, which suits
+			/// glowing effects such as flames. Zero (the default) is a normal blend and one is purely additive. Sorted transparency ignores it.
+			/// 'fraction' must be in [0,1]. Name follows ColourSet.</summary>
+			public void AdditiveFractionSet(float fraction, string? name = null)
+			{
+				// Apply the fraction to the selected instance scope.
+				View3D_ObjectAdditiveFractionSet(Handle, fraction, name);
+			}
+
 			/// <summary>
 			/// Get/Set the screen-door dither word of stock-shader draws of this object (or child objects matching 'name'; see ColourSet).
 			/// Zero (the default) draws every pixel. Build words with 'Population.DitherWord' to cross-fade this object with a population instance.</summary>

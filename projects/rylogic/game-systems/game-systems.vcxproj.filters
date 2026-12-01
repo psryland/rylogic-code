@@ -106,6 +106,18 @@
     <None Include="$(RylogicRoot)include\pr\game-systems\particles\particle_stepped_sprite.hlsli">
       <Filter>pr\particles</Filter>
     </None>
+    <None Include="$(RylogicRoot)include\pr\game-systems\particles\particle_atlas_sprite.hlsli">
+      <Filter>pr\particles</Filter>
+    </None>
+    <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_cs.hlsl">
+      <Filter>src\shaders</Filter>
+    </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_vs.hlsl">
+      <Filter>src\shaders</Filter>
+    </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_ps.hlsl">
+      <Filter>src\shaders</Filter>
+    </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_stepped_sprite_cs.hlsl">
       <Filter>src\shaders</Filter>
     </ShaderBuild>

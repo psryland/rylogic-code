@@ -289,6 +289,15 @@ namespace pr::rdr12
 		cb.soft_depth = depth != nullptr ? *depth : 0.0f;
 	}
 
+	// Set the additive fraction of a constants buffer. Instances without one blend normally.
+	template <typename TCBuf> requires (requires(TCBuf cb) { cb.additive_fraction; })
+	void SetAdditiveFraction(TCBuf& cb, BaseInstance const& inst)
+	{
+		// Zero sends all of a fragment's alpha to the normal blend.
+		auto fraction = inst.find<float>(EInstComp::AdditiveFraction);
+		cb.additive_fraction = fraction != nullptr ? *fraction : 0.0f;
+	}
+
 	// Set screen space, per instance constants
 	template <typename TCBuf> requires (requires(TCBuf cb) { cb.screen_dim; cb.size; cb.depth; })
 	void SetScreenSpace(TCBuf& cb, BaseInstance const& inst, Scene const& scene, v2 size, bool depth)

@@ -244,6 +244,7 @@ namespace pr::rdr12::shaders
 			SetReflectivity(cb, inst, material);
 			SetDither(cb, inst);
 			SetSoftDepth(cb, inst);
+			SetAdditiveFraction(cb, inst);
 
 			// Write the complete entry to the table
 			*elements++ = cb;
