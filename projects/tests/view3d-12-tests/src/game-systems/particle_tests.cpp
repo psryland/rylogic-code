@@ -1336,8 +1336,8 @@ namespace render_tests
 	{
 		auto fixture = Fixture(1);
 		{
-			// The batch has room for the default sprite type and the two types below.
-			auto particles = SpriteParticles(fixture, 16, 64, api::EParticleBlend::Sorted, 24);
+			// The batch has room for the default sprite type and the three types below.
+			auto particles = SpriteParticles(fixture, 16, 64, api::EParticleBlend::Sorted, 28);
 
 			// Create an emitter of red sprites of 'type' at world (x, 0) moving at 'vx', living 10 s.
 			auto emitter = [&](int type, float x, float vx)
@@ -1366,6 +1366,23 @@ namespace render_tests
 			particles.Step(4.0);
 			Require(RedAt(fixture.Image(), -20.0f) < 0.01f, "The sprite was not black after the step in its curve");
 
+			// The curve eases into and out of its keys. A sprite that brightens from black to full red over its life (keys at 0 and 1) is still almost
+			// black a tenth of the way through, where a linear blend would already be a tenth of the way to red. It is half way at half its life.
+			particles.Reset();
+			auto ease = ParticleSpriteConstants{ .key_count = 2 };
+			ease.keys[0] = { .t = 0.0f, .size = 1.0f, .colour = 0xFF000000U };
+			ease.keys[1] = { .t = 1.0f, .size = 1.0f, .colour = 0xFFFFFFFFU };
+			auto eased = particles.SpriteTypeCreate(particles.m_batch, 4, 4, ease);
+			particles.Burst(emitter(eased, -20.0f, 0.0f), 1);
+			particles.Burst(emitter(particles.m_type, 20.0f, 0.0f), 1);
+			particles.Step(BirthStep);
+			particles.Step(1.0);
+			auto full = RedAt(fixture.Image(), 20.0f);
+			auto early = RedAt(fixture.Image(), -20.0f);
+			particles.Step(4.0);
+			auto half = RedAt(fixture.Image(), -20.0f);
+			Require(early < 0.05f * full, "The sprite curve did not ease out of its first key");
+			Require(std::abs(half - 0.5f * full) < 0.05f * full, "The eased sprite curve was not half way at half its life");
 			// A sprite moving at 10 m/s with a 1 s streak spans 10 m behind its centre, as a soft ellipse that is most opaque halfway along the streak.
 			// After 2 s its centre is at x = 20, so it covers x = 8 to 22 with its most opaque point at x = 15. A round sprite covers only its centre.
 			particles.Reset();

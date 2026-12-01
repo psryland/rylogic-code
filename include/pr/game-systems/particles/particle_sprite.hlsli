@@ -54,7 +54,7 @@ struct ParticleSpriteConstants
 	float flicker;        // Largest fraction of the brightness removed by flicker. [0, 1]. Zero for none.
 	float flicker_rate;   // Typical flickers per second.
 	float streak;         // Seconds of motion that a sprite is stretched along, behind its centre. Zero for round sprites.
-	ParticleCurveKey keys[ParticleCurveKeyMax]; // The curve, interpolated linearly between keys and held constant beyond the first and last keys.
+	ParticleCurveKey keys[ParticleCurveKeyMax]; // The curve, eased smoothly between keys (see ParticleSpriteCurve) and held constant beyond the first and last keys.
 };
 
 // The state of one sprite particle.
@@ -114,6 +114,29 @@ float3 ParticleRandomInBall(float3 u)
 	return float3(r * cosine, r * sine, z) * pow(u.z, 1.0f / 3.0f);
 }
 
+// Return the slope of a sprite curve's values 'v' at key 'k' of 'n', where 'kt' are the keys' times. The slope is zero at the first and last keys, at
+// steps, and wherever the curve turns (a peak or a trough), so the curve eases to a stop there and never overshoots its keys. Elsewhere it is a
+// weighted harmonic mean of the slopes to the neighbouring keys, so the curve passes smoothly through a key between rising (or falling) values.
+float4 ParticleCurveSlope(float4 v[ParticleCurveKeyMax], float kt[ParticleCurveKeyMax], uint k, uint n)
+{
+	// The end keys, and keys beside a step, have no slope.
+	if (k == 0 || k + 1 >= n)
+		return float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+	float h0 = kt[k] - kt[k - 1];
+	float h1 = kt[k + 1] - kt[k];
+	if (h0 <= 0.0f || h1 <= 0.0f)
+		return float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+	// Each component is flat where the slopes either side differ in sign or one is zero. Otherwise, weighting the mean by the neighbouring spans
+	// keeps the curve monotonic between keys. Flat components divide by one, so they never divide by zero.
+	float4 d0 = (v[k] - v[k - 1]) / h0;
+	float4 d1 = (v[k + 1] - v[k]) / h1;
+	float4 turning = float4(d0 * d1 <= 0.0f);
+	float4 den = (1.0f - turning) * ((2.0f * h1 + h0) * d1 + (h1 + 2.0f * h0) * d0) + turning;
+	return (1.0f - turning) * 3.0f * (h0 + h1) * d0 * d1 / den;
+}
+
 // Return the size and colour multipliers of the curve in 'c' at the fraction 't' of a sprite's life.
 void ParticleSpriteCurve(ParticleSpriteConstants c, float t, out float size, out float4 colour)
 {
@@ -123,18 +146,50 @@ void ParticleSpriteCurve(ParticleSpriteConstants c, float t, out float size, out
 	if (c.key_count == 0)
 		return;
 
-	// Each key replaces the value once 't' passes it, blending in from the previous key. Keys are in order, so the value at the previous key is
-	// already exact when the blend to the next key starts. Keys at equal 't' make a step.
-	size = c.keys[0].size;
-	colour = ParticleUnpackColour(c.keys[0].colour);
-	for (uint i = 1; i < min(c.key_count, ParticleCurveKeyMax); ++i)
+	// Gather the keys' times and values. The size travels in the first component of a vector so it shares the colour's interpolation.
+	uint n = min(c.key_count, ParticleCurveKeyMax);
+	float kt[ParticleCurveKeyMax];
+	float4 col[ParticleCurveKeyMax];
+	float4 sz[ParticleCurveKeyMax];
+	for (uint k = 0; k != ParticleCurveKeyMax; ++k)
 	{
-		ParticleCurveKey a = c.keys[i - 1];
-		ParticleCurveKey b = c.keys[i];
-		float f = b.t > a.t ? saturate((t - a.t) / (b.t - a.t)) : (t >= b.t ? 1.0f : 0.0f);
-		size = lerp(size, b.size, f);
-		colour = lerp(colour, ParticleUnpackColour(b.colour), f);
+		// Unused keys repeat the last used key.
+		uint j = min(k, n - 1);
+		kt[k] = c.keys[j].t;
+		col[k] = ParticleUnpackColour(c.keys[j].colour);
+		sz[k] = float4(c.keys[j].size, 0.0f, 0.0f, 0.0f);
 	}
+
+	// The curve holds its first and last values beyond its end keys.
+	if (t < kt[0] || n == 1)
+	{
+		size = sz[0].x;
+		colour = col[0];
+		return;
+	}
+	if (t >= kt[n - 1])
+	{
+		size = sz[n - 1].x;
+		colour = col[n - 1];
+		return;
+	}
+
+	// Find the span of keys that contains 't'. Keys at equal 't' make a step, because 't' moves past both together.
+	uint i = 1;
+	while (i + 1 < n && t >= kt[i])
+		++i;
+
+	// Blend across the span with a cubic that matches the values and slopes at both of its keys, so size and colour change smoothly through every key.
+	float h = kt[i] - kt[i - 1];
+	float s = saturate((t - kt[i - 1]) / h);
+	float s2 = s * s;
+	float s3 = s2 * s;
+	float w_a = 2.0f * s3 - 3.0f * s2 + 1.0f;
+	float w_ma = (s3 - 2.0f * s2 + s) * h;
+	float w_b = -2.0f * s3 + 3.0f * s2;
+	float w_mb = (s3 - s2) * h;
+	colour = w_a * col[i - 1] + w_ma * ParticleCurveSlope(col, kt, i - 1, n) + w_b * col[i] + w_mb * ParticleCurveSlope(col, kt, i, n);
+	size = (w_a * sz[i - 1] + w_ma * ParticleCurveSlope(sz, kt, i - 1, n) + w_b * sz[i] + w_mb * ParticleCurveSlope(sz, kt, i, n)).x;
 }
 
 // Make the record that the sprite vertex shader draws for a sprite at 'position', moving at 'velocity', at 'age'. Size and colour blend from birth to
