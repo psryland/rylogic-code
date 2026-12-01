@@ -51,6 +51,10 @@ struct ElementConstants
 	// Soft intersections
 	float soft_depth; // View depth over which transparent fragments fade out in front of the opaque scene, and weighted fragments also in front
 	                  // of the nearest sorted transparent layer. Zero means hard intersections
+
+	// Additive light
+	float additive_fraction; // Fraction of a weighted fragment's light that adds to the scene rather than blending over it. Zero is a normal blend
+	uint3 pad0;
 };
 
 // Constants used for radial fading.

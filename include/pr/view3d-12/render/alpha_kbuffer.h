@@ -18,6 +18,7 @@ namespace pr::rdr12
 		// Render target formats of the weighted transparency buffers. The weighted pass PSO must use the same formats.
 		inline static constexpr DXGI_FORMAT WeightedAccumFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		inline static constexpr DXGI_FORMAT WeightedRevealFormat = DXGI_FORMAT_R16G16_FLOAT;
+		inline static constexpr DXGI_FORMAT WeightedAddFormat = DXGI_FORMAT_R11G11B10_FLOAT;
 
 		Texture2DPtr m_opaque_colour_1x; // 1x resolved opaque colour used as the base for alpha resolve
 		Texture2DPtr m_alpha_colour;     // Per-pixel nearest four alpha colours, RGBA8 packed in uint lanes
@@ -26,6 +27,8 @@ namespace pr::rdr12
 		Texture2DPtr m_weighted_behind;  // Weighted transparency accumulation (premultiplied rgb, alpha) of fragments behind the nearest K-buffer layer
 		Texture2DPtr m_weighted_front;   // Weighted transparency accumulation (premultiplied rgb, alpha) of fragments in front of the nearest K-buffer layer
 		Texture2DPtr m_weighted_reveal;  // Product of (1 - alpha) of the weighted fragments: r = behind group, g = front group
+		Texture2DPtr m_weighted_add_behind; // Summed additive light of weighted fragments behind the nearest K-buffer layer
+		Texture2DPtr m_weighted_add_front;  // Summed additive light of weighted fragments in front of the nearest K-buffer layer
 		D3DPtr<ID3D12RootSignature> m_signature_alpha_resolve;
 		D3DPtr<ID3D12PipelineState> m_pso_alpha_resolve;
 

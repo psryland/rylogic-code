@@ -10,6 +10,8 @@ Texture2D<uint4>   g_alpha_depth :register(t2);
 Texture2D<float4>  g_weighted_behind :register(t3);
 Texture2D<float4>  g_weighted_front :register(t4);
 Texture2D<float2>  g_weighted_reveal :register(t5);
+Texture2D<float3>  g_weighted_add_behind :register(t6);
+Texture2D<float3>  g_weighted_add_front :register(t7);
 
 // Root constants for the resolve pass.
 cbuffer CBufAlphaResolve :register(b0)
@@ -58,6 +60,10 @@ float4 PSAlphaResolve(PSIn_KBufferResolve In) :SV_Target
 	if (reveal.r != 1.0f)
 		base.rgb = CompositeWeighted(base.rgb, g_weighted_behind.Load(int3(pix, 0)), reveal.r);
 
+	// Add the light of the additive part of the behind group. It is not hidden by its own group, but is hidden by the layers in front of it.
+	float3 add_behind = g_weighted_add_behind.Load(int3(pix, 0));
+	base.rgb += add_behind;
+
 	// Merge each alpha layer from back to front.
 	if (DepthOf(alpha_depth.w) != KBufferDepthFar)
 	{
@@ -84,8 +90,12 @@ float4 PSAlphaResolve(PSIn_KBufferResolve In) :SV_Target
 	if (reveal.g != 1.0f)
 		base.rgb = CompositeWeighted(base.rgb, g_weighted_front.Load(int3(pix, 0)), reveal.g);
 
+	// Add the light of the additive part of the front group.
+	float3 add_front = g_weighted_add_front.Load(int3(pix, 0));
+	base.rgb += add_front;
+
 	// Dither only composited pixels. Opaque-only pixels were dithered when drawn, and their stored values are already exact 8-bit steps.
-	if (oia.a != 0.0f || DepthOf(alpha_depth.x) != KBufferDepthFar || any(reveal != 1.0f))
+	if (oia.a != 0.0f || DepthOf(alpha_depth.x) != KBufferDepthFar || any(reveal != 1.0f) || any(add_behind + add_front != 0.0f))
 		base.rgb = DitherSrgb8(base.rgb, uint2(pix), g_dither_amount, 2);
 
 	return base;

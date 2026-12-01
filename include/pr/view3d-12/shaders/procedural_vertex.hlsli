@@ -62,6 +62,8 @@ struct View3DForwardElement
 	uint dither;
 	float emissive_scale;
 	float soft_depth;
+	float additive_fraction;
+	uint3 pad0;
 };
 
 // Stock per-element constants consumed by a procedural ShadowMap vertex wrapper. Bind the table as 'StructuredBuffer<View3DShadowElement>'.

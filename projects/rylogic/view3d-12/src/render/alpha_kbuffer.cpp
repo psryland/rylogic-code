@@ -36,6 +36,8 @@ namespace pr::rdr12
 		, m_weighted_behind()
 		, m_weighted_front()
 		, m_weighted_reveal()
+		, m_weighted_add_behind()
+		, m_weighted_add_front()
 		, m_signature_alpha_resolve()
 		, m_pso_alpha_resolve()
 	{}
@@ -50,6 +52,8 @@ namespace pr::rdr12
 		m_weighted_behind = nullptr;
 		m_weighted_front = nullptr;
 		m_weighted_reveal = nullptr;
+		m_weighted_add_behind = nullptr;
+		m_weighted_add_front = nullptr;
 		m_signature_alpha_resolve = nullptr;
 		m_pso_alpha_resolve = nullptr;
 	}
@@ -89,9 +93,16 @@ namespace pr::rdr12
 		m_weighted_front = factory.CreateTexture2D(TextureDesc(AutoId, accum_desc).name("KBuffer-WeightedFront"));
 		m_weighted_reveal = factory.CreateTexture2D(TextureDesc(AutoId, reveal_desc).name("KBuffer-WeightedReveal"));
 
+		// Additive light is a positive linear sum, so an unsigned packed float target is enough.
+		auto add_desc = ResDesc::Tex2D(Image{ size.x, size.y, nullptr, WeightedAddFormat }, 1U, EUsage::RenderTarget)
+			.clear(ClearValue(WeightedAddFormat, ColourZero))
+			.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		m_weighted_add_behind = factory.CreateTexture2D(TextureDesc(AutoId, add_desc).name("KBuffer-WeightedAddBehind"));
+		m_weighted_add_front = factory.CreateTexture2D(TextureDesc(AutoId, add_desc).name("KBuffer-WeightedAddFront"));
+
 		// Create the root signature for the alpha resolve pass
 		m_signature_alpha_resolve = RootSig(ERootSigFlags::GraphicsOnly)
-			.SRV(EReg::OpaqueColour, 6, D3D12_SHADER_VISIBILITY_PIXEL)
+			.SRV(EReg::OpaqueColour, 8, D3D12_SHADER_VISIBILITY_PIXEL)
 			.U32(EReg::Constants, 1, D3D12_SHADER_VISIBILITY_PIXEL)
 			.Create(rdr.d3d(), "KBufferAlphaResolveSig");
 
@@ -160,6 +171,8 @@ namespace pr::rdr12
 		bb.Transition(m_weighted_behind->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 		bb.Transition(m_weighted_front->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 		bb.Transition(m_weighted_reveal->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+		bb.Transition(m_weighted_add_behind->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+		bb.Transition(m_weighted_add_front->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 		bb.Commit();
 
 		// The weighted targets are cleared every frame, so the resolve can detect untouched pixels from the reveal value alone.
@@ -168,6 +181,8 @@ namespace pr::rdr12
 		cmd_list.ClearRenderTargetView(m_weighted_behind->m_rtv.m_cpu, clear_accum);
 		cmd_list.ClearRenderTargetView(m_weighted_front->m_rtv.m_cpu, clear_accum);
 		cmd_list.ClearRenderTargetView(m_weighted_reveal->m_rtv.m_cpu, clear_reveal);
+		cmd_list.ClearRenderTargetView(m_weighted_add_behind->m_rtv.m_cpu, clear_accum);
+		cmd_list.ClearRenderTargetView(m_weighted_add_front->m_rtv.m_cpu, clear_accum);
 
 		auto alpha_colour_uav = heap_view.Add(m_alpha_colour->m_uav);
 		auto alpha_depth_uav = heap_view.Add(m_alpha_depth->m_uav);
@@ -212,10 +227,12 @@ namespace pr::rdr12
 		bb.Transition(m_weighted_behind->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_weighted_front->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Transition(m_weighted_reveal->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		bb.Transition(m_weighted_add_behind->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		bb.Transition(m_weighted_add_front->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		bb.Commit();
 
-		// The table order matches the resolve shader's registers t0..t5
-		Descriptor descriptors[] = { m_opaque_colour_1x->m_srv, m_alpha_colour->m_srv, m_alpha_depth->m_srv, m_weighted_behind->m_srv, m_weighted_front->m_srv, m_weighted_reveal->m_srv };
+		// The table order matches the resolve shader's registers t0..t7
+		Descriptor descriptors[] = { m_opaque_colour_1x->m_srv, m_alpha_colour->m_srv, m_alpha_depth->m_srv, m_weighted_behind->m_srv, m_weighted_front->m_srv, m_weighted_reveal->m_srv, m_weighted_add_behind->m_srv, m_weighted_add_front->m_srv };
 		auto textures = heap_view.Add(descriptors);
 
 		cmd_list.SetPipelineState(m_pso_alpha_resolve.get());
@@ -233,7 +250,7 @@ namespace pr::rdr12
 	AlphaKBuffer::operator bool() const
 	{
 		// The raster path does not depend on reflection attributes.
-		return m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr;
+		return m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr && m_weighted_add_behind != nullptr && m_weighted_add_front != nullptr;
 	}
 }
 

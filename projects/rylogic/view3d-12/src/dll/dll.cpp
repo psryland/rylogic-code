@@ -3499,6 +3499,20 @@ VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(view3d::ParticleSi
 	}
 	CatchAndReport(View3D_ParticleSteppedSpriteShaders, , FALSE);
 }
+VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+{
+	try
+	{
+		// The shaders are static data and need no renderer.
+		if (out_sim == nullptr || out_draw == nullptr)
+			throw std::invalid_argument("Particle atlas sprite shaders outputs are required");
+
+		*out_sim = game_systems::particles::ParticleSystem::AtlasSpriteSimShaders();
+		*out_draw = game_systems::particles::ParticleSystem::AtlasSpriteDrawShaders();
+		return TRUE;
+	}
+	CatchAndReport(View3D_ParticleAtlasSpriteShaders, , FALSE);
+}
 VIEW3D_API BOOL __stdcall View3D_ParticlePresetGet(view3d::EParticlePreset preset, view3d::ParticlePreset* out_preset)
 {
 	try
@@ -4652,6 +4666,34 @@ VIEW3D_API void __stdcall View3D_ObjectSoftDepthSet(view3d::Object object, float
 		object->SoftDepth(depth, name);
 	}
 	CatchAndReport(View3D_ObjectSoftDepthSet, ,);
+}
+
+// Return the additive fraction of the first selected object.
+VIEW3D_API float __stdcall View3D_ObjectAdditiveFractionGet(view3d::Object object, char const* name)
+{
+	// Use the normal DLL error reporting and serialization boundary.
+	try
+	{
+		// Read only instance state, never shared model data.
+		Validate(object);
+		DllLockGuard;
+		return object->AdditiveFraction(name);
+	}
+	CatchAndReport(View3D_ObjectAdditiveFractionGet, , 0.0f);
+}
+
+// Set the additive fraction of weighted transparent light. See View3D_ObjectAdditiveFractionSet's public contract.
+VIEW3D_API void __stdcall View3D_ObjectAdditiveFractionSet(view3d::Object object, float fraction, char const* name)
+{
+	// Use the normal DLL error reporting and serialization boundary.
+	try
+	{
+		// Validate before applying the change to the requested hierarchy.
+		Validate(object);
+		DllLockGuard;
+		object->AdditiveFraction(fraction, name);
+	}
+	CatchAndReport(View3D_ObjectAdditiveFractionSet, ,);
 }
 
 // Reset the object colour back to its default

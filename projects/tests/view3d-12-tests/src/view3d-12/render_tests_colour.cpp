@@ -643,6 +643,57 @@ namespace render_tests
 		fixture.CheckDebugLayer();
 		std::cout << "PASS soft depth sorted/weighted/sorted layer/far plane (" << samples << "x)\n";
 	}
+
+	// Check that an additive fraction moves weighted transparent light from the blend to an additive sum, in both weighted groups.
+	void AdditiveFractionTests(int samples)
+	{
+		// Mark a quad's nugget for the weighted pass and give it an additive fraction.
+		auto fixture = Fixture(samples);
+		auto weighted = [&](float depth, unsigned colour, float fraction)
+		{
+			auto quad = fixture.Quad(depth, colour);
+			View3D_ObjectNuggetFlagsSet(quad, api::ENuggetFlag::AlphaWeighted, TRUE, nullptr, 0);
+			View3D_ObjectAdditiveFractionSet(quad, fraction, nullptr);
+			fixture.CheckErrors();
+			return quad;
+		};
+
+		// The fraction defaults to zero and round-trips.
+		auto probe = fixture.Quad(10, 0x80FF0000);
+		Require(View3D_ObjectAdditiveFractionGet(probe, nullptr) == 0.0f, "New object additive fraction is not zero");
+		Require(View3D_ObjectAdditiveFractionGet(probe, "Missing") == 0.0f, "Missing selection did not return the neutral additive fraction");
+		View3D_ObjectAdditiveFractionSet(probe, 0.5f, nullptr);
+		Require(View3D_ObjectAdditiveFractionGet(probe, nullptr) == 0.5f, "Additive fraction did not round-trip");
+
+		// Two purely additive half-transparent red layers sum to full red, where a normal blend averages to 0.75.
+		fixture.Clear();
+		weighted(10, 0x80FF0000, 1.0f);
+		weighted(20, 0x80FF0000, 1.0f);
+		Expect(fixture.Image(), 1.0f, 0, 0);
+
+		// A half-additive layer over opaque blue hides only a quarter of it: blue = 0.75, red = 0.25 blended + 0.25 added.
+		fixture.Clear();
+		fixture.Quad(20, 0xFF0000FF);
+		weighted(18, 0x80FF0000, 0.5f);
+		Expect(fixture.Image(), 0.5f, 0, 0.75f);
+
+		// Additive light behind a K-buffer layer is hidden by that layer: red = 0.5 * 0.5, green = 0.5.
+		fixture.Clear();
+		weighted(20, 0x80FF0000, 1.0f);
+		fixture.Quad(10, 0x8000FF00);
+		Expect(fixture.Image(), 0.25f, 0.5f, 0);
+
+		// Additive light in front of a K-buffer layer is added after it: red = 0.5, green = 0.5.
+		fixture.Clear();
+		weighted(10, 0x80FF0000, 1.0f);
+		fixture.Quad(20, 0x8000FF00);
+		Expect(fixture.Image(), 0.5f, 0.5f, 0);
+
+		// Any DLL or GPU validation error fails the fixture.
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+		std::cout << "PASS additive fraction sum/partial/behind/front (" << samples << "x)\n";
+	}
 }
 
 namespace pr::unittests::view3d12
@@ -670,6 +721,11 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::SoftDepthTests(1);
 		render_tests::SoftDepthTests(4);
+	}
+	PRUnitTest(View3d12_AdditiveFraction, Extended | Serial)
+	{
+		render_tests::AdditiveFractionTests(1);
+		render_tests::AdditiveFractionTests(4);
 	}
 	PRUnitTest(View3d12_EmissiveScale, Extended | Serial)
 	{

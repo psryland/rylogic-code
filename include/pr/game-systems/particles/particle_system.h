@@ -39,6 +39,13 @@ namespace pr::game_systems::particles
 		// The simulation shaders of the stock stepped sprite type (see particle_stepped_sprite.hlsli). It draws with the stock sprite batch. The data is static.
 		static pr::view3d::ParticleSimShaders SteppedSpriteSimShaders();
 
+		// The simulation shaders of the stock atlas sprite type (see particle_atlas_sprite.hlsli). It moves as a stepped sprite and draws with the atlas
+		// sprite batch (see AtlasSpriteDrawShaders). The data is static.
+		static pr::view3d::ParticleSimShaders AtlasSpriteSimShaders();
+
+		// The drawing shaders of a batch of stock atlas sprite records. The batch needs a texture: the atlas of cells. The data is static.
+		static pr::view3d::ParticleDrawShaders AtlasSpriteDrawShaders();
+
 		// The simulation shaders of the stock debris type (see particle_debris.hlsli). It draws with the stock mesh batch. The data is static.
 		static pr::view3d::ParticleSimShaders DebrisSimShaders();
 

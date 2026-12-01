@@ -331,17 +331,21 @@ namespace pr::rdr12
 		psdesc.SampleDesc = MultiSamp(1, 0);
 		m_alpha_pipe_state = psdesc;
 
-		// Weighted transparency accumulates into three 1x targets after the K-buffer collection. Accumulation adds, and reveal multiplies by (1 - alpha).
+		// Weighted transparency accumulates into five 1x targets after the K-buffer collection. Accumulation and additive light add, and reveal multiplies by (1 - alpha).
 		// The alpha variant nuggets set their own blend for render target 0, so 'ApplyWeightedBlend' restores the additive blend after composition.
 		psdesc.PS = shader_code::forward_alpha_weighted_ps;
-		psdesc.NumRenderTargets = 3U;
+		psdesc.NumRenderTargets = 5U;
 		psdesc.RTVFormats[0] = AlphaKBuffer::WeightedAccumFormat;
 		psdesc.RTVFormats[1] = AlphaKBuffer::WeightedAccumFormat;
 		psdesc.RTVFormats[2] = AlphaKBuffer::WeightedRevealFormat;
+		psdesc.RTVFormats[3] = AlphaKBuffer::WeightedAddFormat;
+		psdesc.RTVFormats[4] = AlphaKBuffer::WeightedAddFormat;
 		psdesc.BlendState = BlendStateDesc{}
 			.enable(0).blend(0, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE).blend_alpha(0, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE)
 			.enable(1).blend(1, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE).blend_alpha(1, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE)
-			.enable(2).blend(2, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_INV_SRC_COLOR).blend_alpha(2, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_INV_SRC_ALPHA);
+			.enable(2).blend(2, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_INV_SRC_COLOR).blend_alpha(2, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_INV_SRC_ALPHA)
+			.enable(3).blend(3, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE).blend_alpha(3, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE)
+			.enable(4).blend(4, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE).blend_alpha(4, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE);
 		psdesc.BlendState.IndependentBlendEnable = TRUE;
 		m_alpha_weighted_pipe_state = psdesc;
 
@@ -587,9 +591,11 @@ namespace pr::rdr12
 				bb_weighted.Transition(kbuf.m_weighted_behind->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 				bb_weighted.Transition(kbuf.m_weighted_front->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 				bb_weighted.Transition(kbuf.m_weighted_reveal->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+				bb_weighted.Transition(kbuf.m_weighted_add_behind->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+				bb_weighted.Transition(kbuf.m_weighted_add_front->m_res.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 				bb_weighted.Commit();
 
-				D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { kbuf.m_weighted_behind->m_rtv.m_cpu, kbuf.m_weighted_front->m_rtv.m_cpu, kbuf.m_weighted_reveal->m_rtv.m_cpu };
+				D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { kbuf.m_weighted_behind->m_rtv.m_cpu, kbuf.m_weighted_front->m_rtv.m_cpu, kbuf.m_weighted_reveal->m_rtv.m_cpu, kbuf.m_weighted_add_behind->m_rtv.m_cpu, kbuf.m_weighted_add_front->m_rtv.m_cpu };
 				m_alp_list.OMSetRenderTargets({ rtvs, _countof(rtvs) }, FALSE, nullptr);
 				DrawNuggets(frame, m_alp_list, m_alpha_weighted_pipe_state, std::span{ *drawlist }.subspan(s_cast<size_t>(weighted_start), s_cast<size_t>(alpha_end - weighted_start)), weighted_start, ESubPass::AlphaWeighted);
 			}

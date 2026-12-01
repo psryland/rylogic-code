@@ -50,6 +50,7 @@ namespace pr::rdr12::ldraw
 		x(float       ,m_env         ,EInstComp::EnvMapReflectivity)/*      4 bytes, align 4 */\
 		x(float       ,m_emissive    ,EInstComp::EmissiveScale     )/*      4 bytes, align 4 */\
 		x(float       ,m_soft_depth  ,EInstComp::SoftDepth         )/*      4 bytes, align 4 */\
+		x(float       ,m_additive    ,EInstComp::AdditiveFraction  )/*      4 bytes, align 4 */\
 		x(EInstFlag   ,m_iflags      ,EInstComp::Flags             )/*      4 bytes, align 4 */\
 		x(SKOverride  ,m_sko         ,EInstComp::SortkeyOverride   )/*      8 bytes, align 4 */
 		PR_RDR12_INSTANCE_MEMBERS(RdrInstance , PR_RDR_INST);
@@ -305,6 +306,13 @@ namespace pr::rdr12::ldraw
 		// keeps hard intersections. The depth is in world units and must not be negative.
 		float SoftDepth(char const* name = nullptr) const;
 		void SoftDepth(float depth, char const* name = nullptr);
+
+		// Get/Set the instance-owned additive fraction of this object or child objects matching 'name' (see Apply). For weighted transparent
+		// fragments, this fraction of the fragment's light (colour times alpha) adds to the scene behind it, and only the rest blends over it.
+		// Overlapping additive fragments therefore brighten each other rather than average. Zero (the default) is a normal blend and one is purely
+		// additive. Sorted transparency ignores it. 'fraction' must be in [0,1].
+		float AdditiveFraction(char const* name = nullptr) const;
+		void AdditiveFraction(float fraction, char const* name = nullptr);
 
 		// Get/Set the reflectivity of this object or child objects matching 'name' (see Apply)
 		float Reflectivity(char const* name = nullptr) const;

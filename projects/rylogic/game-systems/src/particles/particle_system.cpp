@@ -9,6 +9,7 @@
 #include "pr/game-systems/particles/particle_mesh.hlsli"
 #include "pr/game-systems/particles/particle_environment.hlsli"
 #include "pr/game-systems/particles/particle_stepped_sprite.hlsli"
+#include "pr/game-systems/particles/particle_atlas_sprite.hlsli"
 #include "pr/game-systems/particles/particle_bird.hlsli"
 #include "pr/game-systems/ocean/ocean_surface.h"
 #include "pr/game-systems/ocean/ocean_surface.hlsli"
@@ -55,6 +56,13 @@ namespace pr::game_systems::particles
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_spray_update_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_froth_emit_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_froth_update_cs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_emit_cs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_update_cs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_vs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps0.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps1.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps2.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps3.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_froth_vs.h)
 	}
 
@@ -120,6 +128,9 @@ namespace pr::game_systems::particles
 			}
 			return indices;
 		}();
+
+		// The atlas sprite draws one quad from logical vertices 0-3. See particle_atlas_sprite.hlsli.
+		constexpr auto AtlasSpriteIndices = std::array<uint32_t, ParticleAtlasSpriteIndexCount>{ 0, 1, 2, 0, 2, 3 };
 
 		// The bird draws seven triangles of its logical vertices (see particle_bird_vs.hlsl): two per wing root, one per wing tip, and the tail.
 		constexpr auto BirdIndices = []
@@ -396,6 +407,19 @@ namespace pr::game_systems::particles
 
 			auto const& shaders = options.m_shaders;
 			RequireBytecode(shaders.m_vertex, "Particle vertex shader is required");
+			if (shaders.m_pixel[0].m_bytecode != nullptr)
+			{
+				// A pixel family needs its first three entries, and the weighted entry when the batch draws with weighted transparency.
+				for (int i = 0; i != 3; ++i)
+					RequireBytecode(shaders.m_pixel[i], "Particle pixel shaders must have their first three entries, or none");
+
+				if (options.m_blend == pr::view3d::EParticleBlend::Weighted)
+					RequireBytecode(shaders.m_pixel[3], "Particle pixel shaders of weighted batches need the AlphaWeighted entry");
+			}
+			else if (shaders.m_pixel[1].m_bytecode != nullptr || shaders.m_pixel[2].m_bytecode != nullptr || shaders.m_pixel[3].m_bytecode != nullptr)
+			{
+				throw std::invalid_argument("Particle pixel shaders must have their first three entries, or none");
+			}
 			if (shaders.m_indices == nullptr || shaders.m_index_count < 3 || shaders.m_index_count % 3 != 0 || shaders.m_vertex_count < 1)
 				throw std::invalid_argument("Particle indices must be a non-empty triangle list over a positive vertex count");
 			if (std::any_of(shaders.m_indices, shaders.m_indices + shaders.m_index_count, [&](uint32_t i) { return i >= static_cast<uint32_t>(shaders.m_vertex_count); }))
@@ -1078,6 +1102,8 @@ namespace pr::game_systems::particles
 					.m_rdr_step = pr::view3d::ERenderStep::ForwardRender,
 					.m_constants = constants.data(),
 					.m_constants_size = constants.size(),
+					.m_forward_pixel_model = pr::view3d::EForwardPixelModel::Simple,
+					.m_forward_pixel = { shaders.m_pixel[0], shaders.m_pixel[1], shaders.m_pixel[2], shaders.m_pixel[3] },
 				},
 			};
 			auto forward = pr::view3d::ShaderPtr(View3D_ShaderCreate(shader_options));
@@ -1181,6 +1207,36 @@ namespace pr::game_systems::particles
 		return pr::view3d::ParticleSimShaders{
 			.m_emit = { compiled::particle_stepped_sprite_emit_cs, sizeof(compiled::particle_stepped_sprite_emit_cs) },
 			.m_update = { compiled::particle_stepped_sprite_update_cs, sizeof(compiled::particle_stepped_sprite_update_cs) },
+		};
+	}
+
+	// The simulation shaders of the stock atlas sprite type.
+	pr::view3d::ParticleSimShaders ParticleSystem::AtlasSpriteSimShaders()
+	{
+		return pr::view3d::ParticleSimShaders{
+			.m_emit = { compiled::particle_atlas_sprite_emit_cs, sizeof(compiled::particle_atlas_sprite_emit_cs) },
+			.m_update = { compiled::particle_atlas_sprite_update_cs, sizeof(compiled::particle_atlas_sprite_update_cs) },
+		};
+	}
+
+	// The draw shaders of a batch of stock atlas sprite records. The cells come from the batch's texture.
+	pr::view3d::ParticleDrawShaders ParticleSystem::AtlasSpriteDrawShaders()
+	{
+		return pr::view3d::ParticleDrawShaders{
+			.m_vertex = { compiled::particle_atlas_sprite_vs, sizeof(compiled::particle_atlas_sprite_vs) },
+			.m_pixel =
+			{
+				pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_ps0, sizeof(compiled::particle_atlas_sprite_ps0) },
+				pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_ps1, sizeof(compiled::particle_atlas_sprite_ps1) },
+				pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_ps2, sizeof(compiled::particle_atlas_sprite_ps2) },
+				pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_ps3, sizeof(compiled::particle_atlas_sprite_ps3) },
+			},
+			.m_indices = AtlasSpriteIndices.data(),
+			.m_index_count = static_cast<int>(AtlasSpriteIndices.size()),
+			.m_vertex_count = static_cast<int>(ParticleAtlasSpriteVertexCount),
+			.m_geom = pr::view3d::EGeom::Vert | pr::view3d::EGeom::Colr | pr::view3d::EGeom::Tex0,
+			.m_vertex_data = nullptr,
+			.m_vertex_stride = 0,
 		};
 	}
 

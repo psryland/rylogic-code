@@ -271,13 +271,13 @@ namespace pr::game_systems::particles
 			return texels;
 		}
 
-		// Texels per side of the dust texture.
-		constexpr int DustTextureSize = 128;
+		// Texels per side of the smoke puff texture.
+		constexpr int SmokePuffTextureSize = 128;
 
-		// Return the stock dust texture: a thin, wispy puff of smoke. It is white, so the sprite's colour tints it, and its alpha is the smoke's density.
+		// Return the stock smoke puff texture, used by smoke and dust: a thin, wispy puff of smoke. It is white, so the sprite's colour tints it, and its alpha is the smoke's density.
 		// The smoke is translucent even where it is thickest, and thins smoothly all the way out to near the sprite's rim, so overlapping puffs build
 		// up into a cloud without any one puff showing an edge. Texels are R8G8B8A8 with straight alpha.
-		std::vector<uint32_t> const& DustTexels()
+		std::vector<uint32_t> const& SmokePuffTexels()
 		{
 			static auto const texels = []
 			{
@@ -324,7 +324,7 @@ namespace pr::game_systems::particles
 					clumps.push_back({ 0.5f + r * std::cos(a), 0.5f + r * std::sin(a), radius });
 				}
 
-				constexpr auto n = DustTextureSize;
+				constexpr auto n = SmokePuffTextureSize;
 				auto result = std::vector<uint32_t>(static_cast<size_t>(n) * n);
 				for (auto y = 0; y != n; ++y)
 				{
@@ -467,13 +467,15 @@ namespace pr::game_systems::particles
 			}
 			case EParticlePreset::Smoke:
 			{
-				// Puffs fade in, grow, and fade out. A small lift against drag sets a slow rise, and drag carries the smoke with the wind.
+				// Puffs fade in, grow, and fade out. A small lift against drag sets a slow rise, and drag carries the smoke with the wind. The wispy puff
+				// texture is already translucent, so the curve fades in to full alpha; the texture's ragged streaks and the sprites' spin keep the
+				// sprite's outline from showing.
 				static ParticleSpriteConstants const constants = {
 					.key_count = 3,
 					.flicker = 0.0f,
 					.flicker_rate = 0.0f,
 					.streak = 0.0f,
-					.keys = { { 0.0f, 0.4f, 0x00FFFFFF }, { 0.15f, 0.7f, 0x90FFFFFF }, { 1.0f, 1.0f, 0x00FFFFFF } },
+					.keys = { { 0.0f, 0.4f, 0x00FFFFFF }, { 0.15f, 0.7f, 0xFFFFFFFF }, { 1.0f, 1.0f, 0x00FFFFFF } },
 				};
 				static ParticleSteppedSpriteEmitter const params = {
 					.position = { 0.0f, 0.0f, 0.0f, 0.3f },
@@ -488,7 +490,11 @@ namespace pr::game_systems::particles
 					.gravity = 0.0f,
 					.die_on_contact = 0,
 				};
-				return SteppedSprite(constants, params, EParticleBlend::Weighted, 8.0f, 0);
+				auto smoke = SteppedSprite(constants, params, EParticleBlend::Weighted, 8.0f, 0);
+				auto const& texels = SmokePuffTexels();
+				smoke.m_texels = texels.data();
+				smoke.m_texture_size = SmokePuffTextureSize;
+				return smoke;
 			}
 			case EParticlePreset::Dust:
 			{
@@ -521,9 +527,9 @@ namespace pr::game_systems::particles
 					.variety = 0.6f,
 				};
 				auto dust = SteppedSprite(constants, params, EParticleBlend::Weighted, 0.0f, 400);
-				auto const& texels = DustTexels();
+				auto const& texels = SmokePuffTexels();
 				dust.m_texels = texels.data();
-				dust.m_texture_size = DustTextureSize;
+				dust.m_texture_size = SmokePuffTextureSize;
 				return dust;
 			}
 			case EParticlePreset::Rain:

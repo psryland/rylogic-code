@@ -8,6 +8,7 @@
 #include "../view3d-12/render_test_support.h"
 #include "pr/game-systems/particles/particle_sprite.hlsli"
 #include "pr/game-systems/particles/particle_stepped_sprite.hlsli"
+#include "pr/game-systems/particles/particle_atlas_sprite.hlsli"
 #include "pr/game-systems/particles/particle_mesh.hlsli"
 #include "pr/game-systems/particles/particle_debris.hlsli"
 #include "pr/game-systems/particles/particle_spray.hlsli"
@@ -755,6 +756,138 @@ namespace render_tests
 			auto stats = api::DrawStats{};
 			Require(View3D_WindowDrawStats(fixture.m_window, stats) != FALSE, "Draw stats failed");
 			Require(stats.m_forward_indirect == 2, "Each batch should be one indirect draw");
+		}
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
+	// Atlas sprites stand on their positions, keep one cell of their range for life, and burn away from their faint parts as they age.
+	void ParticleAtlasSpriteTests()
+	{
+		auto fixture = Fixture(1);
+		{
+			using namespace pr::game_systems::particles;
+
+			// A two-cell atlas: the left cell is opaque red and the right one half-transparent green. Point sampling keeps the cells sharp.
+			auto texture_options = api::TextureOptions{};
+			texture_options.m_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			texture_options.m_resource_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+			texture_options.m_mips = 1;
+			texture_options.m_multisamp = { 1, 0 };
+			texture_options.m_t2s = { {1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {0,0,0,1} };
+			auto const texels = std::array<uint32_t, 2>{ 0xFF0000FFU, 0x8000FF00U };
+			auto texture = api::TexturePtr(View3D_TextureCreate(2, 1, texels.data(), sizeof(texels), texture_options));
+			auto sampler = View3D_SamplerCreateStock(api::EStockSampler::PointClamp);
+			fixture.CheckErrors();
+			Require(texture != nullptr && sampler != nullptr, "Atlas texture creation failed");
+
+			// A weighted batch of the stock atlas sprite draw, with the atlas as its texture.
+			auto particles = SpriteParticles(fixture, 16, 4);
+			auto sim = api::ParticleSimShaders{};
+			auto draw = api::ParticleDrawShaders{};
+			Require(View3D_ParticleAtlasSpriteShaders(&sim, &draw) != FALSE, "Particle atlas sprite shaders unavailable");
+			auto options = api::ParticleBatchOptions
+			{
+				.m_struct_size = sizeof(api::ParticleBatchOptions),
+				.m_version = api::ParticleBatchOptions::CurrentVersion,
+				.m_shaders = draw,
+				.m_capacity = 16,
+				.m_record_stride = sizeof(ParticleAtlasSpriteRecord),
+				.m_constants = nullptr,
+				.m_constants_size = 0,
+				.m_blend = api::EParticleBlend::Weighted,
+				.m_bbox = api::BBox{ {0, 0, 0, 1}, {100, 100, 100, 0} },
+				.m_texture = texture.get(),
+				.m_sampler = sampler,
+			};
+			auto object = api::Object{};
+			auto batch = -1;
+			View3D_ParticleBatchCreate(particles.m_system, options, "TestAtlas", &batch, &object);
+			fixture.CheckErrors();
+			fixture.m_objects.push_back(object);
+			View3D_WindowAddObject(fixture.m_window, object);
+
+			// Two types that show only the green cell, without distortion. One erodes fully by its death and the other does not erode.
+			auto make_type = [&](float erosion, char const* name)
+			{
+				// The atlas parameters are per type.
+				auto constants = ParticleAtlasSpriteConstants{};
+				constants.atlas = ParticleAtlas
+				{
+					.columns = 2, .rows = 1,
+					.first = 1, .count = 1,
+					.distortion = 0.0f,
+					.erosion = erosion,
+					.size_spread = 0.0f,
+				};
+				return particles.TypeCreate(api::ParticleTypeOptions
+				{
+					.m_struct_size = sizeof(api::ParticleTypeOptions),
+					.m_version = api::ParticleTypeOptions::CurrentVersion,
+					.m_shaders = sim,
+					.m_batch = batch,
+					.m_capacity = 8,
+					.m_max_emitters = 2,
+					.m_state_stride = sizeof(ParticleAtlasSpriteState),
+					.m_record_stride = sizeof(ParticleAtlasSpriteRecord),
+					.m_params_stride = sizeof(ParticleAtlasSpriteEmitter),
+					.m_constants = &constants,
+					.m_constants_size = sizeof(constants),
+				}, name);
+			};
+			auto eroding = make_type(1.0f, "TestAtlasEroding");
+			auto lasting = make_type(0.0f, "TestAtlasLasting");
+
+			// One still, white sprite that lives two seconds. Without gravity its up direction is z, along the view, so it is upright on screen. It stands
+			// below the centre of the view with its quad covering the centre, so only a quad that stands on its position covers the centre.
+			particles.Environment(0.0f, 0.0f);
+			auto params = ParticleAtlasSpriteEmitter{};
+			params.motion.position = { 0.0f, -6.0f, -ParticleDepth, 0.0f };
+			params.motion.lifetime = { 2.0f, 2.0f };
+			params.motion.size = { 8.0f, 8.0f };
+			params.motion.colour0 = 0xFFFFFFFFU;
+			params.motion.colour1 = 0xFFFFFFFFU;
+			params.motion.radius = 1.0f;
+			params.motion.collision_set = -1;
+			params.distortion_rate = 1.0f;
+
+			// Return the average linear red and green in a small square at the centre of the view.
+			auto colour_at_centre = [](std::vector<unsigned char> const& image)
+			{
+				auto red = 0.0f, green = 0.0f;
+				for (auto y = ImageSize / 2 - 1; y != ImageSize / 2 + 2; ++y)
+				{
+					for (auto x = ImageSize / 2 - 1; x != ImageSize / 2 + 2; ++x)
+					{
+						red += Linear(image[4 * (y * ImageSize + x) + 0]) / 9.0f;
+						green += Linear(image[4 * (y * ImageSize + x) + 1]) / 9.0f;
+					}
+				}
+				return std::pair{ red, green };
+			};
+
+			// A new eroding sprite shows only its cell, whole.
+			auto emitter = particles.EmitterCreate(eroding, &params, sizeof(params), 0.0f, 1);
+			particles.Burst(emitter, 1);
+			particles.Step(BirthStep);
+			Require(particles.Stats(eroding).m_live == 1, "Atlas sprite count is wrong");
+			auto [red0, green0] = colour_at_centre(fixture.Image());
+			Require(green0 > 0.1f && red0 < 0.01f, "A new atlas sprite does not show its cell");
+
+			// Near its death the threshold is above the cell's alpha, so the eroding sprite has burnt away.
+			particles.Step(1.8);
+			Require(particles.Stats(eroding).m_live == 1, "The eroding atlas sprite died early");
+			auto [red1, green1] = colour_at_centre(fixture.Image());
+			Require(green1 < 0.01f && red1 < 0.01f, "An atlas sprite does not erode as it ages");
+
+			// A sprite of the same age that does not erode still shows its cell.
+			auto emitter2 = particles.EmitterCreate(lasting, &params, sizeof(params), 0.0f, 1);
+			particles.Burst(emitter2, 1);
+			particles.Step(BirthStep);
+			particles.Step(1.8);
+			Require(particles.Stats(lasting).m_live == 1, "The lasting atlas sprite died early");
+			auto [red2, green2] = colour_at_centre(fixture.Image());
+			Require(green2 > 0.1f && red2 < 0.01f, "An atlas sprite without erosion does not keep its cell");
 		}
 		fixture.CheckErrors();
 		fixture.CheckDebugLayer();
@@ -1701,6 +1834,10 @@ namespace pr::unittests::game_systems
 	PRUnitTest(GameSystems_ParticleMesh, Extended | Serial)
 	{
 		render_tests::ParticleMeshTests();
+	}
+	PRUnitTest(GameSystems_ParticleAtlasSprite, Extended | Serial)
+	{
+		render_tests::ParticleAtlasSpriteTests();
 	}
 	PRUnitTest(GameSystems_ParticleCollision, Extended | Serial)
 	{

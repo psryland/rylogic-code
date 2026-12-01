@@ -177,6 +177,15 @@ public sealed partial class View3d
 		/// <summary>Procedural forward vertex shader, reading one render record per instance.</summary>
 		public ReadOnlySpan<byte> Vertex;
 
+		/// <summary>
+		/// Optional simple-material forward pixel family that replaces the stock pixel shaders. The first three are all empty, or all set. The
+		/// weighted entry is required for weighted batches. See 'pr/view3d-12/shaders/forward_pixel.hlsli'.
+		/// </summary>
+		public ReadOnlySpan<byte> PixelOpaque;
+		public ReadOnlySpan<byte> PixelReflectionAttrs;
+		public ReadOnlySpan<byte> PixelAlphaCollect;
+		public ReadOnlySpan<byte> PixelAlphaWeighted;
+
 		/// <summary>Triangle list of logical vertex ids drawn for each record. A positive multiple of 3.</summary>
 		public ReadOnlySpan<uint> Indices;
 
@@ -379,6 +388,130 @@ public sealed partial class View3d
 
 			var size = m_native.m_texture_size;
 			return new Texture(size, size, (IntPtr)m_native.m_texels, size * size * sizeof(uint), new TextureOptions(format: EFormat.DXGI_FORMAT_R8G8B8A8_UNORM, mips: 0, state: EResState.AllShaderResource, has_alpha: true, dbg_name: name));
+		}
+	}
+
+	/// <summary>
+	/// How a type of the stock atlas sprite uses its atlas. Matches 'ParticleAtlas' in
+	/// pr/game-systems/particles/particle_atlas_sprite.hlsli, which documents each field. Cells are numbered across each row, from the top left.
+	/// </summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct ParticleAtlas
+	{
+		/// <summary>Number of cells across and down the atlas. Each in [1, 255].</summary>
+		public uint Columns;
+		public uint Rows;
+
+		/// <summary>The cells that sprites show, one random cell each for life: the first, and how many.</summary>
+		public uint First;
+		public uint Count;
+
+		/// <summary>Largest shift of the sampling position at the top of the cell, as a fraction of the cell's width. In [0, 0.5]. Zero for none.</summary>
+		public float Distortion;
+
+		/// <summary>The alpha threshold at death; texture alpha below it is removed. In [0, 1]. Zero for none.</summary>
+		public float Erosion;
+
+		/// <summary>Largest fraction removed from a sprite's size at random, so sprites vary in size. In [0, 1). Zero for none.</summary>
+		public float SizeSpread;
+
+		/// <summary>Unused. Rounds the size up to 16 bytes.</summary>
+		private float m_pad;
+	}
+
+	/// <summary>
+	/// The stock atlas sprite type: camera-facing quads that stand on their positions, show one cell of a texture atlas each, and waver and burn away over their life (see
+	/// pr/game-systems/particles/particle_atlas_sprite.hlsli).
+	/// Atlas sprites move like the sprites of the fire preset. Their emitter parameters are the preset's followed by a distortion rate (see <see cref="Params"/>),
+	/// and their batch needs the atlas as its texture.
+	/// </summary>
+	public static unsafe class ParticleAtlasSprite
+	{
+		/// <summary>Bytes per render record.</summary>
+		public const int RecordStride = 32;
+
+		/// <summary>Bytes of the type's sprite constants, which come first in its constants.</summary>
+		public const int SpriteConstantsSize = 80;
+
+		/// <summary>Bytes of the stepped sprite emitter parameters, which come first in an atlas sprite's emitter parameters.</summary>
+		public const int MotionParamsSize = 112;
+
+		/// <summary>Bytes per particle state.</summary>
+		public const int StateStride = 112;
+
+		/// <summary>Bytes per emitter's parameters.</summary>
+		public const int ParamsStride = 128;
+
+		/// <summary>The type's simulation shaders.</summary>
+		public static ParticleSimShaders Sim
+		{
+			get
+			{
+				// The native data is static, so the spans can be kept.
+				Read(out var sim, out _);
+				return sim.ToManaged();
+			}
+		}
+
+		/// <summary>The batch's drawing shaders.</summary>
+		public static ParticleDrawShaders Draw
+		{
+			get
+			{
+				// The native data is static, so the spans can be kept.
+				Read(out _, out var draw);
+				return draw.ToManaged();
+			}
+		}
+
+		/// <summary>The type's constants: 'sprite', the sprite constants of a stepped sprite type such as the fire preset's, followed by 'atlas'.</summary>
+		public static byte[] Constants(ReadOnlySpan<byte> sprite, ParticleAtlas atlas)
+		{
+			// The native type checks the values. Only the managed side knows the span length.
+			if (sprite.Length != SpriteConstantsSize)
+				throw new ArgumentException($"The sprite constants must be {SpriteConstantsSize} bytes.", nameof(sprite));
+
+			var constants = new byte[SpriteConstantsSize + sizeof(ParticleAtlas)];
+			sprite.CopyTo(constants);
+			fixed (byte* ptr = constants)
+				*(ParticleAtlas*)(ptr + SpriteConstantsSize) = atlas;
+
+			return constants;
+		}
+
+		/// <summary>
+		/// An emitter's parameters: 'motion', the emitter parameters of a stepped sprite type such as the fire preset's, followed by 'distortion_rate',
+		/// the speed that the distortion pattern of its sprites scrolls up their cells, in cell heights per second.
+		/// </summary>
+		public static byte[] Params(ReadOnlySpan<byte> motion, float distortion_rate)
+		{
+			// The motion comes first so the stepped sprite's collision set offset applies unchanged.
+			var @params = new byte[ParamsStride];
+			Write(@params, motion, distortion_rate);
+			return @params;
+		}
+
+		/// <summary>Write an emitter's parameters into 'params', which is <see cref="ParamsStride"/> bytes. See <see cref="Params"/>.</summary>
+		public static void Write(Span<byte> @params, ReadOnlySpan<byte> motion, float distortion_rate)
+		{
+			// Only the managed side knows the span lengths.
+			if (motion.Length != MotionParamsSize)
+				throw new ArgumentException($"The motion parameters must be {MotionParamsSize} bytes.", nameof(motion));
+			if (@params.Length != ParamsStride)
+				throw new ArgumentException($"The parameters must be {ParamsStride} bytes.", nameof(@params));
+
+			// The motion, then the rate, then zeroed padding.
+			@params.Clear();
+			motion.CopyTo(@params);
+			MemoryMarshal.Cast<byte, float>(@params.Slice(MotionParamsSize, sizeof(float)))[0] = distortion_rate;
+		}
+
+		/// <summary>Read the native shaders.</summary>
+		private static void Read(out NativeParticleSimShaders sim, out NativeParticleDrawShaders draw)
+		{
+			// The native side only fails for null outputs.
+			if (!View3D_ParticleAtlasSpriteShaders(out sim, out draw))
+				throw new InvalidOperationException("Failed to read the atlas sprite shaders.");
 		}
 	}
 
@@ -641,6 +774,10 @@ public sealed partial class View3d
 			// Pin every span while the native side copies the data.
 			var draw = options.Shaders;
 			fixed (byte* vs = draw.Vertex)
+			fixed (byte* ps0 = draw.PixelOpaque)
+			fixed (byte* ps1 = draw.PixelReflectionAttrs)
+			fixed (byte* ps2 = draw.PixelAlphaCollect)
+			fixed (byte* ps3 = draw.PixelAlphaWeighted)
 			fixed (uint* indices = draw.Indices)
 			fixed (byte* vertex_data = draw.VertexData)
 			fixed (byte* constants = options.Constants)
@@ -649,7 +786,7 @@ public sealed partial class View3d
 				{
 					m_struct_size = sizeof(NativeParticleBatchOptions),
 					m_version = NativeParticleBatchOptions.CurrentVersion,
-					m_shaders = NativeParticleDrawShaders.From(draw, vs, indices, vertex_data),
+					m_shaders = NativeParticleDrawShaders.From(draw, vs, ps0, ps1, ps2, ps3, indices, vertex_data),
 					m_capacity = options.Capacity,
 					m_record_stride = options.RecordStride,
 					m_constants = constants,
@@ -797,6 +934,10 @@ public sealed partial class View3d
 	internal unsafe struct NativeParticleDrawShaders
 	{
 		public NativeShaderByteCode m_vertex;
+		public NativeShaderByteCode m_pixel0;
+		public NativeShaderByteCode m_pixel1;
+		public NativeShaderByteCode m_pixel2;
+		public NativeShaderByteCode m_pixel3;
 		public uint* m_indices;
 		public int m_index_count;
 		public int m_vertex_count;
@@ -805,12 +946,16 @@ public sealed partial class View3d
 		public int m_vertex_stride;
 
 		/// <summary>The native form of 'draw', with its spans pinned at the given pointers.</summary>
-		public static NativeParticleDrawShaders From(ParticleDrawShaders draw, byte* vs, uint* indices, byte* vertex_data)
+		public static NativeParticleDrawShaders From(ParticleDrawShaders draw, byte* vs, byte* ps0, byte* ps1, byte* ps2, byte* ps3, uint* indices, byte* vertex_data)
 		{
 			// Empty vertex data is passed as null with a zero stride.
 			return new NativeParticleDrawShaders
 			{
 				m_vertex = new NativeShaderByteCode { m_bytecode = vs, m_size = (nuint)draw.Vertex.Length },
+				m_pixel0 = new NativeShaderByteCode { m_bytecode = ps0, m_size = (nuint)draw.PixelOpaque.Length },
+				m_pixel1 = new NativeShaderByteCode { m_bytecode = ps1, m_size = (nuint)draw.PixelReflectionAttrs.Length },
+				m_pixel2 = new NativeShaderByteCode { m_bytecode = ps2, m_size = (nuint)draw.PixelAlphaCollect.Length },
+				m_pixel3 = new NativeShaderByteCode { m_bytecode = ps3, m_size = (nuint)draw.PixelAlphaWeighted.Length },
 				m_indices = indices,
 				m_index_count = draw.Indices.Length,
 				m_vertex_count = draw.VertexCount,
@@ -827,6 +972,10 @@ public sealed partial class View3d
 			return new ParticleDrawShaders
 			{
 				Vertex = new ReadOnlySpan<byte>(m_vertex.m_bytecode, checked((int)m_vertex.m_size)),
+				PixelOpaque = new ReadOnlySpan<byte>(m_pixel0.m_bytecode, checked((int)m_pixel0.m_size)),
+				PixelReflectionAttrs = new ReadOnlySpan<byte>(m_pixel1.m_bytecode, checked((int)m_pixel1.m_size)),
+				PixelAlphaCollect = new ReadOnlySpan<byte>(m_pixel2.m_bytecode, checked((int)m_pixel2.m_size)),
+				PixelAlphaWeighted = new ReadOnlySpan<byte>(m_pixel3.m_bytecode, checked((int)m_pixel3.m_size)),
 				Indices = new ReadOnlySpan<uint>(m_indices, m_index_count),
 				VertexCount = m_vertex_count,
 				Geom = m_geom,
@@ -840,7 +989,7 @@ public sealed partial class View3d
 	[StructLayout(LayoutKind.Sequential)]
 	internal unsafe struct NativeParticleBatchOptions
 	{
-		public const int CurrentVersion = 1;
+		public const int CurrentVersion = 2;
 
 		public int m_struct_size;
 		public int m_version;
@@ -904,6 +1053,10 @@ public sealed partial class View3d
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]
 	private static extern bool View3D_ParticlePresetGet(EParticlePreset preset, out NativeParticlePreset out_preset);
+
+	[DllImport(Dll)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool View3D_ParticleAtlasSpriteShaders(out NativeParticleSimShaders out_sim, out NativeParticleDrawShaders out_draw);
 
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]
@@ -979,11 +1132,12 @@ public class ParticleTests
 		Assert.Equal(32, Marshal.SizeOf<View3d.ParticleStats>());
 		Assert.Equal(36, Marshal.SizeOf<View3d.ParticleEnvironment>());
 		Assert.Equal(24, Marshal.SizeOf<View3d.ParticlePlane>());
+		Assert.Equal(32, Marshal.SizeOf<View3d.ParticleAtlas>());
 		Assert.Equal(32, Marshal.SizeOf<View3d.NativeParticleSimShaders>());
-		Assert.Equal(56, Marshal.SizeOf<View3d.NativeParticleDrawShaders>());
-		Assert.Equal(144, Marshal.SizeOf<View3d.NativeParticleBatchOptions>());
+		Assert.Equal(120, Marshal.SizeOf<View3d.NativeParticleDrawShaders>());
+		Assert.Equal(208, Marshal.SizeOf<View3d.NativeParticleBatchOptions>());
 		Assert.Equal(80, Marshal.SizeOf<View3d.NativeParticleTypeOptions>());
-		Assert.Equal(152, Marshal.SizeOf<View3d.NativeParticlePreset>());
+		Assert.Equal(216, Marshal.SizeOf<View3d.NativeParticlePreset>());
 	}
 }
 #endif

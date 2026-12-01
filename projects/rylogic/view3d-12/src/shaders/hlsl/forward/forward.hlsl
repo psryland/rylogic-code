@@ -127,11 +127,14 @@ struct PSReflectionOut
 // Weighted transparency output. Fragments are split into two groups: behind the nearest K-buffer layer, and in front of it.
 // The accumulation targets hold the weighted premultiplied colour sum (rgb) and the weight sum (a) of one group, and are blended additively.
 // The revealage target holds the fraction of the background still visible through each group (r = behind, g = in front), and is blended multiplicatively.
+// The additive targets hold the light that each group adds to the scene behind it (see 'ElementConstants.additive_fraction'), and are blended additively.
 struct PSWeightedOut
 {
 	float4 accum_behind :SV_TARGET0;
 	float4 accum_front  :SV_TARGET1;
 	float2 reveal       :SV_TARGET2;
+	float3 add_behind   :SV_TARGET3;
+	float3 add_front    :SV_TARGET4;
 };
 
 // Return the common pixel-shader input fields from a standard pixel-shader input.
@@ -802,18 +805,26 @@ PSWeightedOut WeightedAlphaOut(PSIn In, float4 diff)
 		a *= saturate((layer_z - view_z) / g_nugget.soft_depth);
 	}
 
+	// Split the alpha between the normal blend and additive light. The blended part covers the background and joins the weighted average.
+	// The additive part hides nothing and its light is summed, not averaged, so overlapping additive fragments brighten each other.
+	float k = saturate(g_nugget.additive_fraction);
+	float blend_a = a * (1.0f - k);
+	float3 light = diff.rgb * (a * k);
+
 	// Weight nearer fragments more strongly, so that near layers dominate far layers in the average. The weight uses the depth
 	// as a fraction of the clip range, so it does not depend on the scene's units. Only the ratio between weights affects the average,
 	// so the scale is kept small: the accumulation targets are half-float, and a sum above 65504 saturates every channel to the same
 	// value, which shows as white. The maximum weight of 100 allows about 650 fully opaque overlaps per pixel before that happens.
 	float t = float(depth) / float(KBufferDepthFar);
-	float w = a * clamp(1e2f * pow(1.0f - t, 3.0f), 1e-2f, 1e2f);
-	float4 accum = float4(diff.rgb * a, a) * w;
+	float w = blend_a * clamp(1e2f * pow(1.0f - t, 3.0f), 1e-2f, 1e2f);
+	float4 accum = float4(diff.rgb * blend_a, blend_a) * w;
 
 	PSWeightedOut Out = (PSWeightedOut)0;
 	Out.accum_behind = in_front ? float4(0, 0, 0, 0) : accum;
 	Out.accum_front = in_front ? accum : float4(0, 0, 0, 0);
-	Out.reveal = in_front ? float2(0, a) : float2(a, 0);
+	Out.reveal = in_front ? float2(0, blend_a) : float2(blend_a, 0);
+	Out.add_behind = in_front ? float3(0, 0, 0) : light;
+	Out.add_front = in_front ? light : float3(0, 0, 0);
 	return Out;
 }
 
