@@ -547,6 +547,9 @@ namespace pr::game_systems
 		ModelGenerator::Cache cache{buf};
 		m_inst.m_model = ModelGenerator::Create<Vert>(factory, cache);
 		m_inst.m_i2w = m4x4::Identity();
+
+		// Fade the channel over this many metres in front of opaque surfaces, so its glow blends into the ground where it strikes.
+		m_inst.m_soft_depth = 3.0f;
 	}
 
 	// Choose the light for this moment and pass it to the shader.

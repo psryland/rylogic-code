@@ -714,22 +714,26 @@ PSOut PSForwardPbrTexN(PSInTexN In, bool is_front_face : SV_IsFrontFace)
 	return Out;
 }
 
-// Return the visibility of a transparent fragment in front of the opaque pass, in [0,1], and discard the fragment when it is hidden.
-// Alpha entry points call this before shading, because the alpha pass has no hardware depth test to reject hidden fragments early,
-// then multiply the shaded alpha by the result. Elements with a soft depth fade out linearly as the view depth from the fragment to the
-// opaque surface behind it falls to zero, so transparent surfaces do not show hard lines where they cut through the opaque scene.
-float AlphaOpaqueVisibility(float4 ss_vert, float4 ws_vert)
+// Return the depth of the nearest opaque sample in the pixel at 'ss_vert', or 0 (the far plane, reversed depth) where the pixel is empty.
+float AlphaOpaqueDepth(float4 ss_vert)
 {
-	// Find the nearest opaque sample in this pixel.
+	// Reversed depth: the nearest sample has the greatest depth. Start at the far plane (0).
 	uint2 pix = uint2(ss_vert.xy);
 	uint width, height, sample_count;
 	g_opaque_depth.GetDimensions(width, height, sample_count);
-
-	// Reversed depth: the nearest sample has the greatest depth. Start at the far plane (0).
 	float opaque_depth = 0.0f;
 	for (uint sample = 0; sample != sample_count; ++sample)
 		opaque_depth = max(opaque_depth, g_opaque_depth.Load(pix, sample));
 
+	return opaque_depth;
+}
+
+// Return the visibility, in [0,1], of a transparent fragment in front of an opaque surface at 'opaque_depth', and discard the fragment when it is hidden.
+// Elements with a soft depth fade out linearly as the view depth from the fragment to the opaque surface falls to zero. The far plane (an empty pixel)
+// is a finite distance, so fragments also fade out in front of the far plane.
+float AlphaSoftDepthVisibility(float4 ss_vert, float4 ws_vert, float opaque_depth)
+{
+	// Fragments at or behind the opaque surface are hidden.
 	if (ss_vert.z <= opaque_depth)
 		discard;
 
@@ -738,10 +742,20 @@ float AlphaOpaqueVisibility(float4 ss_vert, float4 ws_vert)
 		return 1.0f;
 
 	// Compare view distances rather than screen depths, so the fade is linear in world units at any distance from the camera.
-	// The far plane (an empty pixel) is a finite distance, so fragments also fade out in front of the far plane.
 	float opaque_dist = ViewDistance(g_frame.cam.c2s, opaque_depth);
 	float fragment_dist = -mul(ws_vert, g_frame.cam.w2c).z;
 	return saturate((opaque_dist - fragment_dist) / g_nugget.soft_depth);
+}
+
+// Return the visibility of a transparent fragment in front of the opaque pass, in [0,1], and discard the fragment when it is hidden.
+// Alpha entry points call this before shading, because the alpha pass has no hardware depth test to reject hidden fragments early,
+// then multiply the shaded alpha by the result. Elements with a soft depth fade out linearly as the view depth from the fragment to the
+// opaque surface behind it falls to zero, so transparent surfaces do not show hard lines where they cut through the opaque scene.
+float AlphaOpaqueVisibility(float4 ss_vert, float4 ws_vert)
+{
+	// Hidden fragments are discarded, and visible ones fade near the opaque surface behind them.
+	float opaque_depth = AlphaOpaqueDepth(ss_vert);
+	return AlphaSoftDepthVisibility(ss_vert, ws_vert, opaque_depth);
 }
 
 // Collect one transparent fragment into the forward alpha K-buffer.
