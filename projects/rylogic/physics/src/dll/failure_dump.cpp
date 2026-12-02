@@ -56,16 +56,27 @@ namespace pr::physics
 					.ExceptionPointers = info,
 					.ClientPointers = FALSE,
 				};
-				// Private read/write memory holds the heaps and stacks, which is what debugging needs. Mapped images and files are left out because the
-				// debugger reloads them from the matching binaries, and leaving them out keeps the dump smaller than a full-memory dump.
-				auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithPrivateReadWriteMemory | MiniDumpWithDataSegs | MiniDumpWithFullMemoryInfo | MiniDumpWithHandleData | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules);
+				// Write all committed memory. Only the full-memory form stores memory with 64-bit file offsets; the smaller private-memory form uses 32-bit
+				// offsets and fails with E_INVALIDARG once the process holds more than 4 GB, which GPU-heavy processes easily do. Pages that cannot be
+				// read are skipped rather than failing the whole dump.
+				auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithFullMemory | MiniDumpWithFullMemoryInfo | MiniDumpWithHandleData | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpIgnoreInaccessibleMemory);
 				auto written = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &exception_info, nullptr, nullptr);
+				auto error = static_cast<unsigned>(GetLastError());
 				CloseHandle(file);
 
-				// Remove a partial file so the directory only contains usable dumps.
+				// Replace a partial dump with a note giving the reason, so a failed capture is visible instead of silently missing.
 				if (!written)
 				{
 					DeleteFileW(path.c_str());
+					auto note_path = std::filesystem::path(path).replace_extension(L".txt");
+					auto note = CreateFileW(note_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+					if (note != INVALID_HANDLE_VALUE)
+					{
+						auto text = std::format("MiniDumpWriteDump failed with 0x{:08X}\n", error);
+						auto count = DWORD{};
+						WriteFile(note, text.data(), static_cast<DWORD>(text.size()), &count, nullptr);
+						CloseHandle(note);
+					}
 					return EXCEPTION_CONTINUE_SEARCH;
 				}
 
