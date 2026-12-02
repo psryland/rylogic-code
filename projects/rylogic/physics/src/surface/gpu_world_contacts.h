@@ -37,9 +37,10 @@ namespace pr::physics
 		};
 
 		// Packed body and primitive indices, with the child identity retained for contact matching.
+		// 'm_candidate_offset' is the first of this leaf's candidate slots, one per sample of its larger plan.
 		struct Instance
 		{
-			uint32_t m_body, m_shape, m_child, m_pad;
+			uint32_t m_body, m_shape, m_child, m_candidate_offset;
 		};
 
 		// Stored sample result; matches WorldCandidate in gpu_world_contacts.hlsl.

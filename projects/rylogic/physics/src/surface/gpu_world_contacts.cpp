@@ -23,7 +23,6 @@ namespace pr::physics
 			uint32_t m_mode, m_material;
 			double m_centre_x, m_centre_y, m_radius;
 			float m_spacing;
-			uint32_t m_stride;
 			uint32_t m_block_groups;
 			float m_dt;
 			uint32_t m_speculative_only;
@@ -276,6 +275,7 @@ namespace pr::physics
 		m_instances.clear();
 		m_clamp_ranges.assign(bodies.size(), GpuDriftClampRange{});
 		m_max_samples[0] = m_max_samples[1] = 0;
+		auto candidate_total = uint64_t{0};
 		for (uint32_t i = 0; i != bodies.size(); ++i)
 		{
 			auto const& body = bodies[i];
@@ -309,9 +309,17 @@ namespace pr::physics
 						throw std::runtime_error("World contacts exceed 65535 convex instance groups");
 
 					// One dispatch group per sampled leaf in X, within the API's dimension limit; sample blocks use Y.
-					m_instances.push_back(Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), 0});
-					m_max_samples[0] = std::max(m_max_samples[0], m_ranges[begin + child].m_sample_count);
-					m_max_samples[1] = std::max(m_max_samples[1], m_ranges[begin + child + m_boundary_plan_offset].m_sample_count);
+					// Each leaf owns enough consecutive candidate slots for the larger of its two plans, so storage grows with the total
+					// sample count rather than with the instance count times the largest plan.
+					auto const terrain_samples = m_ranges[begin + child].m_sample_count;
+					auto const boundary_samples = m_ranges[begin + child + m_boundary_plan_offset].m_sample_count;
+					if ((candidate_total + std::max(terrain_samples, boundary_samples)) * sizeof(Candidate) > INT_MAX)
+						throw std::runtime_error("World-contact candidate storage exceeds addressable resource size");
+
+					m_instances.push_back(Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), s_cast<uint32_t>(candidate_total)});
+					m_max_samples[0] = std::max(m_max_samples[0], terrain_samples);
+					m_max_samples[1] = std::max(m_max_samples[1], boundary_samples);
+					candidate_total += std::max(terrain_samples, boundary_samples);
 				}
 			}
 			m_clamp_ranges[i].count = s_cast<uint32_t>(m_instances.size()) - m_clamp_ranges[i].first;
@@ -321,14 +329,13 @@ namespace pr::physics
 		if (full_replan)
 			std::erase_if(m_plan_cache, [this](auto const& entry) { return entry.second.m_generation != m_plan_generation; });
 
-		// Reserve one candidate slot per sample for every instance, using the larger of the two plans' strides.
-		// Each dispatch's 64-sample blocks must also fit within the API's Y-dimension limit.
+		// Each dispatch's 64-sample blocks must fit within the API's Y-dimension limit.
 		auto const max_samples = std::max(m_max_samples[0], m_max_samples[1]);
 		if ((uint64_t(max_samples) + 63) / 64 > 65535)
 			throw std::runtime_error("World-contact sample blocks exceed the dispatch Y-dimension limit");
-		if (uint64_t(m_instances.size()) * max_samples * sizeof(Candidate) > INT_MAX)
-			throw std::runtime_error("World-contact candidate storage exceeds addressable resource size");
-		auto const candidate_count = std::max<size_t>(1, m_instances.size() * max_samples);
+
+		// Reserve the candidate slots that the instances claimed above.
+		auto const candidate_count = std::max<size_t>(1, s_cast<size_t>(candidate_total));
 		if (!m_candidates || m_candidates->GetDesc().Width < candidate_count * sizeof(Candidate))
 		{
 			// Grow geometrically, within the addressable limit, so that slowly increasing instance counts rarely reallocate.
@@ -450,7 +457,7 @@ namespace pr::physics
 			.m_height_upper = m_height_upper, .m_sleeping_enabled = sleeping_enabled ? 1 : 0, .m_island_count = island_count,
 			.m_mode = s_cast<uint32_t>(mode), .m_material = s_cast<uint32_t>(boundary.m_material_id),
 			.m_centre_x = boundary.m_centre_x, .m_centre_y = boundary.m_centre_y, .m_radius = boundary.m_radius,
-			.m_spacing = boundary.m_surface_spacing, .m_stride = max_samples, .m_block_groups = block_groups, .m_dt = dt,
+			.m_spacing = boundary.m_surface_spacing, .m_block_groups = block_groups, .m_dt = dt,
 			.m_speculative_only = dispatch == nullptr ? 1u : 0u};
 
 		// Both stages bind the same constants and resources. The sample stage evaluates every sample in parallel; selection then
