@@ -51,6 +51,28 @@ public static class RecipeRenderer
 	}
 
 	/// <summary>
+	/// The recording of a variant: the part of 'original' that 'clip' selects, or 'original' itself when 'clip' is null. Throws
+	/// <see cref="InvalidDataException"/> when the clip is not inside the original.
+	/// </summary>
+	public static AudioBuffer Clip(AudioBuffer original, ClipRange? clip)
+	{
+		// A clip that reaches past the end would silently shorten, so it is refused instead
+		if (clip == null)
+			return original;
+		if (!double.IsFinite(clip.Start) || !double.IsFinite(clip.End) || clip.Start < 0 || clip.End <= clip.Start)
+			throw new InvalidDataException("The clip must have finite times, with 0 <= start < end.");
+		if (Math.Round(clip.End * AudioBuffer.SampleRate) > original.Frames)
+			throw new InvalidDataException(FormattableString.Invariant($"The clip ends at {clip.End:0.###} s, after the end of the {original.Seconds:0.###} s original."));
+
+		var start = original.FrameAt(clip.Start);
+		var end = original.FrameAt(clip.End);
+		if (end <= start)
+			throw new InvalidDataException("The clip is shorter than one sample.");
+
+		return Slice(original, start, end);
+	}
+
+	/// <summary>
 	/// The source IDs of the originals the enabled mix steps of 'recipe' add, each once, in recipe order. Throws <see cref="InvalidDataException"/> for
 	/// an input whose original has not been imported.
 	/// </summary>

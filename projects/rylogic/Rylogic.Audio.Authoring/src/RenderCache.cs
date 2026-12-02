@@ -35,32 +35,39 @@ public sealed class RenderCache
 	}
 
 	/// <summary>
-	/// The cache key for rendering 'recipe' from 'source_id': a hash of the renderer version, the content of the original and of every mixed-in
-	/// original, the enabled steps and the ffmpeg build that decodes the originals.
+	/// The cache key for rendering 'recipe' from the part 'clip' of the original of 'source_id': a hash of the renderer version, the content of the
+	/// original and of every mixed-in original, the clip, the enabled steps and the ffmpeg build that decodes the originals.
 	/// </summary>
-	public async Task<string> KeyAsync(string source_id, IReadOnlyList<RecipeStep> recipe, CancellationToken cancel)
+	public async Task<string> KeyAsync(string source_id, ClipRange? clip, IReadOnlyList<RecipeStep> recipe, CancellationToken cancel)
 	{
 		// Bypassed steps do not affect the output, so toggling bypass back restores the earlier key
 		var shas = new List<string> { await m_sources.OriginalSha256Async(source_id, cancel) };
 		foreach (var input in RecipeRenderer.InputSources(recipe))
 			shas.Add(await m_sources.OriginalSha256Async(input, cancel));
 
+		// The clip is only part of the key when there is one, so renders of whole originals keep their keys
 		var steps = AuthoringJson.ToCanonicalString(recipe.Where(x => !x.Bypass).ToList());
+		if (clip != null)
+			steps = $"{AuthoringJson.ToCanonicalString(clip)}\n{steps}";
+
 		var text = string.Join('\n', RecipeRenderer.PreparationVersion, string.Join('\n', shas), steps, m_ffmpeg.Version);
 		return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 	}
 
-	/// <summary>Return the key and path of the render of 'recipe' from 'source_id', rendering it only if it is not already cached.</summary>
-	public async Task<(string key, string path)> GetOrRenderAsync(string source_id, IReadOnlyList<RecipeStep> recipe, CancellationToken cancel)
+	/// <summary>
+	/// Return the key and path of the render of 'recipe' from the part 'clip' of the original of 'source_id' (all of it when null), rendering it only if
+	/// it is not already cached.
+	/// </summary>
+	public async Task<(string key, string path)> GetOrRenderAsync(string source_id, ClipRange? clip, IReadOnlyList<RecipeStep> recipe, CancellationToken cancel)
 	{
 		// A cached render is complete, because renders are only ever written atomically
-		var key = await KeyAsync(source_id, recipe, cancel);
+		var key = await KeyAsync(source_id, clip, recipe, cancel);
 		var path = PathOf(key);
 		if (File.Exists(path))
 			return (key, path);
 
 		// Always render from the originals, never from another render
-		var original = await DecodeAsync(source_id, cancel);
+		var original = RecipeRenderer.Clip(await DecodeAsync(source_id, cancel), clip);
 		var inputs = new Dictionary<string, AudioBuffer>();
 		foreach (var input in RecipeRenderer.InputSources(recipe))
 			inputs[input] = await DecodeAsync(input, cancel);
