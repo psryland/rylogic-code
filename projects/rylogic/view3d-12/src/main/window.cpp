@@ -15,7 +15,9 @@ namespace pr::rdr12
 	using namespace ::pr::compute;
 
 	constexpr int HeapCapacityView = 65536;
-	constexpr int HeapCapacitySamp = 16;
+	// Each frame in flight (and each view) holds its own copy of every distinct sampler it binds until the GPU finishes it,
+	// so size the sampler ring for the D3D12 shader-visible maximum rather than for the number of distinct samplers.
+	constexpr int HeapCapacitySamp = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE - 1;
 	constexpr int HeapIdxMsaaRtv = 0;
 	constexpr int HeapIdxMsaaDsv = 0;
 	constexpr int HeapIdxViewRtv = 1;
