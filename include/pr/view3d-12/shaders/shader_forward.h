@@ -57,7 +57,7 @@ namespace pr::rdr12::shaders
 			ReflectionPlane, // The projected reflection texture
 			PbrTintMaskTexture,
 			PbrTintMaskSampler,
-			ProceduralTextures, // Table of the procedural pixel family's texture slots, t31..t46
+			ProceduralTextures, // Table of the procedural pixel family's texture slots, t31..t62
 		};
 
 		enum class ESampParam

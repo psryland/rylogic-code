@@ -769,7 +769,7 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 
 	// Reflected hits use the same lights as the raster pass, without shadow maps
 	float4 ws_pos = float4(WorldRayOrigin() + RayTCurrent() * WorldRayDirection(), 1.0f);
-	return AddMaterialEmissive(material, Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, ws_pos, ws_normal, g_frame.cam.c2w[3], colour), tex0);
+	return AddMaterialEmissive(material, Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, ws_pos, ws_normal, g_frame.cam.c2w[3], colour, 1.0f), tex0);
 }
 
 // Return a stable pseudo-random value for a projected caustic cell.

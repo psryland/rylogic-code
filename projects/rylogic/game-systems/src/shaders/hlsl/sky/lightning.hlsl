@@ -198,9 +198,12 @@ PSOut PSLightning(PSIn In)
 }
 
 // Draw the channel into the weighted transparency buffers. Parts behind opaque surfaces are discarded here, because the sub-pass has no depth test.
+// The channel fades into nearby opaque surfaces (the instance's soft depth), so the wide halo does not show a hard line where it meets the ground.
+// Empty pixels are not faded, because parts of the channel beyond the far plane are drawn just in front of it (see FarDepth).
 PSWeightedOut PSLightningWeighted(PSIn In)
 {
-	float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);
+	float opaque_depth = AlphaOpaqueDepth(In.ss_vert);
+	float visibility = opaque_depth > 0.0 ? AlphaSoftDepthVisibility(In.ss_vert, In.ws_vert, opaque_depth) : 1.0;
 	float4 diff = LightningShade(In);
 	diff.a *= visibility;
 	return WeightedAlphaOut(In, diff);

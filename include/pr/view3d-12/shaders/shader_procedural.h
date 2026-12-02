@@ -21,7 +21,7 @@ namespace pr::rdr12
 	{
 		static constexpr size_t ConstantsSize = 1024;
 		static constexpr int BufferSlotCount = 2;
-		static constexpr int TextureSlotCount = 16;
+		static constexpr int TextureSlotCount = 32;
 
 		ERenderStep m_rdr_step;
 		std::array<std::byte, ConstantsSize> m_constants;

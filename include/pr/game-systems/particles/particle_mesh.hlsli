@@ -8,6 +8,10 @@
 // A batch is drawn by the stock mesh vertex shader. Any particle type whose update kernel writes ParticleMeshRecords can add itself to the batch.
 // Mesh positions are in units of the record's size, so a mesh within a ball of radius r draws within a ball of radius r * size around the record's
 // position. Types use that to write conservative particle bounds. Normals light the mesh, and UVs sample the batch texture, if it has one.
+//
+// A mesh can hold several shape variants that share one triangle list, so records can draw different shapes in the same draw. The mesh then holds
+// 'mesh_variants' vertices for each logical vertex, one per variant, and each record picks the variant it draws. A variant that needs fewer triangles
+// than the others pads the list with degenerate triangles, which draw nothing.
 #ifndef PR_GAME_SYSTEMS_PARTICLE_MESH_HLSLI
 #define PR_GAME_SYSTEMS_PARTICLE_MESH_HLSLI
 #include "pr/game-systems/particles/particles.hlsli"
@@ -24,9 +28,9 @@ struct ParticleMeshRecord
 	float4 pos_size;     // xyz = Position of the mesh origin. w = Scale of the mesh.
 	float4 orientation;  // Unit quaternion (x, y, z, w) that turns the mesh.
 	uint colour;         // 0xAARRGGBB. Multiplies the batch texture, if any.
+	uint mesh_variant;   // The shape variant of the mesh to draw. Less than 'mesh_variants'.
+	uint mesh_variants;  // The number of shape variants in the batch's mesh. At least 1.
 	uint pad0;
-	uint pad1;
-	uint pad2;
 };
 
 // One vertex of the shared mesh. The UV is split across the two float3 rows so the vertex packs into 32 bytes.

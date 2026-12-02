@@ -32,7 +32,7 @@ namespace pr::game_systems::particles
 		// The drawing shaders of the stock sprite batch. The data is static.
 		static pr::view3d::ParticleDrawShaders SpriteDrawShaders();
 
-		// The vertex shader, outputs and vertex stride of the stock mesh batch (see particle_mesh.hlsli). The caller supplies the mesh: its
+		// The shaders, outputs and vertex stride of the stock mesh batch (see particle_mesh.hlsli). The meshes are shaded as matte surfaces. The caller supplies the mesh: its
 		// ParticleMeshVertex array as 'm_vertex_data', its triangle list as 'm_indices', and their counts. The data is static.
 		static pr::view3d::ParticleDrawShaders MeshDrawShaders();
 

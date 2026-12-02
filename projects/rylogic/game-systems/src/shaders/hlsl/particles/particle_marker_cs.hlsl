@@ -53,9 +53,9 @@ ParticleMeshRecord ParticleProject(ParticleMarkerState state, ParticleMarkerCons
 	record.pos_size = float4(position, lerp(state.size.x, state.size.y, t));
 	record.orientation = orientation;
 	record.colour = ParticlePackColour(colour);
+	record.mesh_variant = 0;
+	record.mesh_variants = 1;
 	record.pad0 = 0;
-	record.pad1 = 0;
-	record.pad2 = 0;
 	return record;
 }
 
