@@ -17,7 +17,7 @@ static const View3DForwardElement g_nugget = g_elements[g_element.index];
 // The particle system's records buffer, one ParticleMeshRecord per instance.
 ByteAddressBuffer g_records : register(VIEW3D_PROCEDURAL_BUFFER0_REGISTER);
 
-// The batch's shared mesh, one ParticleMeshVertex per logical vertex.
+// The batch's shared mesh, one ParticleMeshVertex per shape variant for each logical vertex.
 ByteAddressBuffer g_mesh : register(VIEW3D_PROCEDURAL_BUFFER1_REGISTER);
 
 // The records that the view may see, as indices into 'g_records'.
@@ -26,13 +26,15 @@ ByteAddressBuffer g_instances : register(VIEW3D_INDIRECT_INSTANCES_REGISTER);
 // Generate mesh vertex 'vertex_id' of the copy drawn by 'instance_id'.
 View3DForwardVertexOut Main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 {
-	// Read the record and the mesh vertex.
+	// Read the record, and the mesh vertex of the record's shape variant.
 	uint offset = View3DIndirectInstance(g_instances, instance_id) * 48;
 	float4 pos_size = asfloat(g_records.Load4(offset + 0));
 	float4 orientation = asfloat(g_records.Load4(offset + 16));
-	float4 colour = ParticleUnpackColour(g_records.Load(offset + 32));
-	float4 pos_u = asfloat(g_mesh.Load4(vertex_id * 32 + 0));
-	float4 norm_v = asfloat(g_mesh.Load4(vertex_id * 32 + 16));
+	uint3 colour_variant = g_records.Load3(offset + 32);
+	float4 colour = ParticleUnpackColour(colour_variant.x);
+	uint mesh_offset = (vertex_id * colour_variant.z + colour_variant.y) * 32;
+	float4 pos_u = asfloat(g_mesh.Load4(mesh_offset + 0));
+	float4 norm_v = asfloat(g_mesh.Load4(mesh_offset + 16));
 
 	// Scale, turn and place the mesh vertex in the object's space.
 	float3 ms_vert = pos_size.xyz + ParticleRotate(orientation, pos_u.xyz * pos_size.w);

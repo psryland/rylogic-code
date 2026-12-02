@@ -106,8 +106,10 @@ ParticleMeshRecord ParticleProject(ParticleDebrisState state, ParticleDebrisCons
 	record.orientation = state.orientation;
 	record.colour = state.colour;
 	record.pad0 = 0;
-	record.pad1 = 0;
-	record.pad2 = 0;
+
+	// Each piece keeps one shape variant for its life, picked uniformly from its seed.
+	record.mesh_variants = c.mesh_variants;
+	record.mesh_variant = min(uint(ParticleRandom(state.seed, 17) * c.mesh_variants), c.mesh_variants - 1);
 	return record;
 }
 

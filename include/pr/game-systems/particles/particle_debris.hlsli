@@ -28,7 +28,7 @@ struct ParticleDebrisConstants
 	float grow;         // Seconds over which pieces grow from zero after birth. Zero for none.
 	float shrink;       // Seconds over which pieces shrink to zero before death. Zero for none.
 	float mesh_radius;  // Radius of a ball around the origin that contains the batch's mesh, in units of the record's size. Used for culling.
-	float pad0;
+	uint mesh_variants; // The number of shape variants in the batch's mesh. Each piece draws one, picked at random. At least 1.
 };
 
 // The parameters of one debris emitter. Colours are 0xAARRGGBB.

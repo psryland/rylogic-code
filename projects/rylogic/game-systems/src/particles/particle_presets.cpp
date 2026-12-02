@@ -22,22 +22,25 @@ namespace pr::game_systems::particles
 		using EParticleBlend = pr::view3d::EParticleBlend;
 		using ParticlePreset = pr::view3d::ParticlePreset;
 
-		// A mesh for the stock mesh batch: its vertices and its triangle list.
+		// A mesh for the stock mesh batch: its vertices and its triangle list. With several shape variants, 'm_verts' holds 'm_variants' vertices
+		// for each logical vertex in 'm_indices', one per variant, in variant order. See particle_mesh.hlsli.
 		struct Mesh
 		{
 			std::vector<ParticleMeshVertex> m_verts;
 			std::vector<uint32_t> m_indices;
+			uint32_t m_variants = 1;
 		};
 
 		// The stock mesh draw shaders, with 'mesh' as the batch's shared mesh.
 		pr::view3d::ParticleDrawShaders MeshDraw(Mesh const& mesh)
 		{
-			// The mesh is static, so the pointers stay valid.
+			// The mesh is static, so the pointers stay valid. Each logical vertex carries the vertices of every variant.
 			auto draw = ParticleSystem::MeshDrawShaders();
 			draw.m_indices = mesh.m_indices.data();
 			draw.m_index_count = static_cast<int>(mesh.m_indices.size());
-			draw.m_vertex_count = static_cast<int>(mesh.m_verts.size());
+			draw.m_vertex_count = static_cast<int>(mesh.m_verts.size() / mesh.m_variants);
 			draw.m_vertex_data = mesh.m_verts.data();
+			draw.m_vertex_stride = static_cast<int>(sizeof(ParticleMeshVertex) * mesh.m_variants);
 			return draw;
 		}
 
@@ -89,32 +92,87 @@ namespace pr::game_systems::particles
 			return mesh;
 		}
 
-		// A wood chip: a box one unit long along x, half a unit wide along y, and a fifth of a unit thick along z.
+		// Add the convex polygon 'face' to the triangle list 'corners', as a fan of unshared corners with the face's flat normal.
+		// 'face' runs anticlockwise seen from outside the solid. UVs map the face's extent in its own plane onto [0, 1].
+		void AddFlatFace(std::vector<ParticleMeshVertex>& corners, std::initializer_list<v3> face)
+		{
+			// The face's plane axes: 'u' along its first edge, and 'v' across it so that 'u' x 'v' is the outward normal.
+			auto const* p = face.begin();
+			auto n = Normalise(Cross(p[1] - p[0], p[2] - p[0]));
+			auto u = Normalise(p[1] - p[0]);
+			auto v = Cross(n, u);
+
+			// The face's extent along each axis scales the UVs.
+			auto lo = v2{ +1e10f, +1e10f };
+			auto hi = v2{ -1e10f, -1e10f };
+			for (auto const& q : face)
+			{
+				auto uv = v2{ Dot(q, u), Dot(q, v) };
+				lo = { std::min(lo.x, uv.x), std::min(lo.y, uv.y) };
+				hi = { std::max(hi.x, uv.x), std::max(hi.y, uv.y) };
+			}
+
+			// Fan out from the first corner.
+			auto corner = [&](v3 q)
+			{
+				auto s = (Dot(q, u) - lo.x) / (hi.x - lo.x);
+				auto t = (Dot(q, v) - lo.y) / (hi.y - lo.y);
+				return ParticleMeshVertex{ .pos = { q.x, q.y, q.z }, .u = s, .norm = { n.x, n.y, n.z }, .v = 1.0f - t };
+			};
+			for (size_t i = 1; i + 1 < face.size(); ++i)
+			{
+				corners.push_back(corner(p[0]));
+				corners.push_back(corner(p[i]));
+				corners.push_back(corner(p[i + 1]));
+			}
+		}
+
+		// Chips of debris: a box, a wedge and a tetrahedron, as three shape variants of one mesh. Each fills the box one unit long along x,
+		// half a unit wide along y, and a fifth of a unit thick along z, so a size scales every shape alike.
 		Mesh const& ChipMesh()
 		{
-			// Each face has its own four vertices, so each face has a flat normal.
+			// Each shape is a list of unshared triangle corners, so each face has a flat normal.
 			static auto const mesh = []
 			{
-				auto m = Mesh{};
-				auto const half = v3{ 0.5f, 0.25f, 0.1f };
-				for (int axis = 0; axis != 3; ++axis)
+				// The corners of the bounding box, by the sign of each axis.
+				auto const h = v3{ 0.5f, 0.25f, 0.1f };
+				auto c = [&](float x, float y, float z) { return v3{ x * h.x, y * h.y, z * h.z }; };
+
+				// The box.
+				auto box = std::vector<ParticleMeshVertex>{};
+				AddFlatFace(box, { c(+1, -1, -1), c(+1, +1, -1), c(+1, +1, +1), c(+1, -1, +1) });
+				AddFlatFace(box, { c(-1, -1, -1), c(-1, -1, +1), c(-1, +1, +1), c(-1, +1, -1) });
+				AddFlatFace(box, { c(-1, +1, -1), c(-1, +1, +1), c(+1, +1, +1), c(+1, +1, -1) });
+				AddFlatFace(box, { c(-1, -1, -1), c(+1, -1, -1), c(+1, -1, +1), c(-1, -1, +1) });
+				AddFlatFace(box, { c(-1, -1, +1), c(+1, -1, +1), c(+1, +1, +1), c(-1, +1, +1) });
+				AddFlatFace(box, { c(-1, -1, -1), c(-1, +1, -1), c(+1, +1, -1), c(+1, -1, -1) });
+
+				// The wedge: full thickness at -x, tapering to an edge at +x along the bottom.
+				auto wedge = std::vector<ParticleMeshVertex>{};
+				AddFlatFace(wedge, { c(-1, -1, -1), c(+1, -1, -1), c(-1, -1, +1) });
+				AddFlatFace(wedge, { c(-1, +1, -1), c(-1, +1, +1), c(+1, +1, -1) });
+				AddFlatFace(wedge, { c(-1, -1, -1), c(-1, -1, +1), c(-1, +1, +1), c(-1, +1, -1) });
+				AddFlatFace(wedge, { c(-1, -1, -1), c(-1, +1, -1), c(+1, +1, -1), c(+1, -1, -1) });
+				AddFlatFace(wedge, { c(+1, -1, -1), c(+1, +1, -1), c(-1, +1, +1), c(-1, -1, +1) });
+
+				// The tetrahedron: on alternate corners of the box.
+				auto tetra = std::vector<ParticleMeshVertex>{};
+				auto t0 = c(+1, +1, +1), t1 = c(+1, -1, -1), t2 = c(-1, +1, -1), t3 = c(-1, -1, +1);
+				AddFlatFace(tetra, { t0, t3, t1 });
+				AddFlatFace(tetra, { t0, t1, t2 });
+				AddFlatFace(tetra, { t0, t2, t3 });
+				AddFlatFace(tetra, { t1, t3, t2 });
+
+				// Interleave the variants for each corner slot. Shapes with fewer corners pad with corners at the origin, making degenerate triangles.
+				auto shapes = std::array<std::vector<ParticleMeshVertex> const*, 3>{ &box, &wedge, &tetra };
+				auto count = std::max({ box.size(), wedge.size(), tetra.size() });
+				auto m = Mesh{ .m_variants = static_cast<uint32_t>(shapes.size()) };
+				for (size_t i = 0; i != count; ++i)
 				{
-					for (auto sign : { +1.0f, -1.0f })
-					{
-						// 'u' x 'v' = 'n', so the corners below run anticlockwise seen from outside the box.
-						auto n = v3::Zero(); n[axis] = sign;
-						auto u = v3::Zero(); u[(axis + (sign > 0 ? 1 : 2)) % 3] = 1.0f;
-						auto v = v3::Zero(); v[(axis + (sign > 0 ? 2 : 1)) % 3] = 1.0f;
-						auto base = static_cast<uint32_t>(m.m_verts.size());
-						constexpr float corners[4][2] = { {-1, -1}, {+1, -1}, {+1, +1}, {-1, +1} };
-						for (auto const& c : corners)
-						{
-							auto p = (n + u * c[0] + v * c[1]) * half;
-							m.m_verts.push_back(ParticleMeshVertex{ .pos = { p.x, p.y, p.z }, .u = 0.5f + 0.5f * c[0], .norm = { n.x, n.y, n.z }, .v = 0.5f - 0.5f * c[1] });
-						}
-						for (auto i : { 0u, 1u, 2u, 0u, 2u, 3u })
-							m.m_indices.push_back(base + i);
-					}
+					for (auto shape : shapes)
+						m.m_verts.push_back(i < shape->size() ? (*shape)[i] : ParticleMeshVertex{});
+
+					m.m_indices.push_back(static_cast<uint32_t>(i));
 				}
 				return m;
 			}();
@@ -391,7 +449,8 @@ namespace pr::game_systems::particles
 		// A preset of the debris type, drawn by the stock mesh batch with 'mesh'.
 		ParticlePreset Debris(ParticleDebrisConstants const& constants, ParticleDebrisEmitter const& params, Mesh const& mesh, float rate, int burst)
 		{
-			// Debris pieces are solid.
+			// Debris pieces are solid. The type picks among the mesh's shape variants, so it must know how many there are.
+			assert(constants.mesh_variants == mesh.m_variants);
 			return ParticlePreset{
 				.m_sim = ParticleSystem::DebrisSimShaders(),
 				.m_draw = MeshDraw(mesh),
@@ -589,6 +648,7 @@ namespace pr::game_systems::particles
 					.grow = 0.3f,
 					.shrink = 1.0f,
 					.mesh_radius = 0.5f,
+					.mesh_variants = 1,
 				};
 				static ParticleDebrisEmitter const params = {
 					.position = { 0.0f, 0.0f, 0.0f, 1.0f },
@@ -648,6 +708,7 @@ namespace pr::game_systems::particles
 					.grow = 0.0f,
 					.shrink = 0.5f,
 					.mesh_radius = 0.57f,
+					.mesh_variants = 3,
 				};
 				static ParticleDebrisEmitter const params = {
 					.position = { 0.0f, 0.0f, 0.0f, 0.1f },
