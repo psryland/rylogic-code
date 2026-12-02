@@ -299,7 +299,7 @@ namespace pr::compute
 			{
 				// Is tail between [m_head : buffer_end)
 				if (free() < m_size - m_head) // yes, overflow
-					throw std::runtime_error("The GPU descriptor heap is full. Make it bigger");
+					throw std::runtime_error(FullMessage(sz));
 
 				// Roll head back to 0
 				m_head = 0;
@@ -307,10 +307,20 @@ namespace pr::compute
 
 			// Is there room between [m_head : tail)
 			if (free() < sz) // no, overflow
-				throw std::runtime_error("The GPU descriptor heap is full. Make it bigger");
+				throw std::runtime_error(FullMessage(sz));
 
 			// There is enough room at 'm_head' for a contiguous block of 'sz' descriptors.
 			return;
+		}
+
+		// Describe a heap overflow so a flood of descriptors within one frame can be told apart from a GPU that has stopped completing frames
+		std::string FullMessage(int sz) const
+		{
+			// Report the heap type, the request, and how far the GPU lags behind the frames still holding descriptors
+			auto heap_name = HeapType == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? "sampler" : "CBV/SRV/UAV";
+			return std::format(
+				"The GPU {} descriptor heap is full (capacity {}, free {}, requested {}, frames held {}, last sync point {}, completed {}). Make it bigger",
+				heap_name, m_size - 1, free(), sz, isize(m_sync), m_gsync->LastAddedSyncPoint(), m_gsync->CompletedSyncPoint());
 		}
 	};
 }
