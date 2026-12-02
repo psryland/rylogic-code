@@ -722,6 +722,20 @@ namespace pr::rdr12
 		// The draw list is sorted by texture, so most elements reuse the previous descriptors.
 		auto bound = BoundDescriptors{};
 
+		// Remember the bound pipeline, because consecutive draws often share a state and comparing descriptions is cheaper than a cache lookup.
+		auto pipe_state_bound = false;
+		auto bound_pipe_state = PipeStateDesc{};
+		auto set_pipe_state = [&](PipeStateDesc const& desc)
+		{
+			// Skip the lookup when the state is already bound
+			if (pipe_state_bound && desc == bound_pipe_state)
+				return;
+
+			m_cmd_list.SetPipelineState(rdr().PipeStates().Get(desc));
+			pipe_state_bound = true;
+			bound_pipe_state = desc;
+		};
+
 		// Render the views in batches, one viewport per view in the batch. Depth clamping is part of the pipeline state,
 		// so a batch only contains views with the same clamp mode.
 		auto const count = isize(views);
@@ -785,7 +799,11 @@ namespace pr::rdr12
 				// If the instance is skinned, get the post-skinned vertex buffer for this instance's pose
 				auto const* vb_view = &nugget.m_model->m_vb_view;
 				if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
+				{
+					// Compute skinning can bind a compute PSO while updating the vertex buffer, so the bound graphics state is no longer known
 					vb_view = &rdr().SkinnedGeometry().VBufView(m_cmd_list, m_upload_buffer, *nugget.m_model, pose);
+					pipe_state_bound = false;
+				}
 
 				// Set the pipeline state and geometry
 				auto desc = m_default_pipe_state;
@@ -813,10 +831,11 @@ namespace pr::rdr12
 				};
 				pass->Bind(ctx);
 
-				// A root signature change invalidates the bound descriptor tables
+				// A root signature change invalidates the bound descriptor tables and pipeline
 				if (ctx.m_root_signature_changed)
 				{
 					bound.Reset();
+					pipe_state_bound = false;
 				}
 
 				// Remember nuggets drawn with a custom vertex shader, because the view content hash cannot detect changes to their geometry
@@ -826,7 +845,7 @@ namespace pr::rdr12
 				// Bind the views and draw one instance per view
 				auto pix_draw = pix::DetailScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), nugget.m_model->m_name.c_str());
 				m_shader.SetupDrawViews(m_cmd_list.get(), batch_views, batch_beg);
-				m_cmd_list.SetPipelineState(rdr().PipeStates().Get(desc));
+				set_pipe_state(desc);
 				if (!nugget.m_irange.empty())
 					m_cmd_list.DrawIndexedInstanced(s_cast<size_t>(nugget.m_irange.size()), batch_views.size(), s_cast<size_t>(nugget.m_irange.m_beg), 0, 0U);
 				else
@@ -902,8 +921,9 @@ namespace pr::rdr12
 						if (ctx.m_root_signature_changed)
 						{
 							bound.Reset();
+							pipe_state_bound = false;
 						}
-						m_cmd_list.SetPipelineState(rdr().PipeStates().Get(desc));
+						set_pipe_state(desc);
 
 						// Bind the instance records. The payload and skin slots need valid addresses even when unused, so they alias the instance records.
 						auto skinned = static_cast<bool>(nugget.m_model->m_skin);
