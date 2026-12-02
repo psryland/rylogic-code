@@ -7,10 +7,10 @@
 namespace pr::physics::terrain::water
 {
 	// Construct a validated wind sea.
-	WindSea::WindSea(WindSeaGrid const& grid, std::span<WindSeaTableRow const> table, std::span<v2 const> winds)
+	WindSea::WindSea(WindSeaGrid const& grid, std::vector<WindSeaTableRow> table, std::vector<v2> winds)
 		: m_grid(grid)
-		, m_table(table.begin(), table.end())
-		, m_winds(winds.begin(), winds.end())
+		, m_table(std::move(table))
+		, m_winds(std::move(winds))
 		, m_peak_bounds()
 		, m_spread_bounds()
 		, m_square_bounds()
@@ -28,13 +28,13 @@ namespace pr::physics::terrain::water
 			throw std::invalid_argument(std::format("Wind seas support at most {} bands", shared::WaterFieldMaxElementCount));
 		if (grid.level_count < 1 || grid.level_count > grid.band_count)
 			throw std::invalid_argument("Wind-sea level count must be in [1, band_count]");
-		if (std::ssize(table) != static_cast<int64_t>(grid.band_count) * grid.speed_count)
+		if (std::ssize(m_table) != static_cast<int64_t>(grid.band_count) * grid.speed_count)
 			throw std::invalid_argument(std::format("Wind-sea table must hold {} rows", static_cast<int64_t>(grid.band_count) * grid.speed_count));
-		if (std::ssize(winds) != static_cast<int64_t>(grid.dims.x) * grid.dims.y * grid.level_count)
+		if (std::ssize(m_winds) != static_cast<int64_t>(grid.dims.x) * grid.dims.y * grid.level_count)
 			throw std::invalid_argument(std::format("Wind-sea winds must hold {} vectors", static_cast<int64_t>(grid.dims.x) * grid.dims.y * grid.level_count));
 
 		// Table values must be usable by every evaluator.
-		for (auto const& row : table)
+		for (auto const& row : m_table)
 		{
 			if (!std::isfinite(row.x) || row.x < 0.0f || !std::isfinite(row.y) || row.y < 0.0f || !std::isfinite(row.w) || row.w < 0.0f)
 				throw std::invalid_argument("Wind-sea table rows must be finite and non-negative");
@@ -43,15 +43,24 @@ namespace pr::physics::terrain::water
 		}
 
 		// Find the strongest wind of each level. A blend of node winds is never stronger than the strongest node.
-		auto level_speed = std::vector<float>(grid.level_count, 0.0f);
-		for (auto i = 0LL; i != std::ssize(winds); ++i)
+		// Squared speeds are compared so that each level needs one square root. A squared speed that is not finite rejects NaN and infinite
+		// winds, and also winds so strong that their speed cannot be used. The loop reads the stored winds by pointer because it visits every
+		// wind of a large grid on each construction, and checked indexing makes that costly in unoptimised builds.
+		auto level_speed_sq = std::array<float, shared::WaterFieldMaxElementCount>{};
+		auto const* wind = m_winds.data();
+		auto const node_count = static_cast<int64_t>(grid.dims.x) * grid.dims.y;
+		for (auto n = 0LL; n != node_count; ++n)
 		{
-			auto const& wind = winds[i];
-			if (!std::isfinite(wind.x) || !std::isfinite(wind.y))
-				throw std::invalid_argument("Wind-sea winds must be finite");
-
-			auto& speed = level_speed[i % grid.level_count];
-			speed = std::max(speed, Length(wind));
+			// Each node holds one wind per level.
+			for (int l = 0; l != grid.level_count; ++l, ++wind)
+			{
+				// Check this wind and keep the strongest of its level.
+				auto const speed_sq = wind->x * wind->x + wind->y * wind->y;
+				if (!(speed_sq <= std::numeric_limits<float>::max()))
+					throw std::invalid_argument("Wind-sea winds must be finite");
+				if (speed_sq > level_speed_sq[l])
+					level_speed_sq[l] = speed_sq;
+			}
 		}
 
 		// A band's wind blends its two levels, so it is never stronger than the stronger of them.
@@ -61,7 +70,7 @@ namespace pr::physics::terrain::water
 			auto l1 = 0;
 			auto frac = 0.0f;
 			auto const l0 = shared::WindSeaLevelIndex(grid, b, l1, frac);
-			max_speed[b] = std::max(level_speed[l0], level_speed[l1]);
+			max_speed[b] = std::sqrt(std::max(level_speed_sq[l0], level_speed_sq[l1]));
 		}
 
 		// Each band's bounds are the largest over the table rows that its winds can reach. Local values interpolate between two rows, so the

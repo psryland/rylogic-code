@@ -2910,7 +2910,7 @@ extern "C"
 				std::memcpy(table.data(), c.table, table.size() * sizeof(pr::physics::Vector4));
 				auto winds = std::vector<pr::v2>(static_cast<size_t>(c.width) * static_cast<size_t>(c.height) * static_cast<size_t>(c.level_count));
 				std::memcpy(winds.data(), c.winds, winds.size() * sizeof(pr::physics::Vector2));
-				*wind_sea = new pr::physics::PreparedWindSea{ std::make_shared<pr::physics::terrain::water::WindSea const>(grid, table, winds) };
+				*wind_sea = new pr::physics::PreparedWindSea{ std::make_shared<pr::physics::terrain::water::WindSea const>(grid, std::move(table), std::move(winds)) };
 			}
 			catch (std::exception const& ex)
 			{
