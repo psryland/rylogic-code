@@ -60,7 +60,7 @@
 // Skinned LODs. When a LOD model has a skin, the stock population vertex shaders pose each instance from the payload (procedural LODs do not).
 // 'info.z' of a skinned instance is the byte offset of a 'View3DPopulationSkinPose' record in the payload. The record names two bone palettes,
 // also in the payload, and the vertex uses the blend of the two poses. A palette holds one row-major float4x4 per bone of the model's skin,
-// 64 bytes each, mapping object-space rest positions to object-space posed positions (see 'View3D_ObjectSkinningPalette'). Offsets must be 4-byte aligned.
+// 64 bytes each, mapping object-space rest positions to object-space posed positions (see 'View3D_ObjectSkinningPalettes'). Offsets must be 4-byte aligned.
 
 // Producer bindings, used by compute shaders that generate population content on the GPU (see View3D_PopulationProduce).
 //  - Constants: 'ConstantBuffer<T>', the caller's constants.

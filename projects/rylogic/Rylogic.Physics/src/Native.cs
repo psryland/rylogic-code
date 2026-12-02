@@ -10,7 +10,7 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000B0000U;
+	internal const uint ApiVersion = 0x000B0001U;
 	internal const uint StructVersion = 4U;
 	private static IntPtr m_module;
 
@@ -517,6 +517,7 @@ internal static unsafe partial class Native
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyDestroy(ulong engine, ulong body);
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyStateGet(ulong engine, ulong body, BodyState* state);
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyStateSet(ulong engine, ulong body, BodyState* state);
+	[DllImport(Dll)] internal static extern EStatus Physics_BodySetInertiaAndWake(ulong engine, ulong body, BodyInertia* inertia);
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyCollisionIgnoreSet(ulong engine, ulong body_a, ulong body_b, int ignore);
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyCollisionIgnoreCopy(ulong engine, BodyPair* pairs, uint capacity, out uint required);
 	[DllImport(Dll)] internal static extern EStatus Physics_CommandsApply(ulong engine, BodyCommand* commands, uint command_count);

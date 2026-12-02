@@ -504,7 +504,7 @@ namespace pr::rdr12
 
 			// Record population content changes before any render step reads the populations
 			for (auto& pop : m_populations)
-				pop->Flush(frame.m_prepare, frame.m_upload, wnd().m_heap_view);
+				pop->Flush(frame.m_prepare, wnd().m_heap_view);
 		}
 
 		// Resolve the lights for this frame before any render step reads them

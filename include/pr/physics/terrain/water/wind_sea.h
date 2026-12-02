@@ -27,9 +27,10 @@ namespace pr::physics::terrain::water
 
 		// Construct a validated wind sea. 'table' holds grid.band_count * grid.speed_count rows and 'winds' holds
 		// grid.dims.x * grid.dims.y * grid.level_count wind vectors (m/s), laid out as described in wind_sea.hlsli.
-		// Throws invalid_argument for non-finite values, a non-positive cell size or speed step, fewer than two nodes or rows on an axis,
+		// Throws invalid_argument for non-finite values (including winds whose squared speed overflows a float), a non-positive cell size or speed step, fewer than two nodes or rows on an axis,
 		// a level count outside [1, band_count], negative table values, or crest sharpness outside [0, WaterFieldMaxCrestSharpness].
-		WindSea(WindSeaGrid const& grid, std::span<WindSeaTableRow const> table, std::span<v2 const> winds);
+		// The wind sea takes ownership of both arrays; move them in to avoid copying large wind grids.
+		WindSea(WindSeaGrid const& grid, std::vector<WindSeaTableRow> table, std::vector<v2> winds);
 
 		// The grid layout.
 		WindSeaGrid const& Grid() const noexcept;

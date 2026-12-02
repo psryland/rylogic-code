@@ -681,6 +681,16 @@ namespace pr
 			Vec4 x, y, z, w;
 		};
 
+		// Root-object presentation changes. Each field is independent; unset fields leave the existing value alone.
+		struct ObjectPresentation
+		{
+			Object m_object;
+			Mat4x4 m_o2w;
+			double m_time_s;
+			BOOL m_place;
+			BOOL m_animate;
+		};
+
 		// Procedural sky state. The sky is Z-up. 'm_sun_direction' points toward the sun; the finite sun colour and intensity must be nonnegative.
 		// 'm_cloud_cover' in [0,1] is the default cover (0 = clear, 0.5 = scattered white cloud, 1 = dark overcast), used where no weather map applies.
 		// 'm_wind_speed' (>= 0, world units per second) and 'm_wind_direction' (radians from +X toward +Y) move the clouds; lower layers move faster.
@@ -829,6 +839,15 @@ namespace pr
 		{
 			Vec4 centre;
 			Vec4 radius;
+		};
+
+		// Bounds and instance range for one block, as for View3D_PopulationBlockSet.
+		struct PopulationBlockDesc
+		{
+			BBox m_bbox;
+			int m_first;
+			int m_capacity;
+			int m_live_count;
 		};
 
 		// Flags of a population instance. Matches VIEW3D_POPULATION_FLAG_* in 'pr/view3d-12/shaders/population.hlsli'.
@@ -2589,7 +2608,7 @@ extern "C"
 
 	// Create a population of the 'prototype_count' prototypes in 'prototypes', with fixed capacities. Each instance selects its prototype by index, and the
 	// whole population is classified once per view, so grouping many prototypes in one population is cheaper than one population per prototype.
-	// GPU resources are created here, so later updates do not allocate. 'payload_size' is the size in bytes of an optional caller payload buffer for
+	// Resident GPU buffers are created here. Queued updates own transient upload storage until consumed. 'payload_size' is the size in bytes of an optional caller payload buffer for
 	// custom shaders; zero means no payload, and it must be a multiple of 4. 'sort_group' orders the population's draws relative to the scene's other
 	// draws, as for objects; drawing near opaque populations before the terrain and sky lets depth testing skip the pixels that they hide.
 	// Release using View3D_PopulationRelease. Returns null on failure.
@@ -2599,6 +2618,9 @@ extern "C"
 	// Define block 'index' as the instance slots [first, first + capacity), of which the first 'live_count' are drawn. 'bbox' is a world-space bound that
 	// must contain the bounding sphere of every live instance. Blocks outside the view are skipped without testing their instances.
 	VIEW3D_API void __stdcall View3D_PopulationBlockSet(pr::view3d::Population population, int index, pr::view3d::BBox bbox, int first, int capacity, int live_count);
+
+	// Define 'count' consecutive blocks starting at 'first_block'. Invalid input leaves every block unchanged.
+	VIEW3D_API void __stdcall View3D_PopulationBlocksSet(pr::view3d::Population population, int first_block, pr::view3d::PopulationBlockDesc const* blocks, int count);
 
 	// Stop drawing block 'index'.
 	VIEW3D_API void __stdcall View3D_PopulationBlockRemove(pr::view3d::Population population, int index);
@@ -2697,6 +2719,9 @@ extern "C"
 	VIEW3D_API double __stdcall View3D_ObjectAnimTimeGet(pr::view3d::Object object, char const* name);
 	VIEW3D_API void __stdcall View3D_ObjectAnimTimeSet(pr::view3d::Object object, double time_s, char const* name);
 
+	// Apply the requested root placements and animation times synchronously. Invalid setters report their error without suppressing later setters.
+	VIEW3D_API void __stdcall View3D_ObjectsPresent(pr::view3d::ObjectPresentation const* updates, int count);
+
 	// Drive the skinned model of 'object' (or children matching 'name') from caller-published bone poses.
 	// Rendering interpolates between the two most recent snapshots using the object's animation time, and holds the pose outside that interval.
 	VIEW3D_API void __stdcall View3D_ObjectPoseSnapshotsCreate(pr::view3d::Object object, char const* name);
@@ -2705,8 +2730,8 @@ extern "C"
 	VIEW3D_API void __stdcall View3D_ObjectPoseSnapshotPublish(pr::view3d::Object object, pr::view3d::Mat4x4 const* bones, int bone_count, double time_s, char const* name);
 
 	// Convert 'bones', bone-to-parent transforms in skeleton bone order, to object-space skinning matrices for the skeleton of the first skinned model in
-	// 'object' (or children matching 'name'). 'palette_out' receives 'bone_count' matrices, which is the layout of a population skin-pose palette.
-	VIEW3D_API void __stdcall View3D_ObjectSkinningPalette(pr::view3d::Object object, pr::view3d::Mat4x4 const* bones, int bone_count, pr::view3d::Mat4x4* palette_out, char const* name);
+	// 'object' (or children matching 'name'). Both buffers hold 'matrix_count' matrices: 'frame_count' consecutive full skeleton poses, frame-major.
+	VIEW3D_API void __stdcall View3D_ObjectSkinningPalettes(pr::view3d::Object object, pr::view3d::Mat4x4 const* bones, int matrix_count, int frame_count, pr::view3d::Mat4x4* palette_out, char const* name);
 
 	// Return the model space bounding box for 'object'
 	VIEW3D_API pr::view3d::BBox __stdcall View3D_ObjectBBoxMS(pr::view3d::Object object, pr::view3d::EBBoxFlags bbox_flags);

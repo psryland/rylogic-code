@@ -41,7 +41,19 @@ namespace pr::rdr12
 
 		// Convert bone-to-parent transforms, in skeleton bone order, to object-space skinning matrices in place.
 		// A skinning matrix maps an object-space rest-pose vertex to its posed object-space position.
-		void SkinningMatrices(std::span<m4x4> pose) const;
+		template <typename Matrix> void SkinningMatrices(std::span<Matrix> pose) const
+		{
+			// Each stored matrix has the float layout of m4x4, but an interop buffer need not have its SIMD alignment.
+			assert(isize(pose) == BoneCount() && "Pose buffer should have one matrix per bone");
+			WalkHierarchy<m4x4>([&](int idx, m4x4 const* p2o) -> m4x4
+			{
+				// Return the deformed bone-to-object transform for children. Skinning first takes a rest vertex to bind-pose bone space.
+				auto b2p = std::bit_cast<m4x4>(pose[idx]);
+				auto b2o = p2o ? *p2o * b2p : b2p;
+				pose[idx] = std::bit_cast<Matrix>(b2o * m_o2bp[idx]);
+				return b2o;
+			});
+		}
 
 		// Check if this skeleton is structurally compatible with another (same bone count and names)
 		bool IsCompatible(Skeleton const& other) const;

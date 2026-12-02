@@ -291,12 +291,7 @@ namespace pr::physics
 		}
 
 		// Start the new motion type awake and outside any sleep island. Cached contact impulses were computed for the old mass, so the next step ignores them.
-		// The rest of a sleeping island loses a member, so the engine wakes it in the next step.
-		if (Sleeping() && m_sleep.m_island_id >= 0)
-			m_sleep.m_left_island_id = m_sleep.m_island_id;
-
-		m_state_flags = SetBits(m_state_flags, ERigidBodyStateFlags::ResetWarmStart, true);
-		Wake();
+		InvalidateContactsAndWake();
 	}
 	bool RigidBody::Kinematic() const
 	{
@@ -467,6 +462,18 @@ namespace pr::physics
 		InvalidateSleepIsland();
 		m_state_flags = SetBits(m_state_flags, ERigidBodyStateFlags::Sleeping, false);
 		m_sleep.m_timer_s = 0.0f;
+	}
+
+	// Wake the body without carrying contact impulses across a change to its collision response.
+	void RigidBody::InvalidateContactsAndWake()
+	{
+		// Record the island before Wake drops its identity, so the next step can wake members that lost a support.
+		if (Sleeping() && m_sleep.m_island_id >= 0)
+			m_sleep.m_left_island_id = m_sleep.m_island_id;
+
+		// Reject impulses computed for the previous motion, mass or collision placement.
+		m_state_flags = SetBits(m_state_flags, ERigidBodyStateFlags::ResetWarmStart, true);
+		Wake();
 	}
 
 	// True if the body is immune to automatic sleeping

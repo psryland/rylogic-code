@@ -101,6 +101,16 @@ public sealed partial class View3d
 		}
 	}
 
+	/// <summary>A block's world-space bounds and instance range. The first LiveCount slots are drawn.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct PopulationBlockDesc
+	{
+		public BBox Bounds;
+		public int First;
+		public int Capacity;
+		public int LiveCount;
+	}
+
 	/// <summary>
 	/// Diagnostics of a population. Matches 'view3d::PopulationStats'. The capacity, block, memory, and upload counters are current. The classification
 	/// counters are the latest classification of each view that the GPU has completed, summed over 'Views' views, so they lag by the frames in flight.
@@ -269,6 +279,14 @@ public sealed partial class View3d
 			View3D_PopulationBlockSet(Live, index, bbox, first, capacity, live_count);
 		}
 
+		/// <summary>Define consecutive blocks starting at 'first_block'. Invalid input leaves all blocks unchanged.</summary>
+		public unsafe void BlocksSet(int first_block, ReadOnlySpan<PopulationBlockDesc> blocks)
+		{
+			// Native code copies the bounds and counts during the call.
+			fixed (PopulationBlockDesc* ptr = blocks)
+				View3D_PopulationBlocksSet(Live, first_block, ptr, blocks.Length);
+		}
+
 		/// <summary>Stop drawing block 'index'.</summary>
 		public void BlockRemove(int index)
 		{
@@ -360,6 +378,9 @@ public sealed partial class View3d
 
 	[DllImport(Dll)]
 	private static extern void View3D_PopulationBlockSet(IntPtr population, int index, BBox bbox, int first, int capacity, int live_count);
+
+	[DllImport(Dll)]
+	private static extern unsafe void View3D_PopulationBlocksSet(IntPtr population, int first_block, PopulationBlockDesc* blocks, int count);
 
 	[DllImport(Dll)]
 	private static extern void View3D_PopulationBlockRemove(IntPtr population, int index);

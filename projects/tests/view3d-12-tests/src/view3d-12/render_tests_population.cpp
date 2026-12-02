@@ -66,6 +66,102 @@ namespace render_tests
 		View3D_PopulationProduce(population, compiled::population_producer, sizeof(compiled::population_producer), &constants, sizeof(constants), std::max(groups, 1), 1, 1);
 	}
 
+	// A delayed first draw must consume the submitted bytes, in copy/dispatch order, after the caller has reused all its buffers.
+	void QueuedBlockBatch()
+	{
+		// Slot 1024 makes the first upload larger than a committed page; block 1 draws only its last slot.
+		Fixture fixture(1);
+		auto quad = PopulationQuad(fixture);
+		auto lod = api::PopulationLod{ .m_object = quad };
+		auto prototype = api::PopulationPrototypePtr(View3D_PopulationPrototypeCreate(&lod, 1, 0, {}, {}));
+		auto pop = api::PopulationPtr(PopulationCreate(prototype.get(), 1025, 2, 40000));
+		auto instances = std::vector<api::PopulationInstance>(1025);
+		instances.back() = PopulationInstanceAt(0, 0, -50, 0xFF00FF00);
+		View3D_PopulationInstancesUpdate(pop.get(), 0, instances.data(), 1025);
+		auto bbox = api::BBox{ .centre = {0, 0, -50, 1}, .radius = {45, 10, 10, 0} };
+		auto blocks = std::array{ api::PopulationBlockDesc{ bbox, 0, 2, 1 }, api::PopulationBlockDesc{ bbox, 1024, 1, 1 } };
+		View3D_PopulationBlocksSet(pop.get(), 0, blocks.data(), 2);
+
+		// The invalid second record must not publish the first one's new off-screen bound.
+		blocks[0].m_bbox.centre.x = 200;
+		blocks[1].m_live_count = 2;
+		View3D_PopulationBlocksSet(pop.get(), 0, blocks.data(), 2);
+		Require(fixture.m_errors.size() == 1, "Invalid block batch was not reported");
+		fixture.m_errors.clear();
+
+		// Force small-page rollover before any command list exists; consume constants between two overlapping instance updates.
+		auto payload = std::vector<uint8_t>(40000, 0);
+		View3D_PopulationPayloadUpdate(pop.get(), 0, payload.data(), payload.size());
+		PopulationProduce(pop.get(), PopulationProducerConstants{ .m_count = 2, .m_live = 2, .m_columns = 2, .m_tint = 0xFF0000FF, .m_x = -30, .m_z = -50, .m_spacing = 60 });
+		View3D_PopulationPayloadUpdate(pop.get(), 0, payload.data(), payload.size());
+		instances.front() = PopulationInstanceAt(-30, 0, -50, 0xFFFF0000);
+		View3D_PopulationInstancesUpdate(pop.get(), 0, instances.data(), 1);
+		std::fill(instances.begin(), instances.end(), api::PopulationInstance{});
+
+		// The last copy wins on the left, the producer on the right, and the original large upload in the centre.
+		View3D_WindowAddPopulation(fixture.m_window, pop.get());
+		auto image = fixture.Image();
+		Expect(image, 1, 0, 0, 26, 64);
+		Expect(image, 0, 0, 1, 102, 64);
+		Expect(image, 0, 1, 0, 64, 64);
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
+	// A failed transform does not prevent independent time and placement changes; omitted fields retain their old values.
+	void ObjectPresentationBatch()
+	{
+		// Each object has independently observable placement and animation time, without needing a screen capture.
+		Fixture fixture(1);
+		auto first = PopulationQuad(fixture);
+		auto second = PopulationQuad(fixture);
+		auto transform = View3D_ObjectO2WGet(first, nullptr);
+		transform.w.x = 13;
+		View3D_ObjectAnimTimeSet(second, 2, nullptr);
+		auto updates = std::array{
+			api::ObjectPresentation{ .m_object = first, .m_time_s = 5, .m_place = TRUE, .m_animate = TRUE },
+			api::ObjectPresentation{ .m_object = second, .m_o2w = transform, .m_place = TRUE },
+			api::ObjectPresentation{ .m_object = first, .m_time_s = 7, .m_animate = TRUE },
+		};
+		View3D_ObjectsPresent(updates.data(), 2);
+		Require(fixture.m_errors.size() == 1 && fixture.m_errors[0].find("invalid object to world transform") != std::string::npos, "The failed placement was not reported");
+		fixture.m_errors.clear();
+		Require(View3D_ObjectO2WGet(first, nullptr).w.x == 0 && View3D_ObjectAnimTimeGet(first, nullptr) == 5, "Invalid placement suppressed its independent animation update");
+		Require(View3D_ObjectO2WGet(second, nullptr).w.x == 13 && View3D_ObjectAnimTimeGet(second, nullptr) == 2, "A later placement or its frozen time was lost");
+		View3D_ObjectsPresent(&updates[2], 1);
+		Require(View3D_ObjectO2WGet(first, nullptr).w.x == 0 && View3D_ObjectAnimTimeGet(first, nullptr) == 7, "Time-only update changed placement or failed to advance time");
+		fixture.CheckErrors();
+	}
+
+	// A recorded loop uses the same skeleton at each frame, without reading the previous frame's parent transform or requiring SIMD-aligned ABI storage.
+	void LoopSkinningPalettes()
+	{
+		// A root and its child use identity inverse binds, so each palette entry is its accumulated translation.
+		Fixture fixture(1);
+		auto object = PopulationQuad(fixture);
+		auto ids = std::array<uint32_t, 2>{0, 1};
+		auto names = std::array<pr::rdr12::string32, 2>{"root", "child"};
+		auto inverse_bind = std::array{pr::m4x4::Identity(), pr::m4x4::Identity()};
+		auto hierarchy = std::array<uint8_t, 2>{0, 1};
+		auto skeleton = pr::rdr12::SkeletonPtr(pr::compute::New<pr::rdr12::Skeleton>(0xD035, ids, names, inverse_bind, hierarchy), true);
+		auto factory = pr::rdr12::ResourceFactory(object->m_model->rdr());
+		auto influence = pr::rdr12::Skinfluence{ .m_bones = {0}, .m_weights = {65535} };
+		object->m_model->m_skin = pr::rdr12::Skin(factory, { &influence, 1 }, skeleton, 0, 0);
+
+		// Deliberately offset the frame-major storage by one float relative to SIMD alignment. In-place conversion must work as well as a separate output.
+		struct alignas(16) Storage { float pad; api::Mat4x4 poses[4]; } storage = {};
+		for (auto& m : storage.poses)
+			m = pr::To<api::Mat4x4>(pr::m4x4::Identity());
+
+		storage.poses[0].w.x = 3;
+		storage.poses[1].w.y = 5;
+		storage.poses[2].w.x = -2;
+		storage.poses[3].w.y = 7;
+		View3D_ObjectSkinningPalettes(object, storage.poses, 4, 2, storage.poses, nullptr);
+		Require(storage.poses[1].w.x == 3 && storage.poses[1].w.y == 5 && storage.poses[3].w.x == -2 && storage.poses[3].w.y == 7, "Palette frames did not use independent bone hierarchies");
+		fixture.CheckErrors();
+	}
+
 	// Replace the default directional light with a single shadow casting point light at 'position'. Returns the light index.
 	int PopulationShadowLightAdd(Fixture& fixture, api::Vec4 position)
 	{
@@ -966,6 +1062,27 @@ namespace render_tests
 
 namespace pr::unittests::view3d12
 {
+	// Delayed, interleaved queue work and atomic block admission.
+	PRUnitTest(View3d12_QueuedBlockBatch, Extended | Serial)
+	{
+		// Exercise synchronous staging against a real GPU consumer.
+		render_tests::QueuedBlockBatch();
+	}
+
+	// Independent placement and animation updates, including partial setter failure.
+	PRUnitTest(View3d12_ObjectPresentationBatch, Extended | Serial)
+	{
+		// Exercise the actual DLL validation and callback path.
+		render_tests::ObjectPresentationBatch();
+	}
+
+	// Independent frame palettes for one recorded loop.
+	PRUnitTest(View3d12_LoopSkinningPalettes, Extended | Serial)
+	{
+		// Resolve a real skinned object's skeleton through the public DLL.
+		render_tests::LoopSkinningPalettes();
+	}
+
 	PRUnitTest(View3d12_Population, Extended | Serial)
 	{
 		render_tests::PopulationTests(1);

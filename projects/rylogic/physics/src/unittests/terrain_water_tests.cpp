@@ -619,13 +619,22 @@ namespace pr::physics::terrain::water::tests
 			PR_EXPECT(FEqlAbsolute(band_states.front().direction.x, 1.0f, 1e-6f));
 			PR_EXPECT(FEqlAbsolute(band_states.back().direction.y, 1.0f, 1e-6f));
 			PR_EXPECT(band_states[bands / 2].direction.x > 0.1f && band_states[bands / 2].direction.y > 0.1f);
-			PR_THROWS(WindSea(WindSeaGrid{.origin = {0.0f, 0.0f}, .cell_size = 100.0f, .speed_step = 0.5f, .dims = {2, 2}, .band_count = bands, .speed_count = speed_count, .level_count = 0}, table, std::span<v2 const>{}), std::invalid_argument);
+			PR_THROWS(WindSea(WindSeaGrid{.origin = {0.0f, 0.0f}, .cell_size = 100.0f, .speed_step = 0.5f, .dims = {2, 2}, .band_count = bands, .speed_count = speed_count, .level_count = 0}, table, std::vector<v2>{}), std::invalid_argument);
+
+			// A wind that is not finite, or too strong for its squared speed to be finite, is rejected at any node and level.
+			for (auto const bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1e20f})
+			{
+				auto bad_winds = level_winds;
+				bad_winds.back() = v2{0.0f, bad};
+				PR_THROWS(WindSea(level_grid, table, bad_winds), std::invalid_argument);
+			}
 
 			// A wind sea must describe every band the elements use.
 			auto const narrow_grid = WindSeaGrid{.origin = {0.0f, 0.0f}, .cell_size = 100.0f, .speed_step = 0.5f, .dims = {2, 2}, .band_count = 1, .speed_count = speed_count, .level_count = 1};
-			auto const narrow = std::make_shared<WindSea const>(narrow_grid, std::span{table}.first(speed_count), std::vector<v2>(4, v2{10.0f, 0.0f}));
+			auto const narrow_table = std::vector<WindSeaTableRow>(table.begin(), table.begin() + speed_count);
+			auto const narrow = std::make_shared<WindSea const>(narrow_grid, narrow_table, std::vector<v2>(4, v2{10.0f, 0.0f}));
 			PR_THROWS(field.WindSea(narrow), std::invalid_argument);
-			PR_THROWS(WindSea(grid, std::span{table}.first(speed_count), std::vector<v2>(static_cast<size_t>(4 * bands))), std::invalid_argument);
+			PR_THROWS(WindSea(grid, narrow_table, std::vector<v2>(static_cast<size_t>(4 * bands))), std::invalid_argument);
 		}
 	};
 }

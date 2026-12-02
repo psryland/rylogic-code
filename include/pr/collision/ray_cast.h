@@ -564,10 +564,12 @@ namespace pr::collision
 		RayCastResult result;
 		result.m_t0 = 1.0f;
 
+		// The array's own frame is the same for every child shape
+		auto r2a = InvertOrthonormal(shape.m_base.m_s2r);
 		for (Shape const *s = shape.begin(), *s_end = shape.end(); s != s_end; s = next(s))
 		{
 			// Transform the ray into shape space and call recursively
-			auto s2a = InvertOrthonormal(shape.m_base.m_s2r) * s->m_s2r;
+			auto s2a = r2a * s->m_s2r;
 			auto res = RayCast(InvertOrthonormal(s2a) * ray, *s);
 			if (res.m_shape != nullptr && res.m_t0 < result.m_t0)
 			{

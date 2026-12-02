@@ -1252,15 +1252,14 @@ namespace pr::physics
 			}
 		}
 
-		// Reject a full body state whose motion type cannot use its mass properties. Dynamic bodies need finite, positive mass.
-		void RequireBodyStateMotion(PhysicsBodyState const& state)
+		// Dynamic bodies must have a finite, positive mass; a static or kinematic body can store an immovable mass.
+		void RequireBodyMass(ERigidBodyMotion motion, PhysicsInertia const& inertia)
 		{
 			// Only dynamic bodies are moved by their mass properties
-			auto motion = RequireMotionType(state.motion_type);
 			if (motion != ERigidBodyMotion::Dynamic)
 				return;
 
-			auto const mass = state.inertia.centre_of_mass_and_mass.w;
+			auto const mass = inertia.centre_of_mass_and_mass.w;
 			if (!(mass > 0.0f && mass < InfiniteMass))
 				throw ApiException(PhysicsStatus::InvalidArgument, "Dynamic body state needs a finite, positive mass");
 		}
@@ -1655,7 +1654,7 @@ namespace pr::physics
 			body.SetMassProperties(Translate(at_com, com, ETranslateInertia::AwayFromCoM), com);
 		}
 
-		// Apply a validated full body state (see RequireBodyStateMotion). The inertia is always stored as the body's own mass properties. Dynamic bodies
+		// Apply a validated full body state (see RequireBodyMass). The inertia is always stored as the body's own mass properties. Dynamic bodies
 		// take 'momentum'; kinematic bodies take 'velocity' as their twist; static bodies have no motion.
 		void ApplyBodyState(BodyRecord& record, PhysicsBodyState const& state)
 		{
@@ -2910,7 +2909,7 @@ extern "C"
 				std::memcpy(table.data(), c.table, table.size() * sizeof(pr::physics::Vector4));
 				auto winds = std::vector<pr::v2>(static_cast<size_t>(c.width) * static_cast<size_t>(c.height) * static_cast<size_t>(c.level_count));
 				std::memcpy(winds.data(), c.winds, winds.size() * sizeof(pr::physics::Vector2));
-				*wind_sea = new pr::physics::PreparedWindSea{ std::make_shared<pr::physics::terrain::water::WindSea const>(grid, table, winds) };
+				*wind_sea = new pr::physics::PreparedWindSea{ std::make_shared<pr::physics::terrain::water::WindSea const>(grid, std::move(table), std::move(winds)) };
 			}
 			catch (std::exception const& ex)
 			{
@@ -3721,9 +3720,30 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body shape cannot be changed through BodyStateSet");
 			pr::physics::RequireKnownFlags(value.flags, static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep), "Body state flags");
 			pr::physics::RequireConsistentSleepFlags(value.flags, PhysicsBodyFlags::Sleeping, PhysicsBodyFlags::NeverSleep, "Body state flags");
-			pr::physics::RequireBodyStateMotion(value);
+			pr::physics::RequireBodyMass(pr::physics::RequireMotionType(value.motion_type), value.inertia);
 
 			pr::physics::ApplyBodyState(body_record, value);
+		});
+	}
+
+	// Replace mass properties without rewriting the body's independent motion, contact filter or accumulated forces.
+	PhysicsStatus __stdcall Physics_BodySetInertiaAndWake(PhysicsEngineHandle engine, PhysicsBodyHandle body, PhysicsInertia const* inertia)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			// Body state may only change between steps on the owner thread.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+			auto& rb = *pr::physics::RequireBody(record, body).m_body;
+			if (inertia == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body inertia is required");
+
+			// Wake even for an equal inertia: the caller may have moved the collision shape independently.
+			pr::physics::RequireBodyMass(rb.Motion(), *inertia);
+			rb.InvalidateContactsAndWake();
+			pr::physics::SetBodyInertia(rb, *inertia);
 		});
 	}
 
@@ -4551,7 +4571,7 @@ extern "C"
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Checkpoint body cookie is invalid");
 				pr::physics::RequireKnownFlags(entry.m_state.flags, static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep), "Checkpoint body flags");
 				pr::physics::RequireConsistentSleepFlags(entry.m_state.flags, PhysicsBodyFlags::Sleeping, PhysicsBodyFlags::NeverSleep, "Checkpoint body flags");
-				pr::physics::RequireBodyStateMotion(entry.m_state);
+				pr::physics::RequireBodyMass(pr::physics::RequireMotionType(entry.m_state.motion_type), entry.m_state.inertia);
 
 				bodies.push_back(entry);
 				max_body_index = std::max(max_body_index, pr::physics::ChildIndex(entry.m_state.body));

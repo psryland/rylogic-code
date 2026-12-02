@@ -449,8 +449,27 @@ namespace pr::physics
 		m_submitted = false;
 	}
 
+	// Return 'config' after checking the limits every step relies on, so steps never re-check unchanged configuration.
+	static EngineConfig const& ValidatedConfig(EngineConfig const& config)
+	{
+		// Collision buffers are sized from these counts.
+		if (config.max_collision_pairs < 1)
+			throw std::runtime_error("EngineConfig::max_collision_pairs must be positive");
+		if (config.max_collision_events < 0)
+			throw std::runtime_error("EngineConfig::max_collision_events must be non-negative");
+
+		// Sleep tests compare speeds and timers with these values, so they must be ordinary non-negative numbers.
+		if (config.sleeping_enabled &&
+			(!std::isfinite(config.sleep_velocity_threshold_lin) || config.sleep_velocity_threshold_lin < 0.0f ||
+			 !std::isfinite(config.sleep_velocity_threshold_ang) || config.sleep_velocity_threshold_ang < 0.0f ||
+			 !std::isfinite(config.sleep_delay_s) || config.sleep_delay_s < 0.0f))
+			throw std::runtime_error("Engine articulation sleep thresholds and delay must be finite and non-negative");
+
+		return config;
+	}
+
 	Engine::Engine(EngineConfig const& config, IShaderCache* shader_cache, ID3D12Device4* existing_device, ID3D12CommandQueue* existing_queue)
-		: m_config(config)
+		: m_config(ValidatedConfig(config))
 		, m_shader_cache(shader_cache)
 		, m_gpu(new Gpu(existing_device, existing_queue, config.device_debug ? ::pr::compute::EGpuOptions::DeviceDebug : ::pr::compute::EGpuOptions::None))
 		, m_gpu_integrator(new GpuIntegrator(*m_gpu, m_config))
@@ -504,7 +523,7 @@ namespace pr::physics
 		if (m_pending_step.m_active)
 			throw std::runtime_error("Engine::Config cannot be modified while a step is pending");
 
-		m_config = config;
+		m_config = ValidatedConfig(config);
 	}
 	ID3D12Device4* Engine::Device() const
 	{
@@ -746,17 +765,9 @@ namespace pr::physics
 			throw std::runtime_error("Engine::BeginStep called while a previous step is pending");
 		if (input.m_substep_count < 1 || input.m_substep_count > m_config.max_internal_substeps)
 			throw std::runtime_error(std::format("Engine::BeginStep substep count {} is outside the configured range [1, {}]", input.m_substep_count, m_config.max_internal_substeps));
-		if (m_config.max_collision_pairs < 1)
-			throw std::runtime_error("EngineConfig::max_collision_pairs must be positive");
-		if (m_config.max_collision_events < 0)
-			throw std::runtime_error("EngineConfig::max_collision_events must be non-negative");
 		if (!std::isfinite(input.m_elapsed_seconds) || input.m_elapsed_seconds < 0.0f)
 			throw std::runtime_error("Engine::BeginStep elapsed time must be finite and non-negative");
-		if (m_config.sleeping_enabled &&
-			(!std::isfinite(m_config.sleep_velocity_threshold_lin) || m_config.sleep_velocity_threshold_lin < 0.0f ||
-			 !std::isfinite(m_config.sleep_velocity_threshold_ang) || m_config.sleep_velocity_threshold_ang < 0.0f ||
-			 !std::isfinite(m_config.sleep_delay_s) || m_config.sleep_delay_s < 0.0f))
-			throw std::runtime_error("Engine articulation sleep thresholds and delay must be finite and non-negative");
+
 		#if PR_DBG_PHYSICS
 		{
 			// Empty frames never resolve constraint endpoints, so only Debug builds check that live endpoints were submitted.

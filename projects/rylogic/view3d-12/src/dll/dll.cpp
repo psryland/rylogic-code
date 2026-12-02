@@ -4113,6 +4113,28 @@ VIEW3D_API void __stdcall View3D_PopulationBlockSet(view3d::Population populatio
 	}
 	CatchAndReport(View3D_PopulationBlockSet, , );
 }
+// Define consecutive blocks together, submitting a single range of live counts to the GPU.
+VIEW3D_API void __stdcall View3D_PopulationBlocksSet(view3d::Population population, int first_block, view3d::PopulationBlockDesc const* blocks, int count)
+{
+	// The caller's array is borrowed only while the DLL owns the lock.
+	try
+	{
+		// Native bounds have SIMD alignment; the public records are packed at float alignment.
+		Validate(population);
+		DllLockGuard;
+		if (count < 0 || count > population->BlockCapacity() || (count != 0 && blocks == nullptr))
+			throw std::invalid_argument("Invalid population block array");
+
+		// Convert the complete batch before changing any block.
+		auto defs = std::vector<rdr12::PopulationBlockDesc>();
+		defs.reserve(s_cast<size_t>(count));
+		for (auto const& b : std::span{ blocks, s_cast<size_t>(count) })
+			defs.push_back({ To<pr::BBox>(b.m_bbox), b.m_first, b.m_capacity, b.m_live_count });
+
+		population->SetBlocks(first_block, defs);
+	}
+	CatchAndReport(View3D_PopulationBlocksSet, , );
+}
 VIEW3D_API void __stdcall View3D_PopulationBlockRemove(view3d::Population population, int index)
 {
 	try
@@ -4723,18 +4745,25 @@ VIEW3D_API view3d::Mat4x4 __stdcall View3D_ObjectO2WGet(view3d::Object object, c
 	}
 	CatchAndReport(View3D_ObjectO2WGet, , To<view3d::Mat4x4>(m4x4::Identity()));
 }
+// Validate and apply one world transform while the caller owns the DLL lock.
+static void SetObjectO2W(view3d::Object object, view3d::Mat4x4 const& o2w, char const* name)
+{
+	// Convert the public float layout before using the aligned native maths type.
+	Validate(object);
+	auto transform = To<m4x4>(o2w);
+	if (!IsAffine(transform))
+		throw std::runtime_error("invalid object to world transform");
+
+	// A child transform is placed relative to its parent by the object itself.
+	object->O2W(transform, name);
+}
 VIEW3D_API void __stdcall View3D_ObjectO2WSet(view3d::Object object, view3d::Mat4x4 const& o2w, char const* name)
 {
 	try
 	{
-		Validate(object);
-		
-		auto o2w_ = To<m4x4>(o2w);
-		if (!IsAffine(o2w_))
-			throw std::runtime_error("invalid object to world transform");
-
+		// Serialize the change with rendering and other object setters.
 		DllLockGuard;
-		object->O2W(o2w_, name);
+		SetObjectO2W(object, o2w, name);
 	}
 	CatchAndReport(View3D_ObjectO2WSet, ,);
 }
@@ -4789,6 +4818,46 @@ VIEW3D_API void __stdcall View3D_ObjectAnimTimeSet(view3d::Object object, double
 		object->AnimTime(time_s, name);
 	}
 	CatchAndReport(View3D_ObjectAnimTimeSet, ,);
+}
+
+// Apply independent root-object setters under one lock, with the same per-setter diagnostics as the individual calls.
+VIEW3D_API void __stdcall View3D_ObjectsPresent(view3d::ObjectPresentation const* updates, int count)
+{
+	// The caller owns the array and object handles for this synchronous call.
+	try
+	{
+		// Reject an invalid batch before applying any changes.
+		if (count < 0 || (count != 0 && updates == nullptr))
+			throw std::invalid_argument("Invalid object presentation array");
+
+		// A bad transform must not drop its object's time change or the remaining objects' updates.
+		DllLockGuard;
+		auto apply = [](char const* setter, auto&& fn)
+		{
+			// Report errors through the same callback as the individual setter.
+			try { fn(); }
+			catch (std::exception const& ex) { Dll().ReportAPIError(setter, nullptr, &ex); }
+			catch (...) { Dll().ReportAPIError(setter, nullptr, nullptr); }
+		};
+		for (auto const& update : std::span{ updates, s_cast<size_t>(count) })
+		{
+			// Omitted fields keep their old values, even on an object that is out of the scene.
+			if (update.m_place)
+				apply("View3D_ObjectO2WSet", [&] { SetObjectO2W(update.m_object, update.m_o2w, nullptr); });
+
+			if (update.m_animate)
+			{
+				// Animated roots use the same time propagation as the ordinary setter.
+				apply("View3D_ObjectAnimTimeSet", [&]
+				{
+					// Validate the handle before touching the object hierarchy.
+					Validate(update.m_object);
+					update.m_object->AnimTime(update.m_time_s, nullptr);
+				});
+			}
+		}
+	}
+	CatchAndReport(View3D_ObjectsPresent, ,);
 }
 
 // Drive the skinned model of 'object' (or children matching 'name') from caller-published bone poses
@@ -4855,7 +4924,7 @@ VIEW3D_API void __stdcall View3D_ObjectPoseSnapshotPublish(view3d::Object object
 }
 
 // Convert bone-to-parent transforms of the skeleton of 'object' (or children matching 'name') to object-space skinning matrices.
-VIEW3D_API void __stdcall View3D_ObjectSkinningPalette(view3d::Object object, view3d::Mat4x4 const* bones, int bone_count, view3d::Mat4x4* palette_out, char const* name)
+VIEW3D_API void __stdcall View3D_ObjectSkinningPalettes(view3d::Object object, view3d::Mat4x4 const* bones, int matrix_count, int frame_count, view3d::Mat4x4* palette_out, char const* name)
 {
 	try
 	{
@@ -4878,16 +4947,21 @@ VIEW3D_API void __stdcall View3D_ObjectSkinningPalette(view3d::Object object, vi
 		// Validate the caller's buffers at the DLL boundary
 		if (bones == nullptr || palette_out == nullptr)
 			throw std::runtime_error("Bone and palette buffers are required");
-		if (bone_count != skeleton->BoneCount())
-			throw std::runtime_error(std::format("Expected {} bones, got {}", skeleton->BoneCount(), bone_count));
+		auto const bone_count = skeleton->BoneCount();
+		if (frame_count <= 0 || int64_t(frame_count) * bone_count != matrix_count)
+			throw std::runtime_error(std::format("Expected {} bones per frame, got {} matrices for {} frames", bone_count, matrix_count, frame_count));
 
 		// Convert in the output buffer. The view3d and maths matrix types share the same layout
 		static_assert(sizeof(view3d::Mat4x4) == sizeof(m4x4));
-		auto palette = std::span<m4x4>{ reinterpret_cast<m4x4*>(palette_out), s_cast<size_t>(bone_count) };
-		std::memmove(palette.data(), bones, palette.size_bytes());
-		skeleton->SkinningMatrices(palette);
+		auto palettes = std::span{ palette_out, s_cast<size_t>(matrix_count) };
+		std::memmove(palettes.data(), bones, palettes.size_bytes());
+		for (int frame = 0; frame != frame_count; ++frame)
+		{
+			// Parent transforms belong only to this frame, including when input and output share storage.
+			skeleton->SkinningMatrices(palettes.subspan(s_cast<size_t>(frame) * bone_count, bone_count));
+		}
 	}
-	CatchAndReport(View3D_ObjectSkinningPalette, ,);
+	CatchAndReport(View3D_ObjectSkinningPalettes, ,);
 }
 
 // Return the model space bounding box for 'object'
