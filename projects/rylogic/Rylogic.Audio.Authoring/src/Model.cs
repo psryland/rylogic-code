@@ -186,20 +186,6 @@ public sealed class MixInput
 	public double Db { get; set; }
 }
 
-/// <summary>A part of an original, in seconds of the original. A variant with a clip uses only this part as its recording.</summary>
-public sealed class ClipRange
-{
-	/// <summary>Where the clip starts in the original, in seconds.</summary>
-	public double Start { get; set; }
-
-	/// <summary>Where the clip ends in the original, in seconds.</summary>
-	public double End { get; set; }
-
-	/// <summary>The length of the clip, in seconds.</summary>
-	[JsonIgnore]
-	public double Length => End - Start;
-}
-
 /// <summary>
 /// One candidate recording for a sound ID. The variant ID is stable and never reused within its preparation file, so the recipe stays bound to this
 /// variant however the variants are reordered or reviewed.
@@ -214,12 +200,6 @@ public sealed class Variant
 
 	/// <summary>The imported source ID, or null while the origin has only been browsed.</summary>
 	public string? Source { get; set; }
-
-	/// <summary>
-	/// The part of the original that is this variant's recording, or null for all of it. Everything else about the variant, including its recipe
-	/// times and its edits, applies to the clipped recording, so a clip behaves like a separate recording that shares the original's file.
-	/// </summary>
-	public ClipRange? Clip { get; set; }
 
 	/// <summary>Review state.</summary>
 	public EVariantStatus Status { get; set; }

@@ -81,7 +81,7 @@ public static class PreparedSounds
 					await fetcher.EnsureAsync(origin, record, source, cancel);
 				}
 
-				var (_, render_path) = await cache.GetOrRenderAsync(variant.Source, variant.Clip, variant.Recipe, cancel);
+				var (_, render_path) = await cache.GetOrRenderAsync(variant.Source, variant.Recipe, cancel);
 				files.Add(render_path);
 			}
 			if (files.Count != 0)
