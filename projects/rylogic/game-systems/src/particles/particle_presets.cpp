@@ -658,8 +658,9 @@ namespace pr::game_systems::particles
 					.spin = { 8.0f, 20.0f },
 					.flutter = 0.0f,
 					.flutter_rate = 0.0f,
-					.colour0 = 0xFFE0BC80,
-					.colour1 = 0xFFB88848,
+					// Particle colours are linear. These are the linear values of the sRGB colours 0xE0BC80 and 0xB88848 (pale and dark wood).
+					.colour0 = 0xFFBE8037,
+					.colour1 = 0xFF7A3F11,
 					.radius = 0.03f,
 					.collision_set = -1,
 					.settle = 0.6f,

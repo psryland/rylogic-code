@@ -45,6 +45,10 @@ namespace pr::game_systems::particles
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_stepped_sprite_update_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_sprite_vs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_vs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps0.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps1.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps2.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps3.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_debris_emit_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_debris_update_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_bird_emit_cs.h)
@@ -1254,11 +1258,18 @@ namespace pr::game_systems::particles
 		};
 	}
 
-	// The vertex shader and outputs of a batch of stock mesh records. The caller supplies the mesh.
+	// The shaders and outputs of a batch of stock mesh records. The caller supplies the mesh. The pixel shaders shade the mesh as a matte surface.
 	pr::view3d::ParticleDrawShaders ParticleSystem::MeshDrawShaders()
 	{
 		return pr::view3d::ParticleDrawShaders{
 			.m_vertex = { compiled::particle_mesh_vs, sizeof(compiled::particle_mesh_vs) },
+			.m_pixel =
+			{
+				pr::view3d::ShaderByteCode{ compiled::particle_mesh_ps0, sizeof(compiled::particle_mesh_ps0) },
+				pr::view3d::ShaderByteCode{ compiled::particle_mesh_ps1, sizeof(compiled::particle_mesh_ps1) },
+				pr::view3d::ShaderByteCode{ compiled::particle_mesh_ps2, sizeof(compiled::particle_mesh_ps2) },
+				pr::view3d::ShaderByteCode{ compiled::particle_mesh_ps3, sizeof(compiled::particle_mesh_ps3) },
+			},
 			.m_indices = nullptr,
 			.m_index_count = 0,
 			.m_vertex_count = 0,

@@ -457,6 +457,10 @@ PSInTexN VSForwardTexNSkinnedPopulation(VSIn In, uint vertex_id : SV_VertexID, u
 // The stock shaders leave it at zero, so their reflections stay mirror-sharp.
 static float g_unresolved_slope_variance = 0.0f;
 
+// Scale of the lights' specular highlights on the surface: 1 for the full highlights, 0 for a matte surface. Pixel-shader variants for matte
+// surfaces set it before shading. The stock shaders leave it at one.
+static float g_specular_scale = 1.0f;
+
 // Shade one simple-material fragment, returning the linear colour before output dithering.
 PSOut ForwardShade(PSIn In, bool is_front_face)
 {
@@ -504,7 +508,7 @@ PSOut ForwardShade(PSIn In, bool is_front_face)
 
 	// Lighting, including shadows
 	if (HasNormals(g_nugget.flags))
-		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], Out.diff);
+		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, 		g_frame.cam.c2w[3], Out.diff, g_specular_scale);
 
 	// If not alpha blending, clip alpha pixels
 	if (!HasAlpha(g_nugget.flags))
