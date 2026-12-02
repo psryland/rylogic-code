@@ -23,7 +23,6 @@ public sealed partial class Workspace : IDisposable
 	private sealed class RenderState
 	{
 		public string? Key;
-		public string? OriginalKey;
 		public string? Error;
 	}
 
@@ -179,7 +178,6 @@ public sealed partial class Workspace : IDisposable
 					var slot = RenderSlot(sound.Id, variant.Id);
 					var render = m_renders.GetValueOrDefault(slot);
 					node["render_url"] = render?.Key != null ? $"/render/{render.Key}.wav" : null;
-					node["original_url"] = variant.Clip == null ? (m_origins.Origins.TryGetValue(variant.Origin, out var origin_record) ? PlayUrl(variant.Origin, origin_record) : null) : render?.OriginalKey != null ? $"/render/{render.OriginalKey}.wav" : null;
 					node["render_error"] = render?.Error;
 					node["render_pending"] = pending.ContainsKey(slot);
 					node["reference_url"] = variant.ReferenceMaster != null ? $"/reference/{string.Join('/', variant.ReferenceMaster.Split('/').Select(Uri.EscapeDataString))}" : null;
@@ -295,11 +293,11 @@ public sealed partial class Workspace : IDisposable
 				{
 					return Assign(Text(action, "id"), Text(action, "origin"));
 				}
-				case "clips":
+				case "add_clip":
 				{
-					// Clips share the original, not the source variant's processing or review state
-					var (_, variant) = VariantOf(action);
-					return CreateClips(variant, action["ranges"] as JsonArray ?? throw new InvalidOperationException("Add at least one clip range."));
+					// A clip is another recording of the variant's original, in the same sound
+					var (prep, variant) = VariantOf(action);
+					return AddClip(prep, variant);
 				}
 				case "find_candidates":
 				{
@@ -643,50 +641,16 @@ public sealed partial class Workspace : IDisposable
 	}
 
 	/// <summary>
-	/// Create candidate variants from ranges of the recording of 'original', each naming its destination sound ID. Each is a separate recording: a
-	/// clip of the same original file, with its own empty recipe and review state. Caller holds the lock.
+	/// Add a clip of 'variant' to 'prep': a new candidate variant of the same original, with its own empty recipe and review state. Its recipe selects and
+	/// processes the part of the original it uses. Caller holds the lock.
 	/// </summary>
-	private string CreateClips(Variant original, JsonArray ranges)
+	private string AddClip(PrepFile prep, Variant variant)
 	{
-		// Check the entire request before adding anything, so an invalid later range cannot leave earlier clips behind
-		if (original.Source == null)
-			throw new InvalidOperationException("Import the original before creating clips.");
-		if (ranges.Count == 0)
-			throw new InvalidOperationException("Add at least one clip range.");
-
-		var clips = new List<(PrepFile prep, ClipRange clip)>();
-		foreach (var node in ranges)
-		{
-			// Ranges are times in the recording of 'original', which is itself a part of the original file when 'original' is a clip
-			var range = node as JsonObject ?? throw new InvalidOperationException("Each clip needs a sound ID, start and end.");
-			var prep = PrepOf(Text(range, "id"));
-			if (range["start"] is not JsonValue start_value || !start_value.TryGetValue<double>(out var start) ||
-				range["end"] is not JsonValue end_value || !end_value.TryGetValue<double>(out var end) ||
-				!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start)
-				throw new InvalidOperationException("Each clip needs finite times in seconds, with 0 <= start < end.");
-			if (original.Clip != null && end > original.Clip.Length)
-				throw new InvalidOperationException(FormattableString.Invariant($"Each clip must end within this {original.Clip.Length:0.###} s recording."));
-
-			var offset = original.Clip?.Start ?? 0;
-			clips.Add((prep, new ClipRange { Start = offset + start, End = offset + end }));
-		}
-
-		// Stable IDs make each clip an ordinary variant whose recipe starts empty, because the clip itself selects the recording
-		var created = new List<(PrepFile prep, Variant variant)>();
-		foreach (var (prep, clip) in clips)
-		{
-			var variant = prep.AddVariant(original.Origin, original.Source, EVariantStatus.Candidate);
-			variant.Clip = clip;
-			created.Add((prep, variant));
-		}
-		foreach (var prep in created.Select(x => x.prep).Distinct())
-			prep.Save(Config.PrepFolder);
-
-		// Preview uses the same renderer as cooking; acceptance remains an explicit review action
-		foreach (var (prep, variant) in created)
-			QueueRender(prep.Id, variant);
-
-		return $"Created {created.Count} clip candidates. Accept them to use them in the game.";
+		// The clip shares the original's file and credit, but none of the variant's processing or review state
+		var clip = prep.AddVariant(variant.Origin, variant.Source, EVariantStatus.Candidate);
+		prep.Save(Config.PrepFolder);
+		Prepare(prep.Id, clip);
+		return $"Added {clip.Id}, a clip of the {variant.Id} original. Trim it with its recipe, then accept it to use it in the game.";
 	}
 
 	/// <summary>Assign 'origin' to 'sound_id' and describe its other uses. Caller holds the lock.</summary>
@@ -697,9 +661,9 @@ public sealed partial class Workspace : IDisposable
 		record.NotUseful = false;
 		SaveOrigins();
 
-		// An earlier rejection is reconsidered rather than duplicated. Clips are separate recordings, so only a variant of the whole original matches.
+		// An earlier rejection is reconsidered rather than duplicated
 		var prep = PrepOf(sound_id);
-		var existing = prep.Variants.FirstOrDefault(x => x.Origin == origin && x.Clip == null);
+		var existing = prep.Variants.FirstOrDefault(x => x.Origin == origin);
 		string notice;
 		if (existing == null)
 		{
@@ -723,7 +687,7 @@ public sealed partial class Workspace : IDisposable
 	}
 
 	/// <summary>
-	/// Open a working WAV copy of the recording of 'variant' (its clip of the original, if it has one) in the external editor, and import each version the editor later saves over it. The
+	/// Open a working WAV copy of the original of 'variant' in the external editor, and import each version the editor later saves over it. The
 	/// imported version replaces the variant's original; its status, note and recipe are kept. Caller holds the lock.
 	/// </summary>
 	private string OpenEditor(string sound_id, Variant variant)
@@ -738,14 +702,13 @@ public sealed partial class Workspace : IDisposable
 		var origin = variant.Origin;
 		var record = CopyOf(OriginRecordOf(origin));
 		var source = variant.Source;
-		var clip = variant.Clip != null ? new ClipRange { Start = variant.Clip.Start, End = variant.Clip.End } : null;
 		var path = Path.Combine(Config.CacheFolder, "edits", $"{sound_id}.{variant.Id}.wav");
 		var variant_id = variant.Id;
 		QueueJob(slot, $"Open {sound_id} {variant_id} in {editor.ProgramName}", async cancel =>
 		{
-			// Write the variant's recording (only its clip of the original) as 48 kHz float WAV, which every editor reads, then start the editor without waiting for it
+			// Write the original as 48 kHz float WAV, which every editor reads, then start the editor without waiting for it
 			await Fetcher.EnsureAsync(origin, record, source, cancel);
-			var audio = RecipeRenderer.Clip(await Ffmpeg.DecodeAsync(Sources.OriginalPath(source), cancel), clip);
+			var audio = await Ffmpeg.DecodeAsync(Sources.OriginalPath(source), cancel);
 			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 			AuthoringJson.WriteAtomic(path, WavFile.Encode(audio));
 			var stamp = StampOf(path);
@@ -888,13 +851,11 @@ public sealed partial class Workspace : IDisposable
 			return false;
 
 		// Register the edit as an origin and give it to the variant. Its review state and recipe still apply to the edited recording.
-		// The edit was made from the variant's clip, so the whole edited file is the recording.
 		var origin = sidecar.Origin;
 		var previous = variant.Origin;
 		m_origins.Origins[origin] = new OriginRecord { Title = record.Title, User = record.User, Licence = record.Licence, Url = record.Url, Source = sidecar.Id, EditOf = edit_of };
 		variant.Origin = origin;
 		variant.Source = sidecar.Id;
-		variant.Clip = null;
 		variant.ReferenceMaster = null;
 		var prep = PrepOf(session.SoundId);
 		prep.Save(Config.PrepFolder);
@@ -961,7 +922,6 @@ public sealed partial class Workspace : IDisposable
 		var slot = RenderSlot(sound_id, variant.Id);
 		var source = variant.Source!;
 		var origin = variant.Origin;
-		var clip = variant.Clip != null ? new ClipRange { Start = variant.Clip.Start, End = variant.Clip.End } : null;
 		var record = CopyOf(OriginRecordOf(origin));
 		var recipe = JsonSerializer.Deserialize<List<RecipeStep>>(AuthoringJson.ToCanonicalString(variant.Recipe), AuthoringJson.Options)!;
 		var mixed = recipe.Where(x => !x.Bypass).SelectMany(x => x.Inputs ?? []).Where(x => x.Source != null).Select(x => (x.Origin, record: CopyOf(OriginRecordOf(x.Origin)), source: x.Source!)).ToList();
@@ -972,17 +932,12 @@ public sealed partial class Workspace : IDisposable
 			foreach (var input in mixed)
 				await Fetcher.EnsureAsync(input.Origin, input.record, input.source, cancel);
 
-			// A clip's unprocessed recording is a render too, so it plays like any other original. It is made first, so it plays even if the recipe fails.
-			var original_key = clip != null ? (await Cache.GetOrRenderAsync(source, clip, [], cancel)).key : null;
-			lock (m_lock)
-				(m_renders.GetValueOrDefault(slot) ?? (m_renders[slot] = new RenderState())).OriginalKey = original_key;
-
-			return await Cache.GetOrRenderAsync(source, clip, recipe, cancel);
+			return await Cache.GetOrRenderAsync(source, recipe, cancel);
 		}, result =>
 		{
 			// The newest render replaces the previous one
 			lock (m_lock)
-				m_renders[slot] = new RenderState { Key = result.key, OriginalKey = m_renders.GetValueOrDefault(slot)?.OriginalKey };
+				m_renders[slot] = new RenderState { Key = result.key };
 		}, error =>
 		{
 			// The last working render stays playable beside the error

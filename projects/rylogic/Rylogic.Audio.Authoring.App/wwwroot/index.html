@@ -198,11 +198,6 @@
 	#recipe .addstep { padding: 4px 14px 14px; }
 	#recipe .note { margin: 8px 14px 0; }
 	#recipestate, #editstate { font-size: 12.5px; }
-	#clips { margin: 0 14px 14px; border-top: 1px solid var(--border); padding-top: 10px; }
-	#clips summary { cursor: pointer; color: var(--muted); }
-	#clips summary:hover { color: var(--text); }
-	#clips p { color: var(--muted); max-width: 900px; }
-	#clips .range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
 
 	/* Player */
 	#player
@@ -348,7 +343,6 @@ let edit_timer = null;
 const EDIT_DELAY_MS = 600;
 
 // Unsubmitted original-time ranges belong to the variant whose recipe is open.
-let clip_ranges = [];
 
 // Audio graph: one source plays at a time through a gain that applies playback-only loudness matching
 const ctx = new AudioContext();
@@ -472,8 +466,7 @@ function url_of(slot)
 		return null;
 
 	// The game plays the reference master or else the recipe's render. Only a variant that is not imported yet falls back to its preview.
-	// A clip's unprocessed recording is its slice of the original file, so the server supplies the address
-	const original = v.original_url ?? null;
+	const original = state.origins[v.origin]?.play ?? null;
 	switch (slot.view)
 	{
 		case "game": return v.reference_url ?? v.render_url ?? (v.source ? null : original);
@@ -673,7 +666,6 @@ function set_current(slot, play)
 		flush_recipe();
 		edit = variant;
 		edit_recipe = structuredClone((edit && variant_of(edit.id, edit.variant)?.recipe) ?? []);
-		clip_ranges = [];
 	}
 	current = slot;
 
@@ -693,14 +685,6 @@ function origin_label(origin)
 	return o ? `${o.title ?? origin} (${o.user ?? "?"}, ${o.licence ?? "?"})` : origin;
 }
 
-// The recording of a variant: its origin, plus the part of the original file when the variant is a clip
-function variant_label(v)
-{
-	// Clip times are seconds in the original file
-	const label = origin_label(v.origin);
-	return v.clip ? `${label} · clip ${v.clip.start.toFixed(2)}–${v.clip.end.toFixed(2)} s` : label;
-}
-
 const VIEW_NAMES = { game: "", render: "recipe output", reference: "reference master", original: "original" };
 
 // The transport's description of a slot: the sound and variant, the recording, and which view of it plays
@@ -715,7 +699,7 @@ function player_label(slot)
 
 	const v = variant_of(slot.id, slot.variant);
 	const view = VIEW_NAMES[slot.view] ? ` <span class="chip">${VIEW_NAMES[slot.view]}</span>` : "";
-	return `<b>${esc(slot.id)}</b> <span class="muted">${esc(slot.variant)}</span> &nbsp;${v ? esc(variant_label(v)) : ""}${view}`;
+	return `<b>${esc(slot.id)}</b> <span class="muted">${esc(slot.variant)}</span> &nbsp;${v ? esc(origin_label(v.origin)) : ""}${view}`;
 }
 
 // The name cell of an origin: Freesound recordings link to their page. An edit is named like the recording it was made from.
@@ -1253,8 +1237,7 @@ function render_row(v, index, count)
 	const prep_state = v.render_pending ? ` <span class="muted">rendering...</span>` : v.render_error ? ` <span class="error" title="${esc(v.render_error)}">render failed</span>` : "";
 	const reference = v.reference_master ? ` <span class="warn" title="The game plays ${esc(v.reference_master)} until the recipe is edited">reference master</span>` : "";
 	const unheard = v.status === "unheard" ? ` <span class="badge new">new</span>` : "";
-	const clip = v.clip ? ` <span class="chip" title="A separate recording cut from the original file">✂ ${v.clip.start.toFixed(2)}–${v.clip.end.toFixed(2)} s</span>` : "";
-	td_name.innerHTML = `<span class="vid">${esc(v.id)}</span>${name_html(v.origin)}${clip}${unheard}${reference}${prep_state}`;
+	td_name.innerHTML = `<span class="vid">${esc(v.id)}</span>${name_html(v.origin)}${unheard}${reference}${prep_state}`;
 	tr.appendChild(td_name);
 
 	// Status buttons; several variants can be accepted for one ID. The decision, note and reuse controls share one cell so they wrap in narrow windows.
@@ -1313,7 +1296,7 @@ function render_recipe()
 	// Heading, preparation state and the listening choices for this variant
 	const head = document.createElement("div");
 	head.className = "card-head";
-	head.innerHTML = `<h2>Recipe</h2><span class="sub">${esc(edit.id)} &middot; ${esc(v.id)} &middot; ${esc(variant_label(v))}</span><span class="spacer"></span>`;
+	head.innerHTML = `<h2>Recipe</h2><span class="sub">${esc(edit.id)} &middot; ${esc(v.id)} &middot; ${esc(origin_label(v.origin))}</span><span class="spacer"></span>`;
 	const edit_info = document.createElement("span");
 	edit_info.id = "editstate";
 	head.appendChild(edit_info);
@@ -1336,7 +1319,7 @@ function render_recipe()
 		views.appendChild(b);
 	};
 	view_button("\u25B6 Game", "game", "Play what the game plays");
-	view_button("\u25B6 Original", "original", v.clip ? "Play this clip of the original, unprocessed" : "Play the unprocessed original");
+	view_button("\u25B6 Original", "original", "Play the unprocessed original");
 	view_button("\u25B6 Recipe output", "render", "Play the recipe's output. It updates automatically after each edit");
 	if (v.reference_master)
 		view_button("\u25B6 Reference", "reference", "Play the reference master the game currently uses. The first recipe edit replaces it.");
@@ -1344,29 +1327,29 @@ function render_recipe()
 	bar.appendChild(views);
 	bar.insertAdjacentHTML("beforeend", `<span class="spacer"></span>`);
 
-	// Shortcut to the clips section at the bottom of this card, which is often below the fold
-	const clips = button("\u2702 Clips", "", () =>
-	{
-		// Open the section and bring it into view
-		const section = document.getElementById("clips");
-		if (!section)
-			return;
-
-		section.open = true;
-		section.scrollIntoView({ behavior: "smooth", block: "nearest" });
-	});
-	clips.disabled = !v.source;
-	clips.title = !v.source ? "Import the original first." : "Create more sounds from parts of this variant's recording";
-	bar.appendChild(clips);
-
 	// Fix the recording itself in an external editor; the recipe still applies to the edited recording
 	const editor = state.editor;
 	const open = button(`\u270E Edit in ${editor.name}`, "", () => post({ action: "open_editor", id: edit.id, variant: v.id }));
 	open.disabled = !editor.available || !v.source;
 	open.title = !editor.available ? editor.hint
 		: !v.source ? "Import the original first."
-		: `Open a copy of the unprocessed ${v.clip ? "clip" : "original"} in ${editor.name}. Use File > Export Audio over the same file to replace this variant's recording; the status, note and recipe are kept.`;
+		: `Open a copy of the unprocessed original in ${editor.name}. Use File > Export Audio over the same file to replace this variant's original; the status, note and recipe are kept.`;
 	bar.appendChild(open);
+
+	// A clip is another recording of the same original in this sound, with its own recipe and review state
+	const clip = button("\u2702 Add clip", "", async () =>
+	{
+		// Open the new clip, which the server appends to this sound's variants
+		const id = edit.id;
+		const result = await post({ action: "add_clip", id, variant: v.id });
+		const added = variants_of(id).at(-1);
+		if (!result.error && added)
+			set_current({ id, variant: added.id, view: "original" });
+	});
+	clip.disabled = !v.source;
+	clip.title = !v.source ? "Import the original first."
+		: "Add a separate recording of this variant's original, with its own empty recipe. Use a Trim step to choose its part of the original.";
+	bar.appendChild(clip);
 	el.appendChild(bar);
 
 	// A variant without an imported original cannot be prepared yet
@@ -1402,102 +1385,8 @@ function render_recipe()
 	};
 	add_row.appendChild(add);
 	el.appendChild(add_row);
-	if (v.source)
-		render_clips(el);
 
 	update_recipe_state();
-}
-
-// Create several independent sounds from the original without changing the open variant.
-function render_clips(parent)
-{
-	// Draft ranges survive recipe redraws and preview changes within the same variant.
-	const el = document.createElement("details");
-	el.id = "clips";
-	el.open = clip_ranges.length !== 0;
-	const heading = document.createElement("summary");
-	heading.textContent = "Create clips from original";
-	el.appendChild(heading);
-	const help = document.createElement("p");
-	help.textContent = "Times are seconds in this variant's unprocessed recording. Each range creates a separate recording, a clip of the same original file, with its own empty recipe. Ranges may overlap. Accept clips after listening to them; the original and this variant stay unchanged.";
-	el.appendChild(help);
-	el.appendChild(button("Play original", "Listen and seek in this variant's unprocessed recording to find clip boundaries", () => set_current({ ...edit, view: "original" }, true)));
-
-	// A destination is selected per range, including the current sound ID.
-	clip_ranges.forEach((range, i) =>
-	{
-		const row = document.createElement("div");
-		row.className = "range";
-		const pick = id_select([], id => { range.id = id; });
-		pick.value = range.id;
-		pick.setAttribute("aria-label", `Clip ${i + 1} sound ID`);
-		row.appendChild(pick);
-		for (const name of ["start", "end"])
-		{
-			const label = document.createElement("label");
-			label.textContent = `${name} `;
-			const input = document.createElement("input");
-			input.type = "number";
-			input.min = "0";
-			input.step = "0.001";
-			input.value = range[name] ?? "";
-			input.oninput = () => { range[name] = input.value === "" ? null : input.valueAsNumber; };
-			label.appendChild(input);
-			label.append(" s");
-			row.appendChild(label);
-			row.appendChild(button(`Set ${name}`, "Use the playhead position while the original is selected", () =>
-			{
-				// Processed playback has another timeline and must never supply original timestamps.
-				if (current?.id !== edit.id || current?.variant !== edit.variant || current?.view !== "original")
-				{
-					show_message("Select Play original before setting a clip boundary from the playhead.", true);
-					return;
-				}
-				const entry = buffers.get(url_of(current));
-				range[name] = Number((entry ? wrap_time(entry, position()) : position()).toFixed(3));
-				input.value = range[name];
-			}));
-		}
-		row.appendChild(button("Remove", "Remove this unsubmitted range", () => { clip_ranges.splice(i, 1); render_recipe(); }));
-		el.appendChild(row);
-	});
-
-	// Creation uses the existing state action and render jobs, and leaves errors beside the retained draft.
-	el.appendChild(button("+ range", "Add another clip from this original", () =>
-	{
-		clip_ranges.push({ id: edit.id, start: 0, end: null });
-		render_recipe();
-	}));
-	const create = button("Create clips", "Create candidates; no clip is accepted automatically", async () =>
-	{
-		create.disabled = true;
-		try
-		{
-			const target = { ...edit };
-			const ranges = structuredClone(clip_ranges);
-			const { buf } = await buffer_for(url_of({ ...target, view: "original" }));
-			if (ranges.some(r => !r.id || !Number.isFinite(r.start) || !Number.isFinite(r.end) || r.start < 0 || r.end <= r.start || r.end > buf.duration))
-				throw new Error(`Choose a sound ID and 0 <= start < end <= ${buf.duration.toFixed(3)} seconds for every range.`);
-
-			const result = await post({ action: "clips", ...target, ranges });
-			if (!result.error && edit?.id === target.id && edit?.variant === target.variant && JSON.stringify(clip_ranges) === JSON.stringify(ranges))
-			{
-				clip_ranges = [];
-				render_recipe();
-			}
-		}
-		catch (error)
-		{
-			show_message(error.message, true);
-		}
-		finally
-		{
-			create.disabled = clip_ranges.length === 0;
-		}
-	});
-	create.disabled = clip_ranges.length === 0;
-	el.appendChild(create);
-	parent.appendChild(el);
 }
 
 // Build the controls for one recipe step

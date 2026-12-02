@@ -311,9 +311,9 @@ public sealed class TestAuthoring
 		// Rendering from the original leaves it unchanged, and a second request is a cache hit
 		var cache = new RenderCache(Path.Combine(temp.Path, "cache"), sources, ffmpeg);
 		var recipe = new List<RecipeStep> { new() { Step = ERecipeStep.Gain, Db = -6 } };
-		var (key, path) = cache.GetOrRenderAsync(sidecar.Id, null, recipe, CancellationToken.None).GetAwaiter().GetResult();
+		var (key, path) = cache.GetOrRenderAsync(sidecar.Id, recipe, CancellationToken.None).GetAwaiter().GetResult();
 		var written = File.GetLastWriteTimeUtc(path);
-		Assert.Equal(path, cache.GetOrRenderAsync(sidecar.Id, null, recipe, CancellationToken.None).GetAwaiter().GetResult().path);
+		Assert.Equal(path, cache.GetOrRenderAsync(sidecar.Id, recipe, CancellationToken.None).GetAwaiter().GetResult().path);
 		Assert.Equal(written, File.GetLastWriteTimeUtc(path));
 		sources.VerifyAsync(sidecar.Id, CancellationToken.None).GetAwaiter().GetResult();
 
@@ -324,8 +324,8 @@ public sealed class TestAuthoring
 
 		// Bypassed steps do not change the key; parameter changes do
 		var with_bypass = recipe.Append(new RecipeStep { Step = ERecipeStep.Eq, Frequency = 500, Db = 6, Q = 1, Bypass = true }).ToList();
-		Assert.Equal(key, cache.KeyAsync(sidecar.Id, null, with_bypass, CancellationToken.None).GetAwaiter().GetResult());
-		Assert.NotEqual(key, cache.KeyAsync(sidecar.Id, null, [new() { Step = ERecipeStep.Gain, Db = -5 }], CancellationToken.None).GetAwaiter().GetResult());
+		Assert.Equal(key, cache.KeyAsync(sidecar.Id, with_bypass, CancellationToken.None).GetAwaiter().GetResult());
+		Assert.NotEqual(key, cache.KeyAsync(sidecar.Id, [new() { Step = ERecipeStep.Gain, Db = -5 }], CancellationToken.None).GetAwaiter().GetResult());
 
 		// A modified original is detected rather than silently rendered
 		File.AppendAllText(sources.OriginalPath(sidecar.Id), "x");
@@ -355,7 +355,7 @@ public sealed class TestAuthoring
 		Assert.True(File.ReadAllBytes(mp3).AsSpan().SequenceEqual(File.ReadAllBytes(sources.OriginalPath(sidecar.Id))));
 		Assert.Equal(sidecar.DownloadSha256, sidecar.OriginalSha256);
 		var cache = new RenderCache(Path.Combine(temp.Path, "cache"), sources, ffmpeg);
-		var path = cache.GetOrRenderAsync(sidecar.Id, null, [], CancellationToken.None).GetAwaiter().GetResult().path;
+		var path = cache.GetOrRenderAsync(sidecar.Id, [], CancellationToken.None).GetAwaiter().GetResult().path;
 		Assert.True(WavFile.Read(path).Frames > 0);
 	}
 
@@ -392,7 +392,7 @@ public sealed class TestAuthoring
 		// Only 'a' resolves, to its render and then its reference master
 		var resolved = PreparedSounds.ResolveAsync(config, cache, fetcher, sound_ids, CancellationToken.None).GetAwaiter().GetResult();
 		Assert.Equal(1, resolved.Count);
-		Assert.Equal(cache.GetOrRenderAsync(source, null, rendered.Recipe, CancellationToken.None).GetAwaiter().GetResult().path, resolved["a"][0]);
+		Assert.Equal(cache.GetOrRenderAsync(source, rendered.Recipe, CancellationToken.None).GetAwaiter().GetResult().path, resolved["a"][0]);
 		Assert.Equal(Path.Combine(temp.Path, "master.flac"), resolved["a"][1]);
 
 		// A missing reference master, an accepted variant with no original, and a file for an unknown sound are all errors
@@ -445,7 +445,7 @@ public sealed class TestAuthoring
 		sources.VerifyAsync(source, CancellationToken.None).GetAwaiter().GetResult();
 
 		// Resolving with the original missing fetches it again, and renders the same audio
-		var expected = cache.GetOrRenderAsync(source, null, [], CancellationToken.None).GetAwaiter().GetResult().path;
+		var expected = cache.GetOrRenderAsync(source, [], CancellationToken.None).GetAwaiter().GetResult().path;
 		var expected_bytes = File.ReadAllBytes(expected);
 		Directory.Delete(config.FetchedFolder!, true);
 		Directory.Delete(config.CacheFolder, true);
@@ -566,13 +566,13 @@ public sealed class TestAuthoring
 		Assert.Equal(ERecipeStep.LowPass, PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants[0].Recipe[0].Step);
 	}
 
-	/// <summary>Multiple original-time ranges become independent candidates and resolve as separate cooked sounds after acceptance.</summary>
+	/// <summary>Clips are separate recordings of a variant's original, each trimmed and processed by its own recipe, and cook as separate sounds.</summary>
 	[Test]
-	public void ClipRangesBecomeIndependentSounds()
+	public void AddClipCreatesSeparateRecordings()
 	{
 		// The source variant has processing and a reference master that must not be inherited by its clips
 		using var temp = new TempFolder();
-		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")},{BedSound("b")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")}]}}]}}");
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		var ffmpeg = new Ffmpeg();
@@ -587,23 +587,19 @@ public sealed class TestAuthoring
 		original.ReferenceMaster = "master.flac";
 		original.Finalised = true;
 		prep.Save(config.PrepFolder);
-		var original_bytes = File.ReadAllBytes(store.OriginalPath(sidecar.Id));
 		using var http = new System.Net.Http.HttpClient();
 		using var workspace = new Workspace(config, ffmpeg, http);
 
-		// Two ranges target the same ID, and an overlapping range targets another ID; ordinary assignment must not deduplicate them
-		workspace.Apply(JsonNode.Parse("""{"action":"clips","id":"a","variant":"v1","ranges":[{"id":"a","start":0.25,"end":0.75},{"id":"a","start":1,"end":1.75},{"id":"b","start":0.5,"end":1.5}]}""")!.AsObject());
+		// Each clip is a new candidate of the same original with an empty recipe; the source variant is unchanged
+		workspace.Apply(new JsonObject { ["action"] = "add_clip", ["id"] = "a", ["variant"] = "v1" });
+		workspace.Apply(new JsonObject { ["action"] = "add_clip", ["id"] = "a", ["variant"] = "v1" });
 		var a = PrepFile.Load(config.PrepFolder, "a");
-		var b = PrepFile.Load(config.PrepFolder, "b");
 		Assert.Equal(3, a.Variants.Count);
-		Assert.Equal("v2", a.Variants[1].Id);
-		Assert.Equal("v3", a.Variants[2].Id);
-		Assert.Equal("v1", b.Variants[0].Id);
 		Assert.Equal("master.flac", a.Variants[0].ReferenceMaster);
 		Assert.Equal(-12.0, a.Variants[0].Recipe[0].Db);
-		foreach (var clip in a.Variants.Skip(1).Concat(b.Variants))
+		foreach (var clip in a.Variants.Skip(1))
 		{
-			// Every clip retains the original credit and file, and is a separate recording with an empty recipe of its own
+			// Every clip retains the original credit and file, but none of the source variant's processing or review state
 			Assert.Equal(sidecar.Id, clip.Source);
 			Assert.Equal(original.Origin, clip.Origin);
 			Assert.Equal(EVariantStatus.Candidate, clip.Status);
@@ -611,86 +607,26 @@ public sealed class TestAuthoring
 			Assert.Null(clip.ReferenceMaster);
 			Assert.Equal(0, clip.Recipe.Count);
 		}
-		Assert.Equal((0.25, 0.75), (a.Variants[1].Clip!.Start, a.Variants[1].Clip!.End));
-		Assert.Equal((1.0, 1.75), (a.Variants[2].Clip!.Start, a.Variants[2].Clip!.End));
-		Assert.Equal((0.5, 1.5), (b.Variants[0].Clip!.Start, b.Variants[0].Clip!.End));
-		JsonNode Clip(string id, int index) => workspace.Snapshot()["preps"]![id]![index]!;
-		Assert.True(WaitFor(() => Clip("a", 1)["render_url"] != null && Clip("a", 2)["render_url"] != null && Clip("b", 0)["render_url"] != null, 30));
-		var sibling_url = (string?)Clip("a", 2)["render_url"];
-		Assert.Equal(0, PreparedSounds.ResolveAsync(config, workspace.Cache, workspace.Fetcher, ["a", "b"], CancellationToken.None).GetAwaiter().GetResult().Count);
 
-		// A clip's unprocessed recording plays as the clip's slice, not the whole original
-		var clip_original = (string?)Clip("a", 1)["original_url"];
-		Assert.NotNull(clip_original);
-		Assert.NotEqual((string?)Clip("a", 0)["original_url"], clip_original);
-		Assert.Equal(0.5, WavFile.Read(Path.Combine(workspace.Cache.Folder, Path.GetFileName(clip_original!))).Seconds);
-
-		// A clip of a clip takes times in its parent's recording, so it selects the same part of the original file
-		workspace.Apply(JsonNode.Parse("""{"action":"clips","id":"a","variant":"v2","ranges":[{"id":"b","start":0.1,"end":0.3}]}""")!.AsObject());
-		var nested = PrepFile.Load(config.PrepFolder, "b").Find("v2")!;
-		Assert.Equal(0.35, nested.Clip!.Start, 1e-12);
-		Assert.Equal(0.55, nested.Clip!.End, 1e-12);
-		Assert.Throws<InvalidOperationException>(() => workspace.Apply(JsonNode.Parse("""{"action":"clips","id":"a","variant":"v2","ranges":[{"id":"b","start":0.1,"end":0.6}]}""")!.AsObject()));
-
-		// Processing and accepting one clip does not alter its siblings; recipe times are in the clip; accepted clips cook to the processed slices
-		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v2","recipe":[{"step":"gain","db":-6}]}""")!.AsObject());
+		// Each clip's own recipe selects its part of the original; accepted clips cook to those processed parts
+		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v2","recipe":[{"step":"trim","start":0.25,"end":0.75},{"step":"gain","db":-6}]}""")!.AsObject());
+		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v3","recipe":[{"step":"trim","start":1,"end":1.75}]}""")!.AsObject());
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "a", ["variant"] = "v2", ["status"] = "accepted" });
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "a", ["variant"] = "v3", ["status"] = "accepted" });
-		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "b", ["variant"] = "v1", ["status"] = "accepted" });
-		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0 && (string?)Clip("a", 0)["status"] == "accepted", 30));
-		var resolved = PreparedSounds.ResolveAsync(config, workspace.Cache, workspace.Fetcher, ["a", "b"], CancellationToken.None).GetAwaiter().GetResult();
+		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
+		var resolved = PreparedSounds.ResolveAsync(config, workspace.Cache, workspace.Fetcher, ["a"], CancellationToken.None).GetAwaiter().GetResult();
 		Assert.Equal(2, resolved["a"].Count);
-		Assert.Equal(1, resolved["b"].Count);
 		var decoded = ffmpeg.DecodeAsync(store.OriginalPath(sidecar.Id), CancellationToken.None).GetAwaiter().GetResult();
-		var accepted = PrepFile.Load(config.PrepFolder, "a").Accepted.Concat(PrepFile.Load(config.PrepFolder, "b").Accepted).ToArray();
-		var paths = resolved["a"].Concat(resolved["b"]).ToArray();
-		for (var i = 0; i != paths.Length; ++i)
+		var accepted = PrepFile.Load(config.PrepFolder, "a").Accepted.ToArray();
+		for (var i = 0; i != resolved["a"].Count; ++i)
 		{
-			// Compare actual samples as well as length, so processing the whole original instead of the clip would fail
-			var expected = RecipeRenderer.Render(RecipeRenderer.Clip(decoded, accepted[i].Clip), accepted[i].Recipe);
-			var actual = WavFile.Read(paths[i]);
+			// Compare actual samples as well as length
+			var expected = RecipeRenderer.Render(decoded, accepted[i].Recipe);
+			var actual = WavFile.Read(resolved["a"][i]);
 			Assert.True(WavFile.Encode(expected).AsSpan().SequenceEqual(WavFile.Encode(actual)));
-			Assert.Equal(new[] { 0.5, 0.75, 1.0 }[i], actual.Seconds);
+			Assert.Equal(new[] { 0.5, 0.75 }[i], actual.Seconds);
 		}
-		Assert.Equal(sibling_url, (string?)Clip("a", 1)["render_url"]);
-		Assert.True(original_bytes.AsSpan().SequenceEqual(File.ReadAllBytes(store.OriginalPath(sidecar.Id))));
 	}
-
-	/// <summary>Invalid clip batches leave all preparation files and next variant IDs unchanged.</summary>
-	[Test]
-	public void ClipRangesValidateBeforeAdding()
-	{
-		// A referenced variant avoids background rendering; invalid requests must fail before any render is queued
-		using var temp = new TempFolder();
-		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")},{BedSound("b")}]}}]}}");
-		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
-		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
-		var prep = new PrepFile { Id = "a" };
-		prep.AddVariant("imported:test", "source", EVariantStatus.Candidate).ReferenceMaster = "master.flac";
-		prep.Save(config.PrepFolder);
-		using var http = new System.Net.Http.HttpClient();
-		using var workspace = new Workspace(config, new Ffmpeg(), http);
-		var before = File.ReadAllText(PrepFile.PathFor(config.PrepFolder, "a"));
-
-		// A valid first range must not be added when a later range or destination is invalid
-		foreach (var bad in new[] { """{"id":"b","start":1,"end":1}""", """{"id":"b","start":2,"end":1}""", """{"id":"b","start":-1,"end":1}""", """{"id":"missing","start":0,"end":1}""", """{"id":"b","end":1}""", """{"id":"b","start":"bad","end":1}""" })
-		{
-			var action = JsonNode.Parse($$"""{"action":"clips","id":"a","variant":"v1","ranges":[{"id":"a","start":0,"end":1},{{bad}}]}""")!.AsObject();
-			Assert.Throws<InvalidOperationException>(() => workspace.Apply(action));
-			Assert.Equal(before, File.ReadAllText(PrepFile.PathFor(config.PrepFolder, "a")));
-			Assert.False(File.Exists(PrepFile.PathFor(config.PrepFolder, "b")));
-		}
-
-		// Empty batches and missing originals are actionable errors too
-		Assert.Throws<InvalidOperationException>(() => workspace.Apply(JsonNode.Parse("""{"action":"clips","id":"a","variant":"v1","ranges":[]}""")!.AsObject()));
-		var missing = new PrepFile { Id = "b" };
-		missing.AddVariant("imported:test", null, EVariantStatus.Candidate);
-		missing.Save(config.PrepFolder);
-		using var reopened = new Workspace(config, new Ffmpeg(), http);
-		Assert.Throws<InvalidOperationException>(() => reopened.Apply(JsonNode.Parse("""{"action":"clips","id":"b","variant":"v1","ranges":[{"id":"a","start":0,"end":1}]}""")!.AsObject()));
-		Assert.Equal(before, File.ReadAllText(PrepFile.PathFor(config.PrepFolder, "a")));
-	}
-
 	/// <summary>Local files are found recursively, credited to their folder, and assigned to the folder's sound ID or else the one their path suggests.</summary>
 	[Test]
 	public void LocalFoldersCreditAndAssign()
