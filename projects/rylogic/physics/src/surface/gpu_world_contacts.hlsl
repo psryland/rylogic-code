@@ -47,9 +47,10 @@ struct WorldRange
 };
 
 // Packed body, shape, and child identity; matches GpuWorldContacts::Instance.
+// candidate_offset is the first of this leaf's candidate slots, one per sample of its larger plan.
 struct WorldInstance
 {
-	uint body, shape, child, pad;
+	uint body, shape, child, candidate_offset;
 };
 
 // A sampled world-space position and its surface normal and contact depth. Depth is negative only for a drift-clamp candidate, which is
@@ -63,7 +64,7 @@ struct WorldCandidate
 
 // Dispatch constants; layout must match GpuWorldContacts::Constants.
 // height_upper bounds the entire terrain recipe, not just the current patch. spacing is the cylinder's sample coverage margin;
-// terrain and cylinder can select different cached plans through plan_offset. stride is the number of candidate slots per instance.
+// terrain and cylinder can select different cached plans through plan_offset.
 // dt is the time (seconds) until the next integration drift that the drift clamps must cover; zero writes empty clamps.
 // speculative_only is nonzero when only the drift clamps are refreshed and no contacts are appended.
 cbuffer Params : register(b0)
@@ -74,7 +75,6 @@ cbuffer Params : register(b0)
 	uint mode, boundary_material;
 	double centre_x, centre_y, radius;
 	float spacing;
-	uint stride;
 	uint block_groups;
 	float dt;
 	uint speculative_only;
@@ -287,7 +287,7 @@ void CSWorldSamples(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	BodyTwist twist = BodyTwistWS(body);
 	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
 	for (uint ordinal = group.y * 64 + lane; ordinal < plan.sample_count; ordinal += block_groups * 64)
-		candidates[group.x * stride + ordinal] = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+		candidates[instance.candidate_offset + ordinal] = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
 }
 
 // Return the 2D coordinates that place a candidate in one of four spatial quadrants around the leaf's bounds centre.
@@ -353,7 +353,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 		uint ordinal = base + lane;
 		WorldCandidate stored = (WorldCandidate)0;
 		if (ordinal < plan.sample_count)
-			stored = candidates[group.x * stride + ordinal];
+			stored = candidates[instance.candidate_offset + ordinal];
 
 		batch[lane] = stored;
 		GroupMemoryBarrierWithGroupSync();
