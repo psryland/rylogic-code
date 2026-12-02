@@ -209,6 +209,15 @@ namespace pr::rdr12
 		bool m_active;
 	};
 
+	// A block definition supplied by a caller. The first 'm_live_count' instance slots are live.
+	struct PopulationBlockDesc
+	{
+		BBox m_bbox;
+		int m_first;
+		int m_capacity;
+		int m_live_count;
+	};
+
 	// Counters of one population classification. GPU counters come from the classification's list header, read back without waiting.
 	struct PopulationViewStats
 	{
@@ -243,7 +252,6 @@ namespace pr::rdr12
 	struct Population : RefCounted<Population>
 	{
 		using GfxCmdList = ::pr::compute::GfxCmdList;
-		using GpuUploadBuffer = ::pr::compute::GpuUploadBuffer;
 		using GpuViewHeap = ::pr::compute::GpuDescriptorHeap<D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV>;
 		using GpuSync = ::pr::compute::GpuSync;
 
@@ -294,7 +302,9 @@ namespace pr::rdr12
 		{
 			ID3D12Resource* m_dst;              // The copy destination. Unused by dispatches.
 			int64_t m_ofs;                      // The copy destination byte offset. Unused by dispatches.
-			std::vector<std::byte> m_data;      // The bytes to copy, or the producer constants.
+			D3DPtr<ID3D12Resource> m_src;       // Owns the immutable mapped upload range until the command list takes a reference.
+			int64_t m_src_ofs;
+			int64_t m_size;
 			D3DPtr<ID3D12PipelineState> m_pso;  // The producer pipeline, or null for a copy.
 			iv3 m_groups;                       // The producer thread-group counts.
 		};
@@ -317,6 +327,9 @@ namespace pr::rdr12
 		std::vector<Proxy> m_proxies;                // One per list. Sized once, so instance addresses are stable.
 		std::unordered_map<uint64_t, ViewScratch> m_views; // Classification scratch, keyed by consuming view.
 		std::vector<PendingWork> m_pending;          // Uploads and producer dispatches recorded by the next 'Flush', in submission order.
+		D3DPtr<ID3D12Resource> m_stage;              // Append-only small-upload page. A consumed range is never written again.
+		std::byte* m_stage_mem = nullptr;            // Persistent mapping of m_stage; only accessed under m_mutex or during construction.
+		int64_t m_stage_used = 0;
 		std::vector<uint8_t> m_produce_cs;           // The bytecode of the cached producer pipeline.
 		D3DPtr<ID3D12RootSignature> m_produce_sig;   // The producer root signature. See 'population.hlsli' for the bindings.
 		D3DPtr<ID3D12PipelineState> m_produce_pso;   // The pipeline for the most recent producer bytecode.
@@ -343,6 +356,9 @@ namespace pr::rdr12
 
 		// Define block 'index'. 'live_count' instances starting at 'first' are drawn. Throws std::out_of_range for invalid ranges.
 		void SetBlock(int index, BBox const& bbox, int first, int capacity, int live_count);
+
+		// Define consecutive blocks and upload their live counts in one range. Invalid input leaves every block unchanged.
+		void SetBlocks(int first_block, std::span<PopulationBlockDesc const> blocks);
 
 		// Stop drawing block 'index'.
 		void RemoveBlock(int index);
@@ -372,7 +388,7 @@ namespace pr::rdr12
 
 		// Record the pending uploads and producer dispatches into 'cmd_list'. Call before any consumer of this frame reads the population.
 		// Producer dispatches bind their buffers through descriptors in 'heap', which this call sets on 'cmd_list'.
-		void Flush(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuViewHeap& heap);
+		void Flush(GfxCmdList& cmd_list, GpuViewHeap& heap);
 
 		// Return the classification scratch buffer for 'view_key', growing it to at least 'size' bytes.
 		ID3D12Resource* ViewBuffer(uint64_t view_key, int64_t size);
@@ -395,6 +411,9 @@ namespace pr::rdr12
 
 		// Queue a copy of 'data' to 'dst' at byte offset 'ofs'.
 		void Enqueue(ID3D12Resource* dst, int64_t ofs, std::span<std::byte const> data);
+
+		// Queue work and return its write-only upload bytes. Fill them before releasing m_mutex or publishing the newly constructed population.
+		std::byte* Stage(PendingWork work, int64_t size, int alignment);
 
 		// Publish readback slots whose copies have completed. Callers hold 'm_mutex'.
 		void PollDiagnostics();

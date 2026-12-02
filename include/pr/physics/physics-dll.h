@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000B0000U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000B0001U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 4U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
 
@@ -1125,7 +1125,7 @@ extern "C"
 	// Move a leaf (non-compound) shape within its owning body by replacing its shape-to-root transform in place.
 	// Every body that uses the shape sees the new placement from the next step. Compound shapes are rejected, and
 	// compounds built from this shape keep their own copy. Body mass properties are not derived from shapes, so they
-	// do not change; set them through the body state if they should follow the shape. Sleeping bodies stay asleep
+	// do not change; use Physics_BodySetInertiaAndWake if they should follow the shape. Sleeping bodies stay asleep
 	// until woken, so wake them if the move should take effect immediately.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShapeSetTransform(pr::physics::EngineHandle engine, pr::physics::ShapeHandle shape, pr::physics::Matrix4 const* shape_to_root);
 
@@ -1134,6 +1134,8 @@ extern "C"
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyDestroy(pr::physics::EngineHandle engine, pr::physics::BodyHandle body);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyStateGet(pr::physics::EngineHandle engine, pr::physics::BodyHandle body, pr::physics::BodyState* state);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyStateSet(pr::physics::EngineHandle engine, pr::physics::BodyHandle body, pr::physics::BodyState const* state);
+	// Replace only the body-frame mass properties and wake the body. Dynamic momentum, kinematic velocity and applied forces are preserved.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodySetInertiaAndWake(pr::physics::EngineHandle engine, pr::physics::BodyHandle body, pr::physics::InertiaProperties const* inertia);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_CommandsApply(pr::physics::EngineHandle engine, pr::physics::BodyCommand const* commands, std::uint32_t command_count);
 
 	// Body pairs that never make contacts with each other. Pairs are unordered, so (A, B) and (B, A) are the same pair. Setting a pair that is already

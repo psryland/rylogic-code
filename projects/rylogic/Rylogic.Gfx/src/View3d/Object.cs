@@ -16,6 +16,80 @@ namespace Rylogic.Gfx
 {
 	public sealed partial class View3d
 	{
+		/// <summary>Collect root-object placements and animation times for one render-owner update. Objects must remain live until Apply returns.</summary>
+		public sealed class ObjectPresentationBatch
+		{
+			/// <summary>Blittable mirror of view3d::ObjectPresentation.</summary>
+			[StructLayout(LayoutKind.Sequential)]
+			private struct Entry
+			{
+				public HObject m_object;
+				public m4x4 m_o2w;
+				public double m_time_s;
+				public int m_place;
+				public int m_animate;
+			}
+			private Entry[] m_entries = [];
+			private readonly List<Object> m_placed = [];
+			private int m_count;
+
+			/// <summary>Discard unsubmitted changes; retain the storage for the next update.</summary>
+			public void Clear()
+			{
+				// Release managed object references; unused entries contain only values.
+				m_placed.Clear();
+				m_count = 0;
+			}
+
+			/// <summary>Queue either or both setters. Null leaves that field unchanged.</summary>
+			public void Add(Object obj, m4x4? o2w, double? time_s)
+			{
+				// An object with nothing to update need not cross the boundary.
+				if (o2w == null && time_s == null)
+					return;
+
+				// Placements have the same debug checks and O2P notifications as Object.O2WSet.
+				if (o2w is { } transform)
+				{
+					// Deliver notifications after native state reflects the batch.
+					Util.BreakIf(transform.w.w != 1.0f || !Math_.IsFinite(transform), "Invalid object transform");
+					m_placed.Add(obj);
+				}
+
+				// Reuse the array across frames with the same population.
+				if (m_count == m_entries.Length)
+					Array.Resize(ref m_entries, Math.Max(4, checked(m_count * 2)));
+
+				m_entries[m_count++] = new Entry { m_object = obj.Handle, m_o2w = o2w.GetValueOrDefault(), m_time_s = time_s.GetValueOrDefault(), m_place = o2w.HasValue ? 1 : 0, m_animate = time_s.HasValue ? 1 : 0 };
+			}
+
+			/// <summary>Apply all changes in insertion order, notify placed objects, and clear the batch. Do not modify the batch from a notification.</summary>
+			public unsafe void Apply()
+			{
+				// An empty presentation needs neither a lock nor a native call.
+				if (m_count == 0)
+					return;
+
+				// The pin lasts only for the synchronous native call.
+				try
+				{
+					// Notify only objects whose transform was set, as the individual setter does.
+					fixed (Entry* ptr = m_entries)
+						View3D_ObjectsPresent(ptr, m_count);
+
+					foreach (var obj in m_placed)
+						obj.NotifyPropertyChanged(nameof(Object.O2P));
+				}
+				finally
+				{
+					// A throwing event handler must not replay old updates on a later frame.
+					Clear();
+				}
+			}
+
+			[DllImport(Dll)] private static extern unsafe void View3D_ObjectsPresent(Entry* updates, int count);
+		}
+
 		/// <summary>Object resource wrapper</summary>
 		[DebuggerDisplay("{Description}")]
 		public class Object :IDisposable, INotifyPropertyChanged
@@ -514,14 +588,14 @@ namespace Rylogic.Gfx
 			/// <summary>
 			/// Convert 'bones', bone-to-parent transforms in skeleton bone order, to object-space skinning matrices for the skeleton of the first
 			/// skinned model in this object (or child objects matching 'name'). 'palette' receives one matrix per bone, in the layout of a population
-			/// skin-pose palette. Both spans must have one entry per skeleton bone.</summary>
-			public void SkinningPalette(ReadOnlySpan<m4x4> bones, Span<m4x4> palette, string? name = null)
+			/// skin-pose palette. Both spans contain 'frame_count' complete poses, frame-major. At least one frame is required.</summary>
+			public void SkinningPalettes(ReadOnlySpan<m4x4> bones, int frame_count, Span<m4x4> palette, string? name = null)
 			{
 				// The native side validates the bone count against the skeleton
 				if (palette.Length != bones.Length)
 					throw new ArgumentException("The palette needs one matrix per bone", nameof(palette));
 
-				View3D_ObjectSkinningPalette(Handle, ref MemoryMarshal.GetReference(bones), bones.Length, ref MemoryMarshal.GetReference(palette), name);
+				View3D_ObjectSkinningPalettes(Handle, ref MemoryMarshal.GetReference(bones), bones.Length, frame_count, ref MemoryMarshal.GetReference(palette), name);
 			}
 
 			/// <summary>

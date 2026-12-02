@@ -10,9 +10,13 @@ An engine can create its own D3D12 device or take an independent COM reference f
 pointer beyond creation, and drains pending GPU work before checkpoint or disposal. `BeginStep`/`CompleteStep` support explicit host scheduling while `Step`
 provides the synchronous path.
 
+`CopySnapshots` and `CopyEvents` return the number written. When the caller already owns a large enough buffer, no preceding count query is needed.
+`RigidBody.SetInertiaAndWake` updates mass properties between steps without rewriting momentum, kinematic velocity, filters or accumulated forces.
+It discards the previous contact impulses, including when a collision shape was moved without changing the numerical inertia.
+
 ## Explicit GPU cleanup
 
-The native and managed runtimes must use the same ABI version (**9**). Engines using the same explicitly supplied device may share a queue, but their jobs,
+The native and managed runtimes must use the same API version (`0x000B0001`). Engines using the same explicitly supplied device may share a queue, but their jobs,
 fences and resources remain independently owned.
 
 `Engine.TryDispose(timeout_ms)` permanently stops its work. `-1` requests an infinite wait; other nonnegative values

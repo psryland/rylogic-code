@@ -89,6 +89,14 @@ public sealed class RigidBody :IDisposable
 		Native.Check(Native.Physics_BodyStateSet(Engine.Handle, m_handle.Value, &native));
 	}
 
+	/// <summary>Replace this body's mass properties and wake it. Other state, including dynamic momentum or kinematic velocity, is preserved.</summary>
+	public unsafe void SetInertiaAndWake(BodyInertia inertia)
+	{
+		// Change the live body only on the owning engine thread.
+		Engine.EnsureOwner();
+		Native.Check(Native.Physics_BodySetInertiaAndWake(Engine.Handle, Handle.Value, &inertia));
+	}
+
 	/// <summary>Stop or resume contacts between this body and 'other'. See Engine.SetCollisionIgnored.</summary>
 	public void SetCollisionIgnored(RigidBody other, bool ignore)
 	{

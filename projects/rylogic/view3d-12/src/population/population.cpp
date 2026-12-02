@@ -106,11 +106,12 @@ namespace pr::rdr12
 			return list_base + int64_t(pop.m_instance_capacity) * 2 * sizeof(PopulationEntry);
 		}
 
-		// Create a default-heap buffer of 'size' bytes. Buffers start, and return to, the common state.
-		D3DPtr<ID3D12Resource> CreateBuffer(ID3D12Device4* device, int64_t size, D3D12_RESOURCE_FLAGS flags, char const* name)
+		// Create a buffer of 'size' bytes. Default-heap buffers return to the common state; upload buffers stay readable.
+		D3DPtr<ID3D12Resource> CreateBuffer(ID3D12Device4* device, int64_t size, D3D12_RESOURCE_FLAGS flags, char const* name, D3D12_HEAP_TYPE heap_type = D3D12_HEAP_TYPE_DEFAULT)
 		{
 			// Describe a plain buffer. Buffers must use the row-major layout.
-			auto heap = D3D12_HEAP_PROPERTIES{ .Type = D3D12_HEAP_TYPE_DEFAULT };
+			auto heap = D3D12_HEAP_PROPERTIES{ .Type = heap_type };
+			auto state = heap_type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COMMON;
 			auto desc = D3D12_RESOURCE_DESC{
 				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
 				.Alignment = 0,
@@ -126,8 +127,8 @@ namespace pr::rdr12
 
 			// Create the resource and register its default state for command list state tracking.
 			D3DPtr<ID3D12Resource> res;
-			Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource), (void**)res.address_of()));
-			DefaultResState(res.get(), D3D12_RESOURCE_STATE_COMMON);
+			Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, __uuidof(ID3D12Resource), (void**)res.address_of()));
+			DefaultResState(res.get(), state);
 			DebugName(res, name);
 			PR_GPU_MEMORY_TRACK(res.get(), name);
 			return res;
@@ -389,8 +390,8 @@ namespace pr::rdr12
 		}
 
 		// Blocks have no live instances until they are defined.
-		auto zeros = std::vector<uint8_t>(s_cast<size_t>(block_capacity) * sizeof(uint32_t));
-		Enqueue(m_live_counts.get(), 0, std::as_bytes(std::span{ zeros }));
+		auto bytes = s_cast<size_t>(block_capacity) * sizeof(uint32_t);
+		std::memset(Stage({ .m_dst = m_live_counts.get() }, bytes, alignof(uint32_t)), 0, bytes);
 	}
 
 	// Release the GPU buffers once the GPU has finished with them.
@@ -433,21 +434,41 @@ namespace pr::rdr12
 	// Define block 'index'.
 	void Population::SetBlock(int index, BBox const& bbox, int first, int capacity, int live_count)
 	{
-		// Validate the block's slot range.
-		if (index < 0 || index >= BlockCapacity())
-			throw std::out_of_range(std::format("Population block index {} is out of range [0,{})", index, BlockCapacity()));
-		if (first < 0 || capacity <= 0 || capacity > PopulationCuller::MaxBlockCapacity || int64_t(first) + capacity > m_instance_capacity)
-			throw std::out_of_range(std::format("Population block slots [{},{}) are outside the instance capacity {}", first, int64_t(first) + capacity, m_instance_capacity));
-		if (live_count < 0 || live_count > capacity)
-			throw std::out_of_range(std::format("Population block live count {} is outside [0,{}]", live_count, capacity));
-		if (!bbox.valid())
-			throw std::invalid_argument("Population block bounds are invalid");
+		// A single block uses the same range and bounds checks as a contiguous batch.
+		auto block = PopulationBlockDesc{ bbox, first, capacity, live_count };
+		SetBlocks(index, { &block, 1 });
+	}
 
-		// Record the block and upload its live count.
+	// Publish a consecutive set of blocks and one GPU live-count range.
+	void Population::SetBlocks(int first_block, std::span<PopulationBlockDesc const> blocks)
+	{
+		// Validate every record before changing any CPU or queued GPU state.
+		if (first_block < 0 || first_block > BlockCapacity() || blocks.size() > s_cast<size_t>(BlockCapacity() - first_block))
+			throw std::out_of_range(std::format("Population block range starting at {} is out of range [0,{})", first_block, BlockCapacity()));
+
+		for (auto const& b : blocks)
+		{
+			// Live slots must fit their block and every block must fit the population and culling dispatch.
+			if (b.m_first < 0 || b.m_capacity <= 0 || b.m_capacity > PopulationCuller::MaxBlockCapacity || int64_t(b.m_first) + b.m_capacity > m_instance_capacity)
+				throw std::out_of_range(std::format("Population block slots [{},{}) are outside the instance capacity {}", b.m_first, int64_t(b.m_first) + b.m_capacity, m_instance_capacity));
+			if (b.m_live_count < 0 || b.m_live_count > b.m_capacity)
+				throw std::out_of_range(std::format("Population block live count {} is outside [0,{}]", b.m_live_count, b.m_capacity));
+			if (!b.m_bbox.valid())
+				throw std::invalid_argument("Population block bounds are invalid");
+		}
+		if (blocks.empty())
+			return;
+
+		// Publish the CPU bounds and their GPU counts together, after reserving the only operation that can fail.
 		std::lock_guard lock(m_mutex);
-		m_blocks[index] = PopulationBlock{ .m_bbox = bbox, .m_first = first, .m_capacity = capacity, .m_active = true };
-		auto count = s_cast<uint32_t>(live_count);
-		Enqueue(m_live_counts.get(), int64_t(index) * sizeof(uint32_t), byte_span(std::span<uint32_t const>{ &count, 1 }));
+		auto counts = reinterpret_cast<uint32_t*>(Stage({ .m_dst = m_live_counts.get(), .m_ofs = int64_t(first_block) * 4 }, blocks.size() * sizeof(uint32_t), alignof(uint32_t)));
+		for (int i = 0; i != isize(blocks); ++i)
+		{
+			// Count i controls the same dense block index used by the CPU culler.
+			auto const& b = blocks[i];
+			m_blocks[first_block + i] = PopulationBlock{ .m_bbox = b.m_bbox, .m_first = b.m_first, .m_capacity = b.m_capacity, .m_active = true };
+			counts[i] = s_cast<uint32_t>(b.m_live_count);
+		}
 		++m_revision;
 	}
 
@@ -569,18 +590,14 @@ namespace pr::rdr12
 			m_produce_pso = ComputePSO(m_produce_sig.get(), std::span<uint8_t const>(m_produce_cs)).Create(m_rdr->d3d(), "PopulationProducerPSO");
 		}
 
-		m_pending.push_back(PendingWork{
-			.m_dst = nullptr,
-			.m_ofs = 0,
-			.m_data = std::vector<std::byte>(constants.begin(), constants.end()),
-			.m_pso = m_produce_pso,
-			.m_groups = groups,
-		});
+		// The root CBV points directly into the queued page, so reserve a CBV-aligned range.
+		auto dst = Stage({ .m_pso = m_produce_pso, .m_groups = groups }, isize(constants), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		std::memcpy(dst, constants.data(), constants.size());
 		++m_revision;
 	}
 
 	// Record the pending uploads and producer dispatches into 'cmd_list'.
-	void Population::Flush(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuViewHeap& heap)
+	void Population::Flush(GfxCmdList& cmd_list, GpuViewHeap& heap)
 	{
 		// Take the pending work, so callers can queue more while this frame records. The diagnostics count the work as it is taken.
 		std::vector<PendingWork> pending;
@@ -590,7 +607,7 @@ namespace pr::rdr12
 			for (auto const& p : pending)
 			{
 				if (p.m_pso == nullptr)
-					m_upload_bytes += isize(p.m_data);
+					m_upload_bytes += p.m_size;
 				else
 					++m_producer_dispatches;
 			}
@@ -613,13 +630,9 @@ namespace pr::rdr12
 
 				barriers.Commit();
 
-				// Copy each range in order.
+				// Copy each range in order. CopyBufferRegion retains both resources on this command list's allocator fence.
 				for (auto p = i; p != end; ++p)
-				{
-					auto alloc = upload.Alloc(isize(p->m_data), 16);
-					memcpy(alloc.m_mem + alloc.m_ofs, p->m_data.data(), p->m_data.size());
-					cmd_list.CopyBufferRegion(p->m_dst, s_cast<uint64_t>(p->m_ofs), alloc);
-				}
+					cmd_list.CopyBufferRegion(p->m_dst, s_cast<uint64_t>(p->m_ofs), p->m_src.get(), s_cast<uint64_t>(p->m_src_ofs), s_cast<uint64_t>(p->m_size));
 
 				// Leave the buffers readable by the culling and drawing shaders.
 				for (auto p = i; p != end; ++p)
@@ -664,8 +677,8 @@ namespace pr::rdr12
 
 				barriers.Commit();
 
-				auto cbuf = upload.Alloc(isize(i->m_data), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-				memcpy(cbuf.m_mem + cbuf.m_ofs, i->m_data.data(), i->m_data.size());
+				// Binding the CBV through GpuAddress retains its page just like an explicit copy source.
+				auto cbuf = GpuAddress(i->m_src, i->m_src_ofs);
 				cmd_list.SetComputeRootSignature(m_produce_sig.get());
 				cmd_list.SetPipelineState(i->m_pso.get());
 				cmd_list.SetComputeRootConstantBufferView(EProduceParam::Constants, cbuf);
@@ -878,13 +891,49 @@ namespace pr::rdr12
 	// Queue a copy of 'data' to 'dst' at byte offset 'ofs'. Callers hold 'm_mutex' or have exclusive access.
 	void Population::Enqueue(ID3D12Resource* dst, int64_t ofs, std::span<std::byte const> data)
 	{
-		m_pending.push_back(PendingWork{
-			.m_dst = dst,
-			.m_ofs = ofs,
-			.m_data = std::vector<std::byte>(data.begin(), data.end()),
-			.m_pso = nullptr,
-			.m_groups = iv3::Zero(),
-		});
+		// Copy the borrowed caller bytes once, while the managed pin or native span is still valid.
+		auto mem = Stage({ .m_dst = dst, .m_ofs = ofs }, isize(data), 1);
+		std::memcpy(mem, data.data(), data.size());
+	}
+
+	// Reserve write-only bytes in an immutable queue entry. The active small page is appended to, never rewound.
+	std::byte* Population::Stage(PendingWork work, int64_t size, int alignment)
+	{
+		// Pack ordinary uploads into the minimum committed buffer granularity. Large uploads get exact-sized buffers, not permanent high-water storage.
+		constexpr int64_t page_size = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+		auto large = size >= page_size;
+		auto ofs = PadTo<int64_t>(m_stage_used, alignment);
+		auto mem = m_stage_mem;
+		if (large || !m_stage || size > page_size - ofs)
+		{
+			// Persistent mapping is valid until resource destruction. This CPU never reads an upload page.
+			auto page = CreateBuffer(m_rdr->d3d(), large ? size : page_size, D3D12_RESOURCE_FLAG_NONE, "Population:Upload", D3D12_HEAP_TYPE_UPLOAD);
+			auto read_range = D3D12_RANGE{};
+			Check(page->Map(0, &read_range, reinterpret_cast<void**>(&mem)));
+			ofs = 0;
+			work.m_src = page;
+			if (!large)
+			{
+				// Only the active small page remains here. Older pages are owned by their pending entries or recorded commands.
+				m_stage = std::move(page);
+				m_stage_mem = mem;
+				m_stage_used = 0;
+			}
+		}
+		else
+		{
+			// GPU work on the same resource reads earlier, disjoint ranges only.
+			work.m_src = m_stage;
+		}
+
+		// Reserve the immutable range before returning writable bytes; no window, speculative fence value or managed pointer is stored.
+		work.m_src_ofs = ofs;
+		work.m_size = size;
+		m_pending.push_back(std::move(work));
+		if (!large)
+			m_stage_used = ofs + size;
+
+		return mem + ofs;
 	}
 
 	// Create the classification pipeline.

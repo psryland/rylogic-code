@@ -217,6 +217,8 @@ namespace pr::physics
 		// Put the body to sleep immediately, or wake it up immediately.
 		void Sleep();
 		void Wake();
+		// Wake the body and discard cached contact impulses and sleeping-island membership when its contact response changes.
+		void InvalidateContactsAndWake();
 
 		// True if the body is immune to automatic sleeping
 		bool NeverSleep() const;
