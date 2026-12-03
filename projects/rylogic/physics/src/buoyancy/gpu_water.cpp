@@ -190,6 +190,8 @@ namespace pr::physics
 	GpuWater::GpuWater(Gpu& gpu, WaterConfig config, IShaderCache* shader_cache)
 		: m_gpu(gpu)
 		, m_config(std::move(config))
+		, m_level_sweep_lo(m_config.m_field.Level())
+		, m_level_sweep_hi(m_config.m_field.Level())
 		, m_surface_step()
 		, m_reduce_step()
 		, m_shapes()
@@ -254,6 +256,9 @@ namespace pr::physics
 		if (config.m_surface_spacing != m_config.m_surface_spacing)
 			ClearShapes();
 
+		// A sleeping object that the still water passed over may now be partly wet or partly dry, so remember the levels passed through.
+		m_level_sweep_lo = std::min(m_level_sweep_lo, config.m_field.Level());
+		m_level_sweep_hi = std::max(m_level_sweep_hi, config.m_field.Level());
 		m_config = std::move(config);
 	}
 
@@ -577,21 +582,32 @@ namespace pr::physics
 	}
 
 	// Wake sleeping objects that the moving surface may reach.
-	void GpuWater::WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations) const
+	void GpuWater::WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
 	{
-		// A flat surface never moves, so resting objects keep their sleep state.
+		// A flat surface at a fixed level never moves, so resting objects keep their sleep state.
 		auto const& field = m_config.m_field;
-		if (field.IsFlat())
+		auto const level = field.Level();
+		auto const swept_below = level - m_level_sweep_lo;
+		auto const swept_above = m_level_sweep_hi - level;
+		if (field.IsFlat() && swept_below == 0.0 && swept_above == 0.0)
 			return;
 
-		// True when the vertical extent of 'bbox' overlaps the heights the surface can reach over its footprint.
-		auto in_band = [&field](BBox const& bbox)
+		// The sweep is consumed once nonempty input has been tested against it, as for other environment changes.
+		if (!bodies.empty() || !articulations.empty())
+		{
+			m_level_sweep_lo = level;
+			m_level_sweep_hi = level;
+		}
+
+		// True when the vertical extent of 'bbox' overlaps the heights the surface can reach over its footprint, widened by the still-water
+		// levels passed through. A sleeper wholly below or wholly above that band keeps the same wet volume, so it need not wake.
+		auto in_band = [&field, swept_below, swept_above](BBox const& bbox)
 		{
 			auto const lo = terrain::v2d{bbox.m_centre.x - bbox.m_radius.x, bbox.m_centre.y - bbox.m_radius.y};
 			auto const hi = terrain::v2d{bbox.m_centre.x + bbox.m_radius.x, bbox.m_centre.y + bbox.m_radius.y};
 			auto const bottom = static_cast<double>(bbox.m_centre.z - bbox.m_radius.z);
 			auto const top = static_cast<double>(bbox.m_centre.z + bbox.m_radius.z);
-			return bottom < field.MaxHeight(lo, hi) && top > field.MinHeight(lo, hi);
+			return bottom < field.MaxHeight(lo, hi) + swept_above && top > field.MinHeight(lo, hi) - swept_below;
 		};
 
 		// Only sleeping dynamic bodies need testing; awake bodies are handled by hull selection.

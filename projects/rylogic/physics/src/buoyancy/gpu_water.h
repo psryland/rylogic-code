@@ -115,6 +115,12 @@ namespace pr::physics
 
 		Gpu& m_gpu;
 		WaterConfig m_config;
+
+		// The lowest and highest still-water levels since sleeping objects were last tested against the surface band.
+		// Both equal the current level when the level has not moved.
+		double m_level_sweep_lo;
+		double m_level_sweep_hi;
+
 		ComputeStep m_surface_step;
 		ComputeStep m_reduce_step;
 
@@ -168,6 +174,7 @@ namespace pr::physics
 		GpuWater(Gpu& gpu, WaterConfig config, IShaderCache* shader_cache);
 
 		// Replace the water parameters. Cached shape data is rebuilt when the surface spacing changes.
+		// A change of still-water level widens the band that the next 'WakeInSurfaceBand' tests by the levels passed through.
 		void Config(WaterConfig config);
 
 		// Forget all cached shape data and diagnostics. Call when caller-owned shapes may have changed or been destroyed.
@@ -198,9 +205,9 @@ namespace pr::physics
 		// Return the diagnostics of a hull from the last completed step, or null when the hull was not evaluated (dry, asleep, or diagnostics off).
 		WaterDiagnostics const* Diagnostics(HullKey key) const;
 
-		// Wake sleeping bodies and articulations whose bounds overlap the band of heights that the moving surface can reach under them.
-		// Does nothing for a flat field.
-		void WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations) const;
+		// Wake sleeping bodies and articulations whose bounds overlap the band of heights that the moving surface can reach under them,
+		// including the still-water levels passed through since the last call with nonempty input. Does nothing for a flat field whose level has not moved.
+		void WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
 
 		// Make the water hull of a rigid body. Returns false when the body cannot receive water forces (static, asleep, or shapeless).
 		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull);

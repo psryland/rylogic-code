@@ -94,8 +94,8 @@ public sealed class Engine :IDisposable
 
 	/// <summary>
 	/// Replace or disable the water environment between completed frames. The surface is the configured still-water level plus 'elements'
-	/// (at most 64), which the engine copies. Replacing only the elements does not wake resting bodies unless the waves can reach them,
-	/// so callers may update waves every step. Water does not change checkpoint content.
+	/// (at most 64), which the engine copies. Replacing only the elements or the level does not wake resting bodies unless the moving surface
+	/// can reach them, so callers may update waves and level every step. Water does not change checkpoint content.
 	/// </summary>
 	public unsafe void SetWater(WaterConfiguration? configuration, ReadOnlySpan<WaterFieldElement> elements = default)
 	{

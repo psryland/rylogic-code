@@ -260,6 +260,59 @@ namespace pr::physics::tests
 			PR_EXPECT(below.Sleeping());
 		}
 
+		PRUnitTestMethod(LevelChangeWakesOnlySweptSleepers, Quick)
+		{
+			// Raising calm water from 0 to 1 m passes over a sleeper between those heights; sleepers that stay dry or stay submerged keep sleeping.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto swept = RigidBody{};
+			swept.Shape(collision::shape_cast(&sphere), 1.0f);
+			swept.O2W(m4x4::Translation(0, 0, 0.5f));
+			auto dry = RigidBody{};
+			dry.Shape(collision::shape_cast(&sphere), 1.0f);
+			dry.O2W(m4x4::Translation(10, 0, 5.0f));
+			auto submerged = RigidBody{};
+			submerged.Shape(collision::shape_cast(&sphere), 1.0f);
+			submerged.O2W(m4x4::Translation(-10, 0, -5.0f));
+
+			// Start from still water and consume its environment-change wake.
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.Water(FlatWater(-0.75));
+			auto bodies = std::array<RigidBody*, 3>{ &swept, &dry, &submerged };
+			auto step = [&]
+			{
+				// One frame without gravity so sleeping state is the only thing that changes.
+				engine.BeginStep(Engine::StepInput{
+					.m_bodies = std::span<RigidBody*>{ bodies },
+					.m_elapsed_seconds = FrameTime,
+					.m_substep_count = 1,
+					.m_time_s = 0.0,
+				});
+				engine.CompleteStep();
+			};
+			step();
+
+			// Two level changes between steps both count, so the sleeper passed over by the first wakes although the second ends below it.
+			swept.Sleep();
+			dry.Sleep();
+			submerged.Sleep();
+			engine.Water(FlatWater(1.5));
+			engine.Water(FlatWater(-0.5));
+			step();
+
+			// The level has not moved since the last step, so a calm surface wakes nothing.
+			auto const woke = !swept.Sleeping();
+			swept.Sleep();
+			step();
+			auto const stayed = swept.Sleeping();
+			ClearWater(engine);
+
+			PR_EXPECT(woke);
+			PR_EXPECT(stayed);
+			PR_EXPECT(dry.Sleeping());
+			PR_EXPECT(submerged.Sleeping());
+		}
+
 		PRUnitTestMethod(DryBodyMatchesNoWater, Quick)
 		{
 			// A body far above the water must follow exactly the same trajectory as without water.
