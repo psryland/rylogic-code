@@ -44,6 +44,7 @@ namespace pr::rdr12
 			v4 m_upper;      // World space upper corner of the element bounds. Valid when 'm_cull' is true
 			uint64_t m_hash; // Hash of everything that can change the depth the element writes into a view
 			bool m_cull;     // True if the bounds are known, so views that cannot see the element can skip it
+			bool m_too_small; // Below the camera-relative caster size; excluded from every shadow view
 		};
 
 		// A population that can cast shadows this frame

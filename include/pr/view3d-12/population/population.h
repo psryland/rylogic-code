@@ -449,6 +449,9 @@ namespace pr::rdr12
 
 		// The finest LOD that instances are drawn at. Each prototype uses this LOD or a coarser one, clamped to its last LOD.
 		int m_min_lod = 0;
+
+		// Minimum bounding radius divided by distance from the range origin. Zero keeps all sizes.
+		float m_min_radius_ratio = 0;
 	};
 
 	// One indirect draw of a classified population: a (prototype, LOD, nugget) triple.

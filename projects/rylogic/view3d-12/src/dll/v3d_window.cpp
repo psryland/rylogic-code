@@ -387,6 +387,7 @@ namespace pr::rdr12
 		, m_wnd(*m_rdr, ToWndSettings(hwnd, m_rdr->Settings(), opts))
 		, m_scene(m_wnd)
 		, m_objects()
+		, m_retired_objects(m_wnd.m_gsync)
 		, m_gizmos()
 		, m_guids()
 		, m_focus_point()
@@ -473,6 +474,9 @@ namespace pr::rdr12
 
 			// Create the stock models
 			CreateStockObjects();
+
+			// Release completed references even if the caller stops drawing after removing an object.
+			rdr.AddPollCB({ &m_wnd.m_gsync, &compute::GpuSync::Poll }, seconds_t(0));
 		}
 		catch (...)
 		{
@@ -492,6 +496,13 @@ namespace pr::rdr12
 	{
 		// Stop animation before the window state it updates is released
 		AnimControl(view3d::EAnimCommand::Stop);
+
+		// No later render or timer is needed to retire this window's last submission.
+		rdr().RemovePollCB({ &m_wnd.m_gsync, &compute::GpuSync::Poll });
+		if (!m_recording_retirements.empty())
+			m_wnd.m_gsync.AddSyncPoint(rdr().GfxQueue());
+
+		m_wnd.WaitForGpu();
 
 		// Invalidate the copied providers before notifying satellites that outlived their documented detach point.
 		auto providers = std::move(m_ui_providers);
@@ -1017,14 +1028,13 @@ namespace pr::rdr12
 		// It's used to track the groups of objects added to the window.
 		// A group with zero members is still a group.
 		assert(std::this_thread::get_id() == m_main_thread_id);
-		auto count = m_objects.size();
-
-		// Remove the object
-		m_objects.erase(object);
-
-		// Notify if changed
-		if (m_objects.size() != count)
+		if (auto iter = m_objects.find(object); iter != m_objects.end())
+		{
+			// Keep the hierarchy alive independently of scene membership and of the source store.
+			RetireObject(object);
+			m_objects.erase(iter);
 			ObjectContainerChanged(view3d::ESceneChanged::ObjectsRemoved, { &object->m_context_id, 1 }, object);
+		}
 	}
 
 	// Add/Remove a gizmo to this window
@@ -1088,7 +1098,15 @@ namespace pr::rdr12
 		{
 			// Remove objects in the 'remove' set
 			auto old_count = m_objects.size();
-			erase_if(m_objects, [&](auto* obj) { return removed.count(obj->m_context_id); });
+			erase_if(m_objects, [&](auto* obj)
+			{
+				// Only detached roots need a reference; each root owns its children.
+				if (!removed.contains(obj->m_context_id))
+					return false;
+
+				RetireObject(obj);
+				return true;
+			});
 
 			// Remove context ids
 			if (!keep_context_ids)
@@ -1118,6 +1136,9 @@ namespace pr::rdr12
 		vector<GUID> context_ids(std::begin(m_guids), std::end(m_guids));
 
 		// Remove the objects and GUIDs
+		for (auto* object : m_objects)
+			RetireObject(object);
+
 		m_objects.clear();
 		m_guids.clear();
 
@@ -1171,6 +1192,8 @@ namespace pr::rdr12
 			m_scene.m_screen_space_shift = 0;
 		});
 		Frame* frame = nullptr;
+		auto recording = Scope<void>([&] { m_recording_view = false; });
+		m_recording_view = true;
 		for (int view = 0, view_count = m_wnd.ViewCount(); view != view_count; ++view)
 		{
 			// Objects add camera-dependent instances, so each later view collects them again
@@ -1225,6 +1248,11 @@ namespace pr::rdr12
 
 		// Present the frame to the swap chain. A hidden frame leaves the window invalidated, because nothing new was shown.
 		m_wnd.Present(*frame, EGpuFlush::Async, display);
+		m_recording_view = false;
+		for (auto& object : m_recording_retirements)
+			RetireObject(object.get());
+
+		m_recording_retirements.clear();
 		if (!display)
 			return;
 
@@ -3055,16 +3083,32 @@ namespace pr::rdr12
 		return false;
 	}
 
+	// Hold a detached hierarchy until the last view that could use it is complete.
+	void V3dWindow::RetireObject(ldraw::LdrObject* object)
+	{
+		// Render callbacks can detach an object while its commands are still being recorded. Otherwise no future frame is needed.
+		if (m_recording_view)
+		{
+			// A stereo frame can submit several views. Bind to the actual final fence, not a predicted intermediate point.
+			m_recording_retirements.emplace_back(object, true);
+			return;
+		}
+
+		// If the last submission already finished there is nothing to retain or poll.
+		auto& fence = m_wnd.m_gsync;
+		auto point = fence.LastAddedSyncPoint();
+		if (point > fence.CompletedSyncPoint())
+			m_retired_objects.Add(object, point);
+	}
+
 	// Called when objects are added/removed from this window
 	void V3dWindow::ObjectContainerChanged(view3d::ESceneChanged change_type, std::span<GUID const> context_ids, ldraw::LdrObject* object)
 	{
 		// Reset the draw lists so that removed objects are no longer in the draw list
 		if (change_type == view3d::ESceneChanged::ObjectsRemoved)
 		{
-			// Objects are being removed, make sure they're not in the drawlist
-			// for this window and that the graphics card is not still using them.
+			// Drop borrowed CPU pointers before notifying callers; submitted GPU work retains its own lifetime through RetireObject.
 			m_scene.ClearDrawlists();
-			m_wnd.m_gsync.Wait();
 		}
 
 		// Invalidate cached members

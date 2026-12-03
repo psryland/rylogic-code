@@ -3,6 +3,40 @@
 
 namespace render_tests
 {
+	// A detached object must leave the draw set immediately but remain alive until its last submission completes.
+	void DetachedObjectLifetime()
+	{
+		// Warm the pipeline before holding the graphics queue. The watchdog prevents a synchronous removal from hanging the suite.
+		Fixture fixture(1);
+		auto object = fixture.Quad(40, 0xFFFFFFFF);
+		fixture.Image();
+		auto base_refs = object->m_ref_count.load();
+		ComPtr<ID3D12Fence> gate;
+		Check(fixture.m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+		auto watchdog = std::jthread([&](std::stop_token stop)
+		{
+			// Release the queue on timeout as well as on success so the fixture can always tear down.
+			for (int i = 0; i != 200 && !stop.stop_requested(); ++i)
+				Sleep(10);
+
+			gate->Signal(1);
+		});
+		Check(object->m_model->rdr().GfxQueue()->Wait(gate.Get(), 1));
+		View3D_WindowRenderHidden(fixture.m_window);
+		View3D_WindowRemoveObject(fixture.m_window, object);
+		Require(gate->GetCompletedValue() == 0, "Removing an object waited for the pending graphics submission");
+		Require(!View3D_WindowHasObject(fixture.m_window, object, FALSE), "Removed object is still a scene member");
+		Require(object->m_ref_count.load() > base_refs, "Detached object has no GPU retirement reference");
+
+		// Completion, not rendering another frame, releases the retained hierarchy.
+		watchdog.request_stop();
+		watchdog.join();
+		View3D_WindowGSyncWait(fixture.m_window);
+		fixture.m_window->m_wnd.m_gsync.Poll();
+		Require(object->m_ref_count.load() == base_refs, "Detached object survived its completed fence");
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
 	// Exercise the public synchronous hit path and destroy its window without a later frame or explicit window wait.
 	void RayCastLifetimeTests()
 	{
@@ -664,6 +698,11 @@ namespace render_tests
 
 namespace pr::unittests::view3d12
 {
+	PRUnitTest(View3d12_DetachedObjectLifetime, Extended | Serial)
+	{
+		// Hold a real graphics submission pending across removal.
+		render_tests::DetachedObjectLifetime();
+	}
 	PRUnitTest(View3d12_NormalTransform, Quick)
 	{
 		render_tests::NormalTransformTests();

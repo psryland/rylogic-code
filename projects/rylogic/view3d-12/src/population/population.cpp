@@ -1076,6 +1076,7 @@ namespace pr::rdr12
 
 		cb.eye = v4{ view.m_eye.x, view.m_eye.y, view.m_eye.z, view.m_orthographic ? 1.0f : 0.0f };
 		cb.range_origin = view.m_range_origin.w1();
+		cb.range_origin.w = view.m_min_radius_ratio;
 		cb.size_scale = view.m_size_scale;
 		cb.arg_count = s_cast<uint32_t>(args.size());
 		cb.list_base = s_cast<uint32_t>(list_base);
