@@ -398,7 +398,7 @@ public sealed partial class View3d
 	[StructLayout(LayoutKind.Sequential)]
 	public struct ParticleAtlas
 	{
-		/// <summary>Number of cells across and down the atlas. Each in [1, 255].</summary>
+		/// <summary>Number of cells across and down the atlas. Each in [1, 64].</summary>
 		public uint Columns;
 		public uint Rows;
 
@@ -415,12 +415,15 @@ public sealed partial class View3d
 		/// <summary>Largest fraction removed from a sprite's size at random, so sprites vary in size. In [0, 1). Zero for none.</summary>
 		public float SizeSpread;
 
-		/// <summary>Unused. Rounds the size up to 16 bytes.</summary>
-		private float m_pad;
+		/// <summary>
+		/// Height of the sprite's position up its quad, as a fraction of the quad's height. In [0, 1], rounded to eighths. Zero stands the quad on its
+		/// position, as for flames; one half centres it, as for puffs of smoke.
+		/// </summary>
+		public float Anchor;
 	}
 
 	/// <summary>
-	/// The stock atlas sprite type: camera-facing quads that stand on their positions, show one cell of a texture atlas each, and waver and burn away over their life (see
+	/// The stock atlas sprite type: camera-facing quads that are anchored at their positions, show one cell of a texture atlas each, and waver and burn away over their life (see
 	/// pr/game-systems/particles/particle_atlas_sprite.hlsli).
 	/// Atlas sprites move like the sprites of the fire preset. Their emitter parameters are the preset's followed by a distortion rate (see <see cref="Params"/>),
 	/// and their batch needs the atlas as its texture.

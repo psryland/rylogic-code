@@ -47,7 +47,7 @@ float4 AtlasSpriteShade(inout PSIn In, bool is_front_face)
 	uint cell = g_records.Load(offset + 20);
 	uint age_scroll = g_records.Load(offset + 24);
 	uint axis_grid = g_records.Load(offset + 28);
-	float2 grid = float2((axis_grid >> 16) & 0xFF, axis_grid >> 24);
+	float2 grid = float2(((axis_grid >> 16) & 0x3F) + 1, ((axis_grid >> 22) & 0x3F) + 1);
 	float distortion = float((cell >> 16) & 0xFF) * (0.5f / 255.0f);
 	float erosion = float(cell >> 24) * (1.0f / 255.0f);
 	float age_frac = f16tof32(age_scroll & 0xFFFF);
