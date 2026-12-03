@@ -294,14 +294,14 @@ namespace pr::physics
 		if (!water && !m_water_active)
 			return;
 
-		// Wave motion is handled each step by waking bodies in the surface band, so only changes to the still water or the body response
-		// need resting bodies to re-evaluate their support. This lets callers replace the waves every step without waking the world.
+		// Wave motion and changes of still-water level are handled each step by waking bodies in the swept surface band, so only changes to
+		// the body response or the depth correction need resting bodies to re-evaluate their support. This lets callers replace the waves and
+		// move the level every step without waking the world.
 		auto changed = water.has_value() != m_water_active;
 		if (water && !changed)
 		{
 			auto const& current = m_gpu_water->m_config;
 			changed =
-				water->m_field.Level() != current.m_field.Level() ||
 				water->m_field.TerrainHeights() != current.m_field.TerrainHeights() ||
 				water->m_density != current.m_density ||
 				water->m_linear_drag_time_constant_s != current.m_linear_drag_time_constant_s ||
@@ -799,7 +799,7 @@ namespace pr::physics
 		// A body that changed motion type may have been the support of a sleeping island, so the rest of that island must re-check its contacts.
 		WakeLeftSleepIslands(input.m_bodies);
 
-		// A moving water surface can reach resting bodies without any environment change.
+		// A moving water surface, or a moving still-water level, can reach resting bodies without any environment change.
 		if (m_water_active)
 			m_gpu_water->WakeInSurfaceBand(input.m_bodies, input.m_articulations);
 

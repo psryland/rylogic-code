@@ -303,7 +303,8 @@ namespace pr::physics
 		// Replace or disable an inward-facing, infinite-height cylindrical world boundary between completed frames.
 		void CylindricalBoundary(std::optional<CylindricalBoundaryConfig> boundary);
 
-		// Replace or disable the water environment between completed frames. See WaterConfig. Changing it wakes sleeping bodies on the next step.
+		// Replace or disable the water environment between completed frames. See WaterConfig. Changing its body response or depth correction wakes
+		// sleeping bodies on the next step; changing only the waves or the still-water level wakes only sleepers that the moving surface can reach.
 		void Water(std::optional<WaterConfig> water);
 
 		// Return the active water environment, or null when there is none.
