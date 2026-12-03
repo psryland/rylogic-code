@@ -231,4 +231,36 @@ namespace pr::view3d::ui::tests
 		PR_EXPECT(Dll::Get().CaretGeometry(ctx.Handle(), 9999, &caret, &valid) == EStatus::Success);
 		PR_EXPECT(valid == 0);
 	}
+
+	PRUnitTest(TextMeasureSizesTextInItsFontResource, Quick)
+	{
+		auto runtime = Runtime{};
+		auto device = FakeDevice{};
+		auto ctx = UiContext(runtime, &device);
+
+		// A small and a large font resource, both using the default family.
+		auto b = TxnBuilder{};
+		b.AddResource(MakeResource(20, EResourceKind::Font, Colour{ 1, 1, 1, 1 }, 12.0f));
+		b.AddResource(MakeResource(21, EResourceKind::Font, Colour{ 1, 1, 1, 1 }, 24.0f));
+		b.Upsert(MakeControl(1, 0, EControlType::Root, ELayoutMode::Overlay, Lp(300.0f, 200.0f)));
+		ctx.TransactionApply(b.Build(0, 1));
+
+		// Longer text is wider, a line break adds height without wrapping, and a larger font measures larger.
+		auto const one = ctx.TextMeasure(20, "speech");
+		auto const longer = ctx.TextMeasure(20, "speech bubble");
+		auto const two_lines = ctx.TextMeasure(20, "speech\nbubble");
+		auto const large = ctx.TextMeasure(21, "speech");
+		PR_EXPECT(one.x > 0.0f && one.y > 0.0f);
+		PR_EXPECT(longer.x > one.x);
+		PR_EXPECT(longer.y == one.y);
+		PR_EXPECT(two_lines.y > 1.5f * one.y);
+		PR_EXPECT(two_lines.x < longer.x);
+		PR_EXPECT(large.x > 1.5f * one.x && large.y > 1.5f * one.y);
+		PR_EXPECT(ctx.TextMeasure(0, "speech").x > 0.0f);
+
+		// An unknown resource and a null output are caller errors, not a measurement in some other font.
+		auto size = Vec2{};
+		PR_EXPECT(Dll::Get().TextMeasure(ctx.Handle(), 9999, "x", 1, &size) != EStatus::Success);
+		PR_EXPECT(Dll::Get().TextMeasure(ctx.Handle(), 20, "x", 1, nullptr) != EStatus::Success);
+	}
 }

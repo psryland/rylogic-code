@@ -449,6 +449,7 @@ internal static unsafe class Native
 	[DllImport(Dll)] internal static extern EStatus View3DUI_InputInject(ulong context, NormalizedInput* input);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_InputInjectText(ulong context, NormalizedInput* input, InputTextPayload* payload);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_CaretGeometry(ulong context, ControlId control_id, Rect* caret_dip, int* valid);
+	[DllImport(Dll)] internal static extern EStatus View3DUI_TextMeasure(ulong context, ResourceId font_resource_id, byte* text_utf8, uint text_length, Vec2* size_dip);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_TooltipSet(ulong context, ControlId root_id, ulong key, byte* text_utf8, uint text_length);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_Update(ulong context, ViewportState* viewport);
 
