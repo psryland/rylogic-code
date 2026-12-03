@@ -998,22 +998,23 @@ namespace pr
 		};
 		struct ShadowSettings
 		{
-			int   m_atlas_size;             // Width and height of the square shadow atlas (in pixels). Must be a power of two
-			int   m_directional_resolution; // Requested size of each directional light cascade view (in pixels)
-			int   m_far_cascade_resolution; // Requested size of each directional light cascade after the first (in pixels). Zero means the same as 'm_directional_resolution'
-			int   m_spot_resolution;          // Largest size of a spot light shadow view (in pixels)
-			int   m_point_resolution;       // Largest size of each of the six point light shadow views (in pixels)
-			int   m_max_shadow_lights;      // The maximum number of lights that cast shadows. Zero disables shadows
-			int   m_cascade_count;          // The number of cascades for directional lights, in [1,4]
-			float m_shadow_distance;        // Distance from the camera beyond which directional lights cast no shadows. Shadows fade out over the last 10% of this distance. Zero means fit to the shadow casters
-			float m_cascade_split_blend;    // Cascade split distribution in [0,1]. 0 = even spacing, 1 = logarithmic spacing
-			float m_first_cascade_distance; // Distance from the camera to the far end of the first cascade. Zero means the first cascade is spaced like the others
-			int   m_filter_size;             // Width of the shadow edge filter (in shadow texels). Either 5 or 7
-			int   m_depth_bias;             // Constant depth bias (in units of the smallest depth step)
-			float m_slope_bias;             // Depth bias scaled by the depth slope of each triangle
-			float m_normal_bias;            // Receiver offset along the surface normal (in shadow texels)
-			BOOL  m_cache_views;            // Re-render shadow views only when their content changes
+			int   m_atlas_size;                   // Width and height of the square shadow atlas (in pixels). Must be a power of two
+			int   m_directional_resolution;       // Requested size of each directional light cascade view (in pixels)
+			int   m_far_cascade_resolution;       // Requested size of each directional light cascade after the first (in pixels). Zero means the same as 'm_directional_resolution'
+			int   m_spot_resolution;              // Largest size of a spot light shadow view (in pixels)
+			int   m_point_resolution;             // Largest size of each of the six point light shadow views (in pixels)
+			int   m_max_shadow_lights;            // The maximum number of lights that cast shadows. Zero disables shadows
+			int   m_cascade_count;                // The number of cascades for directional lights, in [1,4]
+			float m_shadow_distance;              // Distance from the camera beyond which directional lights cast no shadows. Shadows fade out over the last 10% of this distance. Zero means fit to the shadow casters
+			float m_cascade_split_blend;          // Cascade split distribution in [0,1]. 0 = even spacing, 1 = logarithmic spacing
+			float m_first_cascade_distance;       // Distance from the camera to the far end of the first cascade. Zero means the first cascade is spaced like the others
+			int   m_filter_size;                  // Width of the shadow edge filter (in shadow texels). Either 5 or 7
+			int   m_depth_bias;                   // Constant depth bias (in units of the smallest depth step)
+			float m_slope_bias;                   // Depth bias scaled by the depth slope of each triangle
+			float m_normal_bias;                  // Receiver offset along the surface normal (in shadow texels)
+			BOOL  m_cache_views;                  // Re-render shadow views only when their content changes
 			int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the first. View and content changes wait for the cascade's turn. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+			float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
 		};
 		struct TextureOptions
 		{
@@ -1898,7 +1899,7 @@ extern "C"
 	// Add/Remove a callback that is called just prior to rendering the window
 	VIEW3D_API void __stdcall View3D_WindowRenderingCB(pr::view3d::Window window, pr::view3d::RenderingCB rendering_cb, BOOL add);
 
-	// Add/Remove an object to/from a window
+	// Change logical scene membership immediately. Removal does not wait for outstanding GPU work; use the explicit window sync API when required.
 	VIEW3D_API void __stdcall View3D_WindowAddObject(pr::view3d::Window window, pr::view3d::Object object);
 	VIEW3D_API void __stdcall View3D_WindowRemoveObject(pr::view3d::Window window, pr::view3d::Object object);
 

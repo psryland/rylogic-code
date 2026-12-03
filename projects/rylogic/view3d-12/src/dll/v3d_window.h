@@ -73,6 +73,9 @@ namespace pr::rdr12
 
 		// Objects
 		ObjectSet m_objects; // References to objects to draw (note: objects are owned by the context, not the window)
+		compute::KeepAlive m_retired_objects; // Detached hierarchies still referenced by this window's GPU work
+		ldraw::ObjectCont m_recording_retirements; // References detached by a render callback before the final view was submitted
+		bool m_recording_view = false;        // A submission for the current view may still be outstanding
 		GizmoSet m_gizmos;   // References to gizmos to draw (note: objects are owned by the context, not the window)
 		GuidSet m_guids;     // The context ids added to this window
 
@@ -593,6 +596,9 @@ namespace pr::rdr12
 
 		// Called when objects are added/removed from this window
 		void ObjectContainerChanged(view3d::ESceneChanged change_type, std::span<GUID const> context_ids, ldraw::LdrObject* object);
+
+		// Hold a detached hierarchy until the last view that could use it is complete.
+		void RetireObject(ldraw::LdrObject* object);
 
 		// Create stock models such as the focus point, origin, etc
 		void CreateStockObjects();

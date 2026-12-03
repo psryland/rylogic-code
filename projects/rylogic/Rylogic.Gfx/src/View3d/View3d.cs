@@ -1266,6 +1266,9 @@ namespace Rylogic.Gfx
 			/// </summary>
 			public int FarCascadeRefreshInterval;
 
+			/// <summary>Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.</summary>
+			public float MinCasterRadiusRatio;
+
 			/// <summary>Default shadow settings</summary>
 			public static ShadowSettings Default()
 			{

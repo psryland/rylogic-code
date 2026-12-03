@@ -21,22 +21,23 @@ namespace pr::rdr12
 	// filter-safe map region, including when cascade resolutions differ. The split distribution controls spacing, not border blending.
 	struct ShadowSettings
 	{
-		int   m_atlas_size;             // Width and height of the square shadow atlas (in pixels)
-		int   m_directional_resolution; // Requested size of each directional light cascade view (in pixels)
-		int   m_far_cascade_resolution; // Requested size of each directional light cascade after the first (in pixels). Zero means the same as 'm_directional_resolution'
-		int   m_spot_resolution;         // Largest size of a spot light shadow view (in pixels). Smaller sizes are used for lights that cover less of the screen
-		int   m_point_resolution;       // Largest size of each of the six point light shadow views (in pixels). Smaller sizes are used for lights that cover less of the screen
-		int   m_max_shadow_lights;      // The maximum number of lights that cast shadows. Zero disables shadows
-		int   m_cascade_count;          // The number of cascades for directional lights, in [1, MaxShadowCascades]
-		float m_shadow_distance;        // Distance from the camera beyond which directional lights cast no shadows. Shadows fade out over the last 10% of this distance. Zero means fit to the shadow casters
-		float m_cascade_split_blend;    // Cascade split distribution in [0,1]. 0 = even spacing, 1 = logarithmic spacing (more detail near the camera)
-		float m_first_cascade_distance; // Distance from the camera to the far end of the first cascade. The other cascades share the rest of the range. Zero means the first cascade is spaced like the others
-		int   m_filter_size;             // Width of the shadow edge filter (in shadow texels). Either 5 or 7
-		int   m_depth_bias;             // Constant depth bias applied when rendering shadow depth (in units of the smallest depth step)
-		float m_slope_bias;             // Depth bias scaled by the depth slope of each triangle
-		float m_normal_bias;            // Distance to move receiver positions along their normal before the shadow test (in shadow texels)
-		bool  m_cache_views;            // Re-render shadow views only when their content changes. False re-renders every view every frame
+		int   m_atlas_size;                   // Width and height of the square shadow atlas (in pixels)
+		int   m_directional_resolution;       // Requested size of each directional light cascade view (in pixels)
+		int   m_far_cascade_resolution;       // Requested size of each directional light cascade after the first (in pixels). Zero means the same as 'm_directional_resolution'
+		int   m_spot_resolution;              // Largest size of a spot light shadow view (in pixels). Smaller sizes are used for lights that cover less of the screen
+		int   m_point_resolution;             // Largest size of each of the six point light shadow views (in pixels). Smaller sizes are used for lights that cover less of the screen
+		int   m_max_shadow_lights;            // The maximum number of lights that cast shadows. Zero disables shadows
+		int   m_cascade_count;                // The number of cascades for directional lights, in [1, MaxShadowCascades]
+		float m_shadow_distance;              // Distance from the camera beyond which directional lights cast no shadows. Shadows fade out over the last 10% of this distance. Zero means fit to the shadow casters
+		float m_cascade_split_blend;          // Cascade split distribution in [0,1]. 0 = even spacing, 1 = logarithmic spacing (more detail near the camera)
+		float m_first_cascade_distance;       // Distance from the camera to the far end of the first cascade. The other cascades share the rest of the range. Zero means the first cascade is spaced like the others
+		int   m_filter_size;                  // Width of the shadow edge filter (in shadow texels). Either 5 or 7
+		int   m_depth_bias;                   // Constant depth bias applied when rendering shadow depth (in units of the smallest depth step)
+		float m_slope_bias;                   // Depth bias scaled by the depth slope of each triangle
+		float m_normal_bias;                  // Distance to move receiver positions along their normal before the shadow test (in shadow texels)
+		bool  m_cache_views;                  // Re-render shadow views only when their content changes. False re-renders every view every frame
 		int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the first. View and content changes wait for the cascade's turn, and the cascades take turns on different frames. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+		float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
 
 		ShadowSettings()
 			:m_atlas_size(4096)
@@ -55,6 +56,7 @@ namespace pr::rdr12
 			,m_normal_bias(1.0f)
 			,m_cache_views(true)
 			,m_far_cascade_refresh_interval(0)
+			,m_min_caster_radius_ratio(0)
 		{}
 
 		friend bool operator == (ShadowSettings const&, ShadowSettings const&) = default;

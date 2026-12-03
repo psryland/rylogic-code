@@ -602,6 +602,55 @@ namespace render_tests
 		std::cout << "PASS population shadows, off-screen casters, and cached shadow views: MSAA " << samples << '\n';
 	}
 
+	// Size-based shadow selection must agree for a model drawn on its own or as a population instance.
+	void ShadowCasterSizeTest()
+	{
+		// At a distance of 40 the caster's radius is sqrt(50), so the two thresholds straddle it. The receiver is much larger.
+		Fixture fixture(1);
+		fixture.Quad(60, 0xFFFFFFFF, 45, nullptr, 0, 0xFFFFFFFF, false, true);
+		auto quad = PopulationQuad(fixture);
+		auto lod = api::PopulationLod{ .m_object = quad };
+		auto prototype = api::PopulationPrototypePtr(View3D_PopulationPrototypeCreate(&lod, 1, 0, {}, {}));
+		auto pop = api::PopulationPtr(PopulationCreate(prototype.get(), 1, 1, 0));
+		auto instance = PopulationInstanceAt(0, 0, -40, 0xFFFFFFFF);
+		View3D_PopulationInstancesUpdate(pop.get(), 0, &instance, 1);
+		View3D_PopulationBlockSet(pop.get(), 0, {{0, 0, -40, 1}, {6, 6, 1, 0}}, 0, 1, 1);
+		PopulationShadowLightAdd(fixture, {30, 0, -20, 1});
+		auto settings = View3D_ShadowSettingsGet(fixture.m_window);
+		auto capture = [&](float ratio)
+		{
+			// Keep caching enabled across threshold changes to expose a stale empty or shadowed tile.
+			settings.m_cache_views = TRUE;
+			settings.m_min_caster_radius_ratio = ratio;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			return fixture.Image();
+		};
+		auto receiver = capture(0);
+		auto check = [&]
+		{
+			// The shadow falls left of the visible caster; removing only its shadow must not remove the caster from the main view.
+			auto kept = capture(0.1f);
+			auto culled = capture(0.2f);
+			auto lit = RegionRed(receiver, 18, 34, 56, 72);
+			Require(RegionRed(kept, 18, 34, 56, 72) < 0.5f * lit, "Large enough caster lost its shadow");
+			Require(std::abs(RegionRed(culled, 18, 34, 56, 72) - lit) < 0.02f, "Undersized caster retained its shadow");
+			Require(ImageDifference(culled, receiver) != 0, "Shadow filtering hid the forward caster");
+			Require(ImageDifference(capture(0), kept) == 0, "Removing the cutoff did not restore the cached shadow");
+		};
+
+		// Draw exactly the same geometry in the two representations.
+		View3D_WindowAddPopulation(fixture.m_window, pop.get());
+		check();
+		View3D_WindowRemovePopulation(fixture.m_window, pop.get());
+		auto transform = pr::m4x4::Identity();
+		transform.pos.z = -40;
+		View3D_ObjectO2WSet(quad, pr::To<api::Mat4x4>(transform), nullptr);
+		View3D_WindowAddObject(fixture.m_window, quad);
+		check();
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
 	// Verify GPU producers: generated instances and live counts, ordering with CPU updates, discarded out-of-range writes, payloads, and argument checks
 	void PopulationProducerTests(int samples)
 	{
@@ -1091,6 +1140,11 @@ namespace pr::unittests::view3d12
 	PRUnitTest(View3d12_PopulationMaterialOverride, Extended | Serial)
 	{
 		render_tests::PopulationMaterialOverrideTests();
+	}
+	PRUnitTest(View3d12_ShadowCasterSize, Extended | Serial)
+	{
+		// Compare actual cached depth results from both drawing paths.
+		render_tests::ShadowCasterSizeTest();
 	}
 	PRUnitTest(View3d12_PopulationShadows, Extended | Serial)
 	{

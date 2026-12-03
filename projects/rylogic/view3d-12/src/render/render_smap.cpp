@@ -314,6 +314,8 @@ namespace pr::rdr12
 		// Find the world space bounds and the content hash of each element, and the bounds of all casters. Elements whose bounds
 		// cannot be known (posed without a skin, non-affine, or without a valid model bbox) are drawn into every view.
 		auto caster_bounds = BBox::Reset();
+		auto const range_origin = scn().m_cam.CameraToWorld().pos;
+		auto const min_ratio = m_settings.m_min_caster_radius_ratio;
 		pr::vector<ElementInfo> elements;
 		{
 			// Skinned bounds can need a CPU pose evaluation, and the nuggets of one model share a pose, so evaluate each model/pose pair once.
@@ -344,6 +346,18 @@ namespace pr::rdr12
 				auto const& i2w = GetO2W(instance);
 				auto const pose = FindPose(instance);
 				auto& info = elements[e];
+
+				// Classify the nominal model sphere, as population_cull.hlsl does. Changing pose or crossing to an instance of the same model
+				// does not change this policy. Bounds used to intersect the light views below still come from the evaluated pose.
+				info.m_too_small = false;
+				if (min_ratio > 0 && mbox.valid() && IsAffine(i2w))
+				{
+					// The longest scaled axis and the local half diagonal give a rotation-independent size for a rotated, scaled model.
+					auto radius_sq = LengthSq(mbox.Radius()) * std::max({LengthSq(i2w.x), LengthSq(i2w.y), LengthSq(i2w.z)});
+					info.m_too_small = radius_sq < Sqr(min_ratio) * LengthSq(i2w * mbox.Centre() - range_origin);
+					if (info.m_too_small)
+						continue;
+				}
 
 				// Evaluate the pose for this frame before hashing it, so the hash sees the evaluated revision and the later render steps reuse the evaluation.
 				if (pose != nullptr)
@@ -393,7 +407,6 @@ namespace pr::rdr12
 		}
 
 		// Find the active blocks and the content hash of each population. The blocks grow the caster bounds, so populations outside the camera view still cast shadows.
-		auto const range_origin = scn().m_cam.CameraToWorld().pos;
 		m_casters.resize(0);
 		for (auto pop : scn().Populations())
 		{
@@ -441,7 +454,8 @@ namespace pr::rdr12
 					});
 				}
 			}
-			if (ranged)
+			HashMix(h, min_ratio);
+			if (ranged || min_ratio > 0)
 				HashMix(h, range_origin);
 
 			m_casters.push_back(std::move(caster));
@@ -499,6 +513,12 @@ namespace pr::rdr12
 		for (int e = 0, eend = isize(*drawlist); e != eend; ++e)
 		{
 			auto const& info = elements[e];
+			if (info.m_too_small)
+			{
+				// Preserve draw-list indexing without drawing or hashing the excluded caster.
+				m_element_views.push_back(0);
+				continue;
+			}
 
 			// Find the views that can see the element
 			auto mask = uint32_t(0);
@@ -663,6 +683,7 @@ namespace pr::rdr12
 						continue;
 
 					auto desc = PopulationProjectionView(PopulationViewKey(classification++), views[i].m_w2s, s_cast<float>(views[i].m_atlas_rect.SizeY()), range_origin);
+					desc.m_min_radius_ratio = m_settings.m_min_caster_radius_ratio;
 					auto shadow = PopulationShadow{
 						.m_lists = rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *caster.m_pop.get(), desc, m_step_id),
 						.m_view = i,

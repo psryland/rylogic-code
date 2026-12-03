@@ -32,7 +32,7 @@ struct CullConstants
 {
 	float4 planes[4];     // World-space side planes of the view frustum. Inside means 'dot(plane.xyz, p) + plane.w >= 0'.
 	float4 eye;           // xyz = world-space projection origin, w = 1 for orthographic projections.
-	float4 range_origin;  // xyz = world-space point that the draw distance is measured from.
+	float4 range_origin;  // xyz = origin for draw distance and relative size, w = minimum radius/distance ratio (zero keeps all sizes).
 	float size_scale;     // Projected radius in pixels = radius * size_scale / distance (no division for orthographic).
 	uint arg_count;       // The number of indirect argument records.
 	uint list_base;       // Byte offset of the first list entry.
@@ -168,7 +168,11 @@ Classification Classify(uint source)
 	}
 
 	// Reject instances beyond the draw distance, measured to the closest point of the bounding sphere.
-	float nearest = length(centre - g_cull.range_origin.xyz) - radius;
+	float range = length(centre - g_cull.range_origin.xyz);
+	if (radius < range * g_cull.range_origin.w)
+		return result;
+
+	float nearest = range - radius;
 	if (proto.draw_distance > 0 && nearest > proto.draw_distance)
 		return result;
 
