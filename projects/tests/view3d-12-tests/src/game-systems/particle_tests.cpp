@@ -791,7 +791,7 @@ namespace render_tests
 				.m_struct_size = sizeof(api::ParticleBatchOptions),
 				.m_version = api::ParticleBatchOptions::CurrentVersion,
 				.m_shaders = draw,
-				.m_capacity = 16,
+				.m_capacity = 24,
 				.m_record_stride = sizeof(ParticleAtlasSpriteRecord),
 				.m_constants = nullptr,
 				.m_constants_size = 0,
@@ -807,8 +807,9 @@ namespace render_tests
 			fixture.m_objects.push_back(object);
 			View3D_WindowAddObject(fixture.m_window, object);
 
-			// Two types that show only the green cell, without distortion. One erodes fully by its death and the other does not erode.
-			auto make_type = [&](float erosion, char const* name)
+			// Two types that show only the green cell, without distortion. One erodes fully by its death and the other does not erode. A third is centred
+			// on its position rather than standing on it.
+			auto make_type = [&](float erosion, float anchor, char const* name)
 			{
 				// The atlas parameters are per type.
 				auto constants = ParticleAtlasSpriteConstants{};
@@ -819,6 +820,7 @@ namespace render_tests
 					.distortion = 0.0f,
 					.erosion = erosion,
 					.size_spread = 0.0f,
+					.anchor = anchor,
 				};
 				return particles.TypeCreate(api::ParticleTypeOptions
 				{
@@ -835,8 +837,9 @@ namespace render_tests
 					.m_constants_size = sizeof(constants),
 				}, name);
 			};
-			auto eroding = make_type(1.0f, "TestAtlasEroding");
-			auto lasting = make_type(0.0f, "TestAtlasLasting");
+			auto eroding = make_type(1.0f, 0.0f, "TestAtlasEroding");
+			auto lasting = make_type(0.0f, 0.0f, "TestAtlasLasting");
+			auto centred = make_type(0.0f, 0.5f, "TestAtlasCentred");
 
 			// One still, white sprite that lives two seconds. Without gravity its up direction is z, along the view, so it is upright on screen. It stands
 			// below the centre of the view with its quad covering the centre, so only a quad that stands on its position covers the centre.
@@ -888,6 +891,16 @@ namespace render_tests
 			Require(particles.Stats(lasting).m_live == 1, "The lasting atlas sprite died early");
 			auto [red2, green2] = colour_at_centre(fixture.Image());
 			Require(green2 > 0.1f && red2 < 0.01f, "An atlas sprite without erosion does not keep its cell");
+
+			// A centred sprite at the same position spans 4 units either side of it, so its quad stops below the centre of the view.
+			particles.Step(1.0);
+			Require(particles.Stats(lasting).m_live == 0, "The lasting atlas sprite outlived its lifetime");
+			auto emitter3 = particles.EmitterCreate(centred, &params, sizeof(params), 0.0f, 1);
+			particles.Burst(emitter3, 1);
+			particles.Step(BirthStep);
+			Require(particles.Stats(centred).m_live == 1, "Centred atlas sprite count is wrong");
+			auto [red3, green3] = colour_at_centre(fixture.Image());
+			Require(green3 < 0.01f && red3 < 0.01f, "An anchored atlas sprite is not centred on its position");
 		}
 		fixture.CheckErrors();
 		fixture.CheckDebugLayer();

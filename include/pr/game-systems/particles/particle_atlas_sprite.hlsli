@@ -9,8 +9,9 @@
 // speed of their distortion, so each emitter sets how fast its sprites waver. Otherwise only how they are drawn differs:
 //  - The atlas is a grid of equal cells. Each sprite shows one random cell from the type's range of cells for its whole life, so its shape never
 //    jumps.
-//  - A sprite's position is the middle of the bottom edge of its quad, so a flame stands on the point where it burns. The quad's up direction is
-//    against gravity, turned on screen so that the bottom of the cell stays at the sprite's position.
+//  - A sprite's position is a point on the vertical centre line of its quad, at the type's anchor height. An anchor of zero puts the position at
+//    the middle of the bottom edge, so a flame stands on the point where it burns; an anchor of one half puts it at the centre, so a puff of
+//    smoke grows evenly around it. The quad's up direction is against gravity, turned on screen so that the anchor stays at the sprite's position.
 //  - The quad keeps its shape. The image inside it moves instead, so the shape changes smoothly without the quad looking like a stiff card:
 //     - Distortion: the pixel shader shifts where it samples the cell by a smooth noise pattern that scrolls upwards over the sprite's life. The
 //       shift is zero at the bottom of the cell and largest at the top, so the base stays still while the tip wavers. The type sets the size of
@@ -37,14 +38,14 @@ namespace pr::game_systems::particles
 // How an atlas sprite type uses its atlas. Cells are numbered across each row of the atlas, starting at the top left.
 struct ParticleAtlas
 {
-	uint columns;         // Number of cells across the atlas. [1, 255].
-	uint rows;            // Number of cells down the atlas. [1, 255].
+	uint columns;         // Number of cells across the atlas. [1, 64].
+	uint rows;            // Number of cells down the atlas. [1, 64].
 	uint first;           // The first of the cells that sprites show.
 	uint count;           // Number of cells that sprites show. Positive.
 	float distortion;     // Largest shift of the sampling position at the top of the cell, as a fraction of the cell's width. [0, 0.5]. Zero for none.
 	float erosion;        // The alpha threshold at death. Texture alpha below it is removed. [0, 1]. Zero for none.
 	float size_spread;    // Largest fraction removed from a sprite's size at random, so sprites vary in size. [0, 1). Zero for none.
-	float pad;            // Unused. Rounds the size up to 16 bytes.
+	float anchor;         // Height of the sprite's position up its quad, as a fraction of the quad's height. [0, 1]. Rounded to eighths.
 };
 
 // The parameters of an atlas sprite emitter.
@@ -77,11 +78,11 @@ struct ParticleAtlasSpriteConstants
 // What the atlas sprite vertex shader draws for one particle.
 struct ParticleAtlasSpriteRecord
 {
-	float4 pos_size;  // xyz = Middle of the quad's bottom edge. w = Width and height of the quad.
+	float4 pos_size;  // xyz = The anchor point on the quad's vertical centre line. w = Width and height of the quad.
 	uint colour;      // 0xAARRGGBB.
 	uint cell;        // The column (bits 0-7) and row (bits 8-15) of the cell, then the distortion (bits 16-23, 0.5 * unorm8) and erosion (bits 24-31, unorm8).
 	uint age_scroll;  // Half floats: the sprite's age as a fraction of its lifetime (low 16 bits), and the distortion pattern's scroll in cell heights (high 16 bits).
-	uint axis_grid;   // Low bits: the up direction, see ParticlePackAxis. High bits: the atlas's columns (low 8 bits) and rows (high 8 bits).
+	uint axis_grid;   // Bits 0-15: the up direction, see ParticlePackAxis. Bits 16-21 and 22-27: the atlas's columns and rows, minus one. Bits 28-31: the anchor in eighths.
 };
 
 // The atlas sprite index list draws one quad from logical vertices 0-3.
@@ -121,14 +122,14 @@ ParticleAtlasSpriteRecord ParticleAtlasSpriteMakeRecord(ParticleAtlasSpriteState
 	record.colour = sprite.colour;
 	record.cell = cell;
 	record.age_scroll = f32tof16(age_frac) | (f32tof16(scroll) << 16);
-	record.axis_grid = ParticlePackAxis(axis) | (atlas.columns << 16) | (atlas.rows << 24);
+	record.axis_grid = ParticlePackAxis(axis) | ((atlas.columns - 1) << 16) | ((atlas.rows - 1) << 22) | (uint(round(saturate(atlas.anchor) * 8.0f)) << 28);
 	return record;
 }
 
 // Return a sphere that contains the quad that the atlas sprite vertex shader draws for 'record', at any rotation.
 float4 ParticleAtlasSpriteRecordBounds(ParticleAtlasSpriteRecord record)
 {
-	// The quad stands on its position, so its farthest corners are the top corners: half the width to the side and the full height up.
+	// The farthest corners are at most half the width to the side and the full height up or down, whatever the anchor.
 	return float4(record.pos_size.xyz, record.pos_size.w * 1.11803399f);
 }
 
