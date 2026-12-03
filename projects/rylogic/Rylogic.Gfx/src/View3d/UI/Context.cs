@@ -168,6 +168,25 @@ public sealed unsafe class UiContext :IDisposable
 	}
 
 	/// <summary>
+	/// The size in DIPs of 'text' drawn in font resource 'fontResourceId' (zero selects the default font), measured with the shaping the renderer uses.
+	/// Text does not wrap; each '\n' starts a new line. Use it to choose line breaks and to size controls to their text.
+	/// 'fontResourceId' must be an accepted Font resource, and a font family that is not installed fails with MissingAsset.
+	/// </summary>
+	public Vec2 MeasureText(ResourceId fontResourceId, string text)
+	{
+		EnsureOwner();
+
+		// The native side reads the text as UTF-8 for the duration of the call only.
+		var bytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+		var size = default(Vec2);
+		fixed (byte* ptr = bytes)
+		{
+			Native.Check(Native.View3DUI_TextMeasure(Handle, fontResourceId, ptr, checked((uint)bytes.Length), &size));
+		}
+		return size;
+	}
+
+	/// <summary>
 	/// Show 'text' as the application tooltip for screen root 'rootId', for example to describe the world object under the pointer.
 	/// 'key' identifies the hovered subject: changing it restarts the rest delay, and keeping it while changing the text refreshes the shown tooltip in place.
 	/// A key of zero clears the application tooltip. Control tooltips take priority while the pointer is over a control with one.

@@ -109,6 +109,12 @@ namespace pr::view3d::ui
 		// must be valid UTF-8. A control with its own tooltip text takes priority over the application tooltip.
 		void TooltipSet(ControlId root_id, std::uint64_t key, std::string_view text_utf8);
 
+		// The size in DIPs of 'text_utf8' drawn in font resource 'font_resource_id' (0 selects the default font), measured with the shaping the renderer
+		// uses. Text does not wrap; each explicit line break starts a new line. Callers use this to choose line breaks and size controls to their text.
+		// Throws EngineException for a resource that is not an accepted Font, text that is not valid UTF-8, a font family that is not installed, or a
+		// machine without text shaping.
+		Vec2 TextMeasure(ResourceId font_resource_id, std::string_view text_utf8);
+
 		// Pending event queue accessors (section 5.4). Count/PayloadBytes report the true pending
 		// size regardless of the caller's buffer; Copy drains the entire queue and clears it.
 		std::uint32_t EventCount() const;

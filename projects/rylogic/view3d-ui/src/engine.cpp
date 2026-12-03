@@ -461,6 +461,27 @@ namespace pr::view3d::ui
 		m_impl->m_tooltip.SetApp(root_id, key, text_utf8);
 	}
 
+	Vec2 UiEngine::TextMeasure(ResourceId font_resource_id, std::string_view text_utf8)
+	{
+		// Reject a missing or non-font resource rather than silently measuring in the default font.
+		if (font_resource_id != 0)
+		{
+			auto const resource_it = m_impl->m_tree.m_resources.find(font_resource_id);
+			if (resource_it == m_impl->m_tree.m_resources.end() || resource_it->second.desc.kind != EResourceKind::Font)
+				throw EngineException(EStatus::InvalidArgument, std::format("TextMeasure: {} is not an accepted font resource", font_resource_id));
+		}
+		if (!Utf8Validate(text_utf8))
+			throw EngineException(EStatus::InvalidArgument, "TextMeasure: text is not valid UTF-8");
+
+		auto* const shaper = TextShaperOrNull();
+		if (shaper == nullptr)
+			throw EngineException(EStatus::InternalError, "TextMeasure: text shaping is not available on this machine");
+
+		// Measure with the same font resolution and layout the renderer uses, so a control sized from the result fits its drawn text.
+		auto const font = ResolveControlFont(m_impl->m_tree, font_resource_id);
+		return Vec2{ shaper->LayoutWidth(font.family, font.size, text_utf8), shaper->LayoutHeight(font.family, font.size, text_utf8) };
+	}
+
 	void UiEngine::CaretGeometry(ControlId control_id, Rect& out_caret_dip, std::int32_t& out_valid)
 	{
 		out_caret_dip = Rect{ 0.0f, 0.0f, 0.0f, 0.0f };
