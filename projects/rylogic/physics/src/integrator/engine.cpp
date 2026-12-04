@@ -1897,6 +1897,13 @@ namespace pr::physics
 			auto constexpr spare_colours = 1;
 			m_gpu_resolver->m_colour_head = std::min(MaxColours, (32 - std::countl_zero(occupied)) + spare_colours);
 		}
+
+		// Estimate the next constraint colour head in the same way. The header holds all bits when no constraint state was copied, giving a full head.
+		if (m_gpu_constraint_solver != nullptr)
+		{
+			auto constexpr spare_colours = 1;
+			m_gpu_constraint_solver->SetColourHead(std::min(MaxColours, (32 - std::countl_zero(output_header.constraint_used_colours)) + spare_colours));
+		}
 		{
 			auto profile_scope = ProfileScope<&Engine::StepProfile::m_readback_access_ms>(m_last_step_profile);
 			m_last_collision_stats = Engine::CollisionStats{

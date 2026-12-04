@@ -103,6 +103,7 @@ namespace pr::physics
 		int m_active_count;
 		int m_breakable_count;
 		int m_colour_count;
+		int m_colour_head;
 		int m_body_count;
 		int m_dispatch_count;
 		float m_previous_timestep;
@@ -150,6 +151,10 @@ namespace pr::physics
 
 		// Return the current nonempty upload's frame-local solver state, or null when no slot stream was submitted.
 		ID3D12Resource* FrameState();
+
+		// Set the number of leading colours that later sweeps record as separate passes. Colours at or above 'head' run in one single-group pass,
+		// so any head in [1, MaxColours] gives the same results; a head close to the occupied colour count records the least work.
+		void SetColourHead(int head);
 
 		// Mirror completed breaks for the next Upload, preserving repair resets and invalidating changed colour graphs.
 		void AcknowledgeBreaks(std::span<GpuConstraintBreakState const> states);

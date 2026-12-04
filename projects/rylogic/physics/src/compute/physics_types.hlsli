@@ -800,6 +800,10 @@ struct GpuFrameOutputHeader
 	uint constraint_failure_slot_plus_one; // Zero means success; otherwise identifies one deterministically selected failing stable slot.
 	int selective_refresh_needed;
 	uint frame_stamp; // Identifies the frame that wrote this header. Events from the same frame carry the same stamp.
+	uint constraint_used_colours; // Union of the rigid constraint colours assigned in this frame; all bits set when no constraint solve ran.
+	int pad0;
+	int pad1;
+	int pad2;
 };
 
 // Transient reservation shared by the serial event-queue setup and parallel event copy.
