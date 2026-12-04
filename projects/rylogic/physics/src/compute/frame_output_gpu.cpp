@@ -285,6 +285,7 @@ namespace pr::physics
 			.event_overflow_substep = -1,
 			.substep_count = substep_count,
 			.frame_stamp = m_frame_stamp,
+			.constraint_used_colours = ~0u,
 		};
 		auto upload = job.m_upload.Alloc<GpuFrameOutputHeader>(1);
 		*upload.ptr<GpuFrameOutputHeader>() = header;
@@ -458,13 +459,14 @@ namespace pr::physics
 			job.m_barriers.Commit();
 		}
 
-		// Reuse header padding for the frame-sticky arithmetic failure without another readback or per-slot output stream.
+		// Copy the frame-sticky arithmetic failure and the occupied colours into the header without another readback or per-slot output stream.
 		if (constraint_state != nullptr)
 		{
 			job.m_barriers.Transition(constraint_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			job.m_barriers.Transition(m_r_output.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 			job.m_barriers.Commit();
 			job.m_cmd_list.CopyBufferRegion(m_r_output.get(), offsetof(GpuFrameOutputHeader, constraint_failure_slot_plus_one), constraint_state, offsetof(GpuConstraintSolverState, failure_slot_plus_one), sizeof(uint32_t));
+			job.m_cmd_list.CopyBufferRegion(m_r_output.get(), offsetof(GpuFrameOutputHeader, constraint_used_colours), constraint_state, offsetof(GpuConstraintSolverState, used_colours), sizeof(uint32_t));
 		}
 
 		// Copy the complete optional stable-slot latch so break application cannot overflow or lose a required disable transition.

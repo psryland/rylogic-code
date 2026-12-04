@@ -1162,8 +1162,6 @@ static const uint EFusedConstraintOp_ApplyWarmStart = 0;
 static const uint EFusedConstraintOp_SolvePosition = 1;
 static const uint EFusedConstraintOp_SolveVelocity = 2;
 
-groupshared uint gs_fused_used_colours;
-
 // Apply one solver operation to one constraint block.
 void ApplyFusedConstraintOp(uint op, uint slot_idx)
 {
@@ -1176,13 +1174,15 @@ void ApplyFusedConstraintOp(uint op, uint slot_idx)
 	}
 }
 
-// Run one complete colour sweep inside one thread group. Must be called by every thread of a group of ConstraintThreadCount threads.
+// Run the part of one colour sweep that starts at colour 'g.colour' inside one thread group. A start of zero is a complete sweep; a later start
+// continues a sweep whose earlier colours ran as separate passes. Must be called by every thread of a group of ConstraintThreadCount threads.
 void FusedConstraintSweep(uint op, uint thread)
 {
-	// The overflow flag is the same for every thread, so the serial fallback keeps the whole group on one path. It matches the per-colour colour-zero fallback.
+	// The overflow flag is the same for every thread, so the serial fallback keeps the whole group on one path. It matches the per-colour colour-zero
+	// fallback, which has already run when this pass continues a sweep.
 	if (g_constraint_state[0].colour_overflow != 0u)
 	{
-		if (thread != 0)
+		if (thread != 0 || g.colour != 0)
 			return;
 
 		for (uint slot_idx = 0; slot_idx != (uint)g.slot_count; ++slot_idx)
@@ -1191,21 +1191,11 @@ void FusedConstraintSweep(uint op, uint thread)
 		return;
 	}
 
-	// Collect the occupied colours so empty colours cost no group barrier. Colour assignments do not change during a sweep.
-	if (thread == 0)
-		gs_fused_used_colours = 0;
-
-	GroupMemoryBarrierWithGroupSync();
-	for (int i = (int)thread; i < g.slot_count; i += ConstraintThreadCount)
-	{
-		uint colour = g_blocks[i].colour;
-		if (colour < MaxColours)
-			InterlockedOr(gs_fused_used_colours, 1u << colour);
-	}
-	GroupMemoryBarrierWithGroupSync();
+	// Visit only the occupied colours at or above the start colour, so empty colours cost no group barrier. Colouring writes this union before any
+	// sweep, and blocks that break later in the frame keep their colour, so it remains exact for the rest of the frame.
+	uint used = g_constraint_state[0].used_colours & ~((1u << (uint)g.colour) - 1u);
 
 	// Process the colours in ascending order, as the per-colour dispatches do. 'used' is the same in every thread, so every thread reaches each barrier.
-	uint used = gs_fused_used_colours;
 	while (used != 0)
 	{
 		// Blocks within one colour never share a dynamic body, so threads can process them in any order.

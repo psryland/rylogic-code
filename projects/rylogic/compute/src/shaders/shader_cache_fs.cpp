@@ -419,8 +419,8 @@ namespace pr::compute::shader_cache
 			return pso;
 		}
 
-		// Hides the debug layer messages for expected pipeline library misses while in scope. Devices that break on warnings
-		// would otherwise stop on every first-time pipeline. Does nothing when the debug layer is not enabled.
+		// Hides the debug layer messages for expected pipeline library misses and rejected saved libraries while in scope. Devices that break on
+		// warnings would otherwise stop on every first-time pipeline, or after every driver update. Does nothing when the debug layer is not enabled.
 		struct ScopedLibraryMessageFilter
 		{
 			D3DPtr<ID3D12InfoQueue> m_info;
@@ -428,7 +428,7 @@ namespace pr::compute::shader_cache
 			explicit ScopedLibraryMessageFilter(ID3D12Device* device)
 				: m_info()
 			{
-				// Push a deny filter for the messages that report a missing or mismatched library entry.
+				// Push a deny filter for the messages that report a missing or mismatched library entry, or a saved library the driver rejects.
 				if (FAILED(device->QueryInterface(__uuidof(ID3D12InfoQueue), (void**)m_info.address_of())))
 					return;
 
@@ -436,6 +436,9 @@ namespace pr::compute::shader_cache
 					D3D12_MESSAGE_ID_LOADPIPELINE_NAMENOTFOUND,
 					D3D12_MESSAGE_ID_LOADPIPELINE_INVALIDDESC,
 					D3D12_MESSAGE_ID_STOREPIPELINE_DUPLICATENAME,
+					D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_DRIVERVERSIONMISMATCH,
+					D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_ADAPTERVERSIONMISMATCH,
+					D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_INVALIDLIBRARYBLOB,
 				};
 				auto filter = D3D12_INFO_QUEUE_FILTER{
 					.AllowList = D3D12_INFO_QUEUE_FILTER_DESC{},
@@ -681,6 +684,7 @@ namespace pr::compute::shader_cache
 
 		// The driver rejects a saved library from a different adapter or driver version, or a corrupt one. Start an empty library in that case.
 		// The library is replaced on the next save.
+		auto filter = ScopedLibraryMessageFilter(device);
 		if (!m_library_blob.empty() && FAILED(device1->CreatePipelineLibrary(m_library_blob.data(), m_library_blob.size(), __uuidof(ID3D12PipelineLibrary), (void**)m_library.address_of())))
 		{
 			m_library = nullptr;

@@ -2529,8 +2529,9 @@ namespace pr::physics::tests
 				initial.push_back(PackDynamics(rigid_body, body_idx));
 			}
 
-			// Solve two frames per form so retained warm starts are compared as well.
-			auto run = [&](int fused_limit, int& dispatch_count)
+			// Solve two frames per form so retained warm starts are compared as well. A colour head limits the per-colour passes and runs the
+			// remaining colours in one tail pass.
+			auto run = [&](int fused_limit, int colour_head, int& dispatch_count)
 			{
 				auto config = EngineConfig{};
 				config.solver_iterations = 3;
@@ -2538,23 +2539,38 @@ namespace pr::physics::tests
 				config.constraint_warm_start_factor = 0.8f;
 				config.fused_colour_sweep_limit = fused_limit;
 				auto solver = GpuConstraintSolver{ConstraintTestGpu(), config};
+				solver.SetColourHead(colour_head);
 				auto bodies = initial;
 				solver.Solve(ConstraintTestGpu().m_job, 1.0f / 60.0f, upload, bodies);
 				solver.Solve(ConstraintTestGpu().m_job, 1.0f / 60.0f, upload, bodies);
 				dispatch_count = solver.Stats().m_dispatch_count;
 				return bodies;
 			};
+			auto expect_match = [&](std::vector<GpuRigidBody> const& actual, std::vector<GpuRigidBody> const& expected)
+			{
+				// The fused and tail forms visit the same colours in the same order, so only rounding may differ.
+				for (int body_idx = 0; body_idx != BodyCount; ++body_idx)
+				{
+					PR_EXPECT(FEqlAbsolute(actual[body_idx].o2w, expected[body_idx].o2w, 1.0e-5f));
+					PR_EXPECT(FEqlAbsolute(actual[body_idx].momentum_lin, expected[body_idx].momentum_lin, 1.0e-5f));
+					PR_EXPECT(FEqlAbsolute(actual[body_idx].momentum_ang, expected[body_idx].momentum_ang, 1.0e-5f));
+				}
+			};
 			auto per_colour_dispatches = 0;
 			auto fused_dispatches = 0;
-			auto const per_colour = run(0, per_colour_dispatches);
-			auto const fused = run(256, fused_dispatches);
+			auto head1_dispatches = 0;
+			auto head2_dispatches = 0;
+			auto const per_colour = run(0, MaxColours, per_colour_dispatches);
+			auto const fused = run(256, MaxColours, fused_dispatches);
+			auto const head1 = run(0, 1, head1_dispatches);
+			auto const head2 = run(0, 2, head2_dispatches);
 			PR_EXPECT(fused_dispatches < per_colour_dispatches);
-			for (int body_idx = 0; body_idx != BodyCount; ++body_idx)
-			{
-				PR_EXPECT(FEqlAbsolute(fused[body_idx].o2w, per_colour[body_idx].o2w, 1.0e-5f));
-				PR_EXPECT(FEqlAbsolute(fused[body_idx].momentum_lin, per_colour[body_idx].momentum_lin, 1.0e-5f));
-				PR_EXPECT(FEqlAbsolute(fused[body_idx].momentum_ang, per_colour[body_idx].momentum_ang, 1.0e-5f));
-			}
+			PR_EXPECT(head1_dispatches < per_colour_dispatches);
+			PR_EXPECT(head1_dispatches < head2_dispatches);
+			PR_EXPECT(head2_dispatches < per_colour_dispatches);
+			expect_match(fused, per_colour);
+			expect_match(head1, per_colour);
+			expect_match(head2, per_colour);
 		}
 
 		// Slots that each anchor one body to the world need only one colour, so the per-colour form records one pass per sweep, like the fused form.

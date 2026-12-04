@@ -113,6 +113,7 @@ namespace pr::physics
 		, m_active_count()
 		, m_breakable_count()
 		, m_colour_count(MaxColours)
+		, m_colour_head(MaxColours)
 		, m_body_count()
 		, m_dispatch_count()
 		, m_previous_timestep()
@@ -535,8 +536,8 @@ namespace pr::physics
 		return std::min(bound, int(MaxColours));
 	}
 
-	// Record one colour sweep in the established colour order. Small slot sets use the single-group fused step; larger sets use one indirect pass for
-	// each colour that the colour bound allows.
+	// Record one colour sweep in the established colour order. Small slot sets use the single-group fused step; larger sets use one pass for each
+	// colour below the colour head and one single-group pass for the remaining colours that the colour bound allows.
 	void GpuConstraintSolver::RecordColourSweep(GpuJob& job, ComputeStep& per_colour_step, ComputeStep& fused_step, float timestep, int body_count, int position_iterations, D3DPtr<ID3D12Resource> bodies)
 	{
 		// The slot count is exact on the CPU, so the form is chosen without a GPU readback. Both forms visit the colours in the same order.
@@ -547,23 +548,14 @@ namespace pr::physics
 		Bind(job, step, timestep, body_count, 0, position_iterations, bodies, m_r_state.get());
 		job.m_barriers.Commit();
 
-		// Every colour has the same dependency set, so the UAV barriers are prepared once.
-		auto const uav_barrier = [](ID3D12Resource* resource)
-		{
-			// UAV ordering does not need the state tracking done by BarrierBatch.
-			return D3D12_RESOURCE_BARRIER{
+		// Each colour depends on every UAV that earlier colours write (bodies, blocks, rows, state, pseudo velocities and solve cache). One global UAV
+		// barrier orders all of them. It records much less driver work than one barrier per resource, and the GPU waits in the same way.
+		auto const barriers = std::array{
+			D3D12_RESOURCE_BARRIER{
 				.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV,
 				.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
-				.UAV = {.pResource = resource},
-			};
-		};
-		auto const barriers = std::array{
-			uav_barrier(bodies.get()),
-			uav_barrier(m_r_blocks.get()),
-			uav_barrier(m_r_rows.get()),
-			uav_barrier(m_r_state.get()),
-			uav_barrier(m_r_pseudo_velocities.get()),
-			uav_barrier(m_r_solve_cache.get()),
+				.UAV = {.pResource = nullptr},
+			},
 		};
 
 		// The fused kernel walks every occupied colour inside one group; the trailing barrier orders the whole sweep before later work.
@@ -576,13 +568,35 @@ namespace pr::physics
 			return;
 		}
 
-		// Empty colours have zero groups. Occupied colours keep the full stable-slot grid, so the solve order and results are unchanged. Colours past
-		// the bound are always empty, so they are not recorded. Serial fallback after colour exhaustion runs in colour zero, which is always recorded.
-		job.m_cmd_list.Use(m_r_colour_dispatch.get());
-		for (int colour = 0; colour != m_colour_count; ++colour)
+		// Colour zero is occupied whenever any slot is active, so it uses a direct full-grid dispatch. This avoids the high driver cost of
+		// recording an indirect dispatch. Serial fallback after colour exhaustion also runs in colour zero; its shader guard lets only thread zero work.
+		auto const group_count = static_cast<UINT>((m_slot_count + ConstraintThreadCount - 1) / ConstraintThreadCount);
+		cmd_list->Dispatch(group_count, 1, 1);
+		cmd_list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+		++m_dispatch_count;
+
+		// Later colours may be empty, and empty colours have zero indirect groups. Occupied colours keep the full stable-slot grid, so the solve
+		// order and results are unchanged. Colours past the bound are always empty, so they are not recorded. Colours from the head estimate up
+		// to the bound run in one single-group tail pass instead, because each indirect pass costs CPU recording time even when it is empty.
+		auto const head = std::min(m_colour_head, m_colour_count);
+		if (head > 1)
+			job.m_cmd_list.Use(m_r_colour_dispatch.get());
+
+		for (int colour = 1; colour < head; ++colour)
 		{
 			cmd_list->SetComputeRoot32BitConstants(0, 1, &colour, offsetof(cbConstraintSolve, colour) / sizeof(uint32_t));
 			cmd_list->ExecuteIndirect(m_cmd_sig.get(), 1, m_r_colour_dispatch.get(), colour * sizeof(DispatchArguments), nullptr, 0);
+			cmd_list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+			++m_dispatch_count;
+		}
+
+		// The fused kernel visits the occupied colours at or above its 'colour' constant in the same ascending order. The estimate is normally
+		// one spare colour above the occupied colours, so the tail is normally empty and only covers growth since the estimate was made.
+		if (head < m_colour_count)
+		{
+			Bind(job, fused_step, timestep, body_count, head, position_iterations, bodies, m_r_state.get());
+			job.m_barriers.Commit();
+			cmd_list->Dispatch(1, 1, 1);
 			cmd_list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
 			++m_dispatch_count;
 		}
@@ -817,6 +831,16 @@ namespace pr::physics
 	ID3D12Resource* GpuConstraintSolver::FrameState()
 	{
 		return m_slot_count != 0 ? m_r_state.get() : nullptr;
+	}
+
+	// Set the number of leading colours that later sweeps record as separate passes.
+	void GpuConstraintSolver::SetColourHead(int head)
+	{
+		// Colour zero always has its own pass because it also hosts the serial fallback after colour exhaustion.
+		if (head < 1 || head > MaxColours)
+			throw std::invalid_argument(std::format("Constraint colour head {} is outside [1, {}]", head, MaxColours));
+
+		m_colour_head = head;
 	}
 
 	// Mirror completed breaks for the next Upload, preserving repair resets and invalidating changed colour graphs.
