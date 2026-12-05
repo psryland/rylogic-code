@@ -768,8 +768,9 @@ float AlphaSoftDepthVisibility(float4 ss_vert, float4 ws_vert, float opaque_dept
 }
 
 // Return the visibility of a transparent fragment in front of the opaque pass, in [0,1], and discard the fragment when it is hidden.
-// Alpha entry points call this before shading, because the alpha pass has no hardware depth test to reject hidden fragments early,
-// then multiply the shaded alpha by the result. Elements with a soft depth fade out linearly as the view depth from the fragment to the
+// Alpha entry points call this before shading, then multiply the shaded alpha by the result. The alpha sub-passes also run an early hardware
+// depth test against a 1x resolve of the opaque depth, which rejects most hidden fragments before they are shaded; this test is the exact
+// per-sample check and keeps the result correct where the hardware test is conservative, such as at multisampled edges. Elements with a soft depth fade out linearly as the view depth from the fragment to the
 // opaque surface behind it falls to zero, so transparent surfaces do not show hard lines where they cut through the opaque scene.
 float AlphaOpaqueVisibility(float4 ss_vert, float4 ws_vert)
 {
@@ -863,6 +864,7 @@ PSWeightedOut WeightedAlphaOut(PSIn In, float4 diff)
 }
 
 // Collect transparent PBR fragments with optional texture-coordinate lanes into the alpha K-buffer.
+[earlydepthstencil]
 void PSForwardPbrTexNAlphaCollect(PSInTexN In, bool is_front_face : SV_IsFrontFace)
 {
 	// Skip shading for fragments behind opaque geometry.
@@ -877,6 +879,7 @@ void PSForwardPbrTexNAlphaCollect(PSInTexN In, bool is_front_face : SV_IsFrontFa
 }
 
 // Weighted transparent PBR fragments with optional texture-coordinate lanes.
+[earlydepthstencil]
 PSWeightedOut PSForwardPbrTexNAlphaWeighted(PSInTexN In, bool is_front_face : SV_IsFrontFace)
 {
 	// Skip shading for fragments behind opaque geometry.

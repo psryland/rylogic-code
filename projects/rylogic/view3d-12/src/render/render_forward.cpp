@@ -52,6 +52,34 @@ namespace pr::rdr12
 		}));
 	}
 
+	// Apply the states that a sub-pass imposes on a composed pipeline, after the nugget, instance and material have chosen theirs.
+	static void ApplySubPassState(PipeStateDesc& desc, RenderForward::ESubPass sub_pass)
+	{
+		// The alpha sub-passes test against the K-buffer's opaque depth without writing it, so no override may enable depth writes there
+		switch (sub_pass)
+		{
+			case RenderForward::ESubPass::Opaque:
+			{
+				return;
+			}
+			case RenderForward::ESubPass::Alpha:
+			{
+				desc.Apply(PSO<EPipeState::DepthWriteMask>(D3D12_DEPTH_WRITE_MASK_ZERO));
+				return;
+			}
+			case RenderForward::ESubPass::AlphaWeighted:
+			{
+				desc.Apply(PSO<EPipeState::DepthWriteMask>(D3D12_DEPTH_WRITE_MASK_ZERO));
+				ApplyWeightedBlend(desc);
+				return;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown forward sub-pass");
+			}
+		}
+	}
+
 	// True if the material's alpha can make the stock forward pixel shaders discard pixels. Materials without an alpha component are opaque.
 	static bool MaterialMayDiscard(Material const& material)
 	{
@@ -407,13 +435,14 @@ namespace pr::rdr12
 		psdesc.RTVFormats[1] = RayTracingReflectionAttributeFormat;
 		m_reflection_pipe_state = psdesc;
 
-		// Duplicate the PSO for the alpha pass with some modifications
+		// Duplicate the PSO for the alpha pass with some modifications. The alpha passes test against the K-buffer's single-sampled nearest opaque depth
+		// without writing it, so the hardware rejects hidden fragments before shading (see AlphaKBuffer::ResolveOpaqueDepth).
 		psdesc = *static_cast<D3D12_GRAPHICS_PIPELINE_STATE_DESC const*>(m_default_pipe_state);
 		psdesc.PS = shader_code::forward_alpha_collect_ps;
-		psdesc.DepthStencilState = DepthStateDesc{}.Enabled(false);
+		psdesc.DepthStencilState = DepthStateDesc{}.Func(D3D12_COMPARISON_FUNC_GREATER);
+		psdesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
 		psdesc.NumRenderTargets = 0U;
 		psdesc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
-		psdesc.DSVFormat = DXGI_FORMAT_UNKNOWN;
 		psdesc.SampleDesc = MultiSamp(1, 0);
 		m_alpha_pipe_state = psdesc;
 
@@ -671,7 +700,9 @@ namespace pr::rdr12
 			ProjectReflectionPlane(frame);
 			BindFrameResources(m_alp_list);
 
-			m_alp_list.OMSetRenderTargets({}, FALSE, nullptr);
+			// Reduce the opaque depth to the 1x depth buffer that the alpha passes test against. The alpha shaders also sample the multi-sampled depth.
+			kbuf.ResolveOpaqueDepth(m_alp_list, frame.bb_main(), wnd().m_ds_props.Format);
+			m_alp_list.OMSetRenderTargets({}, FALSE, &kbuf.m_opaque_depth_1x->m_dsv.m_cpu);
 
 			BarrierBatch bb(m_alp_list);
 			bb.Transition(frame.bb_main().m_depth_stencil.get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -712,7 +743,7 @@ namespace pr::rdr12
 				bb_weighted.Commit();
 
 				D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { kbuf.m_weighted_behind->m_rtv.m_cpu, kbuf.m_weighted_front->m_rtv.m_cpu, kbuf.m_weighted_reveal->m_rtv.m_cpu, kbuf.m_weighted_add_behind->m_rtv.m_cpu, kbuf.m_weighted_add_front->m_rtv.m_cpu };
-				m_alp_list.OMSetRenderTargets({ rtvs, _countof(rtvs) }, FALSE, nullptr);
+				m_alp_list.OMSetRenderTargets({ rtvs, _countof(rtvs) }, FALSE, &kbuf.m_opaque_depth_1x->m_dsv.m_cpu);
 				DrawNuggets(frame, m_alp_list, m_alpha_weighted_pipe_state, std::span{ *drawlist }.subspan(s_cast<size_t>(weighted_start), s_cast<size_t>(alpha_end - weighted_start)), weighted_start, ESubPass::AlphaWeighted);
 			}
 
@@ -765,8 +796,8 @@ namespace pr::rdr12
 		// so its states are collected whenever a reflection plane can be projected. See 'ReflectionPlaneNeeded'.
 		auto const mirror = kbuf && !All(scn().m_reflection_plane == v4::Zero());
 
-		// Add the states of one nugget drawn from 'base', with the fill mode variants that 'DrawNugget' applies. 'weighted' restores the weighted pass blend.
-		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population, bool mirrored, bool weighted = false)
+		// Add the states of one nugget drawn from 'base' in 'sub_pass', with the fill mode variants that 'DrawNugget' applies
+		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population, bool mirrored, ESubPass sub_pass = ESubPass::Opaque)
 		{
 			// Draws without a pass for this step are skipped, as in 'DrawNuggets'
 			auto material_override = FindMaterial(instance);
@@ -777,8 +808,7 @@ namespace pr::rdr12
 
 			auto desc = base;
 			ComposePipeline(desc, nugget, instance, material, *pass, population, mirrored);
-			if (weighted)
-				ApplyWeightedBlend(desc);
+			ApplySubPassState(desc, sub_pass);
 
 			// The point fill mode is a diagnostic view, so its pipelines are created when first drawn
 			auto const fill_mode = nugget.FillMode() != EFillMode::Default ? nugget.FillMode() : scn().FillMode();
@@ -833,9 +863,9 @@ namespace pr::rdr12
 				if (!kbuf || group < ESortGroup::Alpha)
 					add_opaque(*dle.m_nugget, *dle.m_instance, EPopulationDraw::None);
 				else if (group < ESortGroup::AlphaWeighted)
-					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
+					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::Alpha);
 				else if (group < ESortGroup::PostAlpha)
-					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, true);
+					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::AlphaWeighted);
 				else
 					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
 			}
@@ -1696,8 +1726,7 @@ namespace pr::rdr12
 			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
 			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
 			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
-			if (sub_pass == ESubPass::AlphaWeighted)
-				ApplyWeightedBlend(desc);
+			ApplySubPassState(desc, sub_pass);
 
 			if (!frame_resources_bound)
 				bind_frame_resources();

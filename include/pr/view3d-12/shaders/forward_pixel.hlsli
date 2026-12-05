@@ -63,6 +63,7 @@
 		Out.diff = DitherOutput(Out.diff, In.ss_vert);\
 		return Out;\
 	}\
+	[earlydepthstencil]\
 	void PS##Prefix##AlphaCollect(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\
@@ -70,6 +71,7 @@
 		diff.a *= visibility;\
 		CollectAlphaLayer(In, diff, AlphaRtAttributes(In, diff, is_front_face));\
 	}\
+	[earlydepthstencil]\
 	PSWeightedOut PS##Prefix##AlphaWeighted(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\

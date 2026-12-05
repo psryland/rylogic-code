@@ -21,6 +21,7 @@ namespace pr::rdr12
 		inline static constexpr DXGI_FORMAT WeightedAddFormat = DXGI_FORMAT_R11G11B10_FLOAT;
 
 		Texture2DPtr m_opaque_colour_1x; // 1x resolved opaque colour used as the base for alpha resolve
+		Texture2DPtr m_opaque_depth_1x;  // 1x depth of the nearest opaque sample per pixel. The alpha passes depth test against it, so hidden fragments are rejected before shading
 		Texture2DPtr m_alpha_colour;     // Per-pixel nearest four alpha colours, RGBA8 packed in uint lanes
 		Texture2DPtr m_alpha_depth;      // Per-pixel nearest four D24 depths, with packed OIA bytes in high bits
 		Texture2DPtr m_alpha_rt_attrs;   // Optional normals and reflectivities for the same four layers, used only by ray traced reflections
@@ -37,8 +38,8 @@ namespace pr::rdr12
 		// Release all owned resources
 		void Release();
 
-		// Resize the buffers to 'size'
-		void Resize(Renderer& rdr, iv2 size, ClearValue rt_clear);
+		// Resize the buffers to 'size'. 'ds_clear' gives the format of the opaque depth buffers that 'ResolveOpaqueDepth' reads.
+		void Resize(Renderer& rdr, iv2 size, ClearValue rt_clear, ClearValue ds_clear);
 
 		// Select the transparent reflection payload before recording any commands for a view.
 		void SetReflectionAttributes(Renderer& rdr, bool required);
@@ -48,6 +49,10 @@ namespace pr::rdr12
 
 		// Copy the opaque buffer 'source' into the 1x resolved buffer using resolve or direct copy
 		void CopyOpaqueBuffer(GfxCmdList& cmd_list, ID3D12Resource* source, DXGI_FORMAT format, bool resolve);
+
+		// Reduce the opaque depth buffer of 'bb' to the nearest sample per pixel in 'm_opaque_depth_1x', and leave it ready to bind as the alpha passes' depth buffer.
+		// 'bb' must have the size given to 'Resize' and the depth format 'ds_format' (as given to 'Resize'). Its depth buffer is left in the resolve or copy source state.
+		void ResolveOpaqueDepth(GfxCmdList& cmd_list, BackBuffer const& bb, DXGI_FORMAT ds_format);
 
 		// Composite the collected alpha buffer and the weighted transparency over the resolved opaque colour.
 		// 'dither_amount' is the dither noise amplitude, in 8-bit sRGB steps, applied to pixels with alpha coverage. Zero disables dithering.
