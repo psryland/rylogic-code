@@ -109,10 +109,17 @@ namespace pr::physics
 	ConstraintSet::ConstraintSet()
 		: m_slots()
 		, m_free_slots()
+		, m_slot_range()
 		, m_count()
 		, m_topology_revision()
 		, m_parameter_revision()
 	{
+	}
+
+	// Return the slots below 'SlotRange()'. Every occupied slot is in this span.
+	std::span<ConstraintSet::Slot const> ConstraintSet::RangeSlots() const
+	{
+		return std::span{m_slots}.first(m_slot_range);
 	}
 
 	// Return a live slot or reject an invalid or stale handle.
@@ -163,9 +170,11 @@ namespace pr::physics
 	{
 		Validate(desc);
 
+		// Fill the lowest hole first so live constraints stay packed at the front and the slot range stays small.
 		auto index = uint32_t{};
 		if (!m_free_slots.empty())
 		{
+			std::ranges::pop_heap(m_free_slots, std::greater{});
 			index = m_free_slots.back();
 			m_free_slots.pop_back();
 		}
@@ -183,6 +192,7 @@ namespace pr::physics
 		slot.m_occupied = true;
 		slot.m_dirty = true;
 		slot.m_broken = false;
+		m_slot_range = std::max(m_slot_range, index + 1);
 		++m_count;
 		++m_topology_revision;
 		++m_parameter_revision;
@@ -309,6 +319,12 @@ namespace pr::physics
 		slot.m_broken = false;
 		AdvanceGeneration(slot.m_generation);
 		m_free_slots.push_back(handle.m_index);
+		std::ranges::push_heap(m_free_slots, std::greater{});
+
+		// Trim trailing holes so per-step packing and GPU dispatches cover only the occupied prefix.
+		while (m_slot_range != 0 && !m_slots[m_slot_range - 1].m_occupied)
+			--m_slot_range;
+
 		--m_count;
 		++m_topology_revision;
 		++m_parameter_revision;
@@ -342,17 +358,18 @@ namespace pr::physics
 		return m_count;
 	}
 
-	// Return the number of allocated descriptor slots, including reusable holes.
-	size_t ConstraintSet::CapacitySlots() const
+	// Return one past the highest occupied slot index.
+	size_t ConstraintSet::SlotRange() const
 	{
-		return m_slots.size();
+		return m_slot_range;
 	}
 
-	// Return merged half-open ranges containing every dirty slot, including removed tombstones.
+	// Return merged half-open ranges containing every dirty slot below 'SlotRange()', including removed tombstones.
 	std::vector<ConstraintDirtyRange> ConstraintSet::DirtyRanges() const
 	{
+		// Dirty tombstones beyond the range are not part of any packed stream, so they need no upload.
 		auto ranges = std::vector<ConstraintDirtyRange>{};
-		for (uint32_t index = 0; index != m_slots.size();)
+		for (uint32_t index = 0; index != m_slot_range;)
 		{
 			if (!m_slots[index].m_dirty)
 			{
@@ -361,7 +378,7 @@ namespace pr::physics
 			}
 
 			auto const begin = index;
-			while (index != m_slots.size() && m_slots[index].m_dirty)
+			while (index != m_slot_range && m_slots[index].m_dirty)
 				++index;
 			ranges.push_back(ConstraintDirtyRange{
 				.m_begin = begin,

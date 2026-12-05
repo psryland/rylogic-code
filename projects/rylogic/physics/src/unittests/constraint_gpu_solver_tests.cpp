@@ -373,7 +373,7 @@ namespace pr::physics::tests
 					ExpectPacked(PackGpuConstraints(narrow, remap), PackGpuConstraints(full, remap));
 					PR_EXPECT(narrow.TopologyRevision() == topology);
 					PR_EXPECT(narrow.ParameterRevision() == parameters + 1);
-					PR_EXPECT(narrow.Count() == 2 && narrow.CapacitySlots() == 2 && narrow.Contains(handle) && !narrow.IsBroken(handle));
+					PR_EXPECT(narrow.Count() == 2 && narrow.SlotRange() == 2 && narrow.Contains(handle) && !narrow.IsBroken(handle));
 					auto const ranges = narrow.DirtyRanges();
 					PR_EXPECT(ranges.size() == 1);
 					if (ranges.size() == 1)
@@ -763,7 +763,7 @@ namespace pr::physics::tests
 			}
 			ExpectWrites(Capture(), expected, {0, 1, 3, 6}, {0, 1, 3, 6});
 
-			// A body-index remap alone is not a new identity; generation, identity, and threshold changes are semantic.
+			// A body-index remap alone is not a new identity; generation, identity, and threshold changes are semantic, and a new generation is a new occupant.
 			expected = SeedGpu();
 			for (auto& endpoint : m_upload.m_endpoints)
 			{
@@ -775,7 +775,7 @@ namespace pr::physics::tests
 			m_upload.m_endpoint_identities[2].m_body_a = BodyRef::Rigid(m_other_body);
 			m_upload.m_endpoints[2].body_idx_a = 0;
 			m_upload.m_endpoints[4].break_force += 1.0f;
-			ExpectWrites(Capture(), expected, {0, 1, 2, 4}, {});
+			ExpectWrites(Capture(), expected, {0, 1, 2, 4}, {1});
 			m_upload.m_endpoints[0].flags &= ~GpuConstraintEndpointFlags_ResetWarmStart;
 
 			// An acknowledged break followed by explicit repair must clear the old broken block.
@@ -784,7 +784,7 @@ namespace pr::physics::tests
 			m_solver.AcknowledgeBreaks(breaks);
 			expected = SeedGpu();
 			ExpectWrites(Capture(), expected, {4}, {4});
-			log_stream() << "runtime resets: [0,2), [3,4), [6,7); endpoint semantic flags only at 0/1/2/4; repaired slot [4,5)\n";
+			log_stream() << "runtime resets: [0,2), [3,4), [6,7); endpoint semantic flags only at 0/1/2/4 with new-generation slot1 cleared; repaired slot [4,5)\n";
 		}
 
 		// Source replacement resets runtime without unnecessary descriptor copies; capacity replacement initializes all streams.
@@ -2878,11 +2878,11 @@ namespace pr::physics::tests
 			PR_EXPECT(stats.m_frame_output.m_readback_bytes > 0);
 			PR_EXPECT(stats.m_failure.Succeeded());
 
-			// Removing the live descriptor leaves one reusable stable slot, but declared diagnostics report only caller-visible constraints.
+			// Removing the only descriptor empties the slot range, and declared diagnostics report only caller-visible constraints.
 			constraints.Remove(handle);
 			engine.Step(1.0f / 60.0f, bodies, constraints);
 			auto const& removed_stats = engine.LastFeatureStats();
-			PR_EXPECT(constraints.CapacitySlots() == 1);
+			PR_EXPECT(constraints.SlotRange() == 0);
 			PR_EXPECT(removed_stats.m_constraints.m_declared_count == 0);
 			PR_EXPECT(removed_stats.m_constraints.m_active_count == 0);
 		}

@@ -38,11 +38,17 @@ namespace pr::physics
 			mutable bool m_broken = false;
 		};
 
+		// Slots are never released, so a reused slot keeps advancing its generation and stale handles stay invalid. 'm_free_slots' is a min-heap,
+		// so additions fill the lowest hole and live constraints stay packed at the front. 'm_slot_range' is one past the highest occupied slot.
 		std::vector<Slot> m_slots;
 		std::vector<uint32_t> m_free_slots;
+		uint32_t m_slot_range;
 		size_t m_count;
 		uint64_t m_topology_revision;
 		mutable uint64_t m_parameter_revision;
+
+		// Return the slots below 'SlotRange()'. Every occupied slot is in this span.
+		std::span<Slot const> RangeSlots() const;
 
 		// Return a live slot or reject an invalid or stale handle.
 		Slot& Require(ConstraintHandle handle);
@@ -112,10 +118,11 @@ namespace pr::physics
 		// Return the number of live constraints.
 		size_t Count() const;
 
-		// Return the number of allocated descriptor slots, including reusable holes.
-		size_t CapacitySlots() const;
+		// Return one past the highest occupied slot index (zero when empty). Every live handle's index is below it, it may include removed holes,
+		// and it shrinks when the highest constraints are removed. Packed per-slot streams cover exactly this many slots.
+		size_t SlotRange() const;
 
-		// Return merged half-open ranges containing every dirty slot, including removed tombstones.
+		// Return merged half-open ranges containing every dirty slot below 'SlotRange()', including removed tombstones.
 		std::vector<ConstraintDirtyRange> DirtyRanges() const;
 
 		// Mark every descriptor slot clean after its current state has been uploaded.
