@@ -13,13 +13,14 @@
 //
 // View buffer layout (bytes):
 //  [0, header_size)          the list header (see VIEW3D_POPULATION_HEADER_*)
-//  [header_size, list_base)  indirect draw argument records, 'ArgStride' bytes each
+//  [header_size, list_base)  indirect draw argument records with their draw counts, 'ArgStride' bytes each
 //  [list_base, ...)          the visible list entries, 8 bytes each
 #include "view3d-12/src/shaders/hlsl/types.hlsli"
 #include "pr/view3d-12/shaders/population.hlsli"
 
-// The size of an indirect draw argument record (D3D12_DRAW_INDEXED_ARGUMENTS, and D3D12_DRAW_ARGUMENTS padded to the same size).
-static const uint ArgStride = 20;
+// The size of an indirect draw argument record: D3D12_DRAW_INDEXED_ARGUMENTS (or D3D12_DRAW_ARGUMENTS padded to the same size), then a draw count word
+// that is used as the 'ExecuteIndirect' count buffer. Mirrors 'PopulationCuller::ArgStride'.
+static const uint ArgStride = 24;
 
 // Diagnostic counters in the header, at VIEW3D_POPULATION_HEADER_DIAG. After the draws, the renderer copies the header to a readback buffer
 // without waiting for the GPU; 'Population::Stats' reads the copy once the GPU has completed the frame (see View3D_PopulationStats).
@@ -369,13 +370,14 @@ void CSPopPrefix(uint3 gtid : SV_GroupThreadID)
 
 	// Each draw renders its list in full. The start instance is zero because 'View3DPopulationFetch' adds the list offset.
 	// Indexed records are {IndexCount, InstanceCount, StartIndex, BaseVertex, StartInstance}; non-indexed records use the first four fields.
+	// The draw count word that follows is zero for an empty list, so the GPU skips that draw instead of processing a zero-instance draw.
 	for (uint i = gtid.x; i < g_cull.arg_count; i += PrefixGroupSize)
 	{
 		ArgTemplate a = g_args[i];
 		uint instances = g_view.Load(VIEW3D_POPULATION_HEADER_COUNTS + a.list * 4);
 		uint ofs = g_cull.header_size + i * ArgStride;
 		g_view.Store4(ofs, uint4(a.count, instances, a.start, 0));
-		g_view.Store(ofs + 16, 0);
+		g_view.Store2(ofs + 16, uint2(0, instances != 0 ? 1 : 0));
 	}
 }
 

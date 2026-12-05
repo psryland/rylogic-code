@@ -484,8 +484,11 @@ namespace pr::rdr12
 		using GpuUploadBuffer = ::pr::compute::GpuUploadBuffer;
 		using GpuSync = ::pr::compute::GpuSync;
 
-		// The size of an indirect argument record. Non-indexed records are padded to the indexed size.
-		inline static constexpr int ArgStride = 20;
+		// The size of an indirect argument record: the draw arguments (non-indexed arguments are padded to the indexed size), then a draw count word.
+		// The draw count is one when the record's list has instances and zero when it is empty. Pass it as the 'ExecuteIndirect' count buffer,
+		// at 'ArgCountOffset' from the record, so the GPU skips empty draws.
+		inline static constexpr int ArgStride = 24;
+		inline static constexpr int ArgCountOffset = 20;
 
 		// Limits of a single classification (the dispatch grid is 'block capacity' x 'visible blocks').
 		inline static constexpr int MaxVisibleBlocks = 65535;

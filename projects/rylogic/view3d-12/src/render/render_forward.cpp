@@ -1551,7 +1551,7 @@ namespace pr::rdr12
 			counts.m_forward += 1;
 			counts.m_forward_indirect += population != nullptr || instance_view != nullptr ? 1 : 0;
 			if (population != nullptr)
-				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed));
+				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed), population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed + PopulationCuller::ArgCountOffset));
 			else if (instance_view != nullptr)
 				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, instance_view, 0);
 			else
@@ -1563,7 +1563,7 @@ namespace pr::rdr12
 			counts.m_forward += 1;
 			counts.m_forward_indirect += population != nullptr || instance_view != nullptr ? 1 : 0;
 			if (population != nullptr)
-				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex));
+				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex), population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex + PopulationCuller::ArgCountOffset));
 			else if (instance_view != nullptr)
 				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, instance_view, 0);
 			else
