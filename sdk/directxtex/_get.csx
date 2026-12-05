@@ -21,16 +21,41 @@ if (!File.Exists(Path.Combine(source, "DirectXTex", "DirectXTex.h")) || Run(sour
 	Run(source, "git", "checkout", "--detach", revision);
 }
 
+var cmake = FindCMake();
 foreach (var platform in platforms)
 {
 	// The encoder has a C ABI and always uses the optimized DLL CRT, including when its caller is a Debug build.
 	var arch = platform switch { "x64" => "x64", "x86" => "Win32", _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, "Expected x64 or x86.") };
 	var build = Path.Combine(sdk_dir, "build", platform);
-	Run(sdk_dir, "cmake", "-S", source, "-B", build, "-G", "Visual Studio 18 2026", "-A", arch, "-T", "v145",
+	Run(sdk_dir, cmake, "-S", source, "-B", build, "-G", "Visual Studio 18 2026", "-A", arch, "-T", "v145",
 		"-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TOOLS=OFF", "-DBUILD_SAMPLE=OFF", "-DBUILD_DX11=OFF", "-DBUILD_DX12=OFF", "-DBC_USE_OPENMP=ON",
 		"-DCMAKE_REQUIRE_FIND_PACKAGE_OpenMP=TRUE", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL", "-DCMAKE_VS_GLOBALS=ImportDirectoryBuildProps=false;ImportDirectoryBuildTargets=false"
 	);
-	Run(sdk_dir, "cmake", "--build", build, "--config", "Release", "--target", "DirectXTex", "--parallel");
+	Run(sdk_dir, cmake, "--build", build, "--config", "Release", "--target", "DirectXTex", "--parallel");
+}
+
+// Locate cmake.exe: prefer one on PATH, otherwise use the copy installed with Visual Studio 2026 (the generator used above).
+static string FindCMake()
+{
+	// An explicit PATH entry lets users choose a specific CMake version.
+	var path_dirs = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+	var on_path = path_dirs.Select(x => Path.Combine(x.Trim('"'), "cmake.exe")).FirstOrDefault(File.Exists);
+	if (on_path != null)
+		return on_path;
+
+	// Visual Studio's "C++ CMake tools" component installs CMake without adding it to PATH. vswhere is installed with every Visual Studio.
+	var vswhere = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer", "vswhere.exe");
+	if (File.Exists(vswhere))
+	{
+		// Restrict to VS 2026 so CMake supports the "Visual Studio 18 2026" generator.
+		var found = Run(".", vswhere, "-latest", "-prerelease", "-products", "*", "-version", "[18.0,19.0)", "-find", @"Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")
+			.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+			.FirstOrDefault(File.Exists);
+		if (found != null)
+			return found;
+	}
+
+	throw new FileNotFoundException("CMake not found. Install the Visual Studio 2026 'C++ CMake tools for Windows' component, or add cmake.exe to PATH.");
 }
 
 // Resolve SDK paths relative to this script, independent of the caller's working directory.
