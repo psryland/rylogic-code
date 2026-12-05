@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,6 +43,14 @@ public sealed class TestAuthoring
 			sum += (double)buffer.Samples[i] * buffer.Samples[i];
 
 		return Math.Sqrt(sum / count);
+	}
+
+	/// <summary>An ffmpeg wrapper using the pinned test ffmpeg that the build fetches into the SDK folder.</summary>
+	private static Ffmpeg TestFfmpeg()
+	{
+		// The build records the path as assembly metadata, so tests never depend on ffmpeg being on PATH
+		var path = typeof(TestAuthoring).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(x => x.Key == "TestFfmpegPath").Value;
+		return new Ffmpeg(path);
 	}
 
 	/// <summary>A fresh temporary folder that is deleted by the returned scope.</summary>
@@ -299,7 +308,7 @@ public sealed class TestAuthoring
 	{
 		// Import a local recording; importing the same bytes again returns the same source
 		using var temp = new TempFolder();
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var download = Path.Combine(temp.Path, "tone.wav");
 		File.WriteAllBytes(download, WavFile.Encode(Sine(440, 0.5, 2)));
 		var sources = new SourceStore(Path.Combine(temp.Path, "originals"), null, ffmpeg);
@@ -338,7 +347,7 @@ public sealed class TestAuthoring
 	{
 		// Encode a short tone as MP3, as a download would arrive
 		using var temp = new TempFolder();
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var wav = Path.Combine(temp.Path, "tone.wav");
 		var mp3 = Path.Combine(temp.Path, "tone.mp3");
 		File.WriteAllBytes(wav, WavFile.Encode(Sine(440, 0.5, 1)));
@@ -367,7 +376,7 @@ public sealed class TestAuthoring
 		using var temp = new TempFolder();
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var sources = new SourceStore(config.OriginalsFolder, null, ffmpeg);
 		var cache = new RenderCache(config.CacheFolder, sources, ffmpeg);
 		using var http = new System.Net.Http.HttpClient();
@@ -417,7 +426,7 @@ public sealed class TestAuthoring
 		using var temp = new TempFolder();
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","fetched":"fetched","local":[{"name":"gen","path":"generated","author":"Generator","licence":"CC0"}],"prep":"prep","origins":"origins.json","cache":"cache"}""");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var sources = new SourceStore(config.OriginalsFolder, config.FetchedFolder, ffmpeg);
 		var cache = new RenderCache(config.CacheFolder, sources, ffmpeg);
 		using var http = new System.Net.Http.HttpClient();
@@ -534,7 +543,7 @@ public sealed class TestAuthoring
 		File.WriteAllText(Path.Combine(temp.Path, "freesound.json"), $"{{\"client_id\":\"id\",\"client_secret\":\"secret\",\"access_token\":\"token\",\"refresh_token\":\"refresh\",\"expires_at\":{DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600}}}");
 		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		using var http = new System.Net.Http.HttpClient(new GatedFreesound(gate, WavFile.Encode(Sine(440, 0.5, 2))));
-		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), new Ffmpeg(), http);
+		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), TestFfmpeg(), http);
 
 		// Accepting the new variant starts the download, which is held at the gate
 		Assert.Equal("Assigned to wind.test.", workspace.Apply(new System.Text.Json.Nodes.JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:1" }));
@@ -575,7 +584,7 @@ public sealed class TestAuthoring
 		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")}]}}]}}");
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var store = new SourceStore(config.OriginalsFolder, null, ffmpeg);
 		var download = Path.Combine(temp.Path, "tone.wav");
 		File.WriteAllBytes(download, WavFile.Encode(Sine(233.7, 0.1, 3)));
@@ -642,7 +651,7 @@ public sealed class TestAuthoring
 		File.WriteAllText(Path.Combine(temp.Path, "gen", "notes.txt"), "not audio");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		using var http = new System.Net.Http.HttpClient();
-		var workspace = new Workspace(config, new Ffmpeg(), http);
+		var workspace = new Workspace(config, TestFfmpeg(), http);
 		workspace.Refresh();
 
 		// Each audio file is an origin credited to its folder, and only audio files are found
@@ -671,7 +680,7 @@ public sealed class TestAuthoring
 		using var temp = new TempFolder();
 		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("wind.test")}]}}]}}");
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\"}");
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var mp3 = Path.Combine(temp.Path, "gale.mp3");
 		using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ffmpeg.ExePath, ["-v", "error", "-f", "lavfi", "-i", "sine=d=1", "-metadata", "title=Big Gale", "-metadata", "artist=Someone", "-metadata", "comment=From https://example.org/gale ok", mp3]) { UseShellExecute = false })!)
 			process.WaitForExit();
@@ -726,20 +735,20 @@ public sealed class TestAuthoring
 		JsonNode Variant(Workspace ws) => ws.Snapshot()["preps"]!["wind.test"]![0]!;
 
 		// Accepting the recording imports and renders it
-		var first = new Workspace(config, new Ffmpeg(), http);
+		var first = new Workspace(config, TestFfmpeg(), http);
 		first.Refresh();
 		first.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "accepted" });
 		Assert.True(WaitFor(() => Variant(first)["render_url"] != null, 30));
 
 		// A reopened project renders the recipe without any edit
-		var second = new Workspace(config, new Ffmpeg(), http);
+		var second = new Workspace(config, TestFfmpeg(), http);
 		Assert.True(WaitFor(() => Variant(second)["render_url"] != null, 30));
 
 		// A variant with a reference master plays that file, and is not rendered on opening
 		var prep = PrepFile.Load(config.PrepFolder, "wind.test");
 		prep.Variants[0].ReferenceMaster = "masters/wind.test.1.wav";
 		prep.Save(config.PrepFolder);
-		var third = new Workspace(config, new Ffmpeg(), http);
+		var third = new Workspace(config, TestFfmpeg(), http);
 		Assert.True(WaitFor(() => third.Jobs.Pending.Count == 0, 30));
 		Assert.Null((string?)Variant(third)["render_url"]);
 		Assert.NotNull((string?)Variant(third)["reference_url"]);
@@ -764,7 +773,7 @@ public sealed class TestAuthoring
 		File.WriteAllBytes(Path.Combine(temp.Path, "rec", "wind.test", "rain.wav"), WavFile.Encode(Sine(880, 0.1, 1)));
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		using var http = new System.Net.Http.HttpClient();
-		using var workspace = new Workspace(config, new Ffmpeg(), http);
+		using var workspace = new Workspace(config, TestFfmpeg(), http);
 		workspace.Refresh();
 		var gust = PrepFile.Load(config.PrepFolder, "wind.test").Variants.Single(x => x.Origin.EndsWith("gust.wav"));
 		var rain = PrepFile.Load(config.PrepFolder, "wind.test").Variants.Single(x => x.Origin.EndsWith("rain.wav"));
@@ -783,7 +792,7 @@ public sealed class TestAuthoring
 		Assert.Equal(AudioBuffer.SampleRate, WavFile.Read(Path.Combine(config.CacheFolder, key)).Frames);
 
 		// The game's preparation fetches a mixed-in original that has gone missing, so the mix still cooks
-		var ffmpeg = new Ffmpeg();
+		var ffmpeg = TestFfmpeg();
 		var sources = new SourceStore(config.OriginalsFolder, config.FetchedFolder, ffmpeg);
 		File.Delete(sources.OriginalPath(input.Source!));
 		File.Delete(sources.SidecarPath(input.Source!));
@@ -809,7 +818,7 @@ public sealed class TestAuthoring
 		File.WriteAllBytes(Path.Combine(temp.Path, "rec", "wind.test", "gust.wav"), WavFile.Encode(Sine(440, 0.1, 1)));
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		using var http = new System.Net.Http.HttpClient();
-		using var workspace = new Workspace(config, new Ffmpeg(), http);
+		using var workspace = new Workspace(config, TestFfmpeg(), http);
 		var changed = new List<string>();
 		workspace.GameChanged += id => { lock (changed) changed.Add(id); };
 		JsonNode Variant() => workspace.Snapshot()["preps"]!["wind.test"]![0]!;
@@ -915,7 +924,7 @@ public sealed class TestAuthoring
 		var freesound = new FakeFreesound();
 		using var http = new System.Net.Http.HttpClient(freesound);
 		var assistant = new ScriptedAssistant("```json\n{\"queries\":[\"forest wind\",\"Forest Wind\",\" \",\"leaves\"]}\n```", "{\"picks\":[\"4\",1,\"99\",\"3\",\"5\",\"4\"]}");
-		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), new Ffmpeg(), http, assistant);
+		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), TestFfmpeg(), http, assistant);
 		workspace.Apply(new JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:1" });
 		workspace.Apply(new JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:2" });
 		workspace.Apply(new JsonObject { ["action"] = "note", ["id"] = "wind.test", ["variant"] = "v2", ["note"] = "too hissy" });
@@ -959,7 +968,7 @@ public sealed class TestAuthoring
 		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\"}");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		using var http = new System.Net.Http.HttpClient();
-		var workspace = new Workspace(config, new Ffmpeg(), http);
+		var workspace = new Workspace(config, TestFfmpeg(), http);
 		Assert.Equal(AuthoringConfig.DefaultAssistantModel, config.AssistantModel);
 		Assert.True(!workspace.Snapshot()["assistant"]!["available"]!.GetValue<bool>());
 		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "find_candidates", ["id"] = "wind.test" }));
@@ -1119,7 +1128,7 @@ public sealed class TestAuthoring
 		prep_b.AddVariant("hand_made:shared", null, EVariantStatus.Accepted).ReferenceMaster = "masters/shared.flac";
 		prep_b.Save(config.PrepFolder);
 		using var http = new System.Net.Http.HttpClient();
-		var workspace = new Workspace(config, new Ffmpeg(), http);
+		var workspace = new Workspace(config, TestFfmpeg(), http);
 		JsonObject Action(string action, string? id, string section, string? sound) => new()
 		{
 			["action"] = action,
