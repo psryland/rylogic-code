@@ -925,6 +925,12 @@
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr.hlsl">
       <Filter>src\shaders\hlsl\forward</Filter>
     </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr_opaque.hlsl">
+      <Filter>src\shaders\hlsl\forward</Filter>
+    </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_texn_opaque.hlsl">
+      <Filter>src\shaders\hlsl\forward</Filter>
+    </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_simple.hlsl">
       <Filter>src\shaders\hlsl\forward</Filter>
     </ShaderBuild>

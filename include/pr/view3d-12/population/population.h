@@ -267,11 +267,13 @@ namespace pr::rdr12
 			#undef PR_RDR_INST
 		};
 
-		// One visible list of a classification: the instances of one prototype drawn at one LOD.
+		// One visible list of a classification: the instances of one prototype drawn at one LOD. Each (prototype, LOD) has a steady list, whose
+		// entries draw every pixel, followed by a dithered list, whose entries discard some pixels (see 'population_cull.hlsl').
 		struct List
 		{
 			int m_prototype; // The index of the prototype in 'm_prototypes'.
 			int m_lod;       // The LOD of the prototype.
+			bool m_dithered; // True if the list's entries can discard pixels.
 		};
 
 		// A slot of a view's diagnostics readback ring: a copy of one classification's list header, valid once 'm_fence' reaches 'm_sync_point'.
@@ -311,7 +313,7 @@ namespace pr::rdr12
 
 		Renderer* m_rdr;
 		vector<PopulationPrototypePtr> m_prototypes; // Indexed by the instance prototype index.
-		vector<List> m_lists;                        // The visible lists, grouped by prototype, then ordered by LOD.
+		vector<List> m_lists;                        // The visible lists, grouped by prototype, then ordered by LOD, then steady before dithered.
 		float m_block_near;                          // Blocks whose furthest point is nearer than this hold no visible instances: the nearest fade-in start over all prototypes.
 		float m_block_far;                           // Blocks whose closest point is further than this hold no visible instances: the furthest draw limit over all prototypes. Infinite means unlimited.
 		ESortGroup m_sort_group;                     // The sort group of every draw of the population. Replaces the group of the LOD nuggets' sort keys.
@@ -463,6 +465,7 @@ namespace pr::rdr12
 		int m_prototype;                  // The prototype of the draw.
 		int m_lod;                        // The LOD of the draw.
 		int m_list;                       // The visible list that the draw renders.
+		bool m_dithered;                  // True if the list's entries can discard pixels. Steady draws can use pixel shaders that never discard.
 		int64_t m_args_indexed;           // Byte offset of the indexed argument record in 'm_scratch'.
 		int64_t m_args_vertex;            // Byte offset of the non-indexed argument record in 'm_scratch'.
 	};

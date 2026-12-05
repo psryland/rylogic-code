@@ -80,10 +80,18 @@ namespace pr::rdr12
 
 	private:
 
+		// How a forward draw uses population lists. Steady population draws have no dithered pixels, so they can use pixel shaders that never discard.
+		enum class EPopulationDraw
+		{
+			None,     // Not a population draw.
+			Dithered, // A population draw whose entries can discard pixels.
+			Steady,   // A population draw whose entries draw every pixel.
+		};
+
 		// Compose the pipeline state for drawing 'nugget' of 'instance' with 'pass' of 'material', starting from the sub-pass default in 'desc'.
-		// 'population' selects the population vertex shaders. 'mirrored' swaps front and back face culling, for views that reverse the winding of triangles.
+		// 'population' selects the population shaders. 'mirrored' swaps front and back face culling, for views that reverse the winding of triangles.
 		// Issues no commands. Throws if the material cannot be drawn in the sub-pass.
-		void ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, bool population, bool mirrored) const;
+		void ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, EPopulationDraw population, bool mirrored) const;
 
 		// Perform the render step
 		void Execute(Frame& frame) override;

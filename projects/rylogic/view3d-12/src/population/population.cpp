@@ -335,8 +335,9 @@ namespace pr::rdr12
 		if (payload_size != 0)
 			m_payload = CreateBuffer(device, payload_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, "Population:Payload");
 
-		// Give each (prototype, LOD) a visible list, and record each prototype's classification constants. Prototypes are immutable, so the table
-		// is uploaded once. An unused fade-out band starts beyond any distance. An unused fade-in band is already [0, 0], which rejects nothing.
+		// Give each (prototype, LOD) a steady and a dithered visible list, and record each prototype's classification constants. Prototypes are
+		// immutable, so the table is uploaded once. An unused fade-out band starts beyond any distance. An unused fade-in band is already [0, 0],
+		// which rejects nothing.
 		auto table = std::vector<PrototypeConstants>{};
 		for (int p = 0, pend = isize(m_prototypes); p != pend; ++p)
 		{
@@ -355,7 +356,8 @@ namespace pr::rdr12
 			{
 				constants.lod_size[lod / 4][lod % 4] = proto.m_lods[lod].m_min_size;
 				constants.lod_fade[lod / 4][lod % 4] = proto.m_lods[lod].m_transition;
-				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod });
+				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod, .m_dithered = false });
+				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod, .m_dithered = true });
 			}
 			table.push_back(constants);
 		}
@@ -1043,7 +1045,7 @@ namespace pr::rdr12
 		lists.m_draws.reserve(isize(pop.m_lists) * 2);
 		for (int list = 0, lend = isize(pop.m_lists); list != lend; ++list)
 		{
-			auto const& [prototype, lod] = pop.m_lists[list];
+			auto const& [prototype, lod, dithered] = pop.m_lists[list];
 			PopulationNuggets(pop.m_proxies[list], step, [&](Nugget const& nug, Material const&)
 			{
 				// Records 2k and 2k+1 are the indexed and non-indexed draws of the nugget.
@@ -1056,6 +1058,7 @@ namespace pr::rdr12
 					.m_prototype = prototype,
 					.m_lod = lod,
 					.m_list = list,
+					.m_dithered = dithered,
 					.m_args_indexed = header_size + int64_t(i + 0) * ArgStride,
 					.m_args_vertex = header_size + int64_t(i + 1) * ArgStride,
 				});

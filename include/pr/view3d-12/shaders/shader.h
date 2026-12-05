@@ -147,6 +147,10 @@ namespace pr::rdr12
 		extern ByteCode const forward_skinned_population_vs;
 		extern ByteCode const forward_texn_skinned_population_vs;
 		extern ByteCode const forward_texn_pbr_ps;
+
+		// Never-discarding twins of 'forward_pbr_ps' and 'forward_texn_pbr_ps' for population draws whose entries draw every pixel.
+		extern ByteCode const forward_opaque_pbr_ps;
+		extern ByteCode const forward_opaque_texn_pbr_ps;
 		extern ByteCode const forward_reflection_attrs_texn_pbr_ps;
 		extern ByteCode const forward_alpha_collect_texn_pbr_ps;
 		extern ByteCode const forward_radial_fade_ps;

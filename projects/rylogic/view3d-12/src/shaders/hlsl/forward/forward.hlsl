@@ -15,7 +15,8 @@ static const int AlphaModeBlend = 2;
 
 // Whether the opaque shading may discard pixels, for population LOD dithering and alpha-masked materials. A forward pixel family compiled with
 // VIEW3D_FORWARD_PIXEL_OPAQUE defined never discards in its opaque shading, so the GPU can test depth before running the pixel shader. Such a
-// family must only draw opaque materials that are not used by populations. See 'pr/view3d-12/shaders/forward_pixel.hlsli'.
+// family must only draw opaque materials, and population draws only from steady lists, whose entries never dither. See
+// 'pr/view3d-12/shaders/forward_pixel.hlsli'.
 #ifdef VIEW3D_FORWARD_PIXEL_OPAQUE
 static const bool ForwardPixelMayDiscard = false;
 #else

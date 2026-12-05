@@ -409,6 +409,8 @@ namespace pr::rdr12
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_skinned_population_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_texn_skinned_population_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_texn_pbr_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(forward_opaque_pbr_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(forward_opaque_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_reflection_attrs_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_alpha_collect_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_radial_fade_ps.h)
@@ -435,6 +437,8 @@ namespace pr::rdr12
 		ByteCode const forward_skinned_population_vs(compiled::forward_skinned_population_vs);
 		ByteCode const forward_texn_skinned_population_vs(compiled::forward_texn_skinned_population_vs);
 		ByteCode const forward_texn_pbr_ps(compiled::forward_texn_pbr_ps);
+		ByteCode const forward_opaque_pbr_ps(compiled::forward_opaque_pbr_ps);
+		ByteCode const forward_opaque_texn_pbr_ps(compiled::forward_opaque_texn_pbr_ps);
 		ByteCode const forward_reflection_attrs_texn_pbr_ps(compiled::forward_reflection_attrs_texn_pbr_ps);
 		ByteCode const forward_alpha_collect_texn_pbr_ps(compiled::forward_alpha_collect_texn_pbr_ps);
 		ByteCode const forward_radial_fade_ps(compiled::forward_radial_fade_ps);

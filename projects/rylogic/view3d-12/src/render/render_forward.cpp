@@ -52,6 +52,32 @@ namespace pr::rdr12
 		}));
 	}
 
+	// True if the material's alpha can make the stock forward pixel shaders discard pixels. Materials without an alpha component are opaque.
+	static bool MaterialMayDiscard(Material const& material)
+	{
+		// Masked alpha discards below its cutoff. Blended alpha is treated as discarding too, so that only plainly opaque materials skip discards.
+		auto const* alpha = material.Component<materials::Alpha>();
+		if (alpha == nullptr)
+			return false;
+
+		switch (alpha->m_mode)
+		{
+			case materials::EAlphaMode::Opaque:
+			{
+				return false;
+			}
+			case materials::EAlphaMode::Mask:
+			case materials::EAlphaMode::Blend:
+			{
+				return true;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown PBR alpha mode");
+			}
+		}
+	}
+
 	// The procedural sky's low cloud accumulated over frames. The sky shader reads the previous frame's history and writes this frame's.
 	struct RenderForward::SkyHistory
 	{
@@ -411,7 +437,7 @@ namespace pr::rdr12
 				if (materials::OverlayPixelFamily(material, m_step_id) != nullptr)
 				{
 					auto desc = sk.Group() == ESortGroup::AlphaWeighted ? m_alpha_weighted_pipe_state : m_default_pipe_state;
-					ComposePipeline(desc, nug, inst, material, *pass, false, false);
+					ComposePipeline(desc, nug, inst, material, *pass, EPopulationDraw::None, false);
 				}
 
 				// Add an element to the draw list
@@ -422,7 +448,7 @@ namespace pr::rdr12
 	}
 
 	// Compose the pipeline state for one forward draw.
-	void RenderForward::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, bool population, bool mirrored) const
+	void RenderForward::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, EPopulationDraw population, bool mirrored) const
 	{
 		// The material selects its shaders after the geometry and caller-owned overrides, so it can validate and replace the final stock state.
 		ApplyGeometryPipeline(desc, nugget);
@@ -440,9 +466,38 @@ namespace pr::rdr12
 				default: throw std::runtime_error("Unknown cull mode");
 			}
 		}
-		if (!population)
-			return;
 
+		// Only population draws replace shaders
+		switch (population)
+		{
+			case EPopulationDraw::None:
+			{
+				return;
+			}
+			case EPopulationDraw::Dithered:
+			{
+				break;
+			}
+			case EPopulationDraw::Steady:
+			{
+				// Steady entries never dither, so opaque materials can use the stock PBR shaders' never-discarding twins. The GPU can then reject hidden
+				// pixels before shading them. Masked materials still need their alpha test, so they keep the discarding shaders. The twins replace only
+				// the opaque sub-pass shaders; other sub-passes have no twin.
+				if (nugget.m_variant != AlphaNugget && !MaterialMayDiscard(material))
+				{
+					auto ps = desc.Get<EPipeState::PS>().pShaderBytecode;
+					if (ps == shader_code::forward_pbr_ps.pShaderBytecode)
+						desc.Apply(PSO<EPipeState::PS>(shader_code::forward_opaque_pbr_ps));
+					else if (ps == shader_code::forward_texn_pbr_ps.pShaderBytecode)
+						desc.Apply(PSO<EPipeState::PS>(shader_code::forward_opaque_texn_pbr_ps));
+				}
+				break;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown population draw kind");
+			}
+		}
 		// Population draws place vertices with the population vertex shaders. Procedural vertex shader overlays (accepted by population admission)
 		// place population vertices themselves, so they are kept. Stock vertex shaders are swapped for their population variants. Skinned LOD models
 		// use the variants that pose each instance from the payload.
@@ -650,7 +705,7 @@ namespace pr::rdr12
 		auto const mirror = kbuf && !All(scn().m_reflection_plane == v4::Zero());
 
 		// Add the states of one nugget drawn from 'base', with the fill mode variants that 'DrawNugget' applies. 'weighted' restores the weighted pass blend.
-		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, bool population, bool mirrored, bool weighted = false)
+		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population, bool mirrored, bool weighted = false)
 		{
 			// Draws without a pass for this step are skipped, as in 'DrawNuggets'
 			auto material_override = FindMaterial(instance);
@@ -700,7 +755,7 @@ namespace pr::rdr12
 		};
 
 		// Add the states of an opaque draw, including its mirror variant
-		auto add_opaque = [&](Nugget const& nugget, BaseInstance const& instance, bool population)
+		auto add_opaque = [&](Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population)
 		{
 			// The mirror view draws every opaque group, including the skybox
 			add(opaque_state, nugget, instance, population, false);
@@ -715,13 +770,13 @@ namespace pr::rdr12
 			{
 				auto const group = dle.m_sort_key.Group();
 				if (!kbuf || group < ESortGroup::Alpha)
-					add_opaque(*dle.m_nugget, *dle.m_instance, false);
+					add_opaque(*dle.m_nugget, *dle.m_instance, EPopulationDraw::None);
 				else if (group < ESortGroup::AlphaWeighted)
-					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, false, false);
+					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
 				else if (group < ESortGroup::PostAlpha)
-					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, false, false, true);
+					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, true);
 				else
-					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, false, false);
+					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
 			}
 		}
 
@@ -730,9 +785,12 @@ namespace pr::rdr12
 		{
 			for (auto const& proxy : pop->m_proxies)
 			{
+				// Proxies parallel the lists, and a list's kind selects its pixel shaders
+				auto const& list = pop->m_lists[s_cast<size_t>(&proxy - pop->m_proxies.data())];
+				auto const kind = list.m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
 				PopulationNuggets(proxy, m_step_id, [&](Nugget const& nug, Material const&)
 				{
-					add_opaque(nug, proxy.m_base, true);
+					add_opaque(nug, proxy.m_base, kind);
 				});
 			}
 		}
@@ -1464,7 +1522,8 @@ namespace pr::rdr12
 				continue;
 
 			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
-			ComposePipeline(desc, nugget, instance, material, *pass, population != nullptr, m_mirrored);
+			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
+			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
 			if (sub_pass == ESubPass::AlphaWeighted)
 				ApplyWeightedBlend(desc);
 
