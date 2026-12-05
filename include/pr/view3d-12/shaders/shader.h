@@ -231,5 +231,6 @@ namespace pr::rdr12
 		extern ByteCode const reflection_plane_fill_cs;
 		extern ByteCode const reflection_mask_vs;
 		extern ByteCode const reflection_mask_ps;
+		extern ByteCode const reflection_mask_tiles_cs;
 	}
 }

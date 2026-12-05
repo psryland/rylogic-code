@@ -137,8 +137,12 @@ namespace pr::rdr12
 		D3DPtr<ID3D12PipelineState> m_write;
 		D3DPtr<ID3D12PipelineState> m_fill;
 
-		// Root parameters of the mirror view's mask pass
-		enum class EMaskParam { Constants, Depth };
+		// Root parameters of the mirror view's mask pass, and of the tile pass that finds which tiles of the main view show the plane
+		enum class EMaskParam { Constants, Tiles };
+		enum class EMaskTilesParam { Constants, Depth, Tiles };
+
+		// The width and height, in main view pixels, of a mask tile. Must match 'ReflectionMaskTileSize' in reflection_mask.hlsl.
+		static constexpr int MaskTileSize = 8;
 
 		// The margin, as a fraction of the viewport height, around the pixels that show the plane within which the mirror view is still drawn.
 		// Waves bend the reflected rays, so the reflection is also read a short distance from the pixel that shows it.
@@ -158,6 +162,11 @@ namespace pr::rdr12
 		// The mask pass's root signature and pipeline state. It writes only the mirror view's depth.
 		D3DPtr<ID3D12RootSignature> m_mask_sig;
 		D3DPtr<ID3D12PipelineState> m_mask;
+
+		// The tile pass's root signature and pipeline state, and the tiles it writes for the mask to read. The tiles cover the back buffer.
+		D3DPtr<ID3D12RootSignature> m_mask_tiles_sig;
+		D3DPtr<ID3D12PipelineState> m_mask_tiles;
+		Texture2DPtr m_mask_tile_tex;
 
 		// Detects whether the mask leaves any mirror pixel open. 'm_open_test' draws a full-screen triangle that passes the depth test only at
 		// open pixels, inside a binary occlusion query. The query result is resolved into 'm_open_predicate', which predicates the mirror's draws,
@@ -200,6 +209,9 @@ namespace pr::rdr12
 			, m_fill()
 			, m_mask_sig()
 			, m_mask()
+			, m_mask_tiles_sig()
+			, m_mask_tiles()
+			, m_mask_tile_tex()
 			, m_open_test()
 			, m_open_query()
 			, m_open_predicate()
@@ -230,11 +242,19 @@ namespace pr::rdr12
 			m_write = ComputePSO(m_sig.get(), shader_code::reflection_plane_write_cs).Create(device, "ReflectionPlaneWritePSO");
 			m_fill = ComputePSO(m_sig.get(), shader_code::reflection_plane_fill_cs).Create(device, "ReflectionPlaneFillPSO");
 
-			// The mask pass reads the main view's depth and writes the mirror view's depth unconditionally. It matches the mirror depth target's
-			// format and sampling, and has no colour target.
+			// The tile pass reads the main view's depth and writes the tiles
+			m_mask_tiles_sig = RootSig(ERootSigFlags::ComputeOnly)
+				.U32(ECBufReg::b0, sizeof(MaskConstants) / sizeof(uint32_t))
+				.SRV(ESRVReg::t0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.UAV(EUAVReg::u0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.Create(device, "ReflectionMaskTilesSig");
+			m_mask_tiles = ComputePSO(m_mask_tiles_sig.get(), shader_code::reflection_mask_tiles_cs).Create(device, "ReflectionMaskTilesPSO");
+
+			// The mask pass reads the tiles and writes the mirror view's depth unconditionally. It matches the mirror depth target's format and
+			// sampling, and has no colour target.
 			m_mask_sig = RootSig(ERootSigFlags::GraphicsOnly)
 				.U32(ECBufReg::b0, sizeof(MaskConstants) / sizeof(uint32_t), D3D12_SHADER_VISIBILITY_PIXEL)
-				.SRV(ESRVReg::t0, 1, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.SRV(ESRVReg::t1, 1, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
 				.Create(device, "ReflectionMaskSig");
 			auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{
 				.pRootSignature = m_mask_sig.get(),
@@ -1085,6 +1105,19 @@ namespace pr::rdr12
 			rp.m_mirror_colour = factory.CreateTexture2D(TextureDesc(AutoId, col_desc).rtv_format(ToSRGB(rt_format)).srv_format(ToSRGB(rt_format)).name("ReflectionMirrorColour"));
 			rp.m_mirror_depth = factory.CreateTexture2D(TextureDesc(AutoId, dep_desc).dsv_format(ds_format).srv_format(DepthSrvFormat(ds_format)).name("ReflectionMirrorDepth"));
 		}
+
+		// Size the mask tiles to cover the back buffer, so any viewport within it is covered
+		auto const bb_size = wnd().RenderTargetSize();
+		auto const tw = (bb_size.x + ReflectionPlane::MaskTileSize - 1) / ReflectionPlane::MaskTileSize;
+		auto const th = (bb_size.y + ReflectionPlane::MaskTileSize - 1) / ReflectionPlane::MaskTileSize;
+		if (rp.m_mask_tile_tex == nullptr ||
+			s_cast<int>(rp.m_mask_tile_tex->m_res->GetDesc().Width) != tw ||
+			s_cast<int>(rp.m_mask_tile_tex->m_res->GetDesc().Height) != th)
+		{
+			ResourceFactory factory(rdr());
+			auto tile_desc = ResDesc::Tex2D(Image{ tw, th, nullptr, DXGI_FORMAT_R8_UINT }, 1U, EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			rp.m_mask_tile_tex = factory.CreateTexture2D(TextureDesc(AutoId, tile_desc).name("ReflectionMaskTiles"));
+		}
 		rp.m_active = true;
 	}
 
@@ -1110,13 +1143,15 @@ namespace pr::rdr12
 		// pixels where water is seen need the reflection, but the scene is drawn from below the plane with nothing hiding it, so drawing all pixels
 		// costs far more than the main view. The main view's opaques are complete, so its depth tells which pixels show the plane.
 		{
-			// The main depth is read as a shader resource while the mask writes the mirror depth
+			// The tile pass reads the main depth while the mask writes the mirror depth
 			auto pix_mask = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5EC8D5, "View3D::ReflectionMask");
 			auto& bb_main = frame.bb_main();
 			auto const& cam = scn().m_cam;
 			auto const& vp = scn().m_viewport;
+			auto* tiles = rp.m_mask_tile_tex->m_res.get();
 			BarrierBatch bb(m_cmd_list);
-			bb.Transition(bb_main.m_depth_stencil.get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			bb.Transition(bb_main.m_depth_stencil.get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Transition(tiles, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Commit();
 
 			// Mirror pixels map onto blocks of the viewport's pixels from its top-left corner, as the mirror source does in 'ProjectReflectionPlane'
@@ -1130,12 +1165,24 @@ namespace pr::rdr12
 				.load = v4(vp.TopLeftX, vp.TopLeftY, ReflectionPlane::MaskMarginFraction * vp.Height, 1.0f / scn().m_reflection_resolution_scale),
 				.bounds = v4(s_cast<float>(lo.x), s_cast<float>(lo.y), s_cast<float>(hi.x), s_cast<float>(hi.y)),
 			};
+			// Mark the tiles of the viewport that show the plane, testing each main view pixel once
+			using EMaskTilesParam = ReflectionPlane::EMaskTilesParam;
+			m_cmd_list.SetPipelineState(rp.m_mask_tiles.get());
+			m_cmd_list.SetComputeRootSignature(rp.m_mask_tiles_sig.get());
+			m_cmd_list.SetComputeRoot32BitConstants(EMaskTilesParam::Constants, cb);
+			m_cmd_list.SetComputeRootDescriptorTable(EMaskTilesParam::Depth, wnd().m_heap_view.Add(bb_main.m_depth_srv));
+			m_cmd_list.SetComputeRootDescriptorTable(EMaskTilesParam::Tiles, wnd().m_heap_view.Add(rp.m_mask_tile_tex->m_uav));
+			m_cmd_list.Dispatch((hi.x - lo.x + ReflectionPlane::MaskTileSize) / ReflectionPlane::MaskTileSize, (hi.y - lo.y + ReflectionPlane::MaskTileSize) / ReflectionPlane::MaskTileSize, 1);
+			bb.Transition(tiles, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			bb.Commit();
+
+			// Close the mirror pixels with no tile showing the plane near them
 			using EMaskParam = ReflectionPlane::EMaskParam;
 			m_cmd_list.OMSetRenderTargets({}, FALSE, &dsv);
 			m_cmd_list.SetPipelineState(rp.m_mask.get());
 			m_cmd_list.SetGraphicsRootSignature(rp.m_mask_sig.get());
 			m_cmd_list.SetGraphicsRoot32BitConstants(EMaskParam::Constants, cb);
-			m_cmd_list.SetGraphicsRootDescriptorTable(EMaskParam::Depth, wnd().m_heap_view.Add(bb_main.m_depth_srv));
+			m_cmd_list.SetGraphicsRootDescriptorTable(EMaskParam::Tiles, wnd().m_heap_view.Add(rp.m_mask_tile_tex->m_srv));
 			m_cmd_list.IASetPrimitiveTopology(ETopo::TriList);
 			m_cmd_list.DrawInstanced(3, 1, 0, 0);
 
@@ -1224,6 +1271,11 @@ namespace pr::rdr12
 		bb.Transition(rp.m_final->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		bb.Commit();
 
+		// The mirror view's open test tells whether any pixel shows the plane (see 'DrawMirror'). When none does, the GPU skips the passes and
+		// clears the final reflection instead, which is what the passes produce when every mirror pixel is masked.
+		if (rp.m_active)
+			m_alp_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 		UINT const cleared[4] = { 0, 0, 0, 0 };
 		m_alp_list.ClearUnorderedAccessViewUint(wnd().m_heap_view.Add(rp.m_key->m_uav), rp.m_key->m_uav.m_cpu, rp.m_key->m_res.get(), cleared);
 		bb.UAV(rp.m_key->m_res.get());
@@ -1309,6 +1361,18 @@ namespace pr::rdr12
 		m_alp_list.Dispatch((s_cast<int>(vp.Width) + 7) / 8, (s_cast<int>(vp.Height) + 7) / 8, 1);
 		bb.UAV(rp.m_final->m_res.get());
 		bb.Commit();
+
+		// Clear the final reflection when the passes were skipped
+		if (rp.m_active)
+		{
+			// Reverse the predicate so only the clear runs when nothing is open
+			float const no_reflection[4] = { 0, 0, 0, 0 };
+			m_alp_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+			m_alp_list.ClearUnorderedAccessViewFloat(wnd().m_heap_view.Add(rp.m_final->m_uav), rp.m_final->m_uav.m_cpu, rp.m_final->m_res.get(), no_reflection);
+			m_alp_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+			bb.UAV(rp.m_final->m_res.get());
+			bb.Commit();
+		}
 
 		// The alpha draws read the final reflection, and the colour targets return to their normal states
 		bb.Transition(rp.m_final->m_res.get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

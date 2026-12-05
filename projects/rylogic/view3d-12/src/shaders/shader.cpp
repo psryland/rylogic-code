@@ -541,6 +541,7 @@ namespace pr::rdr12
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_plane_fill_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_tiles_cs.h)
 		}
 		ByteCode const mipmap_generator_cs(compiled::mipmap_generator_cs);
 		ByteCode const env_map_distance_cs(compiled::env_map_distance_cs);
@@ -550,6 +551,7 @@ namespace pr::rdr12
 		ByteCode const reflection_plane_fill_cs(compiled::reflection_plane_fill_cs);
 		ByteCode const reflection_mask_vs(compiled::reflection_mask_vs);
 		ByteCode const reflection_mask_ps(compiled::reflection_mask_ps);
+		ByteCode const reflection_mask_tiles_cs(compiled::reflection_mask_tiles_cs);
 		ByteCode const skinning_cs(compiled::skinning_cs);
 
 		// Population visibility, LOD classification, and draw argument generation
