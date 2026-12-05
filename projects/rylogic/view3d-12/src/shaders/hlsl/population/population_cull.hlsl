@@ -71,10 +71,10 @@ struct VisibleBlock
 // The template of an indirect draw argument record.
 struct ArgTemplate
 {
-	uint list;    // The visible list that the draw renders. Selects the instance count.
+	uint list;    // The first visible list that the draw renders. Selects the instance count.
 	uint count;   // The index count (indexed) or vertex count (non-indexed) of the nugget.
 	uint start;   // The first index (indexed) or vertex (non-indexed) of the nugget.
-	uint pad;
+	uint span;    // The number of consecutive lists, from 'list', that the draw renders. Their entries are adjacent in the view.
 };
 
 ConstantBuffer<CullConstants> g_cull : register(b0);
@@ -377,13 +377,17 @@ void CSPopPrefix(uint3 gtid : SV_GroupThreadID)
 	if (gtid.x == 0)
 		g_view.Store(VIEW3D_POPULATION_HEADER_DIAG + DiagEmitted * 4, gs_running);
 
-	// Each draw renders its list in full. The start instance is zero because 'View3DPopulationFetch' adds the list offset.
+	// Each draw renders its lists in full. Lists are laid out in order, so a draw's lists are one run of entries starting at its first list's
+	// offset. The start instance is zero because 'View3DPopulationFetch' adds that offset.
 	// Indexed records are {IndexCount, InstanceCount, StartIndex, BaseVertex, StartInstance}; non-indexed records use the first four fields.
-	// The draw count word that follows is zero for an empty list, so the GPU skips that draw instead of processing a zero-instance draw.
+	// The draw count word that follows is zero for empty lists, so the GPU skips that draw instead of processing a zero-instance draw.
 	for (uint i = gtid.x; i < g_cull.arg_count; i += PrefixGroupSize)
 	{
 		ArgTemplate a = g_args[i];
-		uint instances = g_view.Load(VIEW3D_POPULATION_HEADER_COUNTS + a.list * 4);
+		uint instances = 0;
+		for (uint l = 0; l != a.span; ++l)
+			instances += g_view.Load(VIEW3D_POPULATION_HEADER_COUNTS + (a.list + l) * 4);
+
 		uint ofs = g_cull.header_size + i * ArgStride;
 		g_view.Store4(ofs, uint4(a.count, instances, a.start, 0));
 		g_view.Store2(ofs + 16, uint2(0, instances != 0 ? 1 : 0));

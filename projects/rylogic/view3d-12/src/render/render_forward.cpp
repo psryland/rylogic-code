@@ -1354,8 +1354,13 @@ namespace pr::rdr12
 			if (reflection && !pop->Reflected())
 				continue;
 
-			// Classify the population's instances for this view
-			set.m_lists.push_back(rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *pop.get(), view, m_step_id));
+			// Classify the population's instances for this view. Steady entries draw separately only where 'ComposePipeline' gives them
+			// never-discarding pixel shaders; elsewhere the extra draw would use the same shaders and only add cost.
+			auto split_steady = [](Nugget const& nug, Material const& material)
+			{
+				return nug.m_variant != AlphaNugget && !MaterialMayDiscard(material);
+			};
+			set.m_lists.push_back(rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *pop.get(), view, m_step_id, split_steady));
 		}
 
 		// Each (LOD, nugget) draw takes its element constants from the LOD's proxy instance, and its sort group from its population

@@ -458,17 +458,21 @@ namespace pr::rdr12
 
 	// One indirect draw of a classified population: a (prototype, LOD, nugget) triple.
 	// Each draw has an indexed record over the nugget's index range and a non-indexed record over its vertex range, so any fill mode can be drawn.
+	// A dithered draw of a steady list also draws the (prototype, LOD)'s dithered list, which follows it, so one draw covers both lists.
 	struct PopulationViewDraw
 	{
-		Population::Proxy const* m_proxy; // The proxy instance of the list.
+		Population::Proxy const* m_proxy; // The proxy instance of the list whose shaders draw the entries.
 		Nugget const* m_nugget;           // The nugget to draw.
 		int m_prototype;                  // The prototype of the draw.
 		int m_lod;                        // The LOD of the draw.
-		int m_list;                       // The visible list that the draw renders.
-		bool m_dithered;                  // True if the list's entries can discard pixels. Steady draws can use pixel shaders that never discard.
+		int m_list;                       // The first visible list that the draw renders.
+		bool m_dithered;                  // True if the drawn entries can discard pixels. Steady draws can use pixel shaders that never discard.
 		int64_t m_args_indexed;           // Byte offset of the indexed argument record in 'm_scratch'.
 		int64_t m_args_vertex;            // Byte offset of the non-indexed argument record in 'm_scratch'.
 	};
+
+	// Returns true if steady entries of 'nugget', drawn with 'material', use different shaders from dithered entries, so they need their own draw.
+	using PopulationSteadySplit = std::function<bool(Nugget const& nugget, Material const& material)>;
 
 	// The result of classifying a population for one view.
 	struct PopulationViewLists
@@ -511,7 +515,8 @@ namespace pr::rdr12
 
 		// Classify 'pop' for 'view', recording compute work into 'cmd_list'. 'step' selects the nuggets that have a material pass for that render step.
 		// 'gsync' is the timeline that executes 'cmd_list'; it dates the diagnostics readback. Leaves the compute root signature and PSO changed.
-		PopulationViewLists Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step);
+		// 'split_steady' selects the nuggets whose steady and dithered entries draw separately; null draws them together for every nugget.
+		PopulationViewLists Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step, PopulationSteadySplit split_steady);
 
 		// The size of the classification scratch buffer that 'Cull' uses for 'pop' and 'step'.
 		int64_t ViewSize(Population const& pop, ERenderStep step) const;

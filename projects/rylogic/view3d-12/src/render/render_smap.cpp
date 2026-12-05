@@ -682,10 +682,11 @@ namespace pr::rdr12
 					if ((caster.m_views & (1U << view_index[i])) == 0)
 						continue;
 
+					// Shadow pixel shaders are the same for steady and dithered entries, so every nugget draws both lists in one draw
 					auto desc = PopulationProjectionView(PopulationViewKey(classification++), views[i].m_w2s, s_cast<float>(views[i].m_atlas_rect.SizeY()), range_origin);
 					desc.m_min_radius_ratio = m_settings.m_min_caster_radius_ratio;
 					auto shadow = PopulationShadow{
-						.m_lists = rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *caster.m_pop.get(), desc, m_step_id),
+						.m_lists = rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *caster.m_pop.get(), desc, m_step_id, nullptr),
 						.m_view = i,
 						.m_first_element = caster_first_element,
 					};
