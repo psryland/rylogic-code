@@ -512,6 +512,36 @@ namespace pr::physics::tests
 			PR_EXPECT(FEqlAbsolute(body.VelocityWS().lin.z, 0.0f, 0.01f));
 		}
 
+		PRUnitTestMethod(WaterExclusionRemovesBuoyancy, Quick)
+		{
+			// Two light spheres in flat water: one floats, the other is inside a static water exclusion box and sinks like a dry body.
+			auto const radius = 0.5f;
+			auto const volume = 2.0f / 3.0f * constants<float>::tau * radius * radius * radius;
+			auto sphere = collision::ShapeSphere(radius);
+			auto floating = RigidBody{};
+			floating.Shape(collision::shape_cast(&sphere), 0.5f * Density * volume);
+			floating.O2W(m4x4::Translation(0, 0, 2.0f));
+			auto excluded = RigidBody{};
+			excluded.Shape(collision::shape_cast(&sphere), 0.5f * Density * volume);
+			excluded.O2W(m4x4::Translation(10, 0, 2.0f));
+
+			// The box spans the whole water column around the second sphere.
+			auto& engine = AwakeEngine();
+			engine.Water(FlatWater(2.0));
+			auto const box = terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Box, .m_mask = terrain::EExclusionMask::Water, .m_position = {10, 0, 0}, .m_half_extents = {2, 2, 100}};
+			engine.WaterExclusions(std::span{&box, 1});
+			PR_EXPECT(engine.WaterExcludes(terrain::v3d{10, 0, 1}) && !engine.WaterExcludes(terrain::v3d{0, 0, 1}));
+			PR_EXPECT(engine.WaterWet(terrain::v3d{0, 0, 1}, 0) && !engine.WaterWet(terrain::v3d{10, 0, 1}, 0) && !engine.WaterWet(terrain::v3d{0, 0, 3}, 0));
+			auto bodies = std::array{&floating, &excluded};
+			Run(engine, bodies, 60, 4);
+			engine.WaterExclusions({});
+			ClearWater(engine);
+
+			// After one second the excluded sphere has fallen freely (about 4.9 m) while the other still floats.
+			PR_EXPECT(FEqlAbsolute(floating.O2W().pos.z, 2.0f, 0.05f));
+			PR_EXPECT(excluded.O2W().pos.z < 2.0f - 4.0f);
+		}
+
 		PRUnitTestMethod(DragNeverReversesMotion, Quick)
 		{
 			// Very strong drag stops relative motion without overshooting within one frame.

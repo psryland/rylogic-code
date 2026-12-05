@@ -227,6 +227,29 @@ namespace pr::physics
 		std::unique_ptr<struct GpuWater, Deleter<struct GpuWater>> m_gpu_water;
 		bool m_water_active = false;
 
+		// One set of water exclusion volumes and its single-precision blob around the world origin. 'm_staging' validates a replacement so a
+		// rejected one leaves the current set unchanged; the two sets swap on success, so repeated updates reuse both sets' storage.
+		struct WaterExclusionState
+		{
+			terrain::ExclusionSet m_set;
+			terrain::ExclusionSet m_staging;
+			std::vector<terrain::ExclusionVolume> m_filtered;
+			std::vector<std::byte> m_blob;
+		};
+
+		// Static and dynamic water exclusion volumes. They are independent of the water configuration, so they persist across water replacement.
+		WaterExclusionState m_water_exclusions_static;
+		WaterExclusionState m_water_exclusions_dynamic;
+
+		// World region where dynamic water exclusions changed since sleeping bodies were last tested against it, or empty bounds when none did.
+		terrain::ExclusionBounds m_dynamic_water_wake = {.m_min = {1, 1, 1}, .m_max = {-1, -1, -1}};
+
+		// Replace the volumes of 'state' with the water-excluding members of 'volumes'. Throws invalid_argument and keeps 'state' unchanged on failure.
+		static void AssignWaterExclusions(WaterExclusionState& state, std::span<terrain::ExclusionVolume const> volumes);
+
+		// Wake sleeping bodies and articulations that overlap the region where dynamic water exclusions changed, then clear that region.
+		void WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
+
 		// GPU collision resolver
 		GpuResolverPtr m_gpu_resolver;
 
@@ -300,6 +323,10 @@ namespace pr::physics
 		// Like a terrain replacement, this wakes sleeping bodies on the next step. Throws if the engine has no terrain.
 		void TerrainDecals(std::span<terrain::landscape::TerrainDecal const> decals);
 
+		// Replace the terrain exclusion volumes on the owned terrain between completed frames, keeping its recipe, decals and spacing.
+		// See BaselineSurface::WithExclusions. Like a terrain replacement, this wakes sleeping bodies on the next step. Throws if the engine has no terrain.
+		void TerrainExclusions(std::span<terrain::ExclusionVolume const> volumes);
+
 		// Replace or disable an inward-facing, infinite-height cylindrical world boundary between completed frames.
 		void CylindricalBoundary(std::optional<CylindricalBoundaryConfig> boundary);
 
@@ -309,6 +336,28 @@ namespace pr::physics
 
 		// Return the active water environment, or null when there is none.
 		WaterConfig const* Water() const;
+
+		// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes EExclusionMask::Water are kept.
+		// Water inside a volume is absent: body surface cells there are dry, so they get no buoyancy, water drag or added mass (air drag still acts).
+		// The volumes persist across Water() replacement and removal. Throws invalid_argument for an invalid volume (see ExclusionSet::Assign) and
+		// then keeps the current volumes. A change wakes sleeping bodies on the next step.
+		void WaterExclusions(std::span<terrain::ExclusionVolume const> volumes);
+
+		// Replace the dynamic water exclusion volumes between completed frames, for volumes that move, such as hulls of boats. This set is separate
+		// from the static set, so updating it does not rebuild the static data, and it reuses its storage, so a per-frame update stops allocating once
+		// its capacity is reached. Semantics and validation are as for the static set. Only sleeping bodies that overlap the old or new volumes wake.
+		void DynamicWaterExclusions(std::span<terrain::ExclusionVolume const> volumes);
+
+		// Return the static or dynamic water exclusion set.
+		terrain::ExclusionSet const& WaterExclusions() const;
+		terrain::ExclusionSet const& DynamicWaterExclusions() const;
+
+		// Return true if 'point' is inside a static or dynamic water exclusion volume, so it is dry whatever the water surface does there.
+		bool WaterExcludes(terrain::v3d point) const noexcept;
+
+		// Return true if 'point' is wet at simulation time 'time_s': below the water surface that buoyancy uses, and not in a water exclusion volume.
+		// Throws if the engine has no water.
+		bool WaterWet(terrain::v3d point, double time_s) const;
 
 		// Return the water forces applied to a body or articulation link in the final substep of the last completed step. Returns null unless
 		// WaterConfig::m_enable_diagnostics is set and the body or link was wet and awake in that step.

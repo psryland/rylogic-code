@@ -5,6 +5,7 @@
 #include "pr/game-systems/forward.h"
 #include "pr/game-systems/ocean/ocean_surface.h"
 #include "pr/game-systems/ocean/ocean_surface.hlsli"
+#include "pr/physics/terrain/exclusion_volumes.hlsli"
 
 #ifdef NDEBUG
 #define PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(file) PR_STRINGISE(game-systems/src/shaders/hlsl/compiled/release/##file)
@@ -132,7 +133,8 @@ namespace pr::game_systems::ocean
 				throw std::invalid_argument("Water surface lattice requires an odd vertex count per side between 3 and 4097");
 
 			// The buffer regions have fixed sizes, so later wind-sea data is written in place: room for the most elements, then the bathymetry
-			// heights, then the table rows on a 16-byte boundary, then the winds, then the foam history on a 16-byte boundary.
+			// heights, then the table rows on a 16-byte boundary, then the winds, then the foam history on a 16-byte boundary, then the static and dynamic
+			// water exclusion blobs.
 			auto const element_region = size_t{OceanMaxElements} * sizeof(WaterFieldElement);
 			auto const node_count = CheckedMul(static_cast<size_t>(options.m_bathymetry_width), static_cast<size_t>(options.m_bathymetry_height), "Water surface bathymetry is too large");
 			auto const bathymetry_bytes = CheckedMul(node_count, sizeof(float), "Water surface bathymetry is too large");
@@ -143,7 +145,8 @@ namespace pr::game_systems::ocean
 			auto const winds_end = CheckedAdd(winds_offset, CheckedMul(wind_count, sizeof(float2), "Water surface wind grid is too large"), "Water surface buffer is too large");
 			auto const history_offset = (winds_end + 15) & ~size_t{15};
 			auto const history_bytes = size_t{4} * OceanFoamHistorySide * OceanFoamHistorySide * sizeof(float);
-			auto const buffer_size = CheckedAdd(history_offset, history_bytes, "Water surface buffer is too large");
+			auto const exclusions_offset = CheckedAdd(history_offset, history_bytes, "Water surface buffer is too large");
+			auto const buffer_size = CheckedAdd(exclusions_offset, size_t{2} * OceanExclusionRegionSize, "Water surface buffer is too large");
 			if (buffer_size > std::numeric_limits<uint32_t>::max())
 				throw std::invalid_argument("Water surface buffer exceeds 4 GB");
 
@@ -159,12 +162,13 @@ namespace pr::game_systems::ocean
 			owner->m_constants.wind_sea = wind_sea_grid;
 			owner->m_constants.wind_sea_offsets = pr::hlsl::uint4(static_cast<uint32_t>(table_offset), static_cast<uint32_t>(winds_offset), 0U, 0U);
 			owner->m_constants.foam_history = pr::hlsl::uint4(static_cast<uint32_t>(history_offset), 0U, 0U, 0U);
+			owner->m_constants.exclusions = pr::hlsl::uint4(static_cast<uint32_t>(exclusions_offset), static_cast<uint32_t>(exclusions_offset + OceanExclusionRegionSize), 0U, 0U);
 			owner->SetFoam(DefaultFoam);
 			owner->m_table.resize(table_bytes / sizeof(WindSeaTableRow));
 			owner->m_winds.resize(wind_count);
 			owner->StoreWindSea(options.m_wind_sea);
 
-			// Fill the buffer from the stored copies. The foam history starts empty, as zeros.
+			// Fill the buffer from the stored copies. The foam history starts empty, and the exclusion blobs start as zeroed headers, which hold no volumes.
 			auto buffer = std::vector<uint8_t>(buffer_size);
 			std::memcpy(buffer.data(), owner->m_elements.data(), owner->m_elements.size() * sizeof(WaterFieldElement));
 			std::memcpy(buffer.data() + element_region, options.m_bathymetry_heights, bathymetry_bytes);
@@ -434,6 +438,41 @@ namespace pr::game_systems::ocean
 			View3D_ObjectProceduralBufferSet(object, 1, buffer);
 			static_assert(sizeof(m_constants.shore_source) == 12 * sizeof(uint32_t));
 			std::memcpy(&m_constants.shore_source[0], params.data(), sizeof(m_constants.shore_source));
+		}
+
+		// Replace the static water exclusion blob of 'object'. The blob is drawn from the next frame.
+		void SetExclusions(pr::view3d::Object object, std::span<std::byte const> blob) override
+		{
+			// The static region's offset is fixed by Create.
+			WriteExclusions(object, m_constants.exclusions.x, blob);
+		}
+
+		// Replace the dynamic water exclusion blob of 'object'. The blob is drawn from the next frame.
+		void SetDynamicExclusions(pr::view3d::Object object, std::span<std::byte const> blob) override
+		{
+			// The dynamic region's offset is fixed by Create.
+			WriteExclusions(object, m_constants.exclusions.y, blob);
+		}
+
+		// Validate 'blob' and copy it into the exclusion region at byte 'offset' of the procedural buffer.
+		void WriteExclusions(pr::view3d::Object object, uint32_t offset, std::span<std::byte const> blob)
+		{
+			// The shaders read the region without bounds checks, so only a blob whose every read stays inside it may be written.
+			if (object == nullptr)
+				throw std::invalid_argument("Ocean object is required");
+			if (blob.size() > OceanExclusionRegionSize)
+				throw std::invalid_argument("Ocean exclusion blob is larger than the exclusion region");
+			if (!blob.empty() && !pr::physics::terrain::shared::ExclusionBlobWellFormed(blob))
+				throw std::invalid_argument("Ocean exclusion blob is malformed");
+
+			// An empty blob is written as a zeroed header, which holds no volumes. The write lands between frames, so no frame sees a partial blob.
+			if (blob.empty())
+			{
+				std::array<std::byte, pr::physics::terrain::shared::ExclusionHeaderSize> empty = {};
+				View3D_ObjectProceduralBufferWrite(object, offset, empty.data(), empty.size());
+				return;
+			}
+			View3D_ObjectProceduralBufferWrite(object, offset, blob.data(), blob.size());
 		}
 
 		// Return the height (m) of the drawn surface at the world position 'x_m', 'y_m' in the last frame passed to Update.

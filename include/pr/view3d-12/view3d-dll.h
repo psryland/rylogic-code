@@ -2436,6 +2436,15 @@ extern "C"
 	// A null 'buffer' binds the ocean's own buffer and zeroes the params. Oceans start with no ground source. Takes effect from the next update.
 	VIEW3D_API BOOL __stdcall View3D_OceanShoreSourceSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void* buffer, uint32_t const* params);
 
+	// Set the static or dynamic water exclusion blob of 'object' (created with 'ocean'). No water is drawn at points inside any volume, of either
+	// blob, whose mask has the water bit. 'blob' is 'size' bytes of one exclusion blob (see pr/physics/terrain/exclusion_volumes.hlsli), built with
+	// its origin at the world origin, for example by Physics_ExclusionBlob. It may be at most OceanExclusionRegionSize (256 KiB) bytes. A null 'blob'
+	// with a zero 'size' removes every volume. Use the static blob for zones that rarely change, and the dynamic blob for zones that move each frame.
+	// Oceans start with no exclusions. Takes effect from the next frame. Exclusions hide the drawn water only; View3D_OceanHeight, the foam, and
+	// other users of the ocean buffer still see the full surface.
+	VIEW3D_API BOOL __stdcall View3D_OceanExclusionsSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void const* blob, uint32_t size);
+	VIEW3D_API BOOL __stdcall View3D_OceanDynamicExclusionsSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void const* blob, uint32_t size);
+
 	// Return in 'out_height_m' the height of the drawn surface at the finite world position 'x_m', 'y_m', for the last frame passed to
 	// View3D_OceanUpdate, which must have been called. The waves are evaluated on the CPU exactly as the vertex shader draws them.
 	// Positions beyond the ocean's radius take the height at its edge.

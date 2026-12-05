@@ -493,6 +493,62 @@ namespace pr::physics::terrain::landscape
 		return blob;
 	}
 
+	// Return a copy of this surface whose terrain exclusion volumes are those of 'volumes' that exclude terrain.
+	BaselineSurface BaselineSurface::WithExclusions(std::span<ExclusionVolume const> volumes) const
+	{
+		// Keep only the volumes whose mask includes terrain. Water-only volumes belong to water consumers.
+		auto terrain = std::vector<ExclusionVolume>{};
+		terrain.reserve(volumes.size());
+		for (auto const& volume : volumes)
+		{
+			// Masks are tested as bits; invalid masks are left for the set's validation to reject.
+			auto const mask = static_cast<uint32_t>(volume.m_mask);
+			if ((mask & terrain::shared::ExclusionMaskTerrain) != 0 || mask > terrain::shared::ExclusionMaskBoth)
+				terrain.push_back(volume);
+		}
+
+		// Share the recipe and decals and replace only the exclusion set. An empty set leaves no exclusions.
+		auto surface = *this;
+		surface.m_exclusions = nullptr;
+		if (!terrain.empty())
+			surface.m_exclusions = std::make_shared<ExclusionSet const>(terrain);
+
+		return surface;
+	}
+
+	// Return this surface's terrain exclusion volumes.
+	ExclusionSet const& BaselineSurface::Exclusions() const noexcept
+	{
+		// Surfaces without exclusions share one empty set.
+		static ExclusionSet const empty;
+		return m_exclusions ? *m_exclusions : empty;
+	}
+
+	// Prepare the single-precision exclusion blob.
+	std::vector<std::byte> BaselineSurface::LocalExclusions(Position origin_xy) const
+	{
+		// The set writes the blob; an empty set writes a header only.
+		return Exclusions().Local(origin_xy);
+	}
+
+	// Return true if 'point' is inside any terrain exclusion volume.
+	bool BaselineSurface::Excludes(v3d point) const noexcept
+	{
+		// A surface without exclusions does no work.
+		return m_exclusions && m_exclusions->Contains(point, EExclusionMask::Terrain);
+	}
+
+	// Return true if the surface point above 'position_xy' is removed.
+	bool BaselineSurface::SurfaceExcluded(Position position_xy) const
+	{
+		// Sample the height only when the surface has exclusions, so surfaces without them stay free.
+		if (!m_exclusions)
+			return false;
+
+		auto const sample = Sample(position_xy);
+		return m_exclusions->Contains(v3d{position_xy.x, position_xy.y, sample.m_height}, EExclusionMask::Terrain);
+	}
+
 	// Sample a caller-owned batch in stable order without retaining caller buffers.
 	void BaselineSurface::Sample(std::span<Position const> positions_xy, std::span<SurfaceSample> samples) const
 	{

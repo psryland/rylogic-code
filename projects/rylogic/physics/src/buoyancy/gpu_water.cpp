@@ -6,6 +6,7 @@
 #include "pr/physics/articulation/articulation.h"
 #include "pr/physics/rigid_body/rigid_body.h"
 #include "pr/physics/terrain/water/water_field.hlsli"
+#include "pr/physics/terrain/exclusion_volumes.h"
 #include "src/utility/shader_recipes.h"
 
 namespace pr::physics
@@ -206,6 +207,8 @@ namespace pr::physics
 		, m_elements_addr(nullptr)
 		, m_headers_addr(nullptr)
 		, m_group_hulls_addr(nullptr)
+		, m_exclusions_static_addr(nullptr)
+		, m_exclusions_dynamic_addr(nullptr)
 		, m_r_partials()
 		, m_r_diagnostics()
 		, m_partial_capacity()
@@ -221,7 +224,7 @@ namespace pr::physics
 		, m_gpu_ms()
 	{
 		// The sample pass reads the bodies, water elements, primitives, sample visibility masks, headers, patches, primitive records,
-		// and the hull of each group, and writes one partial sum per thread group. Root parameter order must match the binding order in Apply.
+		// the hull of each group, and the static and dynamic water exclusions, and writes one partial sum per thread group. Root parameter order must match the binding order in Apply.
 		m_config.Validate();
 		m_surface_step.m_sig = RootSig(ERootSigFlags::ComputeOnly)
 			.U32<CBufWater>(hlsl::ECBufReg::b0)
@@ -233,6 +236,8 @@ namespace pr::physics
 			.SRV(hlsl::ESRVReg::t9)
 			.SRV(hlsl::ESRVReg::t11)
 			.SRV(hlsl::ESRVReg::t12)
+			.SRV(hlsl::ESRVReg::t2)
+			.SRV(hlsl::ESRVReg::t4)
 			.UAV(hlsl::EUAVReg::u1)
 			.Create(gpu, "Physics.Water.Samples.RootSig");
 		m_surface_step.m_pso = ComputePSO(m_surface_step.m_sig.get(), CompileSampleKernel(shader_cache)).Cache(shader_cache).Create(gpu, "Physics.Water.Samples.PSO");
@@ -313,7 +318,7 @@ namespace pr::physics
 	}
 
 	// Select and stage the hulls that may be wet this frame.
-	void GpuWater::BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps)
+	void GpuWater::BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic)
 	{
 		// Start an empty frame. Diagnostics and timestamps are only recorded for frames that dispatch.
 		m_active.clear();
@@ -442,6 +447,22 @@ namespace pr::physics
 		m_headers_addr = upload_headers;
 		m_elements_addr = upload_elements;
 		m_group_hulls_addr = upload_group_hulls;
+
+		// Stage both exclusion blobs. Each is a whole number of words. An empty span means no volumes and is staged as a header of zeros,
+		// which the shader rejects at once.
+		auto stage_blob = [&job](std::span<std::byte const> blob) -> GpuAddress
+		{
+			assert(blob.size() % sizeof(uint32_t) == 0);
+			auto const words = std::max<int>(static_cast<int>(blob.size() / sizeof(uint32_t)), static_cast<int>(terrain::shared::ExclusionHeaderSize / sizeof(uint32_t)));
+			auto upload = job.m_upload.Alloc<uint32_t>(words);
+			memset(upload.ptr<std::byte>(), 0, words * sizeof(uint32_t));
+			if (!blob.empty())
+				memcpy(upload.ptr<std::byte>(), blob.data(), blob.size());
+
+			return upload;
+		};
+		m_exclusions_static_addr = stage_blob(exclusions_static);
+		m_exclusions_dynamic_addr = stage_blob(exclusions_dynamic);
 	}
 
 	// Record one substep's sampled water forces.
@@ -493,6 +514,8 @@ namespace pr::physics
 		cmd_list.AddComputeRootShaderResourceView(m_patches.m_res.get());
 		cmd_list.AddComputeRootShaderResourceView(m_records.m_res.get());
 		cmd_list.AddComputeRootShaderResourceView(m_group_hulls_addr);
+		cmd_list.AddComputeRootShaderResourceView(m_exclusions_static_addr);
+		cmd_list.AddComputeRootShaderResourceView(m_exclusions_dynamic_addr);
 		cmd_list.AddComputeRootUnorderedAccessView(m_r_partials.get());
 		cmd_list.Dispatch(m_dispatch_width, (m_group_count + m_dispatch_width - 1) / m_dispatch_width, 1);
 		job.m_barriers.UAV(m_r_partials.get()).Commit();

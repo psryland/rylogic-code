@@ -46,6 +46,14 @@ namespace pr::game_systems::ocean
 		// 'params' fill the 'shore_source' constants. Takes effect from the next Update.
 		virtual void SetShoreSource(pr::view3d::Object object, ID3D12Resource* buffer, std::span<uint32_t const, 12> params) = 0;
 
+		// Replace the static or dynamic water exclusion blob of 'object'. No water is drawn at points inside a volume of either blob whose mask has
+		// the water bit. Each blob is one ExclusionSet::Local blob (see pr/physics/terrain/exclusion_volumes.hlsli) with its origin at the world origin,
+		// of at most OceanExclusionRegionSize bytes; an empty span removes every volume. The static blob is for zones that rarely change; the dynamic
+		// blob is for zones that move every frame, so replacing it never rebuilds the static zones. Throws for a blob that is too large or malformed.
+		// Exclusions hide the drawn water only. Height, the foam history, and other users of the buffer still see the full surface.
+		virtual void SetExclusions(pr::view3d::Object object, std::span<std::byte const> blob) = 0;
+		virtual void SetDynamicExclusions(pr::view3d::Object object, std::span<std::byte const> blob) = 0;
+
 		// Return the height (m) of the drawn surface at the world position 'x_m', 'y_m' in the last frame passed to Update.
 		// Positions beyond the domain radius take the height at the domain edge, where the surface ends.
 		virtual double Height(double x_m, double y_m) const = 0;

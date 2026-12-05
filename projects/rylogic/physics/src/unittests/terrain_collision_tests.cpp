@@ -323,6 +323,33 @@ namespace pr::physics::tests
 			log_stream() << std::format("Cylinder 1m box simultaneous terrain+wall max_physical_surface_penetration={:.9f}\n", peak);
 		}
 
+		// Terrain exclusion volumes remove the ground under a body, while bodies elsewhere stay supported.
+		PRUnitTestMethod(TerrainExclusionLetsBodiesFallThrough, Extended)
+		{
+			// Two boxes rest on flat terrain. A terrain exclusion sphere removes the ground under the second, so it gets no terrain contact.
+			auto& gpu = SharedTestGpu();
+			auto engine = Engine({}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
+			engine.Terrain(FlatTerrain());
+			auto const hole = terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Terrain, .m_position = {10, 0, 0}, .m_radius = 4};
+			engine.TerrainExclusions(std::span{&hole, 1});
+			engine.Material(Material{.m_elasticity_norm = 0});
+			auto box = collision::ShapeBox(v4(1, 1, 1, 0));
+			auto supported = RigidBody(&box, m4x4::Translation(0, 0, 0.5f), Inertia::Box(v4(0.5f, 0.5f, 0.5f, 0), 1));
+			auto falling = RigidBody(&box, m4x4::Translation(10, 0, 0.5f), Inertia::Box(v4(0.5f, 0.5f, 0.5f, 0), 1));
+			auto bodies = std::array{&supported, &falling};
+			for (int frame = 0; frame != 30; ++frame)
+			{
+				// Gravity is reapplied each frame as the other world-contact tests do.
+				supported.GravityWS(v4(0, 0, -9.81f, 0));
+				falling.GravityWS(v4(0, 0, -9.81f, 0));
+				engine.Step(Engine::StepInput{.m_bodies = bodies, .m_elapsed_seconds = 1.0f / 60, .m_substep_count = 4});
+			}
+
+			// Half a second of free fall drops about 1.2 m; the supported box stays on the ground.
+			PR_EXPECT(supported.O2W().pos.z > 0.45f);
+			PR_EXPECT(falling.O2W().pos.z < -0.5f);
+		}
+
 		// Transformed compound leaves and articulation proxies reach the same world-contact solver endpoint.
 		PRUnitTestMethod(CompoundAndArticulation, Extended)
 		{

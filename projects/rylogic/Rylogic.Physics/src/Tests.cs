@@ -113,6 +113,8 @@ public sealed class TestPhysics
 		AssertNativeSize(27, Marshal.SizeOf<Native.WindSeaDesc>());
 		AssertNativeSize(28, Marshal.SizeOf<Native.CylinderShape>());
 		AssertNativeSize(29, Marshal.SizeOf<TerrainDecal>());
+		AssertNativeSize(30, Marshal.SizeOf<Native.ExclusionVolumeDesc>());
+		Assert.Equal(112, Marshal.OffsetOf<Native.ExclusionVolumeDesc>(nameof(Native.ExclusionVolumeDesc.m_hull_points)).ToInt32());
 		Assert.Equal(WaterFieldElement.SizeInBytes, sizeof(WaterFieldElement));
 		Assert.Equal(8, Marshal.OffsetOf<Native.WaterDesc>(nameof(Native.WaterDesc.m_level)).ToInt32());
 		Assert.Equal(20, Marshal.OffsetOf<Native.WaterDesc>(nameof(Native.WaterDesc.m_gravity)).ToInt32());
@@ -190,6 +192,66 @@ public sealed class TestPhysics
 			engine.Step(1f / 60, commands: commands);
 
 		Assert.True(body.GetState().m_object_to_world.pos.z < 0);
+	}
+
+	/// <summary>Water exclusion volumes marshal with hull points, answer point queries, remove buoyancy inside them, and reject invalid or pending changes.</summary>
+	[Test]
+	public void WaterExclusions()
+	{
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+
+		// Exclusions are independent of water: queries work without water, but wet queries need it.
+		var cube = new[] { new Vector3d(-1, -1, -1), new Vector3d(1, -1, -1), new Vector3d(-1, 1, -1), new Vector3d(1, 1, -1), new Vector3d(-1, -1, 1), new Vector3d(1, -1, 1), new Vector3d(-1, 1, 1), new Vector3d(1, 1, 1) };
+		var volumes = new[]
+		{
+			ExclusionVolume.Box(EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, new Vector3d(2, 2, 100)),
+			ExclusionVolume.ConvexHull(EExclusionMask.Both, new Vector3d(20, 0, 0), Quat.Identity, cube),
+			ExclusionVolume.Sphere(EExclusionMask.Terrain, new Vector3d(40, 0, 0), 5),
+		};
+		engine.SetWaterExclusions(volumes);
+		var points = new[] { new Vector3d(1.5, 0, -1), new Vector3d(20.9, 0.9, 0), new Vector3d(40, 0, 0), new Vector3d(10, 0, -1) };
+		var excluded = new bool[points.Length];
+		engine.WaterExcluded(points, excluded);
+		Assert.Equal(new[] { true, true, false, false }, excluded);
+		ExpectStatus(EStatus.InvalidArgument, () => engine.WaterWet(0, points, new bool[points.Length]));
+
+		// Dynamic volumes add to the static set and are replaced on their own.
+		engine.SetDynamicWaterExclusions(new[] { ExclusionVolume.Capsule(EExclusionMask.Water, new Vector3d(10, 0, 0), Quat.Identity, 0.5, 2) });
+		engine.WaterExcluded(points, excluded);
+		Assert.Equal(new[] { true, true, false, true }, excluded);
+		engine.SetDynamicWaterExclusions(Array.Empty<ExclusionVolume>());
+
+		// Wet points are below the surface and outside every volume.
+		engine.SetWater(new WaterConfiguration(2, linear_drag_time_constant: 0.5f));
+		var wet = new bool[points.Length];
+		engine.WaterWet(0, points, wet);
+		Assert.Equal(new[] { false, false, true, true }, wet);
+
+		// Invalid volumes are rejected and keep the current set.
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.Sphere(EExclusionMask.Water, new Vector3d(0, 0, 0), -1) }));
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.ConvexHull(EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, cube.AsSpan(0, 2)) }));
+		engine.WaterExcluded(points, excluded);
+		Assert.True(excluded[0]);
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetTerrainExclusions(volumes));
+
+		// A standalone blob holds every volume, and an empty list gives the 48-byte header with a zero count.
+		var blob = ExclusionVolume.BuildBlob(volumes, 0, 0);
+		Assert.Equal(3u, BitConverter.ToUInt32(blob, 0));
+		Assert.Equal(48, ExclusionVolume.BuildBlob(Array.Empty<ExclusionVolume>(), 0, 0).Length);
+		ExpectStatus(EStatus.InvalidArgument, () => ExclusionVolume.BuildBlob(new[] { ExclusionVolume.Sphere(EExclusionMask.Water, new Vector3d(0, 0, 0), -1) }, 0, 0));
+
+		// A light sphere inside the box exclusion has no buoyancy and sinks, where it would float at the surface outside it.
+		using var shape = engine.CreateSphere(0.5f);
+		using var body = engine.CreateBody(shape, new BodyOptions { ObjectToWorld = m4x4.Translation(0, 0, 2.4f), Gravity = v4.Zero, MassMode = EMassMode.Density, MassOrDensity = 500 });
+		var commands = new[] { BodyCommand.SetGravity(body.Handle, new v4(0, 0, -9.81f, 0)) };
+		engine.BeginStep(1f / 60, commands: commands);
+		ExpectStatus(EStatus.StepPending, () => engine.SetDynamicWaterExclusions(volumes));
+		engine.CompleteStep();
+		for (var step = 0; step != 120; ++step)
+			engine.Step(1f / 60, commands: commands);
+
+		Assert.True(body.GetState().m_object_to_world.pos.z < -2);
 	}
 
 	/// <summary>A wind-sea table marshals as elements, and applies with terrain heights and local winds through the engine.</summary>

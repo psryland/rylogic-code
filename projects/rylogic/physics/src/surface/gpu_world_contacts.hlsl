@@ -10,6 +10,7 @@
 #include "pr/physics/surface/surface_sampling.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface_local.hlsli"
+#include "pr/physics/terrain/exclusion_volumes.hlsli"
 
 // Generate contacts between physical shapes and two optional, shapeless world surfaces:
 //   mode 0: the procedural heightfield z = height(x,y);
@@ -88,6 +89,7 @@ StructuredBuffer<WorldInstance> instances : register(t5);
 StructuredBuffer<GpuSleepIsland> sleep_islands : register(t6);
 ByteAddressBuffer local_recipe : register(t7);
 ByteAddressBuffer local_decals : register(t8);
+ByteAddressBuffer local_exclusions : register(t9);
 RWStructuredBuffer<GpuCollisionCounters> counters : register(u0);
 RWStructuredBuffer<GpuResolveContact> contacts : register(u1);
 RWStructuredBuffer<uint> status : register(u2);
@@ -225,6 +227,11 @@ WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordi
 		// at the sample's XY, then construct the upward normal to the local tangent plane. The local recipe's origin is the
 		// world origin, so the single-precision sample position is already the evaluator's local coordinate. Terrain decals
 		// share that origin and replace the height and derivatives where they reach.
+		// A sample inside a terrain exclusion volume is in removed solid, so it gives neither a contact nor a drift clamp. The exclusion blob
+		// shares the world origin too. Volumes remove the surface only, so a body can move freely inside them.
+		if (ExclusionContains(local_exclusions, 0, position.xyz, ExclusionMaskTerrain))
+			return candidate;
+
 		float4 region_weights;
 		BaselineLocalResult field = BaselineEvaluateLocal(local_recipe, 0, position.xy, region_weights);
 		BaselineApplyDecalsLocal(local_decals, 0, position.xy, field);

@@ -23,9 +23,10 @@ namespace view3d_test
 	std::unique_ptr<IDemo> CreateParticlesDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateParticlePresetsDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateOceanSprayDemo(DemoContext const& ctx);
+	std::unique_ptr<IDemo> CreateExclusionZonesDemo(DemoContext const& ctx);
 
 	// All demos, in menu order
-	static std::array<DemoInfo, 13> const s_catalogue =
+	static std::array<DemoInfo, 14> const s_catalogue =
 	{{
 		{L"Scene", "audio_box", L"Spatial Audio", L"A tone plays from the rotating box. O toggles occlusion. E/R/T/Space change the step mode.", &CreateAudioBoxDemo},
 		{L"Scene", "ui_gallery", L"UI Gallery", L"The view3d UI controls. The slider changes the size of the box.", &CreateUiGalleryDemo},
@@ -40,6 +41,7 @@ namespace view3d_test
 		{L"Game Systems", "particles", L"Particles", L"GPU-resident sprite particles in one draw call. Change the time scale for slow motion or pause, burst an explosion, or add a grid of emitters to fill the pool.", &CreateParticlesDemo},
 		{L"Game Systems", "particle_presets", L"Particle Presets", L"The stock particle effects side by side: fire, sparks, smoke, dust, rain, snow, leaves, wood chips, a beacon marker and birds, each built only from its preset.", &CreateParticlePresetsDemo},
 		{L"Game Systems", "ocean_spray", L"Ocean Spray", L"Wind-blown spray, and froth born where a wind-driven ocean draws strong crest foam, found on the GPU by sampling the waves.", &CreateOceanSprayDemo},
+		{L"Game Systems", "exclusion_zones", L"Exclusion Zones", L"Volumes that remove the water and terrain surfaces inside them: a static sphere and a sailing boat's box cut holes in the ocean, and a tilted capsule cuts a trench through baseline terrain. Each zone is drawn as a wireframe.", &CreateExclusionZonesDemo},
 	}};
 
 	// All demos, in menu order

@@ -121,6 +121,37 @@ radius, a blend radius not greater than the pad radius, or more than
 unchanged. Engine contacts use `Engine::TerrainDecals` (`Physics_EngineTerrainDecalsSet`
 in the DLL), which replaces the decal list of the current terrain.
 
+### Exclusion volumes
+
+Exclusion volumes (`pr/physics/terrain/exclusion_volumes.h`) remove the terrain
+surface, the water surface, or both inside them, for caves, tunnels, dry docks
+and boat hulls. A volume is a sphere, box, capsule (local Z axis) or convex hull
+(at most `ExclusionMaxHullPlanes` = 64 face planes) with a world position and
+rotation, and a mask of `Terrain`, `Water` or `Both`. Boundaries are inside, and
+overlapping volumes form a union. `ExclusionSet` validates and indexes volumes
+in a uniform XY grid; `Contains(point, mask)` is the CPU reference test.
+
+`WithExclusions(volumes)` returns a copy of the surface whose terrain exclusions
+are the volumes with the terrain bit (water-only volumes are ignored, so one list
+can serve both). The solid is everything below the height field less the union
+of the volumes. `Sample` still returns the full height field. `Excludes(point)`
+reports removed solid, and `SurfaceExcluded(xy)` reports whether the surface
+point at `Sample(xy).m_height` is removed. `RayCast` does not hit a removed
+surface point; the ray continues through the hole. Engine contacts skip any
+sample inside a terrain volume, so bodies fall through holes and move freely
+inside the removed region. Use `Engine::TerrainExclusions`
+(`Physics_EngineTerrainExclusionsSet`), which replaces the exclusions of the
+current terrain while keeping its decals. Decals and exclusions are independent.
+
+Water exclusions are separate engine sets: a static set (`WaterExclusions`) and
+a dynamic set (`DynamicWaterExclusions`) intended to be replaced every step, for
+example a moving hull. A buoyancy cell centred inside a water volume is dry; it
+receives air drag only. `WaterExcludes` and `WaterWet` give the matching CPU
+queries. The ocean renderer in game-systems takes the same blob format
+(`OceanSurface::SetExclusions` / `SetDynamicExclusions`) and discards water
+pixels inside the volumes. That is visual only; it does not change ocean height
+queries, foam, spray or shadows.
+
 ## Shader stages
 
 ```hlsl
@@ -306,6 +337,19 @@ call `BaselineApplyDecalsLocal(buffer, offset, local_xy, result)` to apply them
 with the same math as the CPU surface. Points outside the grid are unchanged.
 A surface without decals produces a header-only blob, so consumers can always bind
 one. `TerrainDecalGpuTests` compares the shader result with the CPU surface.
+
+### Local exclusions
+
+`surface.LocalExclusions(origin_xy)` (or `ExclusionSet::Local`) packs the volumes
+into a `ByteAddressBuffer` blob described by `exclusion_volumes.hlsli`: a 48-byte
+header, a uniform cell grid of (first, count) pairs, an index list, 96-byte
+records and the hull planes. X and Y are relative to `origin_xy`; Z is absolute.
+`ExclusionContains(buffer, offset, position, mask)` returns true when the
+position is inside any volume whose mask shares a bit with `mask`. An empty set
+gives an all-zero header, so consumers can always bind one. External shaders
+include the header directly; C++ can validate an untrusted blob with
+`ExclusionBlobWellFormed`. `ExclusionVolumeTests.BlobMatchesCpuContains`
+compares the blob reader with `ExclusionSet::Contains`.
 
 ## Validation
 

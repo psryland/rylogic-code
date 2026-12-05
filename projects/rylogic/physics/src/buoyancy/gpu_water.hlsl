@@ -42,6 +42,7 @@ static const float3 WaterUp = float3(0.0f, 0.0f, 1.0f);
 
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "pr/physics/buoyancy/wave_resistance.hlsli"
+#include "pr/physics/terrain/exclusion_volumes.hlsli"
 
 // One threadgroup's (or one hull's) sums over its samples. Each sample at offset r from the centre of mass contributes a
 // damping rate d that resists the velocity of its point, and wet samples contribute a waterline stiffness k that resists
@@ -155,6 +156,10 @@ StructuredBuffer<BuoySurfHeader> resource(g_surf_headers, t8);
 StructuredBuffer<SurfacePatch> resource(g_surface_patches, t9);
 StructuredBuffer<BuoySurfPrimRecord> resource(g_surf_prim_records, t11);
 StructuredBuffer<int> resource(g_group_hulls, t12);
+
+// Static and dynamic water exclusion blobs around the world origin (see exclusion_volumes.hlsli). Water inside either is absent.
+ByteAddressBuffer resource(g_water_exclusions_static, t2);
+ByteAddressBuffer resource(g_water_exclusions_dynamic, t4);
 
 // One record per wave for the group reduction. Waves have at least 4 lanes.
 groupshared BuoyancySums s_wave_sums[BUOYANCY_SAMPLE_THREAD_COUNT / 4];
@@ -563,6 +568,15 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 						// evaluating the water there. The margin keeps float rounding in BuoyWetFraction from ever giving such a cell a wet part.
 						float dry_margin = 0.5f * max(cell_height, 1e-6f) * 1.001f + 1e-6f * abs(signed_height);
 						bool above_water = signed_height - header.water_max_height > dry_margin;
+
+						// A cell centred inside a water exclusion volume is wholly dry, so it gets only air drag. Exclusions only remove water,
+						// so this is tested after the cheap height cull.
+						if (!above_water)
+						{
+							above_water =
+								ExclusionContains(g_water_exclusions_static, 0, sample_ws, ExclusionMaskWater) ||
+								ExclusionContains(g_water_exclusions_dynamic, 0, sample_ws, ExclusionMaskWater);
+						}
 
 						// Samples that may be wet evaluate the whole flow state in one pass over the elements, sharing each element's phase and crest profile.
 						WaterFieldFlowSample flow = WaterFieldFlowSampleZero();
