@@ -13,6 +13,15 @@ static const int AlphaModeOpaque = 0;
 static const int AlphaModeMask = 1;
 static const int AlphaModeBlend = 2;
 
+// Whether the opaque shading may discard pixels, for population LOD dithering and alpha-masked materials. A forward pixel family compiled with
+// VIEW3D_FORWARD_PIXEL_OPAQUE defined never discards in its opaque shading, so the GPU can test depth before running the pixel shader. Such a
+// family must only draw opaque materials that are not used by populations. See 'pr/view3d-12/shaders/forward_pixel.hlsli'.
+#ifdef VIEW3D_FORWARD_PIXEL_OPAQUE
+static const bool ForwardPixelMayDiscard = false;
+#else
+static const bool ForwardPixelMayDiscard = true;
+#endif
+
 // Constant buffers
 ConstantBuffer<CBufFrame> g_frame : register(b0);
 ConstantBuffer<CBufElement> g_element : register(b1);
@@ -470,7 +479,8 @@ PSOut ForwardShade(PSIn In, bool is_front_face)
 	//    the light source is used.
 
 	// Population LOD transitions discard their dithered pixels first. Ordinary draws keep every pixel.
-	View3DPopulationClipDither(In.dither, In.ss_vert.xy);
+	if (ForwardPixelMayDiscard)
+		View3DPopulationClipDither(In.dither, In.ss_vert.xy);
 
 	PSOut Out = (PSOut)0;
 
@@ -511,7 +521,7 @@ PSOut ForwardShade(PSIn In, bool is_front_face)
 		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, 		g_frame.cam.c2w[3], Out.diff, g_specular_scale);
 
 	// If not alpha blending, clip alpha pixels
-	if (!HasAlpha(g_nugget.flags))
+	if (ForwardPixelMayDiscard && !HasAlpha(g_nugget.flags))
 		clip(Out.diff.a - 0.5);
 
 	return Out;
@@ -570,7 +580,8 @@ float3 WetAlbedo(float3 albedo, float metallic, float wet)
 PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail)
 {
 	// Population LOD transitions discard their dithered pixels first. Ordinary draws keep every pixel.
-	View3DPopulationClipDither(In.dither, In.ss_vert.xy);
+	if (ForwardPixelMayDiscard)
+		View3DPopulationClipDither(In.dither, In.ss_vert.xy);
 
 	PSOut Out = (PSOut)0;
 
@@ -592,7 +603,11 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 	// nugget is drawn as transparent (for example, an instance tinted with alpha), the tint and vertex alpha still fade it.
 	float alpha = base_colour.a;
 	if (g_pbr.alpha_mode == AlphaModeMask)
-		clip(alpha - g_pbr.alpha_cutoff);
+	{
+		// Opaque-only families treat masked materials as opaque (see ForwardPixelMayDiscard).
+		if (ForwardPixelMayDiscard)
+			clip(alpha - g_pbr.alpha_cutoff);
+	}
 	else if (g_pbr.alpha_mode == AlphaModeOpaque)
 		alpha = HasAlpha(g_nugget.flags) ? In.diff.a : 1.0f;
 
