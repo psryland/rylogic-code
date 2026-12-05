@@ -5,7 +5,8 @@ an editable recipe. Every consumer renders from the original plus the recipe wit
 updates and a project's asset cooker always produce the same audio.
 
 The library is an authoring and cooking dependency only. Shipped games play cooked assets and never reference it. Decoding and lossless conversion use
-ffmpeg, found on `PATH` or given explicitly to `Ffmpeg`.
+ffmpeg, found on `PATH` or given explicitly to `Ffmpeg`. The unit tests do not need ffmpeg installed: Debug builds that run them fetch a pinned build into
+`sdk\ffmpeg\bin\` (see `sdk\ffmpeg\_get.csx`).
 
 ## Project configuration
 

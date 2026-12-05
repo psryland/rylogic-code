@@ -42,4 +42,18 @@
 		<RunRylogicUnitTests TargetPath="$(TargetPath)" IsManaged="true" ProjectRoot="$(RylogicRoot)" />
 	</Target>
 
+	<!-- The unit tests use a pinned ffmpeg fetched into the SDK folder, so contributors do not need to install ffmpeg.
+	     The tests read its path from assembly metadata; the library itself still takes an explicit path or searches PATH. -->
+	<PropertyGroup>
+		<TestFfmpegScript>$(RylogicRoot)sdk\ffmpeg\_get.csx</TestFfmpegScript>
+		<TestFfmpegPath>$(RylogicRoot)sdk\ffmpeg\bin\ffmpeg.exe</TestFfmpegPath>
+	</PropertyGroup>
+	<ItemGroup Condition="'$(Configuration)'=='Debug'">
+		<AssemblyMetadata Include="TestFfmpegPath" Value="$(TestFfmpegPath)" />
+	</ItemGroup>
+	<Target Name="FetchTestFfmpeg" BeforeTargets="PostBuild" Condition="'$(Configuration)'=='Debug' And '$(RunUnitTests)' != 'false'"
+		Inputs="$(TestFfmpegScript)" Outputs="$(TestFfmpegPath)">
+		<Exec Command="dotnet-script --cache-path &quot;$(TEMP)\rylogic-dotnet-script\ffmpeg&quot; &quot;$(TestFfmpegScript)&quot;" />
+	</Target>
+
 </Project>
