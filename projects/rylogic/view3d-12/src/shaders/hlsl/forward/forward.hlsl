@@ -45,7 +45,7 @@ SamplerState        g_envmap_sampler :register(s1);
 TextureCube<float4> g_envmap_prev_texture :register(t13);
 
 // Distances from the current environment map's capture centre, stored as 'd / (d + S)' (see 'g_frame.env_map.centre')
-TextureCube<float> g_envmap_distance :register(t21);
+TextureCube<float> g_envmap_distance :register(t29);
 
 // The reflection of the opaque scene in the reflection plane: (linear colour, distance). See reflection_plane.hlsl and 'g_frame.reflection_plane'.
 Texture2D<float4> g_reflection_plane_tex :register(t28);

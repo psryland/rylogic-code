@@ -388,6 +388,7 @@
     <ShaderBuild Include="src\shaders\hlsl\utility\show_normals.hlsl" GeometryEntryPoints="show_normals_gs=GSShowNormals" />
     <ShaderBuild Include="src\shaders\hlsl\utility\mipmap_generator.hlsl" ComputeEntryPoints="mipmap_generator_cs=CSMipMapGenerator" />
     <ShaderBuild Include="src\shaders\hlsl\utility\env_map_distance.hlsl" ComputeEntryPoints="env_map_distance_cs=CSEnvMapDistance" />
+    <ShaderBuild Include="src\shaders\hlsl\sky\cloud_shadow_bake.hlsl" ComputeEntryPoints="cloud_shadow_bake_cs=CSCloudShadowBake" />
     <ShaderBuild Include="src\shaders\hlsl\utility\reflection_plane.hlsl" ComputeEntryPoints="reflection_plane_project_cs=CSReflectionProject;reflection_plane_write_cs=CSReflectionWrite;reflection_plane_fill_cs=CSReflectionFill" />
     <ShaderBuild Include="src\shaders\hlsl\utility\reflection_mask.hlsl" VertexEntryPoints="reflection_mask_vs=VSReflectionMask" PixelEntryPoints="reflection_mask_ps=PSReflectionMask" />
   </ItemGroup>

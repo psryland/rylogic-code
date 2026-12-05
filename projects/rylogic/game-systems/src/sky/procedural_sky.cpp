@@ -207,7 +207,7 @@ namespace pr::game_systems
 				},
 			}
 		{
-			static_assert(sizeof(m_cbuf) == 608);
+			static_assert(sizeof(m_cbuf) == 624);
 			m_code.VS = shader_code::procedural_sky_vs;
 			m_code.PS = shader_code::procedural_sky_ps;
 
@@ -266,9 +266,11 @@ namespace pr::game_systems
 			auto gpu_address = upload.Add(m_cbuf, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, true).VirtualAddress();
 			cmd_list->SetGraphicsRootConstantBufferView(static_cast<UINT>(shaders::fwd::ERootParam::CBufScreenSpace), gpu_address);
 
-			// The textures are a contiguous descriptor table.
-			::pr::compute::Descriptor descriptors[3];
-			Textures(descriptors);
+			// The textures are a contiguous descriptor table. The renderer's baked cloud shadow map (see ICloudSky) ends the table, but the sky
+			// shader does not read it, so the weather map fills that slot here.
+			::pr::compute::Descriptor textures[3];
+			Textures(textures);
+			::pr::compute::Descriptor descriptors[] = { textures[0], textures[1], textures[2], textures[1] };
 			auto table = scene.wnd().m_heap_view.Add(descriptors);
 			cmd_list->SetGraphicsRootDescriptorTable(static_cast<UINT>(shaders::fwd::ERootParam::SkyTexture), table);
 		}

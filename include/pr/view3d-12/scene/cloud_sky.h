@@ -13,7 +13,8 @@ namespace pr::rdr12
 	struct ICloudSky
 	{
 		// Get the cloud field for cloud shadows on the scene, and the sky's texture table (cube, weather map, cloud noise) that the cloud field reads.
-		// Returns false, with 'clouds' still filled, when the sky casts no cloud shadows.
+		// Returns false, with 'clouds' still filled, when the sky casts no cloud shadows. The renderer binds the three textures followed by its own
+		// baked cloud shadow map (t18..t21, see cloud_field.hlsli), so a sky that binds its own table must also supply a valid fourth descriptor.
 		virtual bool CloudShadows(shaders::CloudConstants& clouds, Descriptor (&textures)[3]) const = 0;
 
 		// The total distance the low cloud has moved with the wind, in world units in the sky frame. Views use it to follow the cloud between frames.

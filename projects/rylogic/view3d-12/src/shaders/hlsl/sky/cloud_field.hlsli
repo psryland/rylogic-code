@@ -3,7 +3,8 @@
 //  Copyright (c) Rylogic Ltd 2026
 //************************************
 // The procedural sky's cloud field. The sky shader draws it, and the scene lighting uses it for cloud shadows, so the shadows match the visible clouds.
-// HLSL only. The includer's root signature must provide the weather map at t19, the cloud noise at t20 (see ICloudSky::CloudShadows), and a wrapping linear sampler at s8.
+// HLSL only. The includer's root signature must provide the weather map at t19, the cloud noise at t20, the baked sun shadow map at t21 when
+// 'CloudSunShadow' is used (see ICloudSky::CloudShadows), and a wrapping linear sampler at s8.
 #ifndef PR_VIEW3D_CLOUD_FIELD_HLSLI
 #define PR_VIEW3D_CLOUD_FIELD_HLSLI
 #include "pr/hlsl/interop.hlsli"
@@ -11,6 +12,7 @@
 
 Texture2D<float> resource(g_weather, t19);
 Texture2D<float4> resource(g_cloud_noise, t20);
+Texture2D<float> resource(g_cloud_shadow_map, t21);
 SamplerState resource(g_noise_sampler, s8);
 
 // Cloud layers, lowest first. See PR_SKY_CLOUD_LAYER0.
@@ -291,20 +293,23 @@ float CloudSunAlignment(CloudConstants clouds, float3 ws_to_light)
 	return to_sun.z > 0.01 ? smoothstep(0.95, 0.99, dot(to_sun, clouds.sun_direction.xyz)) : 0.0;
 }
 
-// The fraction of direct sunlight that passes through the clouds to 'ws_pos'. 'ws_cam' is the camera position. Both are in the scene frame.
-// The result does not depend on a light, so it can be found once per position, e.g. per vertex, and shared by every light. See CloudShadow.
-// This is a soft, low-detail estimate: it reads the cloud at a coarse mip level and integrates the low cloud column vertically.
-float CloudSunShadow(CloudConstants clouds, float3 ws_pos, float3 ws_cam)
+// The point where the ray toward the sun from 'pos' (in the atmosphere frame) crosses the plane z = 0. Every point on one such ray receives the
+// same cloud shadow, because the layers are flat near the camera, so this plane position identifies the shadow. Requires the sun above the horizon.
+float2 CloudSunShadowPlane(CloudConstants clouds, float3 pos)
 {
-	// Without cloud shadows, or with the sun below the horizon, all the light passes.
+	// Slide the point along the sun direction down to z = 0.
 	float3 to_sun = clouds.sun_direction.xyz;
-	if (clouds.shadow_strength <= 0 || to_sun.z <= 0.01)
-		return 1.0;
+	return pos.xy - (to_sun.xy / to_sun.z) * pos.z;
+}
 
-	// Follow the light back from the point to each layer. Shadows are near the camera compared with the planet radius, so the layers are flat here.
+// The fraction of direct sunlight that passes through the clouds along the sun ray that crosses the shadow plane at 'plane_xy' (see CloudSunShadowPlane).
+// 'lower_scale' is the low cloud scale near the camera (see CloudLowerScale). Requires the sun above the horizon (sun_direction.z > 0.01).
+// This is a soft, low-detail estimate: it reads the cloud at a coarse mip level and integrates the low cloud column vertically.
+float CloudSunShadowAt(CloudConstants clouds, float2 plane_xy, float lower_scale)
+{
+	// Follow the light back from the plane to each layer. Shadows are near the camera compared with the planet radius, so the layers are flat here.
 	// The path through a layer lengthens as the sun gets lower, but not without limit, because thin cloud edges let low light through.
-	float3 pos = mul(float4(ws_pos, 0), clouds.world_to_sky).xyz;
-	float lower_scale = CloudLowerScale(clouds, mul(float4(ws_cam, 0), clouds.world_to_sky).xy);
+	float3 to_sun = clouds.sun_direction.xyz;
 	float2 travel = to_sun.xy / to_sun.z;
 	float slant = 1.0 / max(to_sun.z, 0.15);
 	float lod = 3.0;
@@ -314,7 +319,7 @@ float CloudSunShadow(CloudConstants clouds, float3 ws_pos, float3 ws_cam)
 	{
 		// The low cloud's shape is set by the cover where the light enters its base.
 		float altitude = CloudLayerAltitude(0, lower_scale);
-		float2 xy = pos.xy + travel * (altitude - pos.z);
+		float2 xy = plane_xy + travel * altitude;
 		CloudCoords c = CloudUV(clouds, 0, xy);
 		float cover = CloudCover(clouds, xy);
 		CloudShape s = CloudLayerShape(clouds, 0, cover, c, lod, lower_scale);
@@ -336,7 +341,7 @@ float CloudSunShadow(CloudConstants clouds, float3 ws_pos, float3 ws_cam)
 	{
 		// Mid-level cloud is thin, so it casts weaker shadows than the low cloud.
 		float altitude = CloudLayerAltitude(1, lower_scale);
-		float2 xy = pos.xy + travel * (altitude - pos.z);
+		float2 xy = plane_xy + travel * altitude;
 		CloudCoords c = CloudUV(clouds, 1, xy);
 		CloudShape s = CloudLayerShape(clouds, 1, CloudCover(clouds, xy), c, lod, lower_scale);
 		float coverage = CloudSheetCoverage(s, CloudEdge(s, CloudField(clouds, c, lod, s.lump_scale), 0.0));
@@ -346,6 +351,29 @@ float CloudSunShadow(CloudConstants clouds, float3 ws_pos, float3 ws_cam)
 
 	// A storm deck spreads the sunlight over the whole sky, so it casts no distinct shadows. The scene's storm lighting dims the light instead.
 	return lerp(1.0, transmit, clouds.shadow_strength * (1.0 - storm));
+}
+
+// The fraction of direct sunlight that passes through the clouds to 'ws_pos'. 'ws_cam' is the camera position. Both are in the scene frame.
+// The result does not depend on a light, so it can be found once per position, e.g. per vertex, and shared by every light. See CloudShadow.
+float CloudSunShadow(CloudConstants clouds, float3 ws_pos, float3 ws_cam)
+{
+	// Without cloud shadows, or with the sun below the horizon, all the light passes.
+	if (clouds.shadow_strength <= 0 || clouds.sun_direction.z <= 0.01)
+		return 1.0;
+
+	// Read the baked shadow where it covers the point. The half texel border keeps the filtered read inside the baked area.
+	float2 plane_xy = CloudSunShadowPlane(clouds, mul(float4(ws_pos, 0), clouds.world_to_sky).xyz);
+	if (clouds.shadow_map != 0)
+	{
+		// The bake has the same resolution in both directions, so one border fits both axes.
+		float2 uv = (plane_xy - clouds.shadow_area.xy) * clouds.shadow_area.zw;
+		float border = 0.5 / PR_SKY_CLOUD_SHADOW_MAP_SIZE;
+		if (all(uv >= border) && all(uv <= 1.0 - border))
+			return g_cloud_shadow_map.SampleLevel(g_noise_sampler, uv, 0);
+	}
+
+	// Outside the bake, find the shadow directly.
+	return CloudSunShadowAt(clouds, plane_xy, CloudLowerScale(clouds, mul(float4(ws_cam, 0), clouds.world_to_sky).xy));
 }
 
 // The fraction of direct light that passes through the clouds to 'ws_pos'. 'ws_to_light' is the normalised direction toward the light, and

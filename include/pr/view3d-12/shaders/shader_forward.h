@@ -66,6 +66,13 @@ namespace pr::rdr12::shaders
 			ShadowAtlas,
 			ProjTex,
 		};
+
+		// A map of the clouds' sun shadow over an area of the shadow plane, baked for the frame (see 'CloudConstants::shadow_area')
+		struct CloudShadowMap
+		{
+			Descriptor m_srv; // The map's view, a 'Texture2D<float>' of PR_SKY_CLOUD_SHADOW_MAP_SIZE texels square
+			v4 m_area;        // The covered area in the shadow plane of the atmosphere frame: xy = area minimum, zw = 1 / area size
+		};
 	}
 
 	struct Forward :Shader
@@ -77,6 +84,10 @@ namespace pr::rdr12::shaders
 		// The projected planar reflection constants for the frame, or null when the reflection texture is not available to the draws being rendered.
 		// Not owned; the render step that sets it keeps it valid while it renders.
 		fwd::ReflectionPlane const* m_reflection_plane;
+
+		// The clouds' baked sun shadow for the frame, or null when there is none and the shaders find cloud shadows from the cloud field.
+		// Not owned; the render step that sets it keeps it valid while it renders.
+		fwd::CloudShadowMap const* m_cloud_shadow_map;
 
 		// A view that replaces the scene camera for the frame constants, or null to use the scene camera. See 'fwd::ViewOverride'.
 		// Not owned; the render step that sets it keeps it valid while it renders.

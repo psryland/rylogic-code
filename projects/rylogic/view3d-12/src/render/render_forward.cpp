@@ -291,6 +291,45 @@ namespace pr::rdr12
 		}
 	};
 
+	// The clouds' sun shadow, baked each frame over a square of the shadow plane centred below the camera (see cloud_shadow_bake.hlsl).
+	// The scene's shaders read the bake instead of finding the shadow from the cloud field for each vertex or pixel.
+	struct RenderForward::CloudShadowBake
+	{
+		// Root parameters of the bake. The textures are the sky's weather map and cloud noise (t19, t20).
+		enum class EParam { Constants, Textures, Shadow };
+
+		// Matches 'CBufCloudShadowBake' in cloud_shadow_bake.hlsl
+		struct Constants
+		{
+			shaders::CloudConstants clouds;
+			v4 cam;
+		};
+		static_assert(sizeof(Constants) % sizeof(uint32_t) == 0 && sizeof(Constants) / sizeof(uint32_t) <= 62, "The constants must fit in the root signature with the two tables");
+
+		D3DPtr<ID3D12RootSignature> m_sig;
+		D3DPtr<ID3D12PipelineState> m_pso;
+
+		// The baked map, created on first use, and its view and area for the shaders
+		Texture2DPtr m_tex;
+		shaders::fwd::CloudShadowMap m_map;
+
+		explicit CloudShadowBake(ID3D12Device4* device)
+			: m_sig()
+			, m_pso()
+			, m_tex()
+			, m_map()
+		{
+			// The cloud field samples its textures with a wrapping linear sampler at s8 (see cloud_field.hlsli)
+			m_sig = RootSig(ERootSigFlags::ComputeOnly)
+				.U32(ECBufReg::b0, sizeof(Constants) / sizeof(uint32_t))
+				.SRV(ESRVReg::t19, 2, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.UAV(EUAVReg::u0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.Samp(SamDescStatic(ESamReg::s8).addr(D3D12_TEXTURE_ADDRESS_MODE_WRAP).shader_vis(D3D12_SHADER_VISIBILITY_ALL))
+				.Create(device, "CloudShadowBakeSig");
+			m_pso = ComputePSO(m_sig.get(), shader_code::cloud_shadow_bake_cs).Create(device, "CloudShadowBakePSO");
+		}
+	};
+
 	RenderForward::RenderForward(Scene& scene)
 		: RenderStep(Id, scene, scene.wnd().m_gsync)
 		, m_shader(scene.rdr())
@@ -300,6 +339,7 @@ namespace pr::rdr12
 		, m_default_sam(rdr().store().StockSampler(EStockSampler::LinearClamp))
 		, m_sky_histories()
 		, m_reflection_plane(std::make_unique<ReflectionPlane>(scene.d3d(), scene.wnd().m_ds_props.Format, scene.wnd().MultiSampling()))
+		, m_cloud_shadow_bake(std::make_unique<CloudShadowBake>(scene.d3d()))
 		, m_instance_culler(scene.rdr())
 	{
 		// Create the default PSO description
@@ -548,6 +588,7 @@ namespace pr::rdr12
 		m_cmd_list.SetDescriptorHeaps({ des_heaps.begin(), des_heaps.size() });
 		m_alp_list.SetDescriptorHeaps({ des_heaps.begin(), des_heaps.size() });
 		PrepareSkyHistory(frame);
+		PrepareCloudShadow();
 
 		// Set the viewport and scissor rect.
 		auto const& vp = scn().m_viewport;
@@ -872,6 +913,68 @@ namespace pr::rdr12
 		history.m_prev_cloud_drift = cloud_drift;
 		history.m_valid = true;
 		++history.m_frame;
+	}
+
+	// Bake the clouds' sun shadow for this frame
+	void RenderForward::PrepareCloudShadow()
+	{
+		// Bake only when the sky's clouds shade the sun, which needs the sun above the horizon (see CloudSunShadow).
+		// Otherwise the shaders get no map and fall back to their own handling.
+		m_shader.m_cloud_shadow_map = nullptr;
+		auto const* sky = scn().CloudSky();
+		if (sky == nullptr)
+			return;
+
+		auto cb = CloudShadowBake::Constants{};
+		Descriptor textures[3];
+		if (!sky->CloudShadows(cb.clouds, textures) || cb.clouds.shadow_strength <= 0 || cb.clouds.sun_direction.z <= 0.01f)
+			return;
+
+		auto& bake = *m_cloud_shadow_bake;
+		auto pix_scope = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF9FB8D0, "View3D::CloudShadowBake");
+
+		// Create the map on first use. It is read by every shader stage between bakes.
+		if (bake.m_tex == nullptr)
+		{
+			ResourceFactory factory(rdr());
+			auto desc = ResDesc::Tex2D(Image{ PR_SKY_CLOUD_SHADOW_MAP_SIZE, PR_SKY_CLOUD_SHADOW_MAP_SIZE, nullptr, DXGI_FORMAT_R16_FLOAT }, 1U, EUsage::UnorderedAccess)
+				.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			bake.m_tex = factory.CreateTexture2D(TextureDesc(AutoId, desc).name("CloudShadowBake"));
+		}
+
+		// Centre the area on the shadow plane position below the camera (see CloudSunShadowPlane), snapped to whole texels so the texel centres do not
+		// move with the camera. Shifting texel centres would make the filtered shadow shimmer as the camera moves.
+		auto const& w2sky = cb.clouds.world_to_sky;
+		auto const cam_sky = w2sky * v4(scn().m_cam.CameraToWorld().pos.xyz, 0.0f);
+		auto const sun = cb.clouds.sun_direction;
+		auto const plane_x = cam_sky.x - (sun.x / sun.z) * cam_sky.z;
+		auto const plane_y = cam_sky.y - (sun.y / sun.z) * cam_sky.z;
+		auto const texel = PR_SKY_CLOUD_SHADOW_TEXEL;
+		auto const half_size = 0.5f * PR_SKY_CLOUD_SHADOW_MAP_SIZE * texel;
+		auto const inv_size = 1.0f / (PR_SKY_CLOUD_SHADOW_MAP_SIZE * texel);
+		auto const area = v4(std::floor(plane_x / texel) * texel - half_size, std::floor(plane_y / texel) * texel - half_size, inv_size, inv_size);
+		cb.clouds.shadow_area = area;
+		cb.cam = v4(cam_sky.x, cam_sky.y, 0.0f, 0.0f);
+
+		// Bind the constants, the sky's weather map and cloud noise, and the map
+		using EParam = CloudShadowBake::EParam;
+		Descriptor field_textures[] = { textures[1], textures[2] };
+		BarrierBatch bb(m_cmd_list);
+		bb.Transition(bake.m_tex->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		bb.Commit();
+		m_cmd_list.SetComputeRootSignature(bake.m_sig.get());
+		m_cmd_list.SetComputeRoot32BitConstants(EParam::Constants, sizeof(cb) / sizeof(uint32_t), &cb, 0);
+		m_cmd_list.SetComputeRootDescriptorTable(EParam::Textures, wnd().m_heap_view.Add(std::span<Descriptor const>{ field_textures }));
+		m_cmd_list.SetComputeRootDescriptorTable(EParam::Shadow, wnd().m_heap_view.Add(bake.m_tex->m_uav));
+
+		// One thread per texel in 8x8 groups. The scene's draws read the map afterwards.
+		m_cmd_list.SetPipelineState(bake.m_pso.get());
+		m_cmd_list.Dispatch((PR_SKY_CLOUD_SHADOW_MAP_SIZE + 7) / 8, (PR_SKY_CLOUD_SHADOW_MAP_SIZE + 7) / 8, 1);
+		bb.Transition(bake.m_tex->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		bb.Commit();
+
+		bake.m_map = shaders::fwd::CloudShadowMap{ .m_srv = bake.m_tex->m_srv, .m_area = area };
+		m_shader.m_cloud_shadow_map = &bake.m_map;
 	}
 
 	// True when this frame needs the reflection of the scene's reflection plane

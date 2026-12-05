@@ -865,6 +865,9 @@
     <ShaderBuild Include="src\shaders\hlsl\utility\env_map_distance.hlsl">
       <Filter>src\shaders\hlsl\utility</Filter>
     </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\sky\cloud_shadow_bake.hlsl">
+      <Filter>src\shaders</Filter>
+    </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\utility\reflection_plane.hlsl">
       <Filter>src\shaders\hlsl\utility</Filter>
     </ShaderBuild>

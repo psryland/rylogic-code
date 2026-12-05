@@ -222,6 +222,9 @@ namespace pr::rdr12
 		// Environment map face distances
 		extern ByteCode const env_map_distance_cs;
 
+		// The clouds' sun shadow baked over an area of the shadow plane
+		extern ByteCode const cloud_shadow_bake_cs;
+
 		// Planar reflections projected from the rendered scene
 		extern ByteCode const reflection_plane_project_cs;
 		extern ByteCode const reflection_plane_write_cs;

@@ -40,8 +40,8 @@ namespace pr::rdr12::shaders
 		inline static constexpr auto TexStreams = ESRVReg::t8; // and t9, t10, t11
 		inline static constexpr auto PbrNormalTexture = ESRVReg::t12;
 		inline static constexpr auto EnvMapPrev = ESRVReg::t13;
-		inline static constexpr auto SkyTexture = ESRVReg::t18;
-		inline static constexpr auto EnvMapDistance = ESRVReg::t21;
+		inline static constexpr auto SkyTexture = ESRVReg::t18; // and t19, t20, t21 (see cloud_field.hlsli)
+		inline static constexpr auto EnvMapDistance = ESRVReg::t29;
 		inline static constexpr auto SkyHistory = ESRVReg::t22;
 		inline static constexpr auto ProceduralBuffer0 = ESRVReg::t14;
 		inline static constexpr auto ProceduralBuffer1 = ESRVReg::t23;
@@ -80,6 +80,7 @@ namespace pr::rdr12::shaders
 		:Shader(rdr)
 		,m_sky_history()
 		,m_reflection_plane()
+		,m_cloud_shadow_map()
 		,m_view()
 		,m_null_texcoord_stream()
 	{
@@ -126,7 +127,7 @@ namespace pr::rdr12::shaders
 			.UAV(EReg::AlphaColour, 1)
 			.UAV(EReg::AlphaDepth, 1)
 			.UAV(EReg::AlphaRtAttrs, 1)
-			.SRV(EReg::SkyTexture, 3)
+			.SRV(EReg::SkyTexture, 4)
 			.SRV(EReg::Lights, D3D12_SHADER_VISIBILITY_PIXEL)
 			.SRV(EReg::ShadowViews, D3D12_SHADER_VISIBILITY_PIXEL)
 			.SRV(EReg::ProceduralBuffer0, D3D12_SHADER_VISIBILITY_ALL)
@@ -195,7 +196,12 @@ namespace pr::rdr12::shaders
 		Descriptor sky_textures[3];
 		if (auto const* sky = scene.CloudSky(); sky != nullptr && sky->CloudShadows(cb0.clouds, sky_textures))
 		{
-			auto table = scene.wnd().m_heap_view.Add(sky_textures);
+			// The table ends with the baked shadow map. Without a bake, the weather map fills its slot; the shader does not read it then.
+			auto const* bake = m_cloud_shadow_map;
+			cb0.clouds.shadow_map = bake != nullptr ? 1.0f : 0.0f;
+			cb0.clouds.shadow_area = bake != nullptr ? bake->m_area : v4::Zero();
+			Descriptor table_textures[] = { sky_textures[0], sky_textures[1], sky_textures[2], bake != nullptr ? bake->m_srv : sky_textures[1] };
+			auto table = scene.wnd().m_heap_view.Add(table_textures);
 			cmd_list->SetGraphicsRootDescriptorTable((UINT)ERootParam::SkyTexture, table);
 		}
 		else
