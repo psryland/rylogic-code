@@ -12,7 +12,6 @@
 	<Import Project="$(PropsPath)build_configurations.props" />
 	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
 	<Import Project="$(PropsPath)app.props" />
-	<Import Project="$(PropsPath)fxc_build_rule.props" />
 	<!-- Build options -->
 	<ItemDefinitionGroup>
 		<ClCompile>

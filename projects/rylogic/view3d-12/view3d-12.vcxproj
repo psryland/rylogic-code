@@ -18,7 +18,6 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <Import Project="$(PropsPath)build_configurations.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <Import Project="$(PropsPath)fxc_build_rule.props" />
   <Import Project="$(PropsPath)shader_build.props" />
   <Import Project="$(PropsPath)csharp_script.props" />
   <Import Project="$(PropsPath)lib.props" />

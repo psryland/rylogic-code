@@ -380,25 +380,10 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <None Include="scripts\Face.py">
+    <None Include="scripts\Generate.csx">
       <Filter>scripts</Filter>
     </None>
-    <None Include="scripts\FileGenerator.py">
-      <Filter>scripts</Filter>
-    </None>
-    <None Include="scripts\GenerateCaseConvert.py">
-      <Filter>scripts</Filter>
-    </None>
-    <None Include="scripts\GenerateCharacterCategory.py">
-      <Filter>scripts</Filter>
-    </None>
-    <None Include="scripts\HFacer.py">
-      <Filter>scripts</Filter>
-    </None>
-    <None Include="scripts\LexGen.py">
-      <Filter>scripts</Filter>
-    </None>
-    <None Include="scripts\ScintillaData.py">
+    <None Include="include\LexicalStyles.iface">
       <Filter>scripts</Filter>
     </None>
     <None Include="include\SciLexer.cs">

@@ -39,13 +39,6 @@
 			</AdditionalIncludeDirectories>
 			<CompileAs>CompileAsCpp</CompileAs>
 		</ClCompile>
-		<PreBuildEvent>
-			<Command>
-				py $(ProjectDir)scripts\LexGen.py
-				py $(ProjectDir)scripts\HFacer.py
-				py $(ProjectDir)scripts\LexFacer.py
-			</Command>
-		</PreBuildEvent>
 		<Link>
 			<SubSystem>Windows</SubSystem>
 			<AdditionalDependencies>
@@ -184,13 +177,8 @@
 		<None Include="include\SciLexer.cs" />
 		<None Include="include\Scintilla.cs" />
 		<None Include="include\Scintilla.iface" />
-		<None Include="scripts\Face.py" />
-		<None Include="scripts\FileGenerator.py" />
-		<None Include="scripts\GenerateCaseConvert.py" />
-		<None Include="scripts\GenerateCharacterCategory.py" />
-		<None Include="scripts\HFacer.py" />
-		<None Include="scripts\LexGen.py" />
-		<None Include="scripts\ScintillaData.py" />
+		<None Include="include\LexicalStyles.iface" />
+		<None Include="scripts\Generate.csx" />
 		<Text Include="lexers\_ReadMe.txt" />
 		<Text Include="License.txt" />
 		<Text Include="version.txt" />
@@ -198,4 +186,13 @@
 
 	<!-- Targets -->
 	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+
+	<!-- Regenerate the constant headers and resource version when their definitions change. The stamp keeps no-change builds from starting dotnet-script,
+	     and a per-configuration cache path stops parallel configurations compiling the script into the same cache. -->
+	<Target Name="GenerateScintillaSources" BeforeTargets="PreBuildEvent"
+		Inputs="$(ProjectDir)include\Scintilla.iface;$(ProjectDir)include\LexicalStyles.iface;$(ProjectDir)version.txt;$(ProjectDir)scripts\Generate.csx"
+		Outputs="$(IntDir)GenerateScintillaSources.stamp">
+		<Exec Command="dotnet-script --cache-path &quot;$(TEMP)\rylogic-dotnet-script\scintilla\$(Platform)-$(Configuration)&quot; &quot;$(ProjectDir)scripts\Generate.csx&quot;" />
+		<Touch Files="$(IntDir)GenerateScintillaSources.stamp" AlwaysCreate="true" />
+	</Target>
 </Project>
