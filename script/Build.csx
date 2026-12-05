@@ -1262,7 +1262,13 @@ public class All : Group
 	public All(string workspace, List<string>? platforms = null, List<string>? configs = null)
 		: base(workspace)
 	{
-		foreach (var type in typeof(Common).Assembly.GetTypes().Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(typeof(Common)) && !t.IsSubclassOf(typeof(Group))))
+		// Build the libraries through their group so group-level steps run, such as publishing the local Rylogic.Native development package.
+		Items.Add(new AllRylogic(workspace, platforms, configs));
+
+		// Add the remaining projects (apps and tools) that are not part of the Rylogic libraries.
+		var is_leaf = (Type t) => t.IsClass && !t.IsAbstract && t.IsSubclassOf(typeof(Common)) && !t.IsSubclassOf(typeof(Group));
+		var in_rylogic = (Type t) => t.IsSubclassOf(typeof(Native)) || t.IsSubclassOf(typeof(RylogicAssembly));
+		foreach (var type in typeof(Common).Assembly.GetTypes().Where(t => is_leaf(t) && !in_rylogic(t)))
 		{
 			var instance = (Common?)Activator.CreateInstance(type, workspace, platforms, configs) ?? throw new Exception($"Failed to create instance of type {type}");
 			Items.Add(instance);
