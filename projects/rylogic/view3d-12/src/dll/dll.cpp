@@ -2576,6 +2576,7 @@ static view3d::ShadowSettings ToApi(rdr12::ShadowSettings const& s)
 		.m_normal_bias = s.m_normal_bias,
 		.m_cache_views = s.m_cache_views,
 		.m_far_cascade_refresh_interval = s.m_far_cascade_refresh_interval,
+		.m_full_rate_cascade_count = s.m_full_rate_cascade_count,
 		.m_min_caster_radius_ratio = s.m_min_caster_radius_ratio,
 	};
 }
@@ -2598,6 +2599,10 @@ static rdr12::ShadowSettings ToRdr(view3d::ShadowSettings const& settings)
 	s.m_normal_bias = settings.m_normal_bias;
 	s.m_cache_views = settings.m_cache_views != 0;
 	s.m_far_cascade_refresh_interval = settings.m_far_cascade_refresh_interval;
+	if (settings.m_full_rate_cascade_count < 1)
+		throw std::invalid_argument("The full rate shadow cascade count must be at least one");
+
+	s.m_full_rate_cascade_count = settings.m_full_rate_cascade_count;
 	if (!(settings.m_min_caster_radius_ratio >= 0) || !std::isfinite(settings.m_min_caster_radius_ratio))
 		throw std::invalid_argument("Minimum shadow caster radius ratio must be finite and non-negative");
 

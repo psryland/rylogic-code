@@ -416,7 +416,8 @@ namespace pr::rdr12
 			};
 
 			// A deferred view keeps whatever its region holds for the same light and face, even if rendered with an older transform. The view is replaced
-			// by the one that matches that content. Without such content, the replacement projects every point behind the view, so it covers no receivers.
+			// by the one that matches that content. Without such content, for example after the atlas layout changes, the view is rendered now like any
+			// other view. Leaving it empty would remove its shadows for a frame, which shows as a flash of light.
 			if (enabled && (deferred & (1U << i)) != 0)
 			{
 				auto iter = std::find_if(m_entries.begin(), m_entries.end(), [&](Entry const& e)
@@ -427,12 +428,8 @@ namespace pr::rdr12
 				{
 					view = iter->m_view;
 					entries.push_back(*iter);
+					continue;
 				}
-				else
-				{
-					view.m_w2s = m4x4(v4::Zero(), v4::Zero(), v4::Zero(), v4(0, 0, 0, -1));
-				}
-				continue;
 			}
 
 			// Other views are rendered unless their region holds the same view and content

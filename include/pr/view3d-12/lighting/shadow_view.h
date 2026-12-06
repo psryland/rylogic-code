@@ -36,7 +36,8 @@ namespace pr::rdr12
 		float m_slope_bias;                   // Depth bias scaled by the depth slope of each triangle
 		float m_normal_bias;                  // Distance to move receiver positions along their normal before the shadow test (in shadow texels)
 		bool  m_cache_views;                  // Re-render shadow views only when their content changes. False re-renders every view every frame
-		int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the first. View and content changes wait for the cascade's turn, and the cascades take turns on different frames. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+		int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the full rate cascades. View and content changes wait for the cascade's turn, and the cascades take turns on different frames. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+		int   m_full_rate_cascade_count;      // The number of directional cascades, counting from the nearest, that refresh every frame. At least one. Cascades after these refresh every 'm_far_cascade_refresh_interval' frames
 		float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
 
 		ShadowSettings()
@@ -56,6 +57,7 @@ namespace pr::rdr12
 			,m_normal_bias(1.0f)
 			,m_cache_views(true)
 			,m_far_cascade_refresh_interval(0)
+			,m_full_rate_cascade_count(1)
 			,m_min_caster_radius_ratio(0)
 		{}
 
@@ -156,9 +158,9 @@ namespace pr::rdr12
 
 		// Return a bit mask of the views whose atlas region does not already hold the same view and content, then record the content the atlas
 		// holds after the dirty views are rendered. Every region is dirty when 'enabled' is false.
-		// Views in 'deferred' are never dirty. Their regions keep the content they already hold, and they become dirty on the first update in
-		// which they are not deferred. Each deferred view in 'views' is replaced by the view that matches its region's content, so shading
-		// samples the atlas consistently: the view last rendered into the region for the same light and face, or an empty view if there is none.
+		// A view in 'deferred' is not dirty while its region holds content for the same light and face. The region keeps that content, and the
+		// view in 'views' is replaced by the view the content was rendered with, so shading samples the atlas consistently. The view becomes dirty on
+		// the first update in which it is not deferred. A deferred view whose region holds no content for its light and face is dirty.
 		uint32_t Update(std::span<ShadowView> views, std::span<uint64_t const> view_hashes, std::span<uint64_t const> content_hashes, uint32_t deferred, bool enabled);
 
 		// Forget all atlas content, so every view is rendered next frame
@@ -490,11 +492,11 @@ namespace pr::rdr12::tests
 			PR_EXPECT(TransformOf(1) == 21);
 			PR_EXPECT(Update(rects, 0, true) == 0b00);
 
-			// Deferred views without content for their light and face in their region are not rendered, and cover nothing
+			// Deferred views without content for their light and face in their region are rendered with their own transform, so they never lose their shadows
 			IRect swapped[] = { rects[1], rects[0] };
+			PR_EXPECT(Update(swapped, 0b11, true) == 0b11);
+			PR_EXPECT(TransformOf(0) == 10 && TransformOf(1) == 21);
 			PR_EXPECT(Update(swapped, 0b11, true) == 0b00);
-			PR_EXPECT(out[0].m_w2s.w.w < 0 && out[1].m_w2s.w.w < 0);
-			PR_EXPECT(Update(swapped, 0, true) == 0b11);
 			PR_EXPECT(Update(swapped, 0, true) == 0b00);
 
 			// Disabled caching and invalidation make every region dirty, even when deferred

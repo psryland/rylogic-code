@@ -413,7 +413,7 @@ namespace LDraw
 		/// <summary>Convert the persisted settings to View3D shadow settings</summary>
 		public View3d.ShadowSettings ToShadowSettings()
 		{
-			return new View3d.ShadowSettings
+			return View3d.ShadowSettings.Default() with
 			{
 				AtlasSize = AtlasSize,
 				DirectionalResolution = DirectionalResolution,
