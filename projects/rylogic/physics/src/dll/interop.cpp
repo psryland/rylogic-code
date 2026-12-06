@@ -1108,6 +1108,77 @@ namespace pr::physics
 			return result;
 		}
 
+		// Library exclusion volumes converted from caller records, with storage for the hull points that the volumes refer to.
+		struct ExclusionVolumes
+		{
+			std::vector<terrain::ExclusionVolume> m_volumes;
+			std::vector<terrain::v3d> m_points;
+		};
+
+		// Copy caller exclusion records into library volumes. Each record's header is checked here; shape validation happens where the volumes are applied.
+		ExclusionVolumes ToExclusionVolumes(ExclusionVolumeDesc const* volumes, std::uint32_t count)
+		{
+			// Check the array and every header, and count the hull points so the point storage never reallocates while spans refer to it.
+			if (count != 0 && volumes == nullptr)
+				throw ApiException(PhysicsStatus::InvalidArgument, "Exclusion volumes are required when the count is not zero");
+
+			auto point_count = std::size_t{};
+			for (auto i = std::uint32_t{}; i != count; ++i)
+			{
+				auto const& d = volumes[i];
+				if (d.header.version != PHYSICS_STRUCT_VERSION || d.header.size != sizeof(ExclusionVolumeDesc))
+					throw ApiException(PhysicsStatus::InvalidStruct, "Exclusion volume size or version is incompatible");
+				if (d.shape == EExclusionShape::ConvexHull && d.hull_point_count != 0 && d.hull_points == nullptr)
+					throw ApiException(PhysicsStatus::InvalidArgument, "Exclusion hull points are required when the hull point count is not zero");
+				if (d.shape == EExclusionShape::ConvexHull)
+					point_count += d.hull_point_count;
+			}
+
+			// Convert each record. Enum values are passed through unchanged so the library reports unknown shapes and masks.
+			auto result = ExclusionVolumes{};
+			result.m_volumes.reserve(count);
+			result.m_points.reserve(point_count);
+			for (auto i = std::uint32_t{}; i != count; ++i)
+			{
+				// Hull points are copied into the shared storage and referenced by span; other shapes have none.
+				auto const& d = volumes[i];
+				auto hull = std::span<terrain::v3d const>{};
+				if (d.shape == EExclusionShape::ConvexHull)
+				{
+					auto const first = result.m_points.size();
+					for (auto j = std::uint32_t{}; j != d.hull_point_count; ++j)
+						result.m_points.push_back(terrain::v3d{d.hull_points[3 * j + 0], d.hull_points[3 * j + 1], d.hull_points[3 * j + 2]});
+
+					hull = std::span<terrain::v3d const>{result.m_points.data() + first, d.hull_point_count};
+				}
+				result.m_volumes.push_back(terrain::ExclusionVolume{
+					.m_shape = static_cast<terrain::EExclusionShape>(d.shape),
+					.m_mask = static_cast<terrain::EExclusionMask>(d.mask),
+					.m_position = terrain::v3d{d.position[0], d.position[1], d.position[2]},
+					.m_rotation = math::Quat<double>{d.rotation[0], d.rotation[1], d.rotation[2], d.rotation[3]},
+					.m_radius = d.radius,
+					.m_half_extents = terrain::v3d{d.half_extents[0], d.half_extents[1], d.half_extents[2]},
+					.m_half_length = d.half_length,
+					.m_hull_points = hull,
+				});
+			}
+			return result;
+		}
+
+		// Copy a blob into a caller buffer, reporting its size first so callers can size their buffer from a failed query.
+		void CopyBlob(std::span<std::byte const> blob, void* buffer, std::uint32_t capacity, std::uint32_t* required, char const* what)
+		{
+			// Sizes are reported in 32 bits, so larger blobs are an internal limit rather than a caller error.
+			if (blob.size() > std::numeric_limits<std::uint32_t>::max())
+				throw ApiException(PhysicsStatus::InternalError, std::format("{} blob exceeds 4 GB", what));
+
+			*required = static_cast<std::uint32_t>(blob.size());
+			if (buffer == nullptr || capacity < blob.size())
+				throw ApiException(PhysicsStatus::BufferTooSmall, std::format("{} buffer is smaller than the blob", what));
+
+			memcpy(buffer, blob.data(), blob.size());
+		}
+
 		PhysicsShapeCommon const& RequireShapeCommon(PhysicsShapeCommon const* common)
 		{
 			auto const& value = RequireStruct(common);
@@ -2321,6 +2392,7 @@ extern "C"
 				case PhysicsStructId::TriangleShape: *size = sizeof(PhysicsTriangleShape); break;
 				case PhysicsStructId::CylinderShape: *size = sizeof(PhysicsCylinderShape); break;
 				case PhysicsStructId::TerrainDecal: *size = sizeof(pr::physics::TerrainDecalDesc); break;
+				case PhysicsStructId::ExclusionVolume: *size = sizeof(pr::physics::ExclusionVolumeDesc); break;
 				case PhysicsStructId::BodyDesc: *size = sizeof(PhysicsBodyDesc); break;
 				case PhysicsStructId::BodyState: *size = sizeof(PhysicsBodyState); break;
 				case PhysicsStructId::BodyCommand: *size = sizeof(PhysicsBodyCommand); break;
@@ -2697,6 +2769,31 @@ extern "C"
 		});
 	}
 
+	// Replace the exclusion volumes on the engine's terrain between completed frames.
+	PhysicsStatus __stdcall Physics_EngineTerrainExclusionsSet(PhysicsEngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+			if (!record.m_has_terrain)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Terrain exclusions require an engine terrain");
+
+			// The library reports invalid volumes as invalid_argument; the engine keeps its current terrain when they are rejected.
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				record.m_engine->TerrainExclusions(native.m_volumes);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
 	// Copy boundary configuration only between completed frames; null disables it without changing terrain.
 	PhysicsStatus __stdcall Physics_EngineCylindricalBoundarySet(PhysicsEngineHandle engine, pr::physics::CylindricalBoundaryDesc const* boundary)
 	{
@@ -2845,6 +2942,88 @@ extern "C"
 			// Evaluate each position on the same field that the buoyancy step reads.
 			for (std::int32_t i = 0; i != count; ++i)
 				heights[i] = water->m_field.Height(pr::physics::terrain::v2d{ xy[i].x, xy[i].y }, time_s);
+		});
+	}
+
+	// Replace the static water exclusion volumes between completed frames.
+	PhysicsStatus __stdcall Physics_EngineWaterExclusionsSet(PhysicsEngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+
+			// The engine keeps its current volumes when the replacement is rejected.
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				record.m_engine->WaterExclusions(native.m_volumes);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
+	// Replace the dynamic water exclusion volumes between completed frames.
+	PhysicsStatus __stdcall Physics_EngineDynamicWaterExclusionsSet(PhysicsEngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+
+			// The engine keeps its current volumes when the replacement is rejected.
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				record.m_engine->DynamicWaterExclusions(native.m_volumes);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
+	// Report which points are inside a water exclusion volume.
+	PhysicsStatus __stdcall Physics_EngineWaterExcluded(PhysicsEngineHandle engine, double const* points_xyz, std::uint8_t* excluded, std::int32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			// Volumes change only between frames on the owner thread, so the owner can read them at any time.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			if (count < 0 || (count != 0 && (points_xyz == nullptr || excluded == nullptr)))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid water exclusion query arrays");
+
+			for (std::int32_t i = 0; i != count; ++i)
+				excluded[i] = record.m_engine->WaterExcludes(pr::physics::terrain::v3d{points_xyz[3 * i + 0], points_xyz[3 * i + 1], points_xyz[3 * i + 2]}) ? 1 : 0;
+		});
+	}
+
+	// Report which points are below the water surface and outside every water exclusion volume.
+	PhysicsStatus __stdcall Physics_EngineWaterWet(PhysicsEngineHandle engine, double time_s, double const* points_xyz, std::uint8_t* wet, std::int32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			// Water is replaced only between frames on the owner thread, so the owner can read it at any time.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			if (count < 0 || (count != 0 && (points_xyz == nullptr || wet == nullptr)))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid water wet query arrays");
+			if (record.m_engine->Water() == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "The engine has no water");
+
+			for (std::int32_t i = 0; i != count; ++i)
+				wet[i] = record.m_engine->WaterWet(pr::physics::terrain::v3d{points_xyz[3 * i + 0], points_xyz[3 * i + 1], points_xyz[3 * i + 2]}, time_s) ? 1 : 0;
 		});
 	}
 
@@ -3101,17 +3280,115 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
 			}
 
-			// Report the size before checking the capacity so callers can size their buffer from a failed query.
-			if (blob.size() > std::numeric_limits<std::uint32_t>::max())
-				throw pr::physics::ApiException(PhysicsStatus::InternalError, "Terrain decal blob exceeds 4 GB");
-
-			*required = static_cast<std::uint32_t>(blob.size());
-			if (buffer == nullptr || capacity < blob.size())
-				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Terrain decal buffer is smaller than the blob");
-
-			memcpy(buffer, blob.data(), blob.size());
+			pr::physics::CopyBlob(blob, buffer, capacity, required, "Terrain decal");
 		});
 	}
+
+	// Create a new landscape that shares 'source''s recipe and decals with a replaced terrain exclusion set.
+	PhysicsStatus __stdcall Physics_LandscapeWithExclusions(pr::physics::LandscapeHandle source, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, pr::physics::LandscapeHandle* landscape)
+	{
+		// Clear the output first so a failed call never leaves a stale handle for the caller to destroy.
+		if (landscape != nullptr)
+			*landscape = nullptr;
+
+		return pr::physics::ApiCall([&]
+		{
+			if (source == nullptr || landscape == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Source landscape and landscape output are required");
+
+			// Landscapes are immutable, so a landscape with other exclusions is a new landscape.
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				*landscape = new pr::physics::Landscape{source->m_surface.WithExclusions(native.m_volumes)};
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
+	// Prepare the single-precision exclusion blob around a caller-chosen origin.
+	PhysicsStatus __stdcall Physics_LandscapeLocalExclusions(pr::physics::LandscapeHandle landscape, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			if (landscape == nullptr || origin_xy == nullptr || required == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Landscape, origin, and required-size output are required");
+
+			auto blob = std::vector<std::byte>{};
+			try
+			{
+				blob = landscape->m_surface.LocalExclusions(pr::physics::terrain::v2d{origin_xy[0], origin_xy[1]});
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+			pr::physics::CopyBlob(blob, buffer, capacity, required, "Terrain exclusion");
+		});
+	}
+
+	// Prepare the single-precision exclusion blob of caller volumes, of every mask, around a caller-chosen origin.
+	PhysicsStatus __stdcall Physics_ExclusionBlob(pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			if (origin_xy == nullptr || required == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Origin and required-size output are required");
+
+			// The set and blob are kept per thread so that callers who rebuild a blob every frame reuse their storage.
+			thread_local auto set = pr::physics::terrain::ExclusionSet{};
+			thread_local auto blob = std::vector<std::byte>{};
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				set.Assign(native.m_volumes);
+				set.Local(pr::physics::terrain::v2d{origin_xy[0], origin_xy[1]}, blob);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+			pr::physics::CopyBlob(blob, buffer, capacity, required, "Exclusion");
+		});
+	}
+
+	// Report which points are inside a terrain exclusion volume.
+	PhysicsStatus __stdcall Physics_LandscapeExcludes(pr::physics::LandscapeHandle landscape, double const* points_xyz, std::uint8_t* excluded, std::uint32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			if (landscape == nullptr || (count != 0 && (points_xyz == nullptr || excluded == nullptr)))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Landscape, points, and excluded output are required");
+
+			for (auto i = std::uint32_t{}; i != count; ++i)
+				excluded[i] = landscape->m_surface.Excludes(pr::physics::terrain::v3d{points_xyz[3 * i + 0], points_xyz[3 * i + 1], points_xyz[3 * i + 2]}) ? 1 : 0;
+		});
+	}
+
+	// Report which surface points are removed by a terrain exclusion volume.
+	PhysicsStatus __stdcall Physics_LandscapeSurfaceExcluded(pr::physics::LandscapeHandle landscape, double const* positions_xy, std::uint8_t* excluded, std::uint32_t count)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			if (landscape == nullptr || (count != 0 && (positions_xy == nullptr || excluded == nullptr)))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Landscape, positions, and excluded output are required");
+
+			try
+			{
+				for (auto i = std::uint32_t{}; i != count; ++i)
+					excluded[i] = landscape->m_surface.SurfaceExcluded(pr::physics::terrain::v2d{positions_xy[2 * i + 0], positions_xy[2 * i + 1]}) ? 1 : 0;
+			}
+			catch (std::exception const& ex)
+			{
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
+	// Sample the landscape surface at caller XY positions.
 	PhysicsStatus __stdcall Physics_LandscapeSample(pr::physics::LandscapeHandle landscape, double const* positions_xy, pr::physics::SurfaceSampleDesc* samples, std::uint32_t count)
 	{
 		return pr::physics::ApiCall([&]

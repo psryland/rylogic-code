@@ -97,6 +97,16 @@ namespace pr::unittests
 			decltype(&Physics_LandscapeWithDecals) LandscapeWithDecals;
 			decltype(&Physics_LandscapeLocalDecals) LandscapeLocalDecals;
 			decltype(&Physics_EngineTerrainDecalsSet) EngineTerrainDecalsSet;
+		decltype(&Physics_LandscapeWithExclusions) LandscapeWithExclusions;
+		decltype(&Physics_LandscapeLocalExclusions) LandscapeLocalExclusions;
+		decltype(&Physics_ExclusionBlob) ExclusionBlob;
+		decltype(&Physics_LandscapeExcludes) LandscapeExcludes;
+		decltype(&Physics_LandscapeSurfaceExcluded) LandscapeSurfaceExcluded;
+		decltype(&Physics_EngineTerrainExclusionsSet) EngineTerrainExclusionsSet;
+		decltype(&Physics_EngineWaterExclusionsSet) EngineWaterExclusionsSet;
+		decltype(&Physics_EngineDynamicWaterExclusionsSet) EngineDynamicWaterExclusionsSet;
+		decltype(&Physics_EngineWaterExcluded) EngineWaterExcluded;
+		decltype(&Physics_EngineWaterWet) EngineWaterWet;
 
 			PhysicsApi()
 				: m_module(__FILE__, L"physics.dll", L"physics.dll")
@@ -172,6 +182,16 @@ namespace pr::unittests
 				, LandscapeWithDecals(m_module.Proc<decltype(LandscapeWithDecals)>("Physics_LandscapeWithDecals"))
 				, LandscapeLocalDecals(m_module.Proc<decltype(LandscapeLocalDecals)>("Physics_LandscapeLocalDecals"))
 				, EngineTerrainDecalsSet(m_module.Proc<decltype(EngineTerrainDecalsSet)>("Physics_EngineTerrainDecalsSet"))
+			, LandscapeWithExclusions(m_module.Proc<decltype(LandscapeWithExclusions)>("Physics_LandscapeWithExclusions"))
+			, LandscapeLocalExclusions(m_module.Proc<decltype(LandscapeLocalExclusions)>("Physics_LandscapeLocalExclusions"))
+			, ExclusionBlob(m_module.Proc<decltype(ExclusionBlob)>("Physics_ExclusionBlob"))
+			, LandscapeExcludes(m_module.Proc<decltype(LandscapeExcludes)>("Physics_LandscapeExcludes"))
+			, LandscapeSurfaceExcluded(m_module.Proc<decltype(LandscapeSurfaceExcluded)>("Physics_LandscapeSurfaceExcluded"))
+			, EngineTerrainExclusionsSet(m_module.Proc<decltype(EngineTerrainExclusionsSet)>("Physics_EngineTerrainExclusionsSet"))
+			, EngineWaterExclusionsSet(m_module.Proc<decltype(EngineWaterExclusionsSet)>("Physics_EngineWaterExclusionsSet"))
+			, EngineDynamicWaterExclusionsSet(m_module.Proc<decltype(EngineDynamicWaterExclusionsSet)>("Physics_EngineDynamicWaterExclusionsSet"))
+			, EngineWaterExcluded(m_module.Proc<decltype(EngineWaterExcluded)>("Physics_EngineWaterExcluded"))
+			, EngineWaterWet(m_module.Proc<decltype(EngineWaterWet)>("Physics_EngineWaterWet"))
 			{}
 		};
 
@@ -636,6 +656,7 @@ namespace pr::unittests
 				std::pair{EStructId::ArticulationLinkState, static_cast<std::uint32_t>(sizeof(pr::physics::ArticulationLinkState))},
 				std::pair{EStructId::D6Constraint, static_cast<std::uint32_t>(sizeof(pr::physics::D6ConstraintProperties))},
 				std::pair{EStructId::CylindricalBoundary, static_cast<std::uint32_t>(sizeof(pr::physics::CylindricalBoundaryDesc))},
+				std::pair{EStructId::ExclusionVolume, static_cast<std::uint32_t>(sizeof(pr::physics::ExclusionVolumeDesc))},
 			};
 			for (auto const& [id, expected] : sizes)
 			{
@@ -2501,6 +2522,154 @@ namespace pr::unittests
 			PR_EXPECT(fix.m_api.EventsCopy(fix.m_engine, events.data(), required, &required) == EStatus::Success);
 			for (auto const& evt : events)
 				PR_EXPECT(evt.type != EEvent::WorldContact);
+		}
+	};
+
+	// Verify exclusion volumes through the DLL: landscapes with exclusions, local blobs, batch queries, and the engine's terrain and water sets.
+	PRUnitTestClass(PhysicsDllExclusionTests)
+	{
+		// Return an ABI exclusion descriptor for a sphere.
+		static ExclusionVolumeDesc SphereDesc(EExclusionMask mask, double x, double y, double z, double radius)
+		{
+			// Unused shape parameters stay zero.
+			return ExclusionVolumeDesc{
+				.header = {sizeof(ExclusionVolumeDesc), PHYSICS_STRUCT_VERSION},
+				.shape = EExclusionShape::Sphere,
+				.mask = mask,
+				.position = {x, y, z},
+				.rotation = {0, 0, 0, 1},
+				.radius = radius,
+			};
+		}
+
+		// Landscapes with exclusions, their local blobs, and their batch queries must match the library.
+		PRUnitTestMethod(LandscapeExclusionsMatchLibrary, Quick)
+		{
+			// Build the reference and DLL landscapes from one configuration, with a terrain sphere, a water sphere, and a cube hull.
+			auto api = PhysicsApi{};
+			auto config = terrain::landscape::BaselineSurfaceConfig{.m_seed = 42};
+			auto const undecorated = terrain::landscape::BaselineSurface(config);
+			auto const ground = undecorated.Sample({10, -5}).m_height;
+			auto const cube = std::array<double, 24>{-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1};
+			auto descs = std::array{
+				SphereDesc(EExclusionMask::Terrain, 10, -5, ground, 3),
+				SphereDesc(EExclusionMask::Water, 30, 30, 0, 3),
+				ExclusionVolumeDesc{
+					.header = {sizeof(ExclusionVolumeDesc), PHYSICS_STRUCT_VERSION},
+					.shape = EExclusionShape::ConvexHull,
+					.mask = EExclusionMask::Both,
+					.position = {-20, 4, undecorated.Sample({-20, 4}).m_height},
+					.rotation = {0, 0, 0, 1},
+					.hull_points = cube.data(),
+					.hull_point_count = 8,
+				},
+			};
+			auto cube_points = std::vector<terrain::v3d>{};
+			for (int i = 0; i != 8; ++i)
+				cube_points.push_back({cube[3 * i + 0], cube[3 * i + 1], cube[3 * i + 2]});
+
+			auto const volumes = std::array{
+				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Terrain, .m_position = {10, -5, ground}, .m_radius = 3},
+				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Water, .m_position = {30, 30, 0}, .m_radius = 3},
+				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::ConvexHull, .m_mask = terrain::EExclusionMask::Both, .m_position = {-20, 4, descs[2].position[2]}, .m_hull_points = cube_points},
+			};
+			auto const reference = undecorated.WithExclusions(volumes);
+			auto desc = MakeTerrainDesc(config);
+			auto source = LandscapeHandle{};
+			auto landscape = LandscapeHandle{};
+			PR_EXPECT(api.LandscapeCreate(&desc, &source) == EStatus::Success);
+			PR_EXPECT(api.LandscapeWithExclusions(source, descs.data(), static_cast<std::uint32_t>(descs.size()), &landscape) == EStatus::Success);
+
+			// Batch queries agree with the library at points in, near and away from the volumes.
+			auto const xy = std::vector<double>{10, -5, 12.5, -5, 14, -5, -20, 4, 30, 30};
+			auto const count = static_cast<std::uint32_t>(xy.size() / 2);
+			auto surface = std::vector<std::uint8_t>(count, 7);
+			PR_EXPECT(api.LandscapeSurfaceExcluded(landscape, xy.data(), surface.data(), count) == EStatus::Success);
+			auto xyz = std::vector<double>{};
+			for (auto i = 0U; i != count; ++i)
+			{
+				// Test the solid a metre below each surface point.
+				auto const position = terrain::v2d{xy[2 * i + 0], xy[2 * i + 1]};
+				xyz.insert(xyz.end(), {position.x, position.y, reference.Sample(position).m_height - 1});
+				PR_EXPECT(surface[i] == (reference.SurfaceExcluded(position) ? 1 : 0));
+			}
+			auto solid = std::vector<std::uint8_t>(count, 7);
+			PR_EXPECT(api.LandscapeExcludes(landscape, xyz.data(), solid.data(), count) == EStatus::Success);
+			for (auto i = 0U; i != count; ++i)
+				PR_EXPECT(solid[i] == (reference.Excludes({xyz[3 * i + 0], xyz[3 * i + 1], xyz[3 * i + 2]}) ? 1 : 0));
+
+			PR_EXPECT(surface[0] == 1 && surface[2] == 0 && surface[3] == 1 && surface[4] == 0);
+
+			// A size query reports the blob size, and the copied blob is byte-identical to the library's.
+			auto const origin = std::array<double, 2>{8.5, -4.25};
+			auto required = std::uint32_t{};
+			PR_EXPECT(api.LandscapeLocalExclusions(landscape, origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
+			auto const expected_blob = reference.LocalExclusions({origin[0], origin[1]});
+			PR_EXPECT(required == expected_blob.size());
+			auto blob = std::vector<std::byte>(required);
+			PR_EXPECT(api.LandscapeLocalExclusions(landscape, origin.data(), blob.data(), required, &required) == EStatus::Success);
+			PR_EXPECT(std::memcmp(blob.data(), expected_blob.data(), blob.size()) == 0);
+
+			// A landscape without exclusions gives a header-only blob.
+			PR_EXPECT(api.LandscapeLocalExclusions(source, origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
+			PR_EXPECT(required == terrain::shared::ExclusionHeaderSize);
+
+			// A standalone blob keeps every mask, matches the library, and passes the well-formed check that renderers use.
+			auto const all_blob = terrain::ExclusionSet{volumes}.Local({origin[0], origin[1]});
+			PR_EXPECT(api.ExclusionBlob(descs.data(), static_cast<std::uint32_t>(descs.size()), origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
+			PR_EXPECT(required == all_blob.size());
+			blob.assign(required, std::byte{});
+			PR_EXPECT(api.ExclusionBlob(descs.data(), static_cast<std::uint32_t>(descs.size()), origin.data(), blob.data(), required, &required) == EStatus::Success);
+			PR_EXPECT(std::memcmp(blob.data(), all_blob.data(), blob.size()) == 0);
+			PR_EXPECT(terrain::shared::ExclusionBlobWellFormed(blob));
+			PR_EXPECT(!terrain::shared::ExclusionBlobWellFormed(std::span<std::byte const>(blob).first(blob.size() - 4)));
+			PR_EXPECT(api.ExclusionBlob(nullptr, 0, origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
+			PR_EXPECT(required == terrain::shared::ExclusionHeaderSize);
+
+			// Invalid volumes and headers fail and leave the output handle null.
+			auto rejected = reinterpret_cast<LandscapeHandle>(std::uintptr_t{1});
+			auto bad = descs[0];
+			bad.radius = 0;
+			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidArgument);
+			PR_EXPECT(rejected == nullptr);
+			bad = descs[0];
+			bad.header.version = 0;
+			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidStruct);
+			bad = descs[2];
+			bad.hull_points = nullptr;
+			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidArgument);
+			PR_EXPECT(api.LandscapeWithExclusions(source, nullptr, 1, &rejected) == EStatus::InvalidArgument);
+			api.LandscapeDestroy(landscape);
+			api.LandscapeDestroy(source);
+		}
+
+		// The engine keeps static and dynamic water sets independently of water and terrain, and terrain exclusions need terrain.
+		PRUnitTestMethod(EngineExclusionSets, Extended)
+		{
+			// Without water, exclusion queries still work and wetness queries are invalid.
+			auto fix = PhysicsFixture{};
+			auto const water = SphereDesc(EExclusionMask::Water, 0, 0, 0, 2);
+			auto const moving = SphereDesc(EExclusionMask::Both, 10, 0, 0, 2);
+			PR_EXPECT(fix.m_api.EngineWaterExclusionsSet(fix.m_engine, &water, 1) == EStatus::Success);
+			PR_EXPECT(fix.m_api.EngineDynamicWaterExclusionsSet(fix.m_engine, &moving, 1) == EStatus::Success);
+			auto const points = std::array<double, 9>{0, 0, 1, 10, 0, 1, 20, 0, 1};
+			auto flags = std::array<std::uint8_t, 3>{7, 7, 7};
+			PR_EXPECT(fix.m_api.EngineWaterExcluded(fix.m_engine, points.data(), flags.data(), 3) == EStatus::Success);
+			PR_EXPECT(flags[0] == 1 && flags[1] == 1 && flags[2] == 0);
+			PR_EXPECT(fix.m_api.EngineWaterWet(fix.m_engine, 0, points.data(), flags.data(), 3) == EStatus::InvalidArgument);
+
+			// Clearing the dynamic set leaves the static one.
+			PR_EXPECT(fix.m_api.EngineDynamicWaterExclusionsSet(fix.m_engine, nullptr, 0) == EStatus::Success);
+			PR_EXPECT(fix.m_api.EngineWaterExcluded(fix.m_engine, points.data(), flags.data(), 3) == EStatus::Success);
+			PR_EXPECT(flags[0] == 1 && flags[1] == 0 && flags[2] == 0);
+
+			// Terrain exclusions need terrain.
+			auto const hole = SphereDesc(EExclusionMask::Terrain, 0, 0, 0, 2);
+			PR_EXPECT(fix.m_api.EngineTerrainExclusionsSet(fix.m_engine, &hole, 1) == EStatus::InvalidArgument);
+			auto desc = MakeTerrainDesc(terrain::landscape::BaselineSurfaceConfig{});
+			PR_EXPECT(fix.m_api.EngineTerrainSet(fix.m_engine, &desc) == EStatus::Success);
+			PR_EXPECT(fix.m_api.EngineTerrainExclusionsSet(fix.m_engine, &hole, 1) == EStatus::Success);
+			PR_EXPECT(fix.m_api.EngineTerrainExclusionsSet(fix.m_engine, nullptr, 0) == EStatus::Success);
 		}
 	};
 

@@ -248,6 +248,9 @@ public sealed partial class View3d
 		/// <summary>The number of shore source parameters. See <see cref="SetShoreSource"/>.</summary>
 		public const int ShoreParamCount = 12;
 
+		/// <summary>The largest exclusion blob, in bytes, that <see cref="SetExclusions"/> or <see cref="SetDynamicExclusions"/> accepts.</summary>
+		public const int ExclusionRegionSize = 256 * 1024;
+
 		/// <summary>Adopt a successfully created native ocean laid out by 'grid'.</summary>
 		private Ocean(IntPtr handle, OceanWindSeaGrid grid)
 		{
@@ -430,6 +433,36 @@ public sealed partial class View3d
 		}
 
 		/// <summary>
+		/// Set the static water exclusion blob of 'model'. No water is drawn at points inside any volume, of either the static or dynamic blob, whose
+		/// mask has the water bit. 'blob' is one exclusion blob built with its origin at the world origin (for example by Rylogic.Physics
+		/// ExclusionVolume.BuildBlob), of at most <see cref="ExclusionRegionSize"/> bytes; an empty span removes every volume. Use this for zones that
+		/// rarely change. Takes effect from the next frame. Exclusions hide the drawn water only; <see cref="HeightAt"/> still sees the full surface.
+		/// </summary>
+		public unsafe void SetExclusions(Object model, ReadOnlySpan<byte> blob)
+		{
+			// The native ocean validates the blob before copying it into its buffer.
+			fixed (byte* data = blob)
+			{
+				if (!View3D_OceanExclusionsSet(Live, ModelHandle(model), data, checked((uint)blob.Length)))
+					throw new ArgumentException("The ocean exclusion blob was rejected.", nameof(blob));
+			}
+		}
+
+		/// <summary>
+		/// Set the dynamic water exclusion blob of 'model', as <see cref="SetExclusions"/> does for the static blob. Use this for zones that move
+		/// every frame, so replacing them never rebuilds the static zones.
+		/// </summary>
+		public unsafe void SetDynamicExclusions(Object model, ReadOnlySpan<byte> blob)
+		{
+			// The native ocean validates the blob before copying it into its buffer.
+			fixed (byte* data = blob)
+			{
+				if (!View3D_OceanDynamicExclusionsSet(Live, ModelHandle(model), data, checked((uint)blob.Length)))
+					throw new ArgumentException("The ocean exclusion blob was rejected.", nameof(blob));
+			}
+		}
+
+		/// <summary>
 		/// Return the height (m) of the drawn surface at the finite world position ('x', 'y') in the last frame passed to <see cref="Update"/>,
 		/// which must have been called. Positions beyond the domain radius take the height at the domain edge.
 		/// </summary>
@@ -572,6 +605,14 @@ public sealed partial class View3d
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]
 	private static unsafe extern bool View3D_OceanShoreSourceSet(IntPtr ocean, IntPtr obj, IntPtr buffer, uint* shore_params);
+
+	[DllImport(Dll)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe extern bool View3D_OceanExclusionsSet(IntPtr ocean, IntPtr obj, byte* blob, uint size);
+
+	[DllImport(Dll)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe extern bool View3D_OceanDynamicExclusionsSet(IntPtr ocean, IntPtr obj, byte* blob, uint size);
 
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]

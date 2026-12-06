@@ -12,7 +12,8 @@
 //   float OceanShoreHeight(float2 world_xy, uint4 shore_source[3])
 // It returns the ground height (m) below 'world_xy', or NaN where none is known. 'shore_source' is OceanConstants.shore_source, which the
 // caller sets with the ocean's shore source. The source may read its own resources, such as a buffer in VIEW3D_PROCEDURAL_BUFFER1_REGISTER.
-// This file expands the forward pixel entry points 'PSWaterOpaque...' and 'PSWater...'.
+// This file expands the forward pixel entry points 'PSWaterOpaque...' and 'PSWater...'. Both discard pixels inside the ocean's water exclusion volumes
+// (see OceanWaterExcluded), so a wrapping shader that calls RippleShade or WaterShade inherits the exclusions.
 //
 // All foam is one foam texture, revealed by a foam amount in [0, 1]. The texture's alpha channel is a foam pattern in which the values are spread
 // evenly, so the pattern above the threshold '1 - amount' covers that fraction of the surface. The highest values lie on a network of filaments
@@ -427,6 +428,10 @@ void ApplyRainRings(inout PSIn In, float footprint)
 // Shade the opaque curtain at the domain wall: the stock shading with the ripples, and no foam or lip.
 float4 RippleShade(inout PSIn In, bool is_front_face)
 {
+	// No water is drawn inside water exclusion volumes.
+	if (OceanWaterExcluded(In.ws_vert.xyz))
+		discard;
+
 	// Keep the tilted normal in 'In' so the reflection attributes use it too.
 	float4 strength = RippleStrength(In.ws_vert.xy);
 	if ((g_ocean.layout.y & OceanFlagRipples) != 0)
@@ -443,6 +448,10 @@ float4 RippleShade(inout PSIn In, bool is_front_face)
 // Shade a water surface fragment with the stock detail-normal shading, adding the dark lip at the waterline and textured foam.
 float4 WaterShade(inout PSIn In, bool is_front_face)
 {
+	// No water is drawn inside water exclusion volumes. This comes first so excluded pixels pay for nothing else.
+	if (OceanWaterExcluded(In.ws_vert.xyz))
+		discard;
+
 	// Ripples and foam break up reflections and shadow edges, so the water takes a short, coarse reflection march and a single shadow sample.
 	// These are a large part of the water's cost, because it covers much of the screen.
 	g_env_map_max_lane_steps = WaterReflectionLaneSteps;

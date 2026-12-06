@@ -35,6 +35,9 @@ namespace pr::physics::terrain
 	// Surface features narrower than the horizontal step can be missed: this is not a conservative collision query or a
 	// guaranteed earliest intersection. Uses O(1) storage and at most m_max_samples evaluations; exhaustion and invalid
 	// surface values throw, not report a miss.
+	// If Surface also provides Excludes(v3d), a crossing whose surface point it excludes is not a hit: the ray passes through the removed surface,
+	// and the search continues from where the ray next rises above the surface. An origin below ground whose surface point above it is excluded is
+	// treated the same way. The removed solid has no walls, so the ray does not hit the boundary of an excluded region.
 	template <typename Surface>
 	RayCastResult RayCast(Surface const& surface, v4d origin, v4d direction, RayCastOptions const& options = {})
 	{
@@ -76,6 +79,22 @@ namespace pr::physics::terrain
 			// Height of the ray above the surface; positive means the ray point is above ground
 			return origin.z + direction.z * distance - at.m_height;
 		};
+		auto excluded = [&](double distance, SurfaceSample const& at)
+		{
+			// The surface point below or above the ray position at 'distance', tested against the surface's exclusions if it has any.
+			if constexpr (requires { { surface.Excludes(v3d{}) } -> std::convertible_to<bool>; })
+			{
+				auto const position = origin + direction * distance;
+				return static_cast<bool>(surface.Excludes(v3d{position.x, position.y, at.m_height}));
+			}
+			else
+			{
+				// Surfaces without exclusions remove nothing.
+				(void)distance;
+				(void)at;
+				return false;
+			}
+		};
 
 		// A height surface only varies horizontally, so the ray distance between search samples is the horizontal step
 		// scaled by the ray's horizontal speed.
@@ -93,8 +112,8 @@ namespace pr::physics::terrain
 		// A vertical ray stays over the origin's surface point, so the origin's clearance gives the exact crossing
 		if (horizontal_speed == 0 && upper_clearance > 0)
 		{
-			// A ray that rises, or falls less than the clearance, misses
-			if (direction.z >= 0 || upper_clearance > -direction.z * options.m_max_distance)
+			// A ray that rises, or falls less than the clearance, misses. So does a ray through a removed surface point, which is its only crossing.
+			if (direction.z >= 0 || upper_clearance > -direction.z * options.m_max_distance || excluded(0, sample))
 				return result;
 
 			auto const crossing = upper_clearance / -direction.z;
@@ -105,72 +124,94 @@ namespace pr::physics::terrain
 			return result;
 		}
 
-		// March until a sample is below ground. The surface's tangent plane at the last sample predicts where the ray meets it. Sampling slightly
-		// past that point, but never further than the step, usually brackets the crossing within a tolerance without weakening the step's spacing.
-		while (upper_clearance > 0)
+		// Search for crossings until one is not excluded. A vertical ray below an excluded surface point never crosses the surface again.
+		for (;;)
 		{
-			if (upper == options.m_max_distance)
+			// March until a sample is below ground. The surface's tangent plane at the last sample predicts where the ray meets it. Sampling slightly
+			// past that point, but never further than the step, usually brackets the crossing within a tolerance without weakening the step's spacing.
+			while (upper_clearance > 0)
+			{
+				if (upper == options.m_max_distance)
+					return result;
+
+				// The clearance changes by the ray's rise less the surface's rise beneath it, per unit of ray distance
+				auto next = std::min(upper + step, options.m_max_distance);
+				auto const descent = direction.z - (sample.m_gradient_xy.x * direction.x + sample.m_gradient_xy.y * direction.y);
+				if (descent < 0)
+					next = std::min(next, upper + upper_clearance / -descent + options.m_tolerance * 0.4);
+
+				lower = upper;
+				lower_clearance = upper_clearance;
+				upper = next;
+				if (upper == lower)
+					throw std::runtime_error("Terrain raycast step is below coordinate precision");
+
+				sample = evaluate(upper);
+				upper_clearance = clearance(upper, sample);
+			}
+
+			// Refine the detected entry without implying that unobserved intersections were excluded. The secant estimate is
+			// exact for a planar surface, and keeping it at least half a tolerance inside the bracket lets the next estimate
+			// close the bracket from the other side. An estimate within half a tolerance of one end probes nearly a tolerance from
+			// that end instead, so that the crossing is likely between the probe and that end, which closes the bracket at once.
+			// Bisect after two estimates in a row fail to halve the bracket, which bounds the cost on badly curved surfaces to a
+			// small multiple of plain bisection.
+			auto slow_estimates = 0;
+			while (upper - lower > options.m_tolerance)
+			{
+				auto const width = upper - lower;
+				auto middle = lower + width * 0.5;
+				if (slow_estimates < 2)
+				{
+					auto const margin = options.m_tolerance * 0.5;
+					auto const closing = options.m_tolerance * 0.9;
+					auto const secant = lower + width * lower_clearance / (lower_clearance - upper_clearance);
+					middle =
+						upper - secant < margin ? upper - closing :
+						secant - lower < margin ? lower + closing :
+						std::clamp(secant, lower + margin, upper - margin);
+				}
+				if (middle <= lower || middle >= upper)
+					throw std::runtime_error("Terrain raycast tolerance is below coordinate precision");
+
+				auto const middle_sample = evaluate(middle);
+				auto const middle_clearance = clearance(middle, middle_sample);
+				if (middle_clearance > 0)
+				{
+					lower = middle;
+					lower_clearance = middle_clearance;
+				}
+				else
+				{
+					upper = middle;
+					upper_clearance = middle_clearance;
+					sample = middle_sample;
+				}
+				slow_estimates = upper - lower > width * 0.5 ? slow_estimates + 1 : 0;
+			}
+			// A crossing at a surface point that is not excluded is the hit.
+			if (!excluded(upper, sample))
+			{
+				result.m_hit = true;
+				result.m_distance = upper;
+				result.m_position = origin + direction * upper;
+				result.m_surface = sample;
+				return result;
+			}
+			if (horizontal_speed == 0)
 				return result;
 
-			// The clearance changes by the ray's rise less the surface's rise beneath it, per unit of ray distance
-			auto next = std::min(upper + step, options.m_max_distance);
-			auto const descent = direction.z - (sample.m_gradient_xy.x * direction.x + sample.m_gradient_xy.y * direction.y);
-			if (descent < 0)
-				next = std::min(next, upper + upper_clearance / -descent + options.m_tolerance * 0.4);
+			// The crossing is excluded, so the ray passes into removed solid. March on until the ray is above ground again, then search for the next crossing.
+			while (upper_clearance <= 0)
+			{
+				// Each step moves at most the horizontal step, as in the search.
+				if (upper == options.m_max_distance)
+					return result;
 
-			lower = upper;
-			lower_clearance = upper_clearance;
-			upper = next;
-			if (upper == lower)
-				throw std::runtime_error("Terrain raycast step is below coordinate precision");
-
-			sample = evaluate(upper);
-			upper_clearance = clearance(upper, sample);
+				upper = std::min(upper + step, options.m_max_distance);
+				sample = evaluate(upper);
+				upper_clearance = clearance(upper, sample);
+			}
 		}
-
-		// Refine the detected entry without implying that unobserved intersections were excluded. The secant estimate is
-		// exact for a planar surface, and keeping it at least half a tolerance inside the bracket lets the next estimate
-		// close the bracket from the other side. An estimate within half a tolerance of one end probes nearly a tolerance from
-		// that end instead, so that the crossing is likely between the probe and that end, which closes the bracket at once.
-		// Bisect after two estimates in a row fail to halve the bracket, which bounds the cost on badly curved surfaces to a
-		// small multiple of plain bisection.
-		auto slow_estimates = 0;
-		while (upper - lower > options.m_tolerance)
-		{
-			auto const width = upper - lower;
-			auto middle = lower + width * 0.5;
-			if (slow_estimates < 2)
-			{
-				auto const margin = options.m_tolerance * 0.5;
-				auto const closing = options.m_tolerance * 0.9;
-				auto const secant = lower + width * lower_clearance / (lower_clearance - upper_clearance);
-				middle =
-					upper - secant < margin ? upper - closing :
-					secant - lower < margin ? lower + closing :
-					std::clamp(secant, lower + margin, upper - margin);
-			}
-			if (middle <= lower || middle >= upper)
-				throw std::runtime_error("Terrain raycast tolerance is below coordinate precision");
-
-			auto const middle_sample = evaluate(middle);
-			auto const middle_clearance = clearance(middle, middle_sample);
-			if (middle_clearance > 0)
-			{
-				lower = middle;
-				lower_clearance = middle_clearance;
-			}
-			else
-			{
-				upper = middle;
-				upper_clearance = middle_clearance;
-				sample = middle_sample;
-			}
-			slow_estimates = upper - lower > width * 0.5 ? slow_estimates + 1 : 0;
-		}
-		result.m_hit = true;
-		result.m_distance = upper;
-		result.m_position = origin + direction * upper;
-		result.m_surface = sample;
-		return result;
 	}
 }

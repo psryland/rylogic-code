@@ -3304,6 +3304,34 @@ VIEW3D_API BOOL __stdcall View3D_OceanShoreSourceSet(view3d::Ocean ocean, view3d
 	}
 	CatchAndReport(View3D_OceanShoreSourceSet, , FALSE);
 }
+VIEW3D_API BOOL __stdcall View3D_OceanExclusionsSet(view3d::Ocean ocean, view3d::Object object, void const* blob, uint32_t size)
+{
+	try
+	{
+		// A size needs bytes to read.
+		if (blob == nullptr && size != 0)
+			throw std::invalid_argument("Ocean exclusion blob is null");
+
+		DllLockGuard;
+		RequireOcean(ocean).SetExclusions(object, std::span<std::byte const>(static_cast<std::byte const*>(blob), size));
+		return TRUE;
+	}
+	CatchAndReport(View3D_OceanExclusionsSet, , FALSE);
+}
+VIEW3D_API BOOL __stdcall View3D_OceanDynamicExclusionsSet(view3d::Ocean ocean, view3d::Object object, void const* blob, uint32_t size)
+{
+	try
+	{
+		// A size needs bytes to read.
+		if (blob == nullptr && size != 0)
+			throw std::invalid_argument("Ocean exclusion blob is null");
+
+		DllLockGuard;
+		RequireOcean(ocean).SetDynamicExclusions(object, std::span<std::byte const>(static_cast<std::byte const*>(blob), size));
+		return TRUE;
+	}
+	CatchAndReport(View3D_OceanDynamicExclusionsSet, , FALSE);
+}
 VIEW3D_API BOOL __stdcall View3D_OceanHeight(view3d::Ocean ocean, double x_m, double y_m, double& out_height_m)
 {
 	try

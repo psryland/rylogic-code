@@ -44,11 +44,16 @@ static const uint OceanFlagShowRippleStrength = 8;
 // Curtain vertex IDs follow the lattice's, as top and bottom pairs ordered anticlockwise from above.
 static const uint OceanCurtainSegments = 8192;
 
+// The size in bytes of each water exclusion region in the procedural buffer. A region holds one exclusion blob (see
+// pr/physics/terrain/exclusion_volumes.hlsli), so a blob larger than this cannot be drawn.
+static const uint OceanExclusionRegionSize = 256 * 1024;
+
 // The procedural constants block. View3D copies exactly 1024 bytes, so the reserved tail pads the block to that size.
-// The procedural buffer holds five regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
+// The procedural buffer holds seven regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
 // for OceanMaxElements) in order of increasing wavelength, the bathymetry heights as row-major floats from 'layout.w', the wind-sea
-// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', and the foam history
-// from 'foam_history.x'.
+// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', the foam history
+// from 'foam_history.x', and the static and dynamic water exclusion blobs from 'exclusions.x' and 'exclusions.y'. The exclusion blobs have
+// their origin at the world origin, so they are read with world positions.
 // See wind_sea.hlsli for the wind-sea layout, and OceanFoamHistorySide for the foam history.
 // World positions are world metres with the domain centred on the origin.
 struct OceanConstants
@@ -74,7 +79,8 @@ struct OceanConstants
 	float4 foam_churn;      // Offsets, in warp noise cells, of the noise that warps the foam texture in x (xy) and in y (zw). They move slowly so the foam pattern wanders in place. Each is wrapped to [0, OceanFoamNoisePeriod).
 	uint4 shore_source[3];  // Parameters of the caller's shore depth source, which the ocean passes through unchanged. See ocean_forward_ps.hlsli.
 	float4 rain;            // Rain rings: intensity in [0, 1] (x), the largest ring radius in metres (y), the steepest slope of a new ring (z), and the wavelength in metres of a new ring's ripples (w). Zero in any component draws no rings.
-	float4 reserved[39];
+	uint4 exclusions;       // Byte offsets of the static (x) and dynamic (y) water exclusion blobs. See OceanExclusionRegionSize. zw are unused.
+	float4 reserved[38];
 };
 
 // Foam history: two square windows of foam amounts that follow the camera, a near window with fine texels and a far window with coarse ones.

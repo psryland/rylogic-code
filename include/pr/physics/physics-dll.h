@@ -127,6 +127,7 @@ namespace pr::physics
 		WindSea = 27,
 		CylinderShape = 28,
 		TerrainDecal = 29,
+		ExclusionVolume = 30,
 	};
 
 	struct StructHeader
@@ -664,6 +665,47 @@ namespace pr::physics
 	};
 	static_assert(sizeof(TerrainDecalDesc) == 48);
 
+	// The analytic shape of an exclusion volume. Values match 'exclusion_volumes.hlsli'.
+	enum class EExclusionShape : std::uint32_t
+	{
+		Sphere = 0,
+		Box = 1,
+		Capsule = 2,
+		ConvexHull = 3,
+	};
+
+	// The surfaces that an exclusion volume removes, as bit flags. Values match 'exclusion_volumes.hlsli'.
+	enum class EExclusionMask : std::uint32_t
+	{
+		Terrain = 1,
+		Water = 2,
+		Both = 3,
+	};
+
+	// One world-space exclusion volume, in metres. Every element of an array needs its own header, with 'size' equal to sizeof(ExclusionVolumeDesc).
+	// The volume is placed at 'position' with orientation 'rotation', a quaternion (x, y, z, w) that need not be unit length but must not be zero.
+	// Only the members for 'shape' are read:
+	//  Sphere:     'radius'.
+	//  Box:        'half_extents' along the volume's local axes.
+	//  Capsule:    'radius', and 'half_length' along the volume's local Z (the axis segment runs from -half_length to +half_length).
+	//  ConvexHull: 'hull_point_count' (x, y, z) triples at 'hull_points', in volume-local space. They are read only during the call that takes the desc.
+	// Points on a volume's boundary are inside it. See pr::physics::terrain::ExclusionSet for validation limits.
+	struct ExclusionVolumeDesc
+	{
+		StructHeader header;
+		EExclusionShape shape;
+		EExclusionMask mask;
+		double position[3];
+		double rotation[4];
+		double radius;
+		double half_extents[3];
+		double half_length;
+		double const* hull_points;
+		std::uint32_t hull_point_count;
+		std::uint32_t reserved;
+	};
+	static_assert(sizeof(ExclusionVolumeDesc) == 128);
+
 	// Complete immutable baseline terrain settings. Zero spacing selects the engine's shared surface-sampling default.
 	struct TerrainDesc
 	{
@@ -1048,6 +1090,11 @@ extern "C"
 	// Sleeping bodies wake on the next step.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineTerrainDecalsSet(pr::physics::EngineHandle engine, pr::physics::TerrainDecalDesc const* decals, std::uint32_t count);
 
+	// Replace the exclusion volumes on the engine's terrain between completed frames, keeping its recipe, decals and spacing (see
+	// Physics_LandscapeWithExclusions). 'count' may be zero to remove every volume. Fails with InvalidArgument for an invalid volume or when the
+	// engine has no terrain. Physics_EngineTerrainSet replaces the terrain without decals or exclusions. Sleeping bodies wake on the next step.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineTerrainExclusionsSet(pr::physics::EngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count);
+
 	// Replace or disable the independent infinite-height cylindrical boundary between completed frames; null removes it.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineCylindricalBoundarySet(pr::physics::EngineHandle engine, pr::physics::CylindricalBoundaryDesc const* boundary);
 
@@ -1066,6 +1113,26 @@ extern "C"
 	// Write the water-surface height at each of the 'count' world-space XY positions in 'xy' to 'heights', at simulation time 'time_s'.
 	// This is the surface that buoyancy uses: the same elements, wind sea, and depth correction. Fails when the engine has no water.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterHeights(pr::physics::EngineHandle engine, double time_s, pr::physics::Vector2d const* xy, double* heights, std::int32_t count);
+
+	// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes Water are kept. Water inside a volume
+	// is absent: buoyancy sees those parts of a body as dry. The volumes are independent of Physics_EngineWaterSet, so they persist when the water
+	// is replaced or removed. 'count' may be zero. Fails with InvalidArgument for an invalid volume and then keeps the current volumes.
+	// Sleeping bodies wake on the next step.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterExclusionsSet(pr::physics::EngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count);
+
+	// Replace the dynamic water exclusion volumes between completed frames, for volumes that move, such as the hulls of boats. This set is separate
+	// from the static set, so updating it every frame does not rebuild the static data, and it reuses its storage. Semantics are as for
+	// Physics_EngineWaterExclusionsSet; only sleeping bodies that overlap the old or the new volumes wake.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineDynamicWaterExclusionsSet(pr::physics::EngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count);
+
+	// For each of the 'count' world-space points in 'points_xyz' ((x, y, z) triples), write 1 to 'excluded' if the point is inside a static or
+	// dynamic water exclusion volume, and 0 otherwise. Does not need water.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterExcluded(pr::physics::EngineHandle engine, double const* points_xyz, std::uint8_t* excluded, std::int32_t count);
+
+	// For each of the 'count' world-space points in 'points_xyz' ((x, y, z) triples), write 1 to 'wet' if the point is below the water surface
+	// at simulation time 'time_s' (as Physics_EngineWaterHeights) and not inside a water exclusion volume, and 0 otherwise.
+	// Fails when the engine has no water.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterWet(pr::physics::EngineHandle engine, double time_s, double const* points_xyz, std::uint8_t* wet, std::int32_t count);
 
 	// Write the wind-sea table of 'spectrum' for a wind blowing over 'fetch' metres of open water. 'rows' holds bands * speed_count rows, where
 	// row r of band b is at [b * speed_count + r] and describes a steady wind of r * 'speed_step' m/s. Each row is (amplitude of an element
@@ -1108,6 +1175,30 @@ extern "C"
 	// '*required' receives the blob size in bytes, a multiple of four. The blob is written only when 'capacity' is at least that size; otherwise this
 	// fails with BufferTooSmall and 'buffer' is unchanged, so callers can query the size with a null buffer and zero capacity.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeLocalDecals(pr::physics::LandscapeHandle landscape, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required);
+
+	// Create a new immutable landscape that is 'source' with its terrain exclusion volumes replaced by the volumes in 'volumes' whose mask includes
+	// Terrain ('count' may be zero). A terrain-excluding volume removes the solid inside it: a surface point inside a volume is not part of the
+	// surface, so it gives no contact and ray casts pass through it, and solid below the surface inside a volume is empty, which makes holes and
+	// tunnels. Decals are kept. Fails with InvalidArgument for an invalid volume. Destroy the result with Physics_LandscapeDestroy.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeWithExclusions(pr::physics::LandscapeHandle source, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, pr::physics::LandscapeHandle* landscape);
+
+	// Prepare the single-precision exclusion blob for ExclusionContains ('exclusion_volumes.hlsli'), with X and Y relative to 'origin_xy' and Z
+	// absolute. Size queries work as for Physics_LandscapeLocalDecals. A landscape without exclusions gives a header-only blob.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeLocalExclusions(pr::physics::LandscapeHandle landscape, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required);
+
+	// Prepare the single-precision exclusion blob of the 'count' volumes in 'volumes', of every mask, with X and Y relative to 'origin_xy' and Z
+	// absolute. This is for consumers that are not a landscape or engine, such as a renderer that hides water inside the volumes; readers choose
+	// the mask they test. Size queries work as for Physics_LandscapeLocalDecals, and zero volumes give a header-only blob. Fails with InvalidArgument
+	// for an invalid volume, or InvalidStruct for an incompatible header.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_ExclusionBlob(pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required);
+
+	// For each of the 'count' points in 'points_xyz' ((x, y, z) triples, metres), write 1 to 'excluded' if the point is inside a terrain exclusion
+	// volume, and 0 otherwise. Non-finite points are not excluded.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeExcludes(pr::physics::LandscapeHandle landscape, double const* points_xyz, std::uint8_t* excluded, std::uint32_t count);
+
+	// For each of the 'count' XY positions in 'positions_xy' ((x, y) pairs, metres), write 1 to 'excluded' if the surface point at that position
+	// is inside a terrain exclusion volume, so the surface is absent there, and 0 otherwise. Fails with InvalidArgument as for Physics_LandscapeSample.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeSurfaceExcluded(pr::physics::LandscapeHandle landscape, double const* positions_xy, std::uint8_t* excluded, std::uint32_t count);
 
 	// Sample 'count' XY positions in metres, given as consecutive (x, y) pairs in 'positions_xy'. Fails with InvalidArgument if any position is
 	// not finite, is outside the landscape's supported coordinate range, or exceeds supported arithmetic; the contents of 'samples' are then undefined.
