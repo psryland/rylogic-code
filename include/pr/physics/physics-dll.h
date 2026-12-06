@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000B0001U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000C0000U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 4U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
 
@@ -1016,10 +1016,15 @@ extern "C"
 	// and returning zero cancels the remaining work (the call still returns Success). Requires a shader cache directory to have been set.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShaderPrecompile(pr::physics::DllHandle context, int thread_count, int(__stdcall* progress)(void* ctx, int completed, int total), void* ctx);
 
-	// Write a crash dump of the process memory (heaps, stacks and module data, not mapped images) into 'directory' when an exception escapes an engine's step completion; null disables dumps.
+	// Write a crash dump of all committed process memory into 'directory' when an exception escapes an engine's step completion; null disables dumps.
 	// The dump is taken before the failure is unwound, so it shows the code that raised it. At most 'max_dumps' (at least one) are written after each call.
-	// Dumps can be several gigabytes and stop the process while they are written, so this is intended for debugging. The setting is shared by every context token.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps);
+	// Dumps can be several gigabytes and take minutes to write, so this is intended for debugging. The setting is shared by every context token.
+	// The dump is written from a snapshot of the process, so only the failing thread waits for it; other threads pause only while the snapshot is taken.
+	// No dump is written when the engine's D3D12 device has been removed: the fault happened on the GPU, so process memory does not hold its cause.
+	// 'writing_event' is an optional Win32 manual-reset event (null for none), which must be null when dumps are disabled. The engine keeps its own duplicate
+	// of the handle. It sets the event while a dump is being written and resets it when the dump is finished, so another thread can tell the user why the
+	// failing thread has stopped responding.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps, void* writing_event);
 
 	// ABI discovery and error reporting.
 	PHYSICS_API std::uint32_t __stdcall Physics_ApiVersion();

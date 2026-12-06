@@ -2852,18 +2852,22 @@ namespace pr::unittests
 			auto const dump_dir = std::filesystem::temp_directory_path() / std::format("physics-failure-dump-{}", GetCurrentProcessId()) / "nested";
 			std::filesystem::remove_all(dump_dir.parent_path());
 
-			// Contract errors: invalid context, empty directory, and no dump allowance.
-			PR_EXPECT(api.FailureDumpDirectorySet(nullptr, dump_dir.c_str(), 1) == EStatus::InvalidHandle);
-			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, L"", 1) == EStatus::InvalidArgument);
-			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 0) == EStatus::InvalidArgument);
+			// Contract errors: invalid context, empty directory, no dump allowance, and an event while dumps are disabled.
+			auto event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+			PR_EXPECT(event != nullptr);
+			PR_EXPECT(api.FailureDumpDirectorySet(nullptr, dump_dir.c_str(), 1, nullptr) == EStatus::InvalidHandle);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, L"", 1, nullptr) == EStatus::InvalidArgument);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 0, nullptr) == EStatus::InvalidArgument);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, nullptr, 0, event) == EStatus::InvalidArgument);
 			PR_EXPECT(!std::filesystem::exists(dump_dir));
 
-			// Enabling creates the directory up front, so a failing thread never has to create it.
-			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 1) == EStatus::Success);
+			// Enabling creates the directory up front, so a failing thread never has to create it. The engine keeps its own copy of the event.
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, dump_dir.c_str(), 1, event) == EStatus::Success);
 			PR_EXPECT(std::filesystem::is_directory(dump_dir));
+			CloseHandle(event);
 
 			// The setting is shared by the whole process, so restore the disabled default for later tests.
-			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, nullptr, 0) == EStatus::Success);
+			PR_EXPECT(api.FailureDumpDirectorySet(fix.m_context, nullptr, 0, nullptr) == EStatus::Success);
 			std::filesystem::remove_all(dump_dir.parent_path());
 		}
 	};

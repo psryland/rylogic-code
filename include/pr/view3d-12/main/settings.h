@@ -19,6 +19,7 @@ namespace pr::rdr12
 		D2D1_DebugInfo    = 1 << 4,
 		RayTracingSupport = 1 << 5,
 		AllowSoftwareAdapter = 1 << 6,
+		DeviceRemovedDiagnostics = 1 << 7,
 
 		_flags_enum = 0,
 	};
@@ -65,6 +66,14 @@ namespace pr::rdr12
 		RdrSettings& RayTracingSupport(bool enable = true)
 		{
 			m_options = SetBits(m_options, ERdrOptions::RayTracingSupport, enable);
+			return *this;
+		}
+
+		// Record device removed diagnostics (DRED breadcrumbs and page fault data), so a GPU fault can be traced to the command and resource that caused it.
+		// This is cheap compared with the debug layer, which always enables it too.
+		RdrSettings& DeviceRemovedDiagnostics(bool enable = true)
+		{
+			m_options = SetBits(m_options, ERdrOptions::DeviceRemovedDiagnostics, enable);
 			return *this;
 		}
 

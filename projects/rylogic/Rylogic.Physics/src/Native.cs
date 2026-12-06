@@ -10,7 +10,7 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000B0001U;
+	internal const uint ApiVersion = 0x000C0000U;
 	internal const uint StructVersion = 4U;
 	private static IntPtr m_module;
 
@@ -475,7 +475,7 @@ internal static unsafe partial class Native
 	[DllImport(Dll)] internal static extern void Physics_ContextAbandon(IntPtr context);
 	[DllImport(Dll)] internal static extern EStatus Physics_CollectAbandoned(IntPtr context, uint timeout_ms, out uint remaining);
 	[DllImport(Dll, CharSet = CharSet.Unicode)] internal static extern EStatus Physics_ShaderCacheDirectorySet(IntPtr context, string? directory);
-	[DllImport(Dll, CharSet = CharSet.Unicode)] internal static extern EStatus Physics_FailureDumpDirectorySet(IntPtr context, string? directory, uint max_dumps);
+	[DllImport(Dll, CharSet = CharSet.Unicode)] internal static extern EStatus Physics_FailureDumpDirectorySet(IntPtr context, string? directory, uint max_dumps, IntPtr writing_event);
 	[DllImport(Dll)] internal static extern EStatus Physics_ShaderPrecompile(IntPtr context, int thread_count, ShaderPrecompileProgressFn? progress, IntPtr ctx);
 	[DllImport(Dll)] private static extern EStatus Physics_LastError(byte* buffer, uint capacity, out uint required);
 	[DllImport(Dll)] internal static extern EStatus Physics_StructSize(int struct_id, out uint size);

@@ -107,11 +107,13 @@ namespace pr::rdr12
 		PR_INFO_IF(PR_DBG_RDR, AllSet(m_settings.m_options, ERdrOptions::DeviceDebug), "DeviceDebug is enabled");
 		PR_INFO_IF(PR_DBG_RDR, AllSet(m_settings.m_options, ERdrOptions::BGRASupport), "BGRASupport is enabled");
 
+		// Record device removed diagnostics. Must be done before creating the d3d12 device.
+		if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug) || AllSet(m_settings.m_options, ERdrOptions::DeviceRemovedDiagnostics))
+			compute::EnableDeviceRemovedDiagnostics();
+
 		// Enable the debug layer. Must be done before creating the d3d12 device.
 		if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug))
 		{
-			compute::EnableDeviceRemovedDiagnostics();
-
 			D3DPtr<ID3D12Debug> dbg;
 			Check(D3D12GetDebugInterface(__uuidof(ID3D12Debug), (void**)dbg.address_of()));
 			dbg->EnableDebugLayer();
