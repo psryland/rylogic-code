@@ -140,7 +140,8 @@ namespace pr::rdr12
 		RdrSettings MakeRdrSettings(HINSTANCE instance)
 		{
 			// Validate diagnostics before any adapter or factory exists; Debug assertions remain independent of this policy.
-			auto device_debug = ReadDeviceDebugEnvironment();
+			auto device_debug = ReadDiagnosticsEnvironment("VIEW3D_DEVICE_DEBUG");
+			auto device_removed_diagnostics = ReadDiagnosticsEnvironment("VIEW3D_DEVICE_REMOVED_DIAGNOSTICS");
 
 			// Allow falling back to the software (WARP) adapter if the app opts in via the
 			// VIEW3D_ALLOW_SOFTWARE_ADAPTER environment variable. This lets view3d render (slowly)
@@ -153,6 +154,7 @@ namespace pr::rdr12
 
 			return RdrSettings(instance)
 				.DebugLayer(device_debug)
+				.DeviceRemovedDiagnostics(device_removed_diagnostics)
 				.AllowSoftwareAdapter(allow_software_adapter)
 				.DefaultAdapter()
 				.RayTracingSupport();

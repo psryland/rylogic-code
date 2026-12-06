@@ -17,6 +17,11 @@ continue to use `RdrSettings::DebugLayer` explicitly, including its separate GPU
 Other components that create their own compute devices have their own policy and are outside this renderer switch;
 Physics using a View3D device lease shares that device's diagnostic state.
 
+Set `VIEW3D_DEVICE_REMOVED_DIAGNOSTICS=1` to record only device-removal breadcrumbs and page-fault data (DRED), without
+the debug layer. It costs little, so it suits Debug game runs where a GPU fault must be traced to the command list and
+resource that caused it. It accepts the same values, is read at the same time, and is implied by `VIEW3D_DEVICE_DEBUG=1`.
+Native renderer callers use `RdrSettings::DeviceRemovedDiagnostics`.
+
 ## Procedural surface materials
 
 `View3d.ProceduralSurface` adds GPU-evaluated albedo, UV-free normal perturbation, and roughness to an ordinary

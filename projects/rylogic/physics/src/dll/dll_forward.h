@@ -11,6 +11,7 @@
 #include <mutex>
 #include <memory>
 #include <dbghelp.h>
+#include <processsnapshot.h>
 
 namespace pr::physics
 {

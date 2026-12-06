@@ -65,15 +65,31 @@ public sealed class Physics :IDisposable
 	}
 
 	/// <summary>
-	/// Write a crash dump of the process memory (heaps, stacks and module data, not mapped images) into 'directory' when an exception escapes an engine's step completion; null disables dumps.
+	/// Write a crash dump of all committed process memory into 'directory' when an exception escapes an engine's step completion; null disables dumps.
 	/// The dump is taken before the failure is unwound, so it shows the native code that raised it. At most 'max_dumps' (at least one) are written
-	/// after each call. Dumps can be several gigabytes and stop the process while they are written, so this is intended for debugging.
-	/// The setting is shared by every Physics instance in the process.
+	/// after each call. Dumps can be several gigabytes and take minutes to write, so this is intended for debugging. The dump is written from a
+	/// snapshot of the process, so only the failing thread waits for it; other threads keep running.
+	/// The setting is shared by every Physics instance in the process. No dump is written when the engine's GPU device has been removed, because the
+	/// fault happened on the GPU. 'writing_event' (only allowed with a directory) is set while a dump is written and reset afterwards, so another thread
+	/// can tell the user why the failing thread has stopped responding; it must be a manual-reset event, and the engine keeps its own duplicate of the handle.
 	/// </summary>
-	public void SetFailureDumpDirectory(string? directory, uint max_dumps = 1)
+	public void SetFailureDumpDirectory(string? directory, uint max_dumps = 1, EventWaitHandle? writing_event = null)
 	{
 		EnsureOwner();
-		Native.Check(Native.Physics_FailureDumpDirectorySet(Context, directory, max_dumps));
+
+		// Keep the managed handle alive for the call; the native side duplicates it.
+		var handle = writing_event?.SafeWaitHandle;
+		var added = false;
+		try
+		{
+			handle?.DangerousAddRef(ref added);
+			Native.Check(Native.Physics_FailureDumpDirectorySet(Context, directory, max_dumps, handle?.DangerousGetHandle() ?? IntPtr.Zero));
+		}
+		finally
+		{
+			if (added)
+				handle!.DangerousRelease();
+		}
 	}
 
 	/// <summary>

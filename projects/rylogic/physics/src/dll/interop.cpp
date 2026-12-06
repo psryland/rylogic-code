@@ -2034,7 +2034,7 @@ namespace pr::physics
 			try
 			{
 				// Failures that escape step completion are often GPU-dependent and hard to reproduce, so they may be dumped while the throwing stack still exists.
-				RunWithFailureDump([](void* ctx) { static_cast<Engine*>(ctx)->CompleteStep(); }, engine.m_engine.get());
+				RunWithFailureDump([](void* ctx) { static_cast<Engine*>(ctx)->CompleteStep(); }, engine.m_engine.get(), engine.m_engine->Device());
 			}
 			catch (...)
 			{
@@ -2459,7 +2459,7 @@ extern "C"
 		});
 	}
 
-	PhysicsStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps)
+	PhysicsStatus __stdcall Physics_FailureDumpDirectorySet(pr::physics::DllHandle context, wchar_t const* directory, std::uint32_t max_dumps, void* writing_event)
 	{
 		return pr::physics::ApiCall([&]
 		{
@@ -2472,8 +2472,10 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Failure dump directory is empty");
 			if (directory != nullptr && max_dumps == 0)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Failure dump limit must be at least one");
+			if (directory == nullptr && writing_event != nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Failure dump writing event given while dumps are disabled");
 
-			pr::physics::FailureDumpConfigure(directory != nullptr ? std::filesystem::path(directory) : std::filesystem::path{}, max_dumps);
+			pr::physics::FailureDumpConfigure(directory != nullptr ? std::filesystem::path(directory) : std::filesystem::path{}, max_dumps, static_cast<HANDLE>(writing_event));
 		});
 	}
 
