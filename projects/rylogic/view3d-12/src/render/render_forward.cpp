@@ -52,6 +52,60 @@ namespace pr::rdr12
 		}));
 	}
 
+	// Apply the states that a sub-pass imposes on a composed pipeline, after the nugget, instance and material have chosen theirs.
+	static void ApplySubPassState(PipeStateDesc& desc, RenderForward::ESubPass sub_pass)
+	{
+		// The alpha sub-passes test against the K-buffer's opaque depth without writing it, so no override may enable depth writes there
+		switch (sub_pass)
+		{
+			case RenderForward::ESubPass::Opaque:
+			{
+				return;
+			}
+			case RenderForward::ESubPass::Alpha:
+			{
+				desc.Apply(PSO<EPipeState::DepthWriteMask>(D3D12_DEPTH_WRITE_MASK_ZERO));
+				return;
+			}
+			case RenderForward::ESubPass::AlphaWeighted:
+			{
+				desc.Apply(PSO<EPipeState::DepthWriteMask>(D3D12_DEPTH_WRITE_MASK_ZERO));
+				ApplyWeightedBlend(desc);
+				return;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown forward sub-pass");
+			}
+		}
+	}
+
+	// True if the material's alpha can make the stock forward pixel shaders discard pixels. Materials without an alpha component are opaque.
+	static bool MaterialMayDiscard(Material const& material)
+	{
+		// Masked alpha discards below its cutoff. Blended alpha is treated as discarding too, so that only plainly opaque materials skip discards.
+		auto const* alpha = material.Component<materials::Alpha>();
+		if (alpha == nullptr)
+			return false;
+
+		switch (alpha->m_mode)
+		{
+			case materials::EAlphaMode::Opaque:
+			{
+				return false;
+			}
+			case materials::EAlphaMode::Mask:
+			case materials::EAlphaMode::Blend:
+			{
+				return true;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown PBR alpha mode");
+			}
+		}
+	}
+
 	// The procedural sky's low cloud accumulated over frames. The sky shader reads the previous frame's history and writes this frame's.
 	struct RenderForward::SkyHistory
 	{
@@ -111,8 +165,12 @@ namespace pr::rdr12
 		D3DPtr<ID3D12PipelineState> m_write;
 		D3DPtr<ID3D12PipelineState> m_fill;
 
-		// Root parameters of the mirror view's mask pass
-		enum class EMaskParam { Constants, Depth };
+		// Root parameters of the mirror view's mask pass, and of the tile pass that finds which tiles of the main view show the plane
+		enum class EMaskParam { Constants, Tiles };
+		enum class EMaskTilesParam { Constants, Depth, Tiles };
+
+		// The width and height, in main view pixels, of a mask tile. Must match 'ReflectionMaskTileSize' in reflection_mask.hlsl.
+		static constexpr int MaskTileSize = 8;
 
 		// The margin, as a fraction of the viewport height, around the pixels that show the plane within which the mirror view is still drawn.
 		// Waves bend the reflected rays, so the reflection is also read a short distance from the pixel that shows it.
@@ -132,6 +190,11 @@ namespace pr::rdr12
 		// The mask pass's root signature and pipeline state. It writes only the mirror view's depth.
 		D3DPtr<ID3D12RootSignature> m_mask_sig;
 		D3DPtr<ID3D12PipelineState> m_mask;
+
+		// The tile pass's root signature and pipeline state, and the tiles it writes for the mask to read. The tiles cover the back buffer.
+		D3DPtr<ID3D12RootSignature> m_mask_tiles_sig;
+		D3DPtr<ID3D12PipelineState> m_mask_tiles;
+		Texture2DPtr m_mask_tile_tex;
 
 		// Detects whether the mask leaves any mirror pixel open. 'm_open_test' draws a full-screen triangle that passes the depth test only at
 		// open pixels, inside a binary occlusion query. The query result is resolved into 'm_open_predicate', which predicates the mirror's draws,
@@ -174,6 +237,9 @@ namespace pr::rdr12
 			, m_fill()
 			, m_mask_sig()
 			, m_mask()
+			, m_mask_tiles_sig()
+			, m_mask_tiles()
+			, m_mask_tile_tex()
 			, m_open_test()
 			, m_open_query()
 			, m_open_predicate()
@@ -204,11 +270,19 @@ namespace pr::rdr12
 			m_write = ComputePSO(m_sig.get(), shader_code::reflection_plane_write_cs).Create(device, "ReflectionPlaneWritePSO");
 			m_fill = ComputePSO(m_sig.get(), shader_code::reflection_plane_fill_cs).Create(device, "ReflectionPlaneFillPSO");
 
-			// The mask pass reads the main view's depth and writes the mirror view's depth unconditionally. It matches the mirror depth target's
-			// format and sampling, and has no colour target.
+			// The tile pass reads the main view's depth and writes the tiles
+			m_mask_tiles_sig = RootSig(ERootSigFlags::ComputeOnly)
+				.U32(ECBufReg::b0, sizeof(MaskConstants) / sizeof(uint32_t))
+				.SRV(ESRVReg::t0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.UAV(EUAVReg::u0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.Create(device, "ReflectionMaskTilesSig");
+			m_mask_tiles = ComputePSO(m_mask_tiles_sig.get(), shader_code::reflection_mask_tiles_cs).Create(device, "ReflectionMaskTilesPSO");
+
+			// The mask pass reads the tiles and writes the mirror view's depth unconditionally. It matches the mirror depth target's format and
+			// sampling, and has no colour target.
 			m_mask_sig = RootSig(ERootSigFlags::GraphicsOnly)
 				.U32(ECBufReg::b0, sizeof(MaskConstants) / sizeof(uint32_t), D3D12_SHADER_VISIBILITY_PIXEL)
-				.SRV(ESRVReg::t0, 1, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.SRV(ESRVReg::t1, 1, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
 				.Create(device, "ReflectionMaskSig");
 			auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{
 				.pRootSignature = m_mask_sig.get(),
@@ -265,6 +339,45 @@ namespace pr::rdr12
 		}
 	};
 
+	// The clouds' sun shadow, baked each frame over a square of the shadow plane centred below the camera (see cloud_shadow_bake.hlsl).
+	// The scene's shaders read the bake instead of finding the shadow from the cloud field for each vertex or pixel.
+	struct RenderForward::CloudShadowBake
+	{
+		// Root parameters of the bake. The textures are the sky's weather map and cloud noise (t19, t20).
+		enum class EParam { Constants, Textures, Shadow };
+
+		// Matches 'CBufCloudShadowBake' in cloud_shadow_bake.hlsl
+		struct Constants
+		{
+			shaders::CloudConstants clouds;
+			v4 cam;
+		};
+		static_assert(sizeof(Constants) % sizeof(uint32_t) == 0 && sizeof(Constants) / sizeof(uint32_t) <= 62, "The constants must fit in the root signature with the two tables");
+
+		D3DPtr<ID3D12RootSignature> m_sig;
+		D3DPtr<ID3D12PipelineState> m_pso;
+
+		// The baked map, created on first use, and its view and area for the shaders
+		Texture2DPtr m_tex;
+		shaders::fwd::CloudShadowMap m_map;
+
+		explicit CloudShadowBake(ID3D12Device4* device)
+			: m_sig()
+			, m_pso()
+			, m_tex()
+			, m_map()
+		{
+			// The cloud field samples its textures with a wrapping linear sampler at s8 (see cloud_field.hlsli)
+			m_sig = RootSig(ERootSigFlags::ComputeOnly)
+				.U32(ECBufReg::b0, sizeof(Constants) / sizeof(uint32_t))
+				.SRV(ESRVReg::t19, 2, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.UAV(EUAVReg::u0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
+				.Samp(SamDescStatic(ESamReg::s8).addr(D3D12_TEXTURE_ADDRESS_MODE_WRAP).shader_vis(D3D12_SHADER_VISIBILITY_ALL))
+				.Create(device, "CloudShadowBakeSig");
+			m_pso = ComputePSO(m_sig.get(), shader_code::cloud_shadow_bake_cs).Create(device, "CloudShadowBakePSO");
+		}
+	};
+
 	RenderForward::RenderForward(Scene& scene)
 		: RenderStep(Id, scene, scene.wnd().m_gsync)
 		, m_shader(scene.rdr())
@@ -274,6 +387,7 @@ namespace pr::rdr12
 		, m_default_sam(rdr().store().StockSampler(EStockSampler::LinearClamp))
 		, m_sky_histories()
 		, m_reflection_plane(std::make_unique<ReflectionPlane>(scene.d3d(), scene.wnd().m_ds_props.Format, scene.wnd().MultiSampling()))
+		, m_cloud_shadow_bake(std::make_unique<CloudShadowBake>(scene.d3d()))
 		, m_instance_culler(scene.rdr())
 	{
 		// Create the default PSO description
@@ -321,13 +435,14 @@ namespace pr::rdr12
 		psdesc.RTVFormats[1] = RayTracingReflectionAttributeFormat;
 		m_reflection_pipe_state = psdesc;
 
-		// Duplicate the PSO for the alpha pass with some modifications
+		// Duplicate the PSO for the alpha pass with some modifications. The alpha passes test against the K-buffer's single-sampled nearest opaque depth
+		// without writing it, so the hardware rejects hidden fragments before shading (see AlphaKBuffer::ResolveOpaqueDepth).
 		psdesc = *static_cast<D3D12_GRAPHICS_PIPELINE_STATE_DESC const*>(m_default_pipe_state);
 		psdesc.PS = shader_code::forward_alpha_collect_ps;
-		psdesc.DepthStencilState = DepthStateDesc{}.Enabled(false);
+		psdesc.DepthStencilState = DepthStateDesc{}.Func(D3D12_COMPARISON_FUNC_GREATER);
+		psdesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
 		psdesc.NumRenderTargets = 0U;
 		psdesc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
-		psdesc.DSVFormat = DXGI_FORMAT_UNKNOWN;
 		psdesc.SampleDesc = MultiSamp(1, 0);
 		m_alpha_pipe_state = psdesc;
 
@@ -411,7 +526,7 @@ namespace pr::rdr12
 				if (materials::OverlayPixelFamily(material, m_step_id) != nullptr)
 				{
 					auto desc = sk.Group() == ESortGroup::AlphaWeighted ? m_alpha_weighted_pipe_state : m_default_pipe_state;
-					ComposePipeline(desc, nug, inst, material, *pass, false, false);
+					ComposePipeline(desc, nug, inst, material, *pass, EPopulationDraw::None, false);
 				}
 
 				// Add an element to the draw list
@@ -422,7 +537,7 @@ namespace pr::rdr12
 	}
 
 	// Compose the pipeline state for one forward draw.
-	void RenderForward::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, bool population, bool mirrored) const
+	void RenderForward::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, EPopulationDraw population, bool mirrored) const
 	{
 		// The material selects its shaders after the geometry and caller-owned overrides, so it can validate and replace the final stock state.
 		ApplyGeometryPipeline(desc, nugget);
@@ -440,9 +555,38 @@ namespace pr::rdr12
 				default: throw std::runtime_error("Unknown cull mode");
 			}
 		}
-		if (!population)
-			return;
 
+		// Only population draws replace shaders
+		switch (population)
+		{
+			case EPopulationDraw::None:
+			{
+				return;
+			}
+			case EPopulationDraw::Dithered:
+			{
+				break;
+			}
+			case EPopulationDraw::Steady:
+			{
+				// Steady entries never dither, so opaque materials can use the stock PBR shaders' never-discarding twins. The GPU can then reject hidden
+				// pixels before shading them. Masked materials still need their alpha test, so they keep the discarding shaders. The twins replace only
+				// the opaque sub-pass shaders; other sub-passes have no twin.
+				if (nugget.m_variant != AlphaNugget && !MaterialMayDiscard(material))
+				{
+					auto ps = desc.Get<EPipeState::PS>().pShaderBytecode;
+					if (ps == shader_code::forward_pbr_ps.pShaderBytecode)
+						desc.Apply(PSO<EPipeState::PS>(shader_code::forward_opaque_pbr_ps));
+					else if (ps == shader_code::forward_texn_pbr_ps.pShaderBytecode)
+						desc.Apply(PSO<EPipeState::PS>(shader_code::forward_opaque_texn_pbr_ps));
+				}
+				break;
+			}
+			default:
+			{
+				throw std::runtime_error("Unknown population draw kind");
+			}
+		}
 		// Population draws place vertices with the population vertex shaders. Procedural vertex shader overlays (accepted by population admission)
 		// place population vertices themselves, so they are kept. Stock vertex shaders are swapped for their population variants. Skinned LOD models
 		// use the variants that pose each instance from the payload.
@@ -493,6 +637,7 @@ namespace pr::rdr12
 		m_cmd_list.SetDescriptorHeaps({ des_heaps.begin(), des_heaps.size() });
 		m_alp_list.SetDescriptorHeaps({ des_heaps.begin(), des_heaps.size() });
 		PrepareSkyHistory(frame);
+		PrepareCloudShadow();
 
 		// Set the viewport and scissor rect.
 		auto const& vp = scn().m_viewport;
@@ -555,7 +700,9 @@ namespace pr::rdr12
 			ProjectReflectionPlane(frame);
 			BindFrameResources(m_alp_list);
 
-			m_alp_list.OMSetRenderTargets({}, FALSE, nullptr);
+			// Reduce the opaque depth to the 1x depth buffer that the alpha passes test against. The alpha shaders also sample the multi-sampled depth.
+			kbuf.ResolveOpaqueDepth(m_alp_list, frame.bb_main(), wnd().m_ds_props.Format);
+			m_alp_list.OMSetRenderTargets({}, FALSE, &kbuf.m_opaque_depth_1x->m_dsv.m_cpu);
 
 			BarrierBatch bb(m_alp_list);
 			bb.Transition(frame.bb_main().m_depth_stencil.get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -596,7 +743,7 @@ namespace pr::rdr12
 				bb_weighted.Commit();
 
 				D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { kbuf.m_weighted_behind->m_rtv.m_cpu, kbuf.m_weighted_front->m_rtv.m_cpu, kbuf.m_weighted_reveal->m_rtv.m_cpu, kbuf.m_weighted_add_behind->m_rtv.m_cpu, kbuf.m_weighted_add_front->m_rtv.m_cpu };
-				m_alp_list.OMSetRenderTargets({ rtvs, _countof(rtvs) }, FALSE, nullptr);
+				m_alp_list.OMSetRenderTargets({ rtvs, _countof(rtvs) }, FALSE, &kbuf.m_opaque_depth_1x->m_dsv.m_cpu);
 				DrawNuggets(frame, m_alp_list, m_alpha_weighted_pipe_state, std::span{ *drawlist }.subspan(s_cast<size_t>(weighted_start), s_cast<size_t>(alpha_end - weighted_start)), weighted_start, ESubPass::AlphaWeighted);
 			}
 
@@ -649,8 +796,8 @@ namespace pr::rdr12
 		// so its states are collected whenever a reflection plane can be projected. See 'ReflectionPlaneNeeded'.
 		auto const mirror = kbuf && !All(scn().m_reflection_plane == v4::Zero());
 
-		// Add the states of one nugget drawn from 'base', with the fill mode variants that 'DrawNugget' applies. 'weighted' restores the weighted pass blend.
-		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, bool population, bool mirrored, bool weighted = false)
+		// Add the states of one nugget drawn from 'base' in 'sub_pass', with the fill mode variants that 'DrawNugget' applies
+		auto add = [&](PipeStateDesc const& base, Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population, bool mirrored, ESubPass sub_pass = ESubPass::Opaque)
 		{
 			// Draws without a pass for this step are skipped, as in 'DrawNuggets'
 			auto material_override = FindMaterial(instance);
@@ -661,8 +808,7 @@ namespace pr::rdr12
 
 			auto desc = base;
 			ComposePipeline(desc, nugget, instance, material, *pass, population, mirrored);
-			if (weighted)
-				ApplyWeightedBlend(desc);
+			ApplySubPassState(desc, sub_pass);
 
 			// The point fill mode is a diagnostic view, so its pipelines are created when first drawn
 			auto const fill_mode = nugget.FillMode() != EFillMode::Default ? nugget.FillMode() : scn().FillMode();
@@ -700,7 +846,7 @@ namespace pr::rdr12
 		};
 
 		// Add the states of an opaque draw, including its mirror variant
-		auto add_opaque = [&](Nugget const& nugget, BaseInstance const& instance, bool population)
+		auto add_opaque = [&](Nugget const& nugget, BaseInstance const& instance, EPopulationDraw population)
 		{
 			// The mirror view draws every opaque group, including the skybox
 			add(opaque_state, nugget, instance, population, false);
@@ -715,13 +861,13 @@ namespace pr::rdr12
 			{
 				auto const group = dle.m_sort_key.Group();
 				if (!kbuf || group < ESortGroup::Alpha)
-					add_opaque(*dle.m_nugget, *dle.m_instance, false);
+					add_opaque(*dle.m_nugget, *dle.m_instance, EPopulationDraw::None);
 				else if (group < ESortGroup::AlphaWeighted)
-					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, false, false);
+					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::Alpha);
 				else if (group < ESortGroup::PostAlpha)
-					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, false, false, true);
+					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::AlphaWeighted);
 				else
-					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, false, false);
+					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
 			}
 		}
 
@@ -730,9 +876,12 @@ namespace pr::rdr12
 		{
 			for (auto const& proxy : pop->m_proxies)
 			{
+				// Proxies parallel the lists, and a list's kind selects its pixel shaders
+				auto const& list = pop->m_lists[s_cast<size_t>(&proxy - pop->m_proxies.data())];
+				auto const kind = list.m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
 				PopulationNuggets(proxy, m_step_id, [&](Nugget const& nug, Material const&)
 				{
-					add_opaque(nug, proxy.m_base, true);
+					add_opaque(nug, proxy.m_base, kind);
 				});
 			}
 		}
@@ -814,6 +963,68 @@ namespace pr::rdr12
 		history.m_prev_cloud_drift = cloud_drift;
 		history.m_valid = true;
 		++history.m_frame;
+	}
+
+	// Bake the clouds' sun shadow for this frame
+	void RenderForward::PrepareCloudShadow()
+	{
+		// Bake only when the sky's clouds shade the sun, which needs the sun above the horizon (see CloudSunShadow).
+		// Otherwise the shaders get no map and fall back to their own handling.
+		m_shader.m_cloud_shadow_map = nullptr;
+		auto const* sky = scn().CloudSky();
+		if (sky == nullptr)
+			return;
+
+		auto cb = CloudShadowBake::Constants{};
+		Descriptor textures[3];
+		if (!sky->CloudShadows(cb.clouds, textures) || cb.clouds.shadow_strength <= 0 || cb.clouds.sun_direction.z <= 0.01f)
+			return;
+
+		auto& bake = *m_cloud_shadow_bake;
+		auto pix_scope = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF9FB8D0, "View3D::CloudShadowBake");
+
+		// Create the map on first use. It is read by every shader stage between bakes.
+		if (bake.m_tex == nullptr)
+		{
+			ResourceFactory factory(rdr());
+			auto desc = ResDesc::Tex2D(Image{ PR_SKY_CLOUD_SHADOW_MAP_SIZE, PR_SKY_CLOUD_SHADOW_MAP_SIZE, nullptr, DXGI_FORMAT_R16_FLOAT }, 1U, EUsage::UnorderedAccess)
+				.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			bake.m_tex = factory.CreateTexture2D(TextureDesc(AutoId, desc).name("CloudShadowBake"));
+		}
+
+		// Centre the area on the shadow plane position below the camera (see CloudSunShadowPlane), snapped to whole texels so the texel centres do not
+		// move with the camera. Shifting texel centres would make the filtered shadow shimmer as the camera moves.
+		auto const& w2sky = cb.clouds.world_to_sky;
+		auto const cam_sky = w2sky * v4(scn().m_cam.CameraToWorld().pos.xyz, 0.0f);
+		auto const sun = cb.clouds.sun_direction;
+		auto const plane_x = cam_sky.x - (sun.x / sun.z) * cam_sky.z;
+		auto const plane_y = cam_sky.y - (sun.y / sun.z) * cam_sky.z;
+		auto const texel = PR_SKY_CLOUD_SHADOW_TEXEL;
+		auto const half_size = 0.5f * PR_SKY_CLOUD_SHADOW_MAP_SIZE * texel;
+		auto const inv_size = 1.0f / (PR_SKY_CLOUD_SHADOW_MAP_SIZE * texel);
+		auto const area = v4(std::floor(plane_x / texel) * texel - half_size, std::floor(plane_y / texel) * texel - half_size, inv_size, inv_size);
+		cb.clouds.shadow_area = area;
+		cb.cam = v4(cam_sky.x, cam_sky.y, 0.0f, 0.0f);
+
+		// Bind the constants, the sky's weather map and cloud noise, and the map
+		using EParam = CloudShadowBake::EParam;
+		Descriptor field_textures[] = { textures[1], textures[2] };
+		BarrierBatch bb(m_cmd_list);
+		bb.Transition(bake.m_tex->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		bb.Commit();
+		m_cmd_list.SetComputeRootSignature(bake.m_sig.get());
+		m_cmd_list.SetComputeRoot32BitConstants(EParam::Constants, sizeof(cb) / sizeof(uint32_t), &cb, 0);
+		m_cmd_list.SetComputeRootDescriptorTable(EParam::Textures, wnd().m_heap_view.Add(std::span<Descriptor const>{ field_textures }));
+		m_cmd_list.SetComputeRootDescriptorTable(EParam::Shadow, wnd().m_heap_view.Add(bake.m_tex->m_uav));
+
+		// One thread per texel in 8x8 groups. The scene's draws read the map afterwards.
+		m_cmd_list.SetPipelineState(bake.m_pso.get());
+		m_cmd_list.Dispatch((PR_SKY_CLOUD_SHADOW_MAP_SIZE + 7) / 8, (PR_SKY_CLOUD_SHADOW_MAP_SIZE + 7) / 8, 1);
+		bb.Transition(bake.m_tex->m_res.get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		bb.Commit();
+
+		bake.m_map = shaders::fwd::CloudShadowMap{ .m_srv = bake.m_tex->m_srv, .m_area = area };
+		m_shader.m_cloud_shadow_map = &bake.m_map;
 	}
 
 	// True when this frame needs the reflection of the scene's reflection plane
@@ -924,6 +1135,19 @@ namespace pr::rdr12
 			rp.m_mirror_colour = factory.CreateTexture2D(TextureDesc(AutoId, col_desc).rtv_format(ToSRGB(rt_format)).srv_format(ToSRGB(rt_format)).name("ReflectionMirrorColour"));
 			rp.m_mirror_depth = factory.CreateTexture2D(TextureDesc(AutoId, dep_desc).dsv_format(ds_format).srv_format(DepthSrvFormat(ds_format)).name("ReflectionMirrorDepth"));
 		}
+
+		// Size the mask tiles to cover the back buffer, so any viewport within it is covered
+		auto const bb_size = wnd().RenderTargetSize();
+		auto const tw = (bb_size.x + ReflectionPlane::MaskTileSize - 1) / ReflectionPlane::MaskTileSize;
+		auto const th = (bb_size.y + ReflectionPlane::MaskTileSize - 1) / ReflectionPlane::MaskTileSize;
+		if (rp.m_mask_tile_tex == nullptr ||
+			s_cast<int>(rp.m_mask_tile_tex->m_res->GetDesc().Width) != tw ||
+			s_cast<int>(rp.m_mask_tile_tex->m_res->GetDesc().Height) != th)
+		{
+			ResourceFactory factory(rdr());
+			auto tile_desc = ResDesc::Tex2D(Image{ tw, th, nullptr, DXGI_FORMAT_R8_UINT }, 1U, EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			rp.m_mask_tile_tex = factory.CreateTexture2D(TextureDesc(AutoId, tile_desc).name("ReflectionMaskTiles"));
+		}
 		rp.m_active = true;
 	}
 
@@ -949,13 +1173,15 @@ namespace pr::rdr12
 		// pixels where water is seen need the reflection, but the scene is drawn from below the plane with nothing hiding it, so drawing all pixels
 		// costs far more than the main view. The main view's opaques are complete, so its depth tells which pixels show the plane.
 		{
-			// The main depth is read as a shader resource while the mask writes the mirror depth
+			// The tile pass reads the main depth while the mask writes the mirror depth
 			auto pix_mask = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5EC8D5, "View3D::ReflectionMask");
 			auto& bb_main = frame.bb_main();
 			auto const& cam = scn().m_cam;
 			auto const& vp = scn().m_viewport;
+			auto* tiles = rp.m_mask_tile_tex->m_res.get();
 			BarrierBatch bb(m_cmd_list);
-			bb.Transition(bb_main.m_depth_stencil.get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			bb.Transition(bb_main.m_depth_stencil.get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Transition(tiles, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Commit();
 
 			// Mirror pixels map onto blocks of the viewport's pixels from its top-left corner, as the mirror source does in 'ProjectReflectionPlane'
@@ -969,12 +1195,24 @@ namespace pr::rdr12
 				.load = v4(vp.TopLeftX, vp.TopLeftY, ReflectionPlane::MaskMarginFraction * vp.Height, 1.0f / scn().m_reflection_resolution_scale),
 				.bounds = v4(s_cast<float>(lo.x), s_cast<float>(lo.y), s_cast<float>(hi.x), s_cast<float>(hi.y)),
 			};
+			// Mark the tiles of the viewport that show the plane, testing each main view pixel once
+			using EMaskTilesParam = ReflectionPlane::EMaskTilesParam;
+			m_cmd_list.SetPipelineState(rp.m_mask_tiles.get());
+			m_cmd_list.SetComputeRootSignature(rp.m_mask_tiles_sig.get());
+			m_cmd_list.SetComputeRoot32BitConstants(EMaskTilesParam::Constants, cb);
+			m_cmd_list.SetComputeRootDescriptorTable(EMaskTilesParam::Depth, wnd().m_heap_view.Add(bb_main.m_depth_srv));
+			m_cmd_list.SetComputeRootDescriptorTable(EMaskTilesParam::Tiles, wnd().m_heap_view.Add(rp.m_mask_tile_tex->m_uav));
+			m_cmd_list.Dispatch((hi.x - lo.x + ReflectionPlane::MaskTileSize) / ReflectionPlane::MaskTileSize, (hi.y - lo.y + ReflectionPlane::MaskTileSize) / ReflectionPlane::MaskTileSize, 1);
+			bb.Transition(tiles, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			bb.Commit();
+
+			// Close the mirror pixels with no tile showing the plane near them
 			using EMaskParam = ReflectionPlane::EMaskParam;
 			m_cmd_list.OMSetRenderTargets({}, FALSE, &dsv);
 			m_cmd_list.SetPipelineState(rp.m_mask.get());
 			m_cmd_list.SetGraphicsRootSignature(rp.m_mask_sig.get());
 			m_cmd_list.SetGraphicsRoot32BitConstants(EMaskParam::Constants, cb);
-			m_cmd_list.SetGraphicsRootDescriptorTable(EMaskParam::Depth, wnd().m_heap_view.Add(bb_main.m_depth_srv));
+			m_cmd_list.SetGraphicsRootDescriptorTable(EMaskParam::Tiles, wnd().m_heap_view.Add(rp.m_mask_tile_tex->m_srv));
 			m_cmd_list.IASetPrimitiveTopology(ETopo::TriList);
 			m_cmd_list.DrawInstanced(3, 1, 0, 0);
 
@@ -1063,6 +1301,11 @@ namespace pr::rdr12
 		bb.Transition(rp.m_final->m_res.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		bb.Commit();
 
+		// The mirror view's open test tells whether any pixel shows the plane (see 'DrawMirror'). When none does, the GPU skips the passes and
+		// clears the final reflection instead, which is what the passes produce when every mirror pixel is masked.
+		if (rp.m_active)
+			m_alp_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 		UINT const cleared[4] = { 0, 0, 0, 0 };
 		m_alp_list.ClearUnorderedAccessViewUint(wnd().m_heap_view.Add(rp.m_key->m_uav), rp.m_key->m_uav.m_cpu, rp.m_key->m_res.get(), cleared);
 		bb.UAV(rp.m_key->m_res.get());
@@ -1148,6 +1391,18 @@ namespace pr::rdr12
 		m_alp_list.Dispatch((s_cast<int>(vp.Width) + 7) / 8, (s_cast<int>(vp.Height) + 7) / 8, 1);
 		bb.UAV(rp.m_final->m_res.get());
 		bb.Commit();
+
+		// Clear the final reflection when the passes were skipped
+		if (rp.m_active)
+		{
+			// Reverse the predicate so only the clear runs when nothing is open
+			float const no_reflection[4] = { 0, 0, 0, 0 };
+			m_alp_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+			m_alp_list.ClearUnorderedAccessViewFloat(wnd().m_heap_view.Add(rp.m_final->m_uav), rp.m_final->m_uav.m_cpu, rp.m_final->m_res.get(), no_reflection);
+			m_alp_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+			bb.UAV(rp.m_final->m_res.get());
+			bb.Commit();
+		}
 
 		// The alpha draws read the final reflection, and the colour targets return to their normal states
 		bb.Transition(rp.m_final->m_res.get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1296,8 +1551,13 @@ namespace pr::rdr12
 			if (reflection && !pop->Reflected())
 				continue;
 
-			// Classify the population's instances for this view
-			set.m_lists.push_back(rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *pop.get(), view, m_step_id));
+			// Classify the population's instances for this view. Steady entries draw separately only where 'ComposePipeline' gives them
+			// never-discarding pixel shaders; elsewhere the extra draw would use the same shaders and only add cost.
+			auto split_steady = [](Nugget const& nug, Material const& material)
+			{
+				return nug.m_variant != AlphaNugget && !MaterialMayDiscard(material);
+			};
+			set.m_lists.push_back(rdr().PopulationCulling().Cull(m_cmd_list, m_upload_buffer, m_gsync, *pop.get(), view, m_step_id, split_steady));
 		}
 
 		// Each (LOD, nugget) draw takes its element constants from the LOD's proxy instance, and its sort group from its population
@@ -1464,9 +1724,9 @@ namespace pr::rdr12
 				continue;
 
 			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
-			ComposePipeline(desc, nugget, instance, material, *pass, population != nullptr, m_mirrored);
-			if (sub_pass == ESubPass::AlphaWeighted)
-				ApplyWeightedBlend(desc);
+			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
+			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
+			ApplySubPassState(desc, sub_pass);
 
 			if (!frame_resources_bound)
 				bind_frame_resources();
@@ -1551,7 +1811,7 @@ namespace pr::rdr12
 			counts.m_forward += 1;
 			counts.m_forward_indirect += population != nullptr || instance_view != nullptr ? 1 : 0;
 			if (population != nullptr)
-				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed));
+				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed), population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_indexed + PopulationCuller::ArgCountOffset));
 			else if (instance_view != nullptr)
 				cmd_list.ExecuteIndirect(rdr().DrawSignature(true), 1, instance_view, 0);
 			else
@@ -1563,7 +1823,7 @@ namespace pr::rdr12
 			counts.m_forward += 1;
 			counts.m_forward_indirect += population != nullptr || instance_view != nullptr ? 1 : 0;
 			if (population != nullptr)
-				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex));
+				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex), population->m_lists->m_scratch, s_cast<UINT64>(population->m_draw->m_args_vertex + PopulationCuller::ArgCountOffset));
 			else if (instance_view != nullptr)
 				cmd_list.ExecuteIndirect(rdr().DrawSignature(false), 1, instance_view, 0);
 			else

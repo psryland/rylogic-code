@@ -64,7 +64,7 @@ namespace pr::rdr12
 			uint32_t list;
 			uint32_t count;
 			uint32_t start;
-			uint32_t pad;
+			uint32_t span;
 		};
 
 		// Root parameters of the classification kernels.
@@ -335,8 +335,9 @@ namespace pr::rdr12
 		if (payload_size != 0)
 			m_payload = CreateBuffer(device, payload_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, "Population:Payload");
 
-		// Give each (prototype, LOD) a visible list, and record each prototype's classification constants. Prototypes are immutable, so the table
-		// is uploaded once. An unused fade-out band starts beyond any distance. An unused fade-in band is already [0, 0], which rejects nothing.
+		// Give each (prototype, LOD) a steady and a dithered visible list, and record each prototype's classification constants. Prototypes are
+		// immutable, so the table is uploaded once. An unused fade-out band starts beyond any distance. An unused fade-in band is already [0, 0],
+		// which rejects nothing.
 		auto table = std::vector<PrototypeConstants>{};
 		for (int p = 0, pend = isize(m_prototypes); p != pend; ++p)
 		{
@@ -355,7 +356,8 @@ namespace pr::rdr12
 			{
 				constants.lod_size[lod / 4][lod % 4] = proto.m_lods[lod].m_min_size;
 				constants.lod_fade[lod / 4][lod % 4] = proto.m_lods[lod].m_transition;
-				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod });
+				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod, .m_dithered = false });
+				m_lists.push_back(List{ .m_prototype = p, .m_lod = lod, .m_dithered = true });
 			}
 			table.push_back(constants);
 		}
@@ -964,7 +966,7 @@ namespace pr::rdr12
 	}
 
 	// Classify 'pop' for 'view'.
-	PopulationViewLists PopulationCuller::Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step)
+	PopulationViewLists PopulationCuller::Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step, PopulationSteadySplit split_steady)
 	{
 		// The world-space side planes of the frustum, from the rows of the world to clip transform. Inside means 'dot(n, p) + d >= 0'.
 		v4 planes[4];
@@ -1036,6 +1038,9 @@ namespace pr::rdr12
 		}
 
 		// Build the draw list: an indexed and a non-indexed argument record for each drawable nugget of each list.
+		// The steady and dithered lists of a (prototype, LOD) are adjacent in the view buffer, so one draw can cover both by spanning two lists.
+		// Every draw costs GPU time even when its lists are empty, so the lists are drawn separately only for nuggets whose steady entries
+		// draw with different shaders. Both lists' proxies draw the same LOD model, so they have the same nuggets.
 		auto header_size = pop.HeaderSize();
 		auto lists = PopulationViewLists{ .m_population = &pop, .m_scratch = nullptr, .m_list_base = 0, .m_offsets = s_cast<uint32_t>(PopulationHeaderOffsets(isize(pop.m_lists))), .m_draws = {} };
 		auto args = std::vector<ArgTemplate>{};
@@ -1043,19 +1048,29 @@ namespace pr::rdr12
 		lists.m_draws.reserve(isize(pop.m_lists) * 2);
 		for (int list = 0, lend = isize(pop.m_lists); list != lend; ++list)
 		{
-			auto const& [prototype, lod] = pop.m_lists[list];
-			PopulationNuggets(pop.m_proxies[list], step, [&](Nugget const& nug, Material const&)
+			auto const& [prototype, lod, dithered] = pop.m_lists[list];
+			PopulationNuggets(pop.m_proxies[list], step, [&](Nugget const& nug, Material const& material)
 			{
+				// A steady list draws alone only when its nugget splits, and then the dithered list draws alone too. Otherwise the steady
+				// list's draw spans the dithered list, which follows it, and draws its entries with the dithered list's shaders.
+				auto split = split_steady != nullptr && split_steady(nug, material);
+				if (dithered && !split)
+					return;
+
+				auto span = dithered || split ? 1U : 2U;
+				auto draw_list = span == 2 ? list + 1 : list;
+
 				// Records 2k and 2k+1 are the indexed and non-indexed draws of the nugget.
 				auto i = isize(args);
-				args.push_back(ArgTemplate{ .list = s_cast<uint32_t>(list), .count = s_cast<uint32_t>(nug.m_irange.size()), .start = s_cast<uint32_t>(nug.m_irange.m_beg), .pad = 0 });
-				args.push_back(ArgTemplate{ .list = s_cast<uint32_t>(list), .count = s_cast<uint32_t>(nug.m_vrange.size()), .start = s_cast<uint32_t>(nug.m_vrange.m_beg), .pad = 0 });
+				args.push_back(ArgTemplate{ .list = s_cast<uint32_t>(list), .count = s_cast<uint32_t>(nug.m_irange.size()), .start = s_cast<uint32_t>(nug.m_irange.m_beg), .span = span });
+				args.push_back(ArgTemplate{ .list = s_cast<uint32_t>(list), .count = s_cast<uint32_t>(nug.m_vrange.size()), .start = s_cast<uint32_t>(nug.m_vrange.m_beg), .span = span });
 				lists.m_draws.push_back(PopulationViewDraw{
-					.m_proxy = &pop.m_proxies[list],
+					.m_proxy = &pop.m_proxies[draw_list],
 					.m_nugget = &nug,
 					.m_prototype = prototype,
 					.m_lod = lod,
 					.m_list = list,
+					.m_dithered = dithered || span == 2,
 					.m_args_indexed = header_size + int64_t(i + 0) * ArgStride,
 					.m_args_vertex = header_size + int64_t(i + 1) * ArgStride,
 				});
@@ -1162,7 +1177,7 @@ namespace pr::rdr12
 	// The size of the classification scratch buffer that 'Cull' uses for 'pop' and 'step'.
 	int64_t PopulationCuller::ViewSize(Population const& pop, ERenderStep step) const
 	{
-		// Each drawn nugget of each list has an indexed and a non-indexed argument record, as in 'Cull'.
+		// Allow an indexed and a non-indexed argument record for each drawn nugget of each list. 'Cull' uses fewer when one draw spans two lists.
 		auto arg_count = int64_t{};
 		for (auto const& proxy : pop.m_proxies)
 			PopulationNuggets(proxy, step, [&](Nugget const&, Material const&) { arg_count += 2; });

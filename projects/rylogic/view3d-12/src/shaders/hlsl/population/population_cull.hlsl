@@ -6,20 +6,23 @@
 //
 // The renderer records these kernels in order for each (population, view) pair. All prototypes of the population are classified together:
 //  - Clear:   zero the list header.
-//  - Count:   count the visible entries of each (prototype, LOD) list.
+//  - Count:   count the visible entries of each (prototype, LOD, dither) list.
+//             Each (prototype, LOD) has a steady list, whose entries draw every pixel, then a dithered list, whose entries discard some pixels.
+//             Steady entries can be drawn with pixel shaders that never discard, so the GPU can reject hidden pixels before shading them.
 //  - Prefix:  turn the counts into list offsets, and write the indirect draw arguments.
 //  - Scatter: write the visible entries into the lists.
 // Count and Scatter make the same decision for each instance, so the counts match the entries written.
 //
 // View buffer layout (bytes):
 //  [0, header_size)          the list header (see VIEW3D_POPULATION_HEADER_*)
-//  [header_size, list_base)  indirect draw argument records, 'ArgStride' bytes each
+//  [header_size, list_base)  indirect draw argument records with their draw counts, 'ArgStride' bytes each
 //  [list_base, ...)          the visible list entries, 8 bytes each
 #include "view3d-12/src/shaders/hlsl/types.hlsli"
 #include "pr/view3d-12/shaders/population.hlsli"
 
-// The size of an indirect draw argument record (D3D12_DRAW_INDEXED_ARGUMENTS, and D3D12_DRAW_ARGUMENTS padded to the same size).
-static const uint ArgStride = 20;
+// The size of an indirect draw argument record: D3D12_DRAW_INDEXED_ARGUMENTS (or D3D12_DRAW_ARGUMENTS padded to the same size), then a draw count word
+// that is used as the 'ExecuteIndirect' count buffer. Mirrors 'PopulationCuller::ArgStride'.
+static const uint ArgStride = 24;
 
 // Diagnostic counters in the header, at VIEW3D_POPULATION_HEADER_DIAG. After the draws, the renderer copies the header to a readback buffer
 // without waiting for the GPU; 'Population::Stats' reads the copy once the GPU has completed the frame (see View3D_PopulationStats).
@@ -36,7 +39,7 @@ struct CullConstants
 	float size_scale;     // Projected radius in pixels = radius * size_scale / distance (no division for orthographic).
 	uint arg_count;       // The number of indirect argument records.
 	uint list_base;       // Byte offset of the first list entry.
-	uint list_count;      // The number of visible lists: one per (prototype, LOD).
+	uint list_count;      // The number of visible lists: a steady and a dithered list per (prototype, LOD).
 	uint prototype_count; // The number of prototypes.
 	uint header_size;     // The size of the list header in bytes.
 	float coverage;       // The fraction of each entry's pixels that are drawn, in [0,1]. See ApplyCoverage.
@@ -52,7 +55,7 @@ struct PrototypeConstants
 	float4 fade;                                     // Origin distance bands: x,y = fade-in start and width, z,w = fade-out start and width. See Classify.
 	float draw_distance;                             // Instances whose bounding sphere is further than this are culled. Zero means unlimited.
 	uint lod_count;                                  // The number of LODs in the prototype.
-	uint list_first;                                 // The list of the prototype's first LOD. Its other LODs use the following lists.
+	uint list_first;                                 // The steady list of the prototype's first LOD. See ListOf.
 	uint pad;
 };
 
@@ -68,10 +71,10 @@ struct VisibleBlock
 // The template of an indirect draw argument record.
 struct ArgTemplate
 {
-	uint list;    // The visible list that the draw renders. Selects the instance count.
+	uint list;    // The first visible list that the draw renders. Selects the instance count.
 	uint count;   // The index count (indexed) or vertex count (non-indexed) of the nugget.
 	uint start;   // The first index (indexed) or vertex (non-indexed) of the nugget.
-	uint pad;
+	uint span;    // The number of consecutive lists, from 'list', that the draw renders. Their entries are adjacent in the view.
 };
 
 ConstantBuffer<CullConstants> g_cull : register(b0);
@@ -132,6 +135,13 @@ uint ApplyCoverage(uint word, uint seed, float coverage)
 		return DitherWord(seed, 1 - (1 - k) * coverage) | VIEW3D_POPULATION_DITHER_COMPLEMENT;
 
 	return DitherWord(seed, k * coverage);
+}
+
+// Return the list of an entry of LOD 'lod' with dither word 'dither'. Each LOD has a steady list for entries that draw every pixel (a zero word),
+// then a dithered list.
+uint ListOf(PrototypeConstants proto, uint lod, uint dither)
+{
+	return proto.list_first + lod * 2 + (dither != 0 ? 1 : 0);
 }
 
 // Decide which lists 'source' appears in for this view.
@@ -215,12 +225,11 @@ Classification Classify(uint source)
 	if (lod == proto.lod_count)
 		return result;
 
-	result.list0 = proto.list_first + lod;
-
 	// A distance fade replaces the LOD transition, because an entry has one coverage. The LOD switch inside a fade band is abrupt.
 	if (fade_word != 0)
 	{
 		result.dither0 = ApplyCoverage(fade_word, seed, g_cull.coverage);
+		result.list0 = ListOf(proto, lod, result.dither0);
 		return result;
 	}
 
@@ -234,11 +243,12 @@ Classification Classify(uint source)
 		result.dither0 = word;
 		if (lod + 1 != proto.lod_count)
 		{
-			result.list1 = proto.list_first + lod + 1;
 			result.dither1 = ApplyCoverage(word | VIEW3D_POPULATION_DITHER_COMPLEMENT, seed, g_cull.coverage);
+			result.list1 = ListOf(proto, lod + 1, result.dither1);
 		}
 	}
 	result.dither0 = ApplyCoverage(result.dither0, seed, g_cull.coverage);
+	result.list0 = ListOf(proto, lod, result.dither0);
 	return result;
 }
 
@@ -367,15 +377,20 @@ void CSPopPrefix(uint3 gtid : SV_GroupThreadID)
 	if (gtid.x == 0)
 		g_view.Store(VIEW3D_POPULATION_HEADER_DIAG + DiagEmitted * 4, gs_running);
 
-	// Each draw renders its list in full. The start instance is zero because 'View3DPopulationFetch' adds the list offset.
+	// Each draw renders its lists in full. Lists are laid out in order, so a draw's lists are one run of entries starting at its first list's
+	// offset. The start instance is zero because 'View3DPopulationFetch' adds that offset.
 	// Indexed records are {IndexCount, InstanceCount, StartIndex, BaseVertex, StartInstance}; non-indexed records use the first four fields.
+	// The draw count word that follows is zero for empty lists, so the GPU skips that draw instead of processing a zero-instance draw.
 	for (uint i = gtid.x; i < g_cull.arg_count; i += PrefixGroupSize)
 	{
 		ArgTemplate a = g_args[i];
-		uint instances = g_view.Load(VIEW3D_POPULATION_HEADER_COUNTS + a.list * 4);
+		uint instances = 0;
+		for (uint l = 0; l != a.span; ++l)
+			instances += g_view.Load(VIEW3D_POPULATION_HEADER_COUNTS + (a.list + l) * 4);
+
 		uint ofs = g_cull.header_size + i * ArgStride;
 		g_view.Store4(ofs, uint4(a.count, instances, a.start, 0));
-		g_view.Store(ofs + 16, 0);
+		g_view.Store2(ofs + 16, uint2(0, instances != 0 ? 1 : 0));
 	}
 }
 

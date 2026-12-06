@@ -2008,7 +2008,7 @@ namespace pr::physics
 		// Arithmetic failures reject the frame before publishing any partial rigid solve or collision callback.
 		if (output_header.constraint_failure_slot_plus_one != 0u)
 		{
-			if (constraints == nullptr || output_header.constraint_failure_slot_plus_one > constraints->CapacitySlots())
+			if (constraints == nullptr || output_header.constraint_failure_slot_plus_one > constraints->SlotRange())
 				throw std::runtime_error("GPU frame output returned an invalid failing constraint slot");
 
 			auto const slot_index = static_cast<int>(output_header.constraint_failure_slot_plus_one - 1u);
@@ -2025,7 +2025,7 @@ namespace pr::physics
 		auto constraint_break_events = std::vector<ConstraintBreakEvent>{};
 		if (!constraint_break_states.empty())
 		{
-			if (constraints == nullptr || constraint_break_states.size() != constraints->CapacitySlots())
+			if (constraints == nullptr || constraint_break_states.size() != constraints->SlotRange())
 				throw std::runtime_error("GPU frame output constraint-break slots do not match the pending constraint set");
 
 			constraint_break_events.reserve(constraint_break_states.size());

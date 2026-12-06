@@ -401,7 +401,7 @@ namespace pr::rdr12
 		{
 			multisamp = multisamp != nullptr ? multisamp : &bb.m_multisamp;
 			bb = CreateRenderTarget(rt_size, *multisamp, m_rt_props, m_ds_props);
-			m_alpha_kbuffer.Resize(rdr(), rt_size, m_rt_props);
+			m_alpha_kbuffer.Resize(rdr(), rt_size, m_rt_props, m_ds_props);
 		}
 		if (ViewCount() > 1)
 		{

@@ -413,7 +413,7 @@ namespace pr::physics::tests
 			auto const original = constraints.Add(desc);
 			PR_EXPECT(constraints.Contains(original));
 			PR_EXPECT(constraints.Count() == 1);
-			PR_EXPECT(constraints.CapacitySlots() == 1);
+			PR_EXPECT(constraints.SlotRange() == 1);
 
 			constraints.Remove(original);
 			PR_EXPECT(!constraints.Contains(original));
@@ -469,6 +469,51 @@ namespace pr::physics::tests
 			ranges = constraints.DirtyRanges();
 			PR_EXPECT(ranges.size() == 1);
 			PR_EXPECT(ranges[0].m_begin == 1 && ranges[0].m_end == 2);
+		}
+
+		// Shrink the slot range when the highest constraints are removed and refill the lowest hole first.
+		PRUnitTestMethod(SlotRangeTracksHighestOccupiedSlot, Quick)
+		{
+			auto body_a = RigidBody{};
+			auto body_b = RigidBody{};
+			auto desc = MakeD6(BodyRef::Rigid(body_a), BodyRef::Rigid(body_b));
+			desc.m_linear[0] = LockedAxis();
+			auto constraints = ConstraintSet{};
+			auto handles = std::vector<ConstraintHandle>{};
+			for (int i = 0; i != 6; ++i)
+				handles.push_back(constraints.Add(desc));
+
+			PR_EXPECT(constraints.SlotRange() == 6);
+
+			// Interior holes keep the range; trailing holes trim it back to the highest occupied slot.
+			constraints.Remove(handles[1]);
+			constraints.Remove(handles[3]);
+			PR_EXPECT(constraints.SlotRange() == 6);
+			constraints.Remove(handles[5]);
+			constraints.Remove(handles[4]);
+			PR_EXPECT(constraints.SlotRange() == 3);
+			PR_EXPECT(constraints.Count() == 2);
+
+			// Dirty tombstones above the range are excluded from uploads.
+			for (auto const& range : constraints.DirtyRanges())
+				PR_EXPECT(range.m_end <= constraints.SlotRange());
+
+			// New constraints take the lowest free index regardless of removal order, and stale handles stay invalid.
+			auto const first = constraints.Add(desc);
+			auto const second = constraints.Add(desc);
+			auto const third = constraints.Add(desc);
+			PR_EXPECT(first.m_index == 1);
+			PR_EXPECT(second.m_index == 3);
+			PR_EXPECT(third.m_index == 4);
+			PR_EXPECT(constraints.SlotRange() == 5);
+			PR_EXPECT(!constraints.Contains(handles[1]) && !constraints.Contains(handles[3]) && !constraints.Contains(handles[4]));
+
+			// Removing everything empties the range.
+			for (auto const& handle : {handles[0], handles[2], first, second, third})
+				constraints.Remove(handle);
+
+			PR_EXPECT(constraints.SlotRange() == 0);
+			PR_EXPECT(constraints.Count() == 0);
 		}
 
 		// Emit active D6 rows in canonical axis order with correct anchor Jacobians and current position errors.

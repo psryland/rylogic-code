@@ -37,6 +37,9 @@ namespace pr::rdr12
 		// The reflection of the opaque scene in the scene's reflection plane. See reflection_plane.hlsl.
 		struct ReflectionPlane;
 
+		// The clouds' sun shadow baked each frame for the scene's shaders. See cloud_shadow_bake.hlsl.
+		struct CloudShadowBake;
+
 		// One population draw: the classified lists of a population and a (LOD, nugget) draw within them.
 		struct PopulationDrawRef
 		{
@@ -66,6 +69,7 @@ namespace pr::rdr12
 		std::vector<std::unique_ptr<SkyHistory>> m_sky_histories; // The sky history of each window view. Each view sees the sky from its own camera.
 		SkyHistory* m_sky_history = nullptr;                       // The sky history of the view being recorded
 		std::unique_ptr<ReflectionPlane> m_reflection_plane;
+		std::unique_ptr<CloudShadowBake> m_cloud_shadow_bake;
 		PopulationSet m_populations;        // This frame's populations classified for the camera
 		PopulationSet m_mirror_populations; // This frame's populations classified for the reflection's mirror camera
 		InstanceCuller m_instance_culler;   // Culls the instances of nuggets with GPU-written draw arguments for the camera and the mirror camera
@@ -80,10 +84,18 @@ namespace pr::rdr12
 
 	private:
 
+		// How a forward draw uses population lists. Steady population draws have no dithered pixels, so they can use pixel shaders that never discard.
+		enum class EPopulationDraw
+		{
+			None,     // Not a population draw.
+			Dithered, // A population draw whose entries can discard pixels.
+			Steady,   // A population draw whose entries draw every pixel.
+		};
+
 		// Compose the pipeline state for drawing 'nugget' of 'instance' with 'pass' of 'material', starting from the sub-pass default in 'desc'.
-		// 'population' selects the population vertex shaders. 'mirrored' swaps front and back face culling, for views that reverse the winding of triangles.
+		// 'population' selects the population shaders. 'mirrored' swaps front and back face culling, for views that reverse the winding of triangles.
 		// Issues no commands. Throws if the material cannot be drawn in the sub-pass.
-		void ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, bool population, bool mirrored) const;
+		void ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, BaseInstance const& instance, Material const& material, MaterialPass const& pass, EPopulationDraw population, bool mirrored) const;
 
 		// Perform the render step
 		void Execute(Frame& frame) override;
@@ -93,6 +105,10 @@ namespace pr::rdr12
 
 		// Prepare the sky's low cloud history of the frame's view: size, swap, and clear the history textures, and set the shader's history constants.
 		void PrepareSkyHistory(Frame const& frame);
+
+		// Bake the clouds' sun shadow below the camera for this frame's shaders, recording the work into the opaque command list. Clears the shader's
+		// shadow map when the sky's clouds do not shade the sun. Call after the descriptor heaps are bound, before the frame resources.
+		void PrepareCloudShadow();
 
 		// Project the opaque scene into the reflection of the scene's reflection plane, recording the work into the alpha command list. Sets the
 		// shader's reflection constants when the reflection is available, otherwise clears them. Call after the opaque pass, before the alpha draws.

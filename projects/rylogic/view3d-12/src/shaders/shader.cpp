@@ -409,6 +409,8 @@ namespace pr::rdr12
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_skinned_population_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_texn_skinned_population_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_texn_pbr_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(forward_opaque_pbr_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(forward_opaque_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_reflection_attrs_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_alpha_collect_texn_pbr_ps.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(forward_radial_fade_ps.h)
@@ -435,6 +437,8 @@ namespace pr::rdr12
 		ByteCode const forward_skinned_population_vs(compiled::forward_skinned_population_vs);
 		ByteCode const forward_texn_skinned_population_vs(compiled::forward_texn_skinned_population_vs);
 		ByteCode const forward_texn_pbr_ps(compiled::forward_texn_pbr_ps);
+		ByteCode const forward_opaque_pbr_ps(compiled::forward_opaque_pbr_ps);
+		ByteCode const forward_opaque_texn_pbr_ps(compiled::forward_opaque_texn_pbr_ps);
 		ByteCode const forward_reflection_attrs_texn_pbr_ps(compiled::forward_reflection_attrs_texn_pbr_ps);
 		ByteCode const forward_alpha_collect_texn_pbr_ps(compiled::forward_alpha_collect_texn_pbr_ps);
 		ByteCode const forward_radial_fade_ps(compiled::forward_radial_fade_ps);
@@ -531,19 +535,23 @@ namespace pr::rdr12
 			#include PR_RDR_SHADER_COMPILED_DIR(mipmap_generator_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(skinning_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(env_map_distance_cs.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(cloud_shadow_bake_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_plane_project_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_plane_write_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_plane_fill_cs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_vs.h)
 			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_ps.h)
+			#include PR_RDR_SHADER_COMPILED_DIR(reflection_mask_tiles_cs.h)
 		}
 		ByteCode const mipmap_generator_cs(compiled::mipmap_generator_cs);
 		ByteCode const env_map_distance_cs(compiled::env_map_distance_cs);
+		ByteCode const cloud_shadow_bake_cs(compiled::cloud_shadow_bake_cs);
 		ByteCode const reflection_plane_project_cs(compiled::reflection_plane_project_cs);
 		ByteCode const reflection_plane_write_cs(compiled::reflection_plane_write_cs);
 		ByteCode const reflection_plane_fill_cs(compiled::reflection_plane_fill_cs);
 		ByteCode const reflection_mask_vs(compiled::reflection_mask_vs);
 		ByteCode const reflection_mask_ps(compiled::reflection_mask_ps);
+		ByteCode const reflection_mask_tiles_cs(compiled::reflection_mask_tiles_cs);
 		ByteCode const skinning_cs(compiled::skinning_cs);
 
 		// Population visibility, LOD classification, and draw argument generation

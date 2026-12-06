@@ -358,9 +358,10 @@ namespace pr::physics
 		compiled.m_rows.reserve(6 * constraints.m_count);
 
 		// Slot iteration, followed by linear and angular XYZ iteration, defines reproducible row identity.
-		for (uint32_t slot_index = 0; slot_index != constraints.m_slots.size(); ++slot_index)
+		auto const slots = constraints.RangeSlots();
+		for (uint32_t slot_index = 0; slot_index != slots.size(); ++slot_index)
 		{
-			auto const& slot = constraints.m_slots[slot_index];
+			auto const& slot = slots[slot_index];
 			if (!slot.m_occupied || !slot.m_desc.m_enabled)
 				continue;
 

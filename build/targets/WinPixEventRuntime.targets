@@ -21,12 +21,16 @@
 	<PropertyGroup>
 		<PixEnabled Condition="'$(PixEnabled)' == '' and '$(Configuration)' == 'Debug'">1</PixEnabled>
 		<PixEnabled Condition="'$(PixEnabled)' == ''">0</PixEnabled>
+
+		<!-- pix3.h only declares its event API when USE_PIX is defined, which it does automatically only for _DEBUG or PROFILE builds. -->
+		<_PixUseDefine Condition="'$(PixEnabled)' == '1'">USE_PIX</_PixUseDefine>
 	</PropertyGroup>
 	
 	<ItemDefinitionGroup>
 		<ClCompile>
 			<PreprocessorDefinitions>
 				;PR_PIX_ENABLED=$(PixEnabled)
+				;$(_PixUseDefine)
 				;PR_COMPUTE_SHADER_DEBUG=0
 				;%(PreprocessorDefinitions)
 			</PreprocessorDefinitions>

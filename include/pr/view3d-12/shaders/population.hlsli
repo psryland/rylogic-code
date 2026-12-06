@@ -6,7 +6,8 @@
 //
 // A population draws many placements of one or more prototypes. Each placement is a 'View3DPopulationInstance' record in a GPU buffer that names its prototype.
 // For each consuming view (the main camera or a shadow view), the renderer selects the visible instances and their LODs on the GPU in one pass over all prototypes.
-// It writes one list of 'View3DPopulationEntry' records per (prototype, LOD), then draws each (prototype, LOD, nugget) triple with one indirect draw.
+// It writes two lists of 'View3DPopulationEntry' records per (prototype, LOD): a steady list of entries that draw every pixel, and a dithered list.
+// Then it draws each (prototype, LOD, list, nugget) with one indirect draw.
 // The vertex shader of a population draw finds its entry with 'View3DPopulationFetch' and places the vertex with the instance transform.
 //
 // Instance transforms are affine (rotation, nonuniform scale, shear, mirroring, and translation). Normals use the cofactor of the linear part,
@@ -75,7 +76,7 @@
 #define VIEW3D_POPULATION_PRODUCER_LIVE_COUNTS_REGISTER u1
 #define VIEW3D_POPULATION_PRODUCER_PAYLOAD_REGISTER u2
 
-// Layout of the per-view list header. A population has one visible list per (prototype, LOD). The header starts with four DIAG words of renderer
+// Layout of the per-view list header. A population has two visible lists (steady, then dithered) per (prototype, LOD). The header starts with four DIAG words of renderer
 // diagnostic counters, which callers read through View3D_PopulationStats rather than from shaders. Then it holds one uint per list for each of the
 // COUNTS, OFFSETS, and CURSORS fields, in that order, and is padded to a multiple of 16 bytes. Shaders read list offsets only through
 // 'View3DPopulationFetch', which takes the location of the OFFSETS field from the draw constants.
@@ -117,7 +118,7 @@ struct View3DPopulationEntry
 // Per-draw constants of a population draw.
 struct View3DPopulationDraw
 {
-	uint list;      // The visible list, one per (prototype, LOD), that this draw renders.
+	uint list;      // The visible list that this draw renders. See the list header layout.
 	uint list_base; // Byte offset of the first list entry in the view buffer.
 	uint offsets;   // Byte offset of the list offsets field of the header in the view buffer.
 	uint pad;

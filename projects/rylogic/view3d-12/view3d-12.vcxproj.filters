@@ -865,6 +865,9 @@
     <ShaderBuild Include="src\shaders\hlsl\utility\env_map_distance.hlsl">
       <Filter>src\shaders\hlsl\utility</Filter>
     </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\sky\cloud_shadow_bake.hlsl">
+      <Filter>src\shaders</Filter>
+    </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\utility\reflection_plane.hlsl">
       <Filter>src\shaders\hlsl\utility</Filter>
     </ShaderBuild>
@@ -923,6 +926,12 @@
       <Filter>src\shaders\hlsl\forward</Filter>
     </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr.hlsl">
+      <Filter>src\shaders\hlsl\forward</Filter>
+    </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr_opaque.hlsl">
+      <Filter>src\shaders\hlsl\forward</Filter>
+    </ShaderBuild>
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_texn_opaque.hlsl">
       <Filter>src\shaders\hlsl\forward</Filter>
     </ShaderBuild>
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_simple.hlsl">

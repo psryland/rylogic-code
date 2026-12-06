@@ -2523,11 +2523,11 @@ namespace physics_sandbox::tests
 				PR_EXPECT(scene.m_body.size() == 1001);
 				PR_EXPECT(scene.m_rigid_ragdoll_joints.size() == 900);
 				PR_EXPECT(scene.m_constraints.Count() == 1800);
-				PR_EXPECT(scene.m_constraints.CapacitySlots() == 1800);
+				PR_EXPECT(scene.m_constraints.SlotRange() == 1800);
 				PR_EXPECT(scene.m_physics_substeps == 3);
 				PR_EXPECT(scene.m_physics.Config().solver_iterations == 10);
 				PR_EXPECT(scene.m_physics.Config().push_out_iterations == 1);
-				auto edges = std::vector<std::pair<int, int>>(scene.m_constraints.CapacitySlots(), {-1, -1});
+				auto edges = std::vector<std::pair<int, int>>(scene.m_constraints.SlotRange(), {-1, -1});
 				for (auto const& joint : scene.m_rigid_ragdoll_joints)
 				{
 					// Read both actual descriptors by their stable handles, including the reversed actuator endpoints.

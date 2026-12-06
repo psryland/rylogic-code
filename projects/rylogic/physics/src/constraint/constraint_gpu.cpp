@@ -359,7 +359,7 @@ namespace pr::physics
 	// True when an enabled descriptor with solver rows touches at least one articulation link.
 	bool HasCoupledConstraintWork(ConstraintSet const& constraints)
 	{
-		for (auto const& slot : constraints.m_slots)
+		for (auto const& slot : constraints.RangeSlots())
 		{
 			if (slot.m_occupied && slot.m_desc.m_enabled && !slot.m_broken && HasSolverRows(slot.m_desc) && RequiresCoupledSolver(slot.m_desc))
 				return true;
@@ -392,7 +392,7 @@ namespace pr::physics
 		};
 
 		// Disabled, free-axis, and rigid-only descriptors do not make an articulation participate in this frame.
-		for (auto const& slot : constraints.m_slots)
+		for (auto const& slot : constraints.RangeSlots())
 		{
 			if (!slot.m_occupied || !slot.m_desc.m_enabled || slot.m_broken || !HasSolverRows(slot.m_desc) || !RequiresCoupledSolver(slot.m_desc))
 				continue;
@@ -410,16 +410,18 @@ namespace pr::physics
 			.m_topology_revision = constraints.m_topology_revision,
 			.m_parameter_revision = constraints.m_parameter_revision,
 		};
-		upload.m_endpoints.resize(constraints.m_slots.size());
-		upload.m_endpoint_identities.resize(constraints.m_slots.size());
-		upload.m_descriptors.resize(constraints.m_slots.size());
+		auto const slots = constraints.RangeSlots();
+		upload.m_endpoints.resize(slots.size());
+		upload.m_endpoint_identities.resize(slots.size());
+		upload.m_descriptors.resize(slots.size());
 		auto coupled_endpoints = std::vector<GpuCoupledConstraintEndpoint>{};
 		auto participating_articulations = std::vector<uint8_t>(remap.ArticulationCount(), false);
 
 		// Slot-preserving output lets removed descriptors become disabled tombstones without changing any surviving row or warm-start identity.
-		for (uint32_t slot_index = 0; slot_index != constraints.m_slots.size(); ++slot_index)
+		// Holes past the highest occupied slot are not packed.
+		for (uint32_t slot_index = 0; slot_index != slots.size(); ++slot_index)
 		{
-			auto const& slot = constraints.m_slots[slot_index];
+			auto const& slot = slots[slot_index];
 			if (!slot.m_occupied)
 			{
 				upload.m_endpoints[slot_index].generation = slot.m_generation;
@@ -464,7 +466,7 @@ namespace pr::physics
 			if (coupled && active && HasSolverRows(desc))
 			{
 				if (coupled_endpoints.empty())
-					coupled_endpoints.resize(constraints.m_slots.size(), GpuCoupledConstraintEndpoint{
+					coupled_endpoints.resize(slots.size(), GpuCoupledConstraintEndpoint{
 						.articulation_idx_a = -1,
 						.link_idx_a = -1,
 						.mobility_idx_a = -1,

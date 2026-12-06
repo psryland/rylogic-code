@@ -52,6 +52,11 @@
 // The fraction of a weather map's area, at each edge, over which its cover fades to the default cover. Shared with WeatherMap::CoverAt.
 #define PR_SKY_WEATHER_EDGE_FADE 0.1f
 
+// The baked sun shadow map (see CloudSunShadow): its width and height in texels, and the size of one texel in world units (assumed metres).
+// The shadow reads the cloud noise at a coarse mip level whose texels span about 100 m or more, so 32 m texels keep all of its detail.
+#define PR_SKY_CLOUD_SHADOW_MAP_SIZE 512
+#define PR_SKY_CLOUD_SHADOW_TEXEL 32.0f
+
 // The state of the cloud field for one frame. Positions and directions are in the atmosphere frame (Z up) unless stated otherwise.
 struct CloudConstants
 {
@@ -73,16 +78,22 @@ struct CloudConstants
 	// Cloud layer offsets in noise tiles of each wind frame, in (-PR_SKY_CLOUD_PERIOD, PR_SKY_CLOUD_PERIOD). xy = frame 0, zw = frame 1.
 	float4 offsets[3];
 
-	// A bit mask where bit i hides cloud layer i, and the wind speed (world units per second, assumed m/s).
+	// A bit mask where bit i hides cloud layer i, the wind speed (world units per second, assumed m/s),
+	// and nonzero when a baked sun shadow map covers 'shadow_area' (see CloudSunShadow).
 	uint hidden_layers;
 	float wind_speed;
-	float2 pad0;
+	float shadow_map;
+	float pad0;
 
 	// Cloud evolution phase per layer (xyz) in [0, PR_SKY_CLOUD_EVOLVE_PERIOD).
 	float4 evolve;
 
 	// Weather map area in the atmosphere frame: xy = area minimum, zw = 1 / area size.
 	float4 weather_area;
+
+	// The area of the baked sun shadow map, in the shadow plane of the atmosphere frame (see CloudSunShadowPlane): xy = area minimum, zw = 1 / area size.
+	// Only used when 'shadow_map' is nonzero.
+	float4 shadow_area;
 
 	// Direction transform from the scene frame into the atmosphere frame. It is a rotation, so it also maps positions about the scene origin.
 	row_major float4x4 world_to_sky;

@@ -26,6 +26,12 @@
 // ForwardShade discards the pixels excluded by population LOD dithering. A shading function that does not call ForwardShade must call
 // 'View3DPopulationClipDither(In.dither, In.ss_vert.xy)' itself to be usable with populations. See 'pr/view3d-12/shaders/population.hlsli'.
 //
+// A pixel shader that can discard pixels makes the GPU run it before testing depth, so hidden fragments are shaded too. Define
+// VIEW3D_FORWARD_PIXEL_OPAQUE before including this header to compile an opaque-only family: the stock shading then never discards, so hidden
+// fragments are rejected before shading. An opaque-only family must only draw opaque materials that are not used by populations; it draws
+// alpha-masked materials as opaque and ignores population dithering. The shading function must not discard either. This also applies to
+// 'forward_pixel_pbr.hlsli'.
+//
 // Resources:
 //  - The stock forward resources are declared by this header (for example 'g_frame', 'g_nugget', 'g_lights').
 //  - The procedural constants (VIEW3D_PROCEDURAL_FORWARD_CONSTANTS_REGISTER) and optional buffers (VIEW3D_PROCEDURAL_BUFFER<i>_REGISTER)
@@ -57,6 +63,7 @@
 		Out.diff = DitherOutput(Out.diff, In.ss_vert);\
 		return Out;\
 	}\
+	[earlydepthstencil]\
 	void PS##Prefix##AlphaCollect(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\
@@ -64,6 +71,7 @@
 		diff.a *= visibility;\
 		CollectAlphaLayer(In, diff, AlphaRtAttributes(In, diff, is_front_face));\
 	}\
+	[earlydepthstencil]\
 	PSWeightedOut PS##Prefix##AlphaWeighted(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\

@@ -371,6 +371,8 @@
     <ShaderBuild Include="src\shaders\hlsl\forward\forward.hlsl" VertexEntryPoints="forward_vs=VSForward;forward_texn_pbr_vs=VSForwardTexN;forward_population_vs=VSForwardPopulation;forward_texn_population_vs=VSForwardTexNPopulation;forward_skinned_population_vs=VSForwardSkinnedPopulation;forward_texn_skinned_population_vs=VSForwardTexNSkinnedPopulation" PixelEntryPoints="forward_texn_pbr_ps=PSForwardPbrTexN;forward_reflection_attrs_texn_pbr_ps=PSForwardPbrTexNReflectionAttrs;forward_alpha_collect_texn_pbr_ps=PSForwardPbrTexNAlphaCollect;forward_alpha_weighted_texn_pbr_ps=PSForwardPbrTexNAlphaWeighted;forward_radial_fade_ps=PSForwardRadialFade" />
     <ShaderBuild Include="src\shaders\hlsl\forward\detail_normals.hlsl" PixelEntryPoints="forward_detail_ps=PSForwardDetail;forward_reflection_attrs_detail_ps=PSForwardDetailReflectionAttrs;forward_alpha_collect_detail_ps=PSForwardDetailAlphaCollect;forward_alpha_weighted_detail_ps=PSForwardDetailAlphaWeighted" />
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr.hlsl" PixelEntryPoints="forward_pbr_ps=PSForwardPbr;forward_reflection_attrs_pbr_ps=PSForwardPbrReflectionAttrs;forward_alpha_collect_pbr_ps=PSForwardPbrAlphaCollect;forward_alpha_weighted_pbr_ps=PSForwardPbrAlphaWeighted" />
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_pbr_opaque.hlsl" PixelEntryPoints="forward_opaque_pbr_ps=PSForwardPbr" />
+    <ShaderBuild Include="src\shaders\hlsl\forward\forward_texn_opaque.hlsl" PixelEntryPoints="forward_opaque_texn_pbr_ps=PSForwardPbrTexN" />
     <ShaderBuild Include="src\shaders\hlsl\forward\forward_simple.hlsl" PixelEntryPoints="forward_ps=PSForward;forward_reflection_attrs_ps=PSForwardReflectionAttrs;forward_alpha_collect_ps=PSForwardAlphaCollect;forward_alpha_weighted_ps=PSForwardAlphaWeighted" />
     <ShaderBuild Include="src\shaders\hlsl\screenspace\arrow_head.hlsl" GeometryEntryPoints="arrow_head_gs=GSArrowHead" />
     <ShaderBuild Include="src\shaders\hlsl\forward\kbuffer_resolve.hlsl" VertexEntryPoints="kbuffer_resolve_vs=VSFullScreenTriangle" PixelEntryPoints="kbuffer_alpha_resolve_ps=PSAlphaResolve" />
@@ -385,8 +387,9 @@
     <ShaderBuild Include="src\shaders\hlsl\utility\show_normals.hlsl" GeometryEntryPoints="show_normals_gs=GSShowNormals" />
     <ShaderBuild Include="src\shaders\hlsl\utility\mipmap_generator.hlsl" ComputeEntryPoints="mipmap_generator_cs=CSMipMapGenerator" />
     <ShaderBuild Include="src\shaders\hlsl\utility\env_map_distance.hlsl" ComputeEntryPoints="env_map_distance_cs=CSEnvMapDistance" />
+    <ShaderBuild Include="src\shaders\hlsl\sky\cloud_shadow_bake.hlsl" ComputeEntryPoints="cloud_shadow_bake_cs=CSCloudShadowBake" />
     <ShaderBuild Include="src\shaders\hlsl\utility\reflection_plane.hlsl" ComputeEntryPoints="reflection_plane_project_cs=CSReflectionProject;reflection_plane_write_cs=CSReflectionWrite;reflection_plane_fill_cs=CSReflectionFill" />
-    <ShaderBuild Include="src\shaders\hlsl\utility\reflection_mask.hlsl" VertexEntryPoints="reflection_mask_vs=VSReflectionMask" PixelEntryPoints="reflection_mask_ps=PSReflectionMask" />
+    <ShaderBuild Include="src\shaders\hlsl\utility\reflection_mask.hlsl" VertexEntryPoints="reflection_mask_vs=VSReflectionMask" PixelEntryPoints="reflection_mask_ps=PSReflectionMask" ComputeEntryPoints="reflection_mask_tiles_cs=CSReflectionMaskTiles" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="src\shaders\view3d_render_shaders.rc" />

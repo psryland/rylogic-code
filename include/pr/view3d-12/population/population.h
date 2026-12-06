@@ -267,11 +267,13 @@ namespace pr::rdr12
 			#undef PR_RDR_INST
 		};
 
-		// One visible list of a classification: the instances of one prototype drawn at one LOD.
+		// One visible list of a classification: the instances of one prototype drawn at one LOD. Each (prototype, LOD) has a steady list, whose
+		// entries draw every pixel, followed by a dithered list, whose entries discard some pixels (see 'population_cull.hlsl').
 		struct List
 		{
 			int m_prototype; // The index of the prototype in 'm_prototypes'.
 			int m_lod;       // The LOD of the prototype.
+			bool m_dithered; // True if the list's entries can discard pixels.
 		};
 
 		// A slot of a view's diagnostics readback ring: a copy of one classification's list header, valid once 'm_fence' reaches 'm_sync_point'.
@@ -311,7 +313,7 @@ namespace pr::rdr12
 
 		Renderer* m_rdr;
 		vector<PopulationPrototypePtr> m_prototypes; // Indexed by the instance prototype index.
-		vector<List> m_lists;                        // The visible lists, grouped by prototype, then ordered by LOD.
+		vector<List> m_lists;                        // The visible lists, grouped by prototype, then ordered by LOD, then steady before dithered.
 		float m_block_near;                          // Blocks whose furthest point is nearer than this hold no visible instances: the nearest fade-in start over all prototypes.
 		float m_block_far;                           // Blocks whose closest point is further than this hold no visible instances: the furthest draw limit over all prototypes. Infinite means unlimited.
 		ESortGroup m_sort_group;                     // The sort group of every draw of the population. Replaces the group of the LOD nuggets' sort keys.
@@ -456,16 +458,21 @@ namespace pr::rdr12
 
 	// One indirect draw of a classified population: a (prototype, LOD, nugget) triple.
 	// Each draw has an indexed record over the nugget's index range and a non-indexed record over its vertex range, so any fill mode can be drawn.
+	// A dithered draw of a steady list also draws the (prototype, LOD)'s dithered list, which follows it, so one draw covers both lists.
 	struct PopulationViewDraw
 	{
-		Population::Proxy const* m_proxy; // The proxy instance of the list.
+		Population::Proxy const* m_proxy; // The proxy instance of the list whose shaders draw the entries.
 		Nugget const* m_nugget;           // The nugget to draw.
 		int m_prototype;                  // The prototype of the draw.
 		int m_lod;                        // The LOD of the draw.
-		int m_list;                       // The visible list that the draw renders.
+		int m_list;                       // The first visible list that the draw renders.
+		bool m_dithered;                  // True if the drawn entries can discard pixels. Steady draws can use pixel shaders that never discard.
 		int64_t m_args_indexed;           // Byte offset of the indexed argument record in 'm_scratch'.
 		int64_t m_args_vertex;            // Byte offset of the non-indexed argument record in 'm_scratch'.
 	};
+
+	// Returns true if steady entries of 'nugget', drawn with 'material', use different shaders from dithered entries, so they need their own draw.
+	using PopulationSteadySplit = std::function<bool(Nugget const& nugget, Material const& material)>;
 
 	// The result of classifying a population for one view.
 	struct PopulationViewLists
@@ -484,8 +491,11 @@ namespace pr::rdr12
 		using GpuUploadBuffer = ::pr::compute::GpuUploadBuffer;
 		using GpuSync = ::pr::compute::GpuSync;
 
-		// The size of an indirect argument record. Non-indexed records are padded to the indexed size.
-		inline static constexpr int ArgStride = 20;
+		// The size of an indirect argument record: the draw arguments (non-indexed arguments are padded to the indexed size), then a draw count word.
+		// The draw count is one when the record's list has instances and zero when it is empty. Pass it as the 'ExecuteIndirect' count buffer,
+		// at 'ArgCountOffset' from the record, so the GPU skips empty draws.
+		inline static constexpr int ArgStride = 24;
+		inline static constexpr int ArgCountOffset = 20;
 
 		// Limits of a single classification (the dispatch grid is 'block capacity' x 'visible blocks').
 		inline static constexpr int MaxVisibleBlocks = 65535;
@@ -505,7 +515,8 @@ namespace pr::rdr12
 
 		// Classify 'pop' for 'view', recording compute work into 'cmd_list'. 'step' selects the nuggets that have a material pass for that render step.
 		// 'gsync' is the timeline that executes 'cmd_list'; it dates the diagnostics readback. Leaves the compute root signature and PSO changed.
-		PopulationViewLists Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step);
+		// 'split_steady' selects the nuggets whose steady and dithered entries draw separately; null draws them together for every nugget.
+		PopulationViewLists Cull(GfxCmdList& cmd_list, GpuUploadBuffer& upload, GpuSync const& gsync, Population& pop, PopulationViewDesc const& view, ERenderStep step, PopulationSteadySplit split_steady);
 
 		// The size of the classification scratch buffer that 'Cull' uses for 'pop' and 'step'.
 		int64_t ViewSize(Population const& pop, ERenderStep step) const;

@@ -144,7 +144,8 @@ PSOut PSRain(PSIn In)
 	return Out;
 }
 
-// Draw the streak into the weighted transparency buffers. Streaks behind opaque surfaces are discarded here, because the sub-pass has no depth test.
+// Draw the streak into the weighted transparency buffers. Streaks behind opaque surfaces are rejected by the sub-pass's early depth test and discarded here.
+[earlydepthstencil]
 PSWeightedOut PSRainWeighted(PSIn In)
 {
 	// Only the visible part of the streak above the clip plane is drawn

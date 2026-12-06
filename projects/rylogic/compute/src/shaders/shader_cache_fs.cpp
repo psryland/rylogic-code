@@ -447,8 +447,17 @@ namespace pr::compute::shader_cache
 						.pIDList = &hide[0],
 					},
 				};
-				if (FAILED(m_info->PushStorageFilter(&filter)))
+				// Extend a copy of the active filter rather than replacing it. The device owner's deny list must stay in force while other threads use the device.
+				if (FAILED(m_info->PushCopyOfStorageFilter()))
+				{
 					m_info = nullptr;
+					return;
+				}
+				if (FAILED(m_info->AddStorageFilterEntries(&filter)))
+				{
+					m_info->PopStorageFilter();
+					m_info = nullptr;
+				}
 			}
 			ScopedLibraryMessageFilter(ScopedLibraryMessageFilter const&) = delete;
 			ScopedLibraryMessageFilter& operator = (ScopedLibraryMessageFilter const&) = delete;

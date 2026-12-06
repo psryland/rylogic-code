@@ -299,9 +299,11 @@ namespace pr::physics
 				((m_endpoint_shadow[index].flags ^ endpoints[index].flags) & graph_flags) != 0;
 
 			// Compare against the retained owner and exact descriptor/endpoint identities before accumulating transfer ranges.
+			// A different generation is a new occupant, even when the retained shadow is stale because the set was briefly empty.
 			auto const previously_enabled =
 				!reset_all &&
 				index < isize(m_endpoint_shadow) &&
+				m_endpoint_shadow[index].generation == endpoints[index].generation &&
 				AllSet(m_endpoint_shadow[index].flags, GpuConstraintEndpointFlags_Enabled);
 			auto const currently_enabled = AllSet(endpoints[index].flags, GpuConstraintEndpointFlags_Enabled);
 			auto const descriptor_changed =

@@ -19,6 +19,9 @@
 // An overload of ForwardShadePbr also takes a per-fragment roughness scale, for surfaces whose roughness varies within one material, and another
 // takes a PbrFragmentDetail, which also fades the procedural surface and adds a per-fragment slope.
 //
+// Define VIEW3D_FORWARD_PIXEL_OPAQUE before including this header for an opaque-only family that lets the GPU reject hidden fragments before
+// shading (see 'forward_pixel.hlsli').
+//
 // This generates PSMy, PSMyReflectionAttrs, PSMyAlphaCollect and PSMyAlphaWeighted (optional, see 'forward_pixel.hlsli').
 // Compile each with '-T ps_6_6 -HV 2021' and the Rylogic native include directory on the include path, then pass the bytecode to
 // ShaderOptions::m_procedural.m_forward_pixel in that order with 'm_forward_pixel_model' set to EForwardPixelModel::Pbr.
@@ -95,6 +98,7 @@ uint ForwardPbrAlphaRtAttrs(PSIn In, float4 diff, bool is_front_face)
 		Out.diff = DitherOutput(Out.diff, In.ss_vert);\
 		return Out;\
 	}\
+	[earlydepthstencil]\
 	void PS##Prefix##AlphaCollect(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\
@@ -102,6 +106,7 @@ uint ForwardPbrAlphaRtAttrs(PSIn In, float4 diff, bool is_front_face)
 		diff.a *= visibility;\
 		CollectAlphaLayer(In, diff, ForwardPbrAlphaRtAttrs(In, diff, is_front_face));\
 	}\
+	[earlydepthstencil]\
 	PSWeightedOut PS##Prefix##AlphaWeighted(PSIn In, bool is_front_face : SV_IsFrontFace)\
 	{\
 		float visibility = AlphaOpaqueVisibility(In.ss_vert, In.ws_vert);\

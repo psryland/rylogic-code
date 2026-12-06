@@ -30,6 +30,7 @@ namespace pr::rdr12
 
 	AlphaKBuffer::AlphaKBuffer()
 		: m_opaque_colour_1x()
+		, m_opaque_depth_1x()
 		, m_alpha_colour()
 		, m_alpha_depth()
 		, m_alpha_rt_attrs()
@@ -46,6 +47,7 @@ namespace pr::rdr12
 	void AlphaKBuffer::Release()
 	{
 		m_opaque_colour_1x = nullptr;
+		m_opaque_depth_1x = nullptr;
 		m_alpha_colour = nullptr;
 		m_alpha_depth = nullptr;
 		m_alpha_rt_attrs = nullptr;
@@ -58,8 +60,8 @@ namespace pr::rdr12
 		m_pso_alpha_resolve = nullptr;
 	}
 
-	// Resize the buffers to 'size'
-	void AlphaKBuffer::Resize(Renderer& rdr, iv2 size, ClearValue rt_clear)
+	// Resize the buffers to 'size'. 'ds_clear' gives the format of the opaque depth buffers that 'ResolveOpaqueDepth' reads.
+	void AlphaKBuffer::Resize(Renderer& rdr, iv2 size, ClearValue rt_clear, ClearValue ds_clear)
 	{
 		if (size.x == 0 || size.y == 0)
 		{
@@ -81,6 +83,13 @@ namespace pr::rdr12
 		m_alpha_colour = factory.CreateTexture2D(TextureDesc(AutoId, kbuffer_desc).name("KBuffer-AlphaColour"));
 		m_alpha_depth = factory.CreateTexture2D(TextureDesc(AutoId, kbuffer_desc).name("KBuffer-AlphaDepth"));
 		m_alpha_rt_attrs = nullptr;
+
+		// The alpha passes depth test against the nearest opaque sample of each pixel, without writing depth, so the GPU can reject hidden fragments before shading them.
+		// It is single-sampled because the K-buffer is per pixel: testing per sample would insert one fragment more than once along shared triangle edges.
+		auto depth_desc = ResDesc::Tex2D(Image{ size.x, size.y, nullptr, DepthResourceFormat(ds_clear.Format) }, 1U, EUsage::DepthStencil)
+			.clear(ds_clear)
+			.def_state(D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		m_opaque_depth_1x = factory.CreateTexture2D(TextureDesc(AutoId, depth_desc).dsv_format(ds_clear.Format).srv_format(DepthSrvFormat(ds_clear.Format)).name("KBuffer-OpaqueDepth1x"));
 
 		// Weighted transparency accumulates in linear float targets. Half precision is enough for the sums, and the reveal targets clear to one (nothing hidden).
 		auto accum_desc = ResDesc::Tex2D(Image{ size.x, size.y, nullptr, WeightedAccumFormat }, 1U, EUsage::RenderTarget)
@@ -213,6 +222,36 @@ namespace pr::rdr12
 		bb.Commit();
 	}
 
+	// Reduce the opaque depth buffer of 'bb' to the nearest sample per pixel, ready to bind as the alpha passes' depth buffer
+	void AlphaKBuffer::ResolveOpaqueDepth(GfxCmdList& cmd_list, BackBuffer const& bb, DXGI_FORMAT ds_format)
+	{
+		// Move both buffers into the transfer states
+		auto const msaa = bb.m_multisamp.Count > 1;
+		auto src = const_cast<ID3D12Resource*>(bb.m_depth_stencil.get());
+		auto dst = m_opaque_depth_1x->m_res.get();
+		BarrierBatch barriers(cmd_list);
+		barriers.Transition(src, msaa ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE);
+		barriers.Transition(dst, msaa ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST);
+		barriers.Commit();
+
+		// MAX keeps the nearest sample under reversed depth. The alpha shaders test against the same nearest sample, so the hardware test
+		// rejects exactly the fragments that the shaders would discard.
+		if (msaa)
+		{
+			D3DPtr<ID3D12GraphicsCommandList1> cmd_list1;
+			Check(cmd_list.get()->QueryInterface(__uuidof(ID3D12GraphicsCommandList1), (void**)cmd_list1.address_of()));
+			cmd_list1->ResolveSubresourceRegion(dst, 0, 0, 0, src, 0, nullptr, DepthSrvFormat(ds_format), D3D12_RESOLVE_MODE_MAX);
+		}
+		else
+		{
+			cmd_list.CopyResource(dst, src);
+		}
+
+		// The alpha passes bind the result as their depth buffer. Their pipelines never write depth, but the view is writable, so it needs the write state.
+		barriers.Transition(dst, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		barriers.Commit();
+	}
+
 	// Composite the collected alpha buffer over the resolved opaque colour
 	void AlphaKBuffer::ResolveAlpha(GfxCmdList& cmd_list, GpuViewHeap& heap_view, BackBuffer const& bb_post, Viewport const& viewport, D3D12_RECT const& scissor, float dither_amount)
 	{
@@ -250,7 +289,7 @@ namespace pr::rdr12
 	AlphaKBuffer::operator bool() const
 	{
 		// The raster path does not depend on reflection attributes.
-		return m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr && m_weighted_add_behind != nullptr && m_weighted_add_front != nullptr;
+		return m_opaque_depth_1x != nullptr && m_alpha_colour != nullptr && m_alpha_depth != nullptr && m_weighted_behind != nullptr && m_weighted_front != nullptr && m_weighted_reveal != nullptr && m_weighted_add_behind != nullptr && m_weighted_add_front != nullptr;
 	}
 }
 
