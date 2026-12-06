@@ -253,6 +253,16 @@ namespace pr::physics
 		Terrain(m_gpu_world_contacts->m_surface->WithDecals(decals), m_gpu_world_contacts->m_terrain_spacing);
 	}
 
+	// Replace the terrain exclusion volumes on the owned terrain, keeping its recipe, decals and spacing.
+	void Engine::TerrainExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	{
+		// Exclusions are part of the immutable surface value, so a change goes through the ordinary terrain path like decals.
+		if (!m_gpu_world_contacts || !m_gpu_world_contacts->m_surface)
+			throw std::runtime_error("Terrain exclusions require an engine terrain");
+
+		Terrain(m_gpu_world_contacts->m_surface->WithExclusions(volumes), m_gpu_world_contacts->m_terrain_spacing);
+	}
+
 	// Preserve the independent terrain source when changing the cylindrical boundary.
 	void Engine::CylindricalBoundary(std::optional<CylindricalBoundaryConfig> boundary)
 	{
@@ -332,6 +342,144 @@ namespace pr::physics
 	WaterConfig const* Engine::Water() const
 	{
 		return m_water_active ? &m_gpu_water->m_config : nullptr;
+	}
+
+	// Replace the volumes of a water exclusion set, keeping it unchanged when validation fails.
+	void Engine::AssignWaterExclusions(WaterExclusionState& state, std::span<terrain::ExclusionVolume const> volumes)
+	{
+		// Keep only the volumes that remove water. The filtered list reuses its capacity, so repeated updates do not allocate.
+		state.m_filtered.clear();
+		for (auto const& volume : volumes)
+		{
+			if ((static_cast<uint32_t>(volume.m_mask) & static_cast<uint32_t>(terrain::EExclusionMask::Water)) != 0 || static_cast<uint32_t>(volume.m_mask) > static_cast<uint32_t>(terrain::EExclusionMask::Both))
+				state.m_filtered.push_back(volume);
+		}
+
+		// Validate into the staging set, then swap, so a rejected replacement leaves the current set and blob intact.
+		state.m_staging.Assign(state.m_filtered);
+		state.m_staging.Local({0, 0}, state.m_blob);
+		std::swap(state.m_set, state.m_staging);
+	}
+
+	// Replace the static water exclusion volumes.
+	void Engine::WaterExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	{
+		// The GPU step reads the blob, so it must not change while a step is in flight.
+		if (m_pending_step.m_active || Closing())
+			throw std::runtime_error("Water exclusions cannot change while a step is pending or the engine is closing");
+
+		// Removing absent volumes is not an environment change.
+		if (volumes.empty() && m_water_exclusions_static.m_set.Empty())
+			return;
+
+		// A change of the static water can remove or restore the support of any resting body, as for a water replacement.
+		AssignWaterExclusions(m_water_exclusions_static, volumes);
+		m_world_surfaces_changed = true;
+	}
+
+	// Replace the dynamic water exclusion volumes.
+	void Engine::DynamicWaterExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	{
+		// The GPU step reads the blob, so it must not change while a step is in flight.
+		if (m_pending_step.m_active || Closing())
+			throw std::runtime_error("Water exclusions cannot change while a step is pending or the engine is closing");
+
+		// Sleepers inside the old or the new volumes may change wetness, so the wake region covers both.
+		auto const before = m_water_exclusions_dynamic.m_set.Bounds();
+		AssignWaterExclusions(m_water_exclusions_dynamic, volumes);
+		auto const after = m_water_exclusions_dynamic.m_set.Bounds();
+		for (auto const& bounds : { before, after })
+		{
+			// Empty bounds have min > max and add nothing.
+			if (bounds.m_min.x > bounds.m_max.x)
+				continue;
+
+			auto& wake = m_dynamic_water_wake;
+			if (wake.m_min.x > wake.m_max.x)
+			{
+				wake = bounds;
+				continue;
+			}
+			wake.m_min = {std::min(wake.m_min.x, bounds.m_min.x), std::min(wake.m_min.y, bounds.m_min.y), std::min(wake.m_min.z, bounds.m_min.z)};
+			wake.m_max = {std::max(wake.m_max.x, bounds.m_max.x), std::max(wake.m_max.y, bounds.m_max.y), std::max(wake.m_max.z, bounds.m_max.z)};
+		}
+	}
+
+	// Return the static or dynamic water exclusion set.
+	terrain::ExclusionSet const& Engine::WaterExclusions() const
+	{
+		return m_water_exclusions_static.m_set;
+	}
+	terrain::ExclusionSet const& Engine::DynamicWaterExclusions() const
+	{
+		return m_water_exclusions_dynamic.m_set;
+	}
+
+	// Return true if a point is in any water exclusion volume.
+	bool Engine::WaterExcludes(terrain::v3d point) const noexcept
+	{
+		// Each set rejects at once when it is empty or the point is outside its bounds.
+		return
+			m_water_exclusions_static.m_set.Contains(point, terrain::EExclusionMask::Water) ||
+			m_water_exclusions_dynamic.m_set.Contains(point, terrain::EExclusionMask::Water);
+	}
+
+	// Return true if a point is below the water surface and outside every water exclusion volume.
+	bool Engine::WaterWet(terrain::v3d point, double time_s) const
+	{
+		// Wetness needs a water surface; the exclusion test is cheaper than the field, so it goes second only to keep the surface the authority.
+		if (!m_water_active)
+			throw std::runtime_error("The engine has no water");
+
+		return point.z < m_gpu_water->m_config.m_field.Height(terrain::v2d{point.x, point.y}, time_s) && !WaterExcludes(point);
+	}
+
+	// Wake sleepers that overlap the region where dynamic water exclusions changed.
+	void Engine::WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
+	{
+		// Nothing changed, or there is no input to test yet; keep the region until nonempty input observes it.
+		auto const& wake = m_dynamic_water_wake;
+		if (wake.m_min.x > wake.m_max.x || (bodies.empty() && articulations.empty()))
+			return;
+
+		// True when a world-space box overlaps the changed region.
+		auto overlaps = [&wake](BBox const& bbox)
+		{
+			return
+				bbox.m_centre.x + bbox.m_radius.x >= wake.m_min.x && bbox.m_centre.x - bbox.m_radius.x <= wake.m_max.x &&
+				bbox.m_centre.y + bbox.m_radius.y >= wake.m_min.y && bbox.m_centre.y - bbox.m_radius.y <= wake.m_max.y &&
+				bbox.m_centre.z + bbox.m_radius.z >= wake.m_min.z && bbox.m_centre.z - bbox.m_radius.z <= wake.m_max.z;
+		};
+
+		// Only sleeping dynamic shaped bodies can change their water response.
+		for (auto body : bodies)
+		{
+			if (!body->Sleeping() || body->InvMass() == 0.0f || !body->HasShape())
+				continue;
+			if (overlaps(body->BBoxWS()))
+				body->Wake();
+		}
+
+		// A sleeping articulation wakes when any of its shaped links overlaps the region.
+		for (auto articulation : articulations)
+		{
+			if (!articulation->Sleeping())
+				continue;
+
+			for (int i = 0, iend = articulation->LinkCount(); i != iend; ++i)
+			{
+				auto const link = articulation->LinkAt(i);
+				auto const& desc = articulation->LinkDescription(link);
+				if (desc.m_shape == nullptr || !overlaps(articulation->LinkToWorld(link) * desc.m_shape_to_link * collision::CalcBBox(*desc.m_shape)))
+					continue;
+
+				articulation->Wake();
+				break;
+			}
+		}
+
+		// Consume the region once nonempty input has been tested against it.
+		m_dynamic_water_wake = {.m_min = {1, 1, 1}, .m_max = {-1, -1, -1}};
 	}
 
 	// Return the water diagnostics of a body or articulation link from the last completed step.
@@ -803,6 +951,9 @@ namespace pr::physics
 		if (m_water_active)
 			m_gpu_water->WakeInSurfaceBand(input.m_bodies, input.m_articulations);
 
+		// Moving dynamic water exclusions can add or remove water around resting bodies.
+		WakeInDynamicWaterExclusions(input.m_bodies, input.m_articulations);
+
 		// Keep the world endpoint last among rigid bodies so contacts can address it before articulation proxies.
 		if (m_gpu_world_contacts && (!input.m_bodies.empty() || !input.m_articulations.empty()))
 			m_pending_step.m_bodies.push_back(&m_gpu_world_contacts->m_endpoint);
@@ -1039,7 +1190,7 @@ namespace pr::physics
 							hulls.push_back(hull);
 					}
 				}
-				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count);
+				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count, m_water_exclusions_static.m_blob, m_water_exclusions_dynamic.m_blob);
 			}
 
 			// Shared stable-slot streams back both the independent and articulation-coupled constraint lanes.

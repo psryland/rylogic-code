@@ -24,11 +24,13 @@
 #include "pr/common/assert.h"
 #include "pr/math/math.h"
 #include "pr/collision/shape.h"
+#include "pr/geometry/convex_hull.h"
 
 namespace pr::physics::terrain
 {
 	// CPU terrain sampling uses double precision coordinates and derivatives end to end.
 	using v2d = math::Vec2<double>;
+	using v3d = math::Vec3<double>;
 	using v4d = math::Vec4<double>;
 
 	// Terrain surface materials reuse the existing collision/physics material identifier.

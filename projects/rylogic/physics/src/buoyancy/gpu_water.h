@@ -150,6 +150,10 @@ namespace pr::physics
 		GpuAddress m_headers_addr;
 		GpuAddress m_group_hulls_addr;
 
+		// Upload addresses of the frame's static and dynamic water exclusion blobs.
+		GpuAddress m_exclusions_static_addr;
+		GpuAddress m_exclusions_dynamic_addr;
+
 		// Grow-only outputs of the sample and reduce passes.
 		D3DPtr<ID3D12Resource> m_r_partials;
 		D3DPtr<ID3D12Resource> m_r_diagnostics;
@@ -187,7 +191,8 @@ namespace pr::physics
 		void ForgetShape(collision::Shape const& shape);
 
 		// Select the hulls that may be wet during a frame of 'elapsed_s' seconds and stage their inputs for each of its 'substeps' substeps.
-		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps);
+		// 'exclusions_static' and 'exclusions_dynamic' are the water exclusion blobs around the world origin (see ExclusionSet::Local).
+		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic);
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,
 		// because the implicit response treats them as part of the body's load. Records nothing when the frame has no wet hulls.

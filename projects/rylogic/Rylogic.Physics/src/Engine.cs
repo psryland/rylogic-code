@@ -84,6 +84,66 @@ public sealed class Engine :IDisposable
 			Native.Check(Native.Physics_EngineTerrainDecalsSet(Handle, ptr, (uint)decals.Length));
 	}
 
+	/// <summary>
+	/// Replace the exclusion volumes on the engine's terrain between completed frames, keeping its decals. Requires terrain. Only volumes whose mask
+	/// includes Terrain are used; an empty list removes all exclusions. SetTerrain replaces the terrain without decals or exclusions.
+	/// </summary>
+	public void SetTerrainExclusions(IReadOnlyList<ExclusionVolume> volumes)
+	{
+		EnsureOwner();
+		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineTerrainExclusionsSet(Handle, ptr, count));
+	}
+
+	/// <summary>
+	/// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes Water are used. Water inside a volume
+	/// is absent, so buoyancy treats those parts of a body as dry. The volumes persist across SetWater calls; an empty list removes them.
+	/// </summary>
+	public void SetWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
+	{
+		EnsureOwner();
+		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineWaterExclusionsSet(Handle, ptr, count));
+	}
+
+	/// <summary>Replace the dynamic water exclusion volumes, for volumes that move every frame such as boat hulls. Semantics are as for SetWaterExclusions.</summary>
+	public void SetDynamicWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
+	{
+		EnsureOwner();
+		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(Handle, ptr, count));
+	}
+
+	/// <summary>Write true to the same index of 'excluded' for each world-space point inside a static or dynamic water exclusion volume. Does not need water.</summary>
+	public unsafe void WaterExcluded(ReadOnlySpan<Vector3d> points, Span<bool> excluded)
+	{
+		EnsureOwner();
+		if (excluded.Length != points.Length)
+			throw new ArgumentException("One result is required for each point");
+
+		// bool and byte share a one-byte layout, so the native flags are written straight into the caller's span.
+		fixed (Vector3d* points_ptr = points)
+		fixed (bool* excluded_ptr = excluded)
+		{
+			Native.Check(Native.Physics_EngineWaterExcluded(Handle, points_ptr, (byte*)excluded_ptr, points.Length));
+		}
+	}
+
+	/// <summary>
+	/// Write true to the same index of 'wet' for each world-space point below the water surface at simulation time 'time_s' and outside every
+	/// water exclusion volume. The engine must have water.
+	/// </summary>
+	public unsafe void WaterWet(double time_s, ReadOnlySpan<Vector3d> points, Span<bool> wet)
+	{
+		EnsureOwner();
+		if (wet.Length != points.Length)
+			throw new ArgumentException("One result is required for each point");
+
+		// bool and byte share a one-byte layout, so the native flags are written straight into the caller's span.
+		fixed (Vector3d* points_ptr = points)
+		fixed (bool* wet_ptr = wet)
+		{
+			Native.Check(Native.Physics_EngineWaterWet(Handle, time_s, points_ptr, (byte*)wet_ptr, points.Length));
+		}
+	}
+
 	/// <summary>Replace or disable the cylindrical wall independently of terrain. Checkpoints reject configured world surfaces.</summary>
 	public unsafe void SetCylindricalBoundary(CylindricalBoundaryConfiguration? configuration)
 	{

@@ -10,7 +10,7 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000B0001U;
+	internal const uint ApiVersion = 0x000B0002U;
 	internal const uint StructVersion = 4U;
 	private static IntPtr m_module;
 
@@ -222,6 +222,26 @@ internal static unsafe partial class Native
 				DeviceDebug = m_device_debug != 0,
 			};
 		}
+	}
+
+	/// <summary>Native exclusion volume record; see ExclusionVolumeDesc in physics-dll.h. Hull points are borrowed for the duration of the call.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	internal struct ExclusionVolumeDesc
+	{
+		internal NativeHeader m_header;
+		internal EExclusionShape m_shape;
+		internal EExclusionMask m_mask;
+		internal Vector3d m_position;
+		internal double m_rotation_x;
+		internal double m_rotation_y;
+		internal double m_rotation_z;
+		internal double m_rotation_w;
+		internal double m_radius;
+		internal Vector3d m_half_extents;
+		internal double m_half_length;
+		internal IntPtr m_hull_points;
+		internal uint m_hull_point_count;
+		internal uint m_reserved;
 	}
 
 	/// <summary>Native water description; see physics-dll.h. The element array is borrowed for the duration of the call.</summary>
@@ -489,6 +509,12 @@ internal static unsafe partial class Native
 	/// <summary>Copy a terrain configuration into an idle engine, or remove terrain with a null pointer.</summary>
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineTerrainSet(ulong engine, TerrainConfiguration* terrain);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineTerrainDecalsSet(ulong engine, TerrainDecal* decals, uint count);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineTerrainExclusionsSet(ulong engine, IntPtr volumes, uint count);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterExclusionsSet(ulong engine, IntPtr volumes, uint count);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineDynamicWaterExclusionsSet(ulong engine, IntPtr volumes, uint count);
+	[DllImport(Dll)] internal static extern unsafe EStatus Physics_ExclusionBlob(IntPtr volumes, uint count, double* origin_xy, IntPtr buffer, uint capacity, out uint required);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterExcluded(ulong engine, Vector3d* points, byte* excluded, int count);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterWet(ulong engine, double time_s, Vector3d* points, byte* wet, int count);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineCylindricalBoundarySet(ulong engine, CylindricalBoundaryConfiguration* boundary);
 	/// <summary>Copy a water configuration into an idle engine, or remove water with a null pointer.</summary>
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterSet(ulong engine, WaterDesc* water);
