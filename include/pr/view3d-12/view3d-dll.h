@@ -1013,7 +1013,8 @@ namespace pr
 			float m_slope_bias;                   // Depth bias scaled by the depth slope of each triangle
 			float m_normal_bias;                  // Receiver offset along the surface normal (in shadow texels)
 			BOOL  m_cache_views;                  // Re-render shadow views only when their content changes
-			int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the first. View and content changes wait for the cascade's turn. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+			int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the full rate cascades. View and content changes wait for the cascade's turn. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
+			int   m_full_rate_cascade_count;      // The number of directional cascades, counting from the nearest, that refresh every frame. At least one
 			float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
 		};
 		struct TextureOptions

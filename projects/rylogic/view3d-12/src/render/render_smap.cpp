@@ -567,9 +567,9 @@ namespace pr::rdr12
 				forced |= caster.m_views;
 		}
 
-		// Directional cascades after the first are rendered only on their turn. Their texels are coarse and they are far from the camera, so a few
-		// frames of delay is not visible. Cascade 'c' takes its turn when the frame number modulo the interval is 'c - 1' modulo the interval,
-		// which spreads the cascades across frames, including after a change of camera or settings that moves every cascade at once.
+		// Directional cascades after the full rate cascades are rendered only on their turn. Their texels are coarse and they are far from the camera,
+		// so a few frames of delay is not visible. With 'n' full rate cascades, cascade 'c' takes its turn when the frame number modulo the interval is
+		// 'c - n' modulo the interval, which spreads the cascades across frames, including after a change of camera or settings that moves every cascade at once.
 		// The window's frame number is used so that every view of a frame refreshes the same cascades.
 		auto const frame_number = s_cast<uint64_t>(wnd().FrameNumber());
 		auto deferred = uint32_t(0);
@@ -577,17 +577,18 @@ namespace pr::rdr12
 		if (auto const interval = m_settings.m_far_cascade_refresh_interval; interval > 1)
 		{
 			auto const lights = scn().ResolvedLights();
+			auto const full_rate = m_settings.m_full_rate_cascade_count;
 			auto turns = pr::vector<int, MaxShadowViews>(s_cast<size_t>(interval), 0);
 			auto far_count = 0;
 			for (int v = 0; v != view_count; ++v)
 			{
 				// Only far cascades wait for their turn
 				auto const& view = m_views.m_views[v];
-				if (lights[view.m_light_index].m_type != ELight::Directional || view.m_face == 0)
+				if (lights[view.m_light_index].m_type != ELight::Directional || view.m_face < full_rate)
 					continue;
 
 				// Count the far cascades that take each turn, to find the most views that can render in one frame
-				auto const turn = s_cast<uint64_t>((view.m_face - 1) % interval);
+				auto const turn = s_cast<uint64_t>((view.m_face - full_rate) % interval);
 				++turns[s_cast<size_t>(turn)];
 				++far_count;
 				if (frame_number % interval == turn)
@@ -599,8 +600,10 @@ namespace pr::rdr12
 		}
 
 		// Compare with the content already in the atlas. Deferred views are replaced by the views that match their atlas content, so the forward pass samples them consistently.
+		// Deferred views without such content are rendered now, so the frame can render more views than the far cascade turns allow.
 		auto const count = s_cast<size_t>(view_count);
 		m_dirty = m_cache.Update({ m_views.m_views.data(), count }, { view_hashes.data(), count }, { hashes.data(), count }, deferred, m_settings.m_cache_views) | (forced & ~deferred);
+		m_max_dirty = std::max(m_max_dirty, std::popcount(m_dirty));
 	}
 
 	// The population view key of a population's 'classification'th classification in a frame

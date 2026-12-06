@@ -1261,10 +1261,16 @@ namespace Rylogic.Gfx
 			public bool CacheViews;
 
 			/// <summary>
-			/// Frames between refreshes of each directional cascade after the first. View and content changes wait for the cascade's turn, and the
+			/// Frames between refreshes of each directional cascade after the full rate cascades. View and content changes wait for the cascade's turn, and the
 			/// cascades take turns on different frames. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
 			/// </summary>
 			public int FarCascadeRefreshInterval;
+
+			/// <summary>
+			/// The number of directional cascades, counting from the nearest, that refresh every frame. At least one.
+			/// Cascades after these refresh every <see cref="FarCascadeRefreshInterval"/> frames.
+			/// </summary>
+			public int FullRateCascadeCount;
 
 			/// <summary>Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.</summary>
 			public float MinCasterRadiusRatio;
@@ -1290,6 +1296,7 @@ namespace Rylogic.Gfx
 					NormalBias = 1.0f,
 					CacheViews = true,
 					FarCascadeRefreshInterval = 0,
+					FullRateCascadeCount = 1,
 				};
 			}
 		}
