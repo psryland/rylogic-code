@@ -64,6 +64,11 @@ namespace pr::physics
 		, m_max_verts()
 		, m_max_faces()
 		, m_max_edges()
+		, m_uploaded_layout()
+		, m_uploaded_shapes()
+		, m_uploaded_verts()
+		, m_uploaded_faces()
+		, m_uploaded_edges()
 	{
 		auto create_step = [&](ComputeStep& step, RootSig& sig, shader_code::ByteCode const& bytecode, char const* sig_name, char const* pso_name)
 		{
@@ -229,9 +234,8 @@ namespace pr::physics
 	}
 
 	// Make the cached shape data resident on the GPU.
-	// The broadphase and the narrowphase both read this buffer, so it is uploaded once per frame before
-	// either runs and only when the cache has actually changed. Clearing the cache's dirty flag here is
-	// what keeps steady-state frames free of shape traffic.
+	// The broadphase and the narrowphase both read this buffer, so it is uploaded once per frame before either runs.
+	// Only data the GPU does not already hold is copied: appended tails and the cache's dirty range, or everything after a repack.
 	void GpuCollisionDetector::UploadShapes(GpuJob& job, ShapeCache& shape_cache)
 	{
 		auto shape_count = static_cast<int>(shape_cache.m_shapes.size());
@@ -239,35 +243,55 @@ namespace pr::physics
 		auto face_count = static_cast<int>(shape_cache.m_faces.size());
 		auto edge_count = static_cast<int>(shape_cache.m_edges.size());
 
-		// A reallocated buffer contains garbage, so it must be re-uploaded regardless of the dirty flag.
-		auto upload_needed = shape_cache.m_changed;
-		upload_needed |= ResizeBuffers(job, m_max_contacts, m_max_pairs, shape_count, vert_count, face_count, edge_count);
-		if (!upload_needed)
-			return;
+		// A new layout may have moved existing data, and a reallocated buffer holds garbage, so either needs a full copy.
+		auto resized = ResizeBuffers(job, m_max_contacts, m_max_pairs, shape_count, vert_count, face_count, edge_count);
+		if (resized || shape_cache.m_layout != m_uploaded_layout)
+		{
+			m_uploaded_layout = shape_cache.m_layout;
+			m_uploaded_shapes = 0;
+			m_uploaded_verts = 0;
+			m_uploaded_faces = 0;
+			m_uploaded_edges = 0;
+			shape_cache.ClearDirty();
+		}
 
-		// Upload shapes and vertex buffers
+		// Within one layout, existing elements never move, so only the appended tails and in-place changes need copying.
+		auto dirty_begin = shape_cache.m_dirty_begin;
+		auto dirty_end = std::min(shape_cache.m_dirty_end, m_uploaded_shapes);
+		auto has_dirty = dirty_begin < dirty_end;
+		auto has_tail =
+			shape_count > m_uploaded_shapes ||
+			vert_count > m_uploaded_verts ||
+			face_count > m_uploaded_faces ||
+			edge_count > m_uploaded_edges;
+		if (!has_dirty && !has_tail)
+		{
+			shape_cache.ClearDirty();
+			return;
+		}
+
 		job.m_barriers.Transition(m_r_shapes.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		job.m_barriers.Transition(m_r_verts.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		job.m_barriers.Transition(m_r_faces.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		job.m_barriers.Transition(m_r_edges.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		job.m_barriers.Commit();
 
-		auto shape_upload = job.m_upload.Alloc<GpuShape>(std::max(1, shape_count));
-		memcpy(shape_upload.ptr<GpuShape>(), shape_cache.m_shapes.data(), shape_count * sizeof(GpuShape));
-		job.m_cmd_list.CopyBufferRegion(m_r_shapes.get(), 0, shape_upload);
+		// Copy elements [begin, end) of a cache array to the same element range of its GPU buffer.
+		auto copy_range = [&]<typename Elem>(ID3D12Resource* dst, std::vector<Elem> const& src, int begin, int end)
+		{
+			// Empty ranges need no copy.
+			if (begin >= end)
+				return;
 
-		// Upload vertices buffer (may be empty if no polytopes/triangles), it can be uninitialised in this case.
-		auto vert_upload = job.m_upload.Alloc<v4>(std::max(1, vert_count));
-		memcpy(vert_upload.ptr<v4>(), shape_cache.m_verts.data(), vert_count * sizeof(v4));
-		job.m_cmd_list.CopyBufferRegion(m_r_verts.get(), 0, vert_upload);
-
-		auto face_upload = job.m_upload.Alloc<GpuPolytopeFace>(std::max(1, face_count));
-		memcpy(face_upload.ptr<GpuPolytopeFace>(), shape_cache.m_faces.data(), face_count * sizeof(GpuPolytopeFace));
-		job.m_cmd_list.CopyBufferRegion(m_r_faces.get(), 0, face_upload);
-
-		auto edge_upload = job.m_upload.Alloc<GpuPolytopeEdge>(std::max(1, edge_count));
-		memcpy(edge_upload.ptr<GpuPolytopeEdge>(), shape_cache.m_edges.data(), edge_count * sizeof(GpuPolytopeEdge));
-		job.m_cmd_list.CopyBufferRegion(m_r_edges.get(), 0, edge_upload);
+			auto upload = job.m_upload.Alloc<Elem>(end - begin);
+			memcpy(upload.template ptr<Elem>(), src.data() + begin, (end - begin) * sizeof(Elem));
+			job.m_cmd_list.CopyBufferRegion(dst, begin * sizeof(Elem), upload);
+		};
+		copy_range(m_r_shapes.get(), shape_cache.m_shapes, dirty_begin, dirty_end);
+		copy_range(m_r_shapes.get(), shape_cache.m_shapes, m_uploaded_shapes, shape_count);
+		copy_range(m_r_verts.get(), shape_cache.m_verts, m_uploaded_verts, vert_count);
+		copy_range(m_r_faces.get(), shape_cache.m_faces, m_uploaded_faces, face_count);
+		copy_range(m_r_edges.get(), shape_cache.m_edges, m_uploaded_edges, edge_count);
 
 		job.m_barriers.Transition(m_r_shapes.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		job.m_barriers.Transition(m_r_verts.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -275,7 +299,12 @@ namespace pr::physics
 		job.m_barriers.Transition(m_r_edges.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		job.m_barriers.Commit();
 
-		shape_cache.m_changed = false;
+		// Record what the GPU now holds.
+		m_uploaded_shapes = shape_count;
+		m_uploaded_verts = vert_count;
+		m_uploaded_faces = face_count;
+		m_uploaded_edges = edge_count;
+		shape_cache.ClearDirty();
 	}
 
 	// Run collision detection on the GPU.
@@ -392,10 +421,29 @@ namespace pr::physics
 
 		// Dispatch the exact pair-type collision kernels. Empty bins have a zero-sized dispatch.
 		// Bins only read pair data and append contacts to atomically allocated slots, so they are independent and may overlap on the GPU.
+		// In PIX detail mode each bin gets its own scope, and a UAV barrier after each bin stops overlap so the scope times belong to one bin.
+		static constexpr char const* BinNames[COLLISION_BIN_COUNT] = {
+			"Collide::SphereVsSphere", "Collide::BoxVsSphere", "Collide::BoxVsBox", "Collide::LineVsSphere", "Collide::LineVsBox", "Collide::LineVsLine",
+			"Collide::TriangleVsSphere", "Collide::TriangleVsBox", "Collide::TriangleVsLine", "Collide::TriangleVsTriangle", "Collide::PolytopeVsSphere",
+			"Collide::PolytopeVsBox", "Collide::PolytopeVsLine", "Collide::PolytopeVsTriangle", "Collide::PolytopeVsPolytope", "Collide::CylinderVsSphere",
+			"Collide::CylinderVsBox", "Collide::CylinderVsLine", "Collide::CylinderVsTriangle", "Collide::CylinderVsPolytope", "Collide::CylinderVsCylinder",
+		};
+		auto const detail_enabled = pix::DetailEnabled();
 		for (int bin = 0; bin != COLLISION_BIN_COUNT; ++bin)
 		{
+			// Record one bin's indirect dispatch.
+			if (detail_enabled)
+				pix::BeginEvent(job.m_cmd_list.get(), 0xFFf245bc, "%s", BinNames[bin]);
+
 			bind_collide(m_cs_collide_bins[bin]);
 			job.m_cmd_list.ExecuteIndirect(m_cmd_sig.get(), 1, m_r_bin_dispatch.get(), static_cast<UINT64>(bin) * sizeof(D3D12_DISPATCH_ARGUMENTS));
+			if (detail_enabled)
+			{
+				// Serialise the bins only while measuring them.
+				job.m_barriers.UAV(contacts.get());
+				job.m_barriers.Commit();
+				pix::EndEvent(job.m_cmd_list.get());
+			}
 		}
 
 		// Finish all contact appends before the dispatch size is derived from the final count.

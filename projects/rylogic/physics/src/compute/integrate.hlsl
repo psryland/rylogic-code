@@ -205,9 +205,8 @@ void SymplecticAngularDrift(inout float3x3 rot, float3 momentum_ang, float3 iner
 // True when the body's current twist is below the configured sleep thresholds.
 bool LowVelocity(GpuRigidBody body)
 {
-	BodyTwist twist = BodyTwistWS(body);
-	return dot(twist.lin, twist.lin) < sqr(g.sleep_velocity_threshold_lin) &&
-		dot(twist.ang, twist.ang) < sqr(g.sleep_velocity_threshold_ang);
+	// See 'BelowSleepSpeed'
+	return BelowSleepSpeed(body, g.sleep_velocity_threshold_lin, g.sleep_velocity_threshold_ang);
 }
 
 // Compute the world-space AABB for a body and write it to the output buffers.

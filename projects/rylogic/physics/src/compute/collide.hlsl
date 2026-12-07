@@ -53,6 +53,11 @@ struct cbCollision
 	uint pad1;
 };
 
+// The polytope-vs-polytope bin runs one thread group of 'PolytopeSatLaneCount' threads per pair, so its group count is capped at D3D12's
+// per-dimension limit. Each group then strides over the pairs by 'PolytopePairGroupLimit'.
+static const uint PolytopeSatLaneCount = CollideThreadCount;
+static const uint PolytopePairGroupLimit = 65535;
+
 // Resources
 ConstantBuffer<cbCollision> resource(g, b0);
 RWStructuredBuffer<GpuCollisionCounters> resource(g_counters, u0);
@@ -283,7 +288,9 @@ void CSBuildCollisionBinDispatch(int3 dtid : SV_DispatchThreadID)
 		return;
 
 	uint pair_count = min(g_bin_counts[dtid.x], g.max_pair_count);
-	g_bin_dispatch_args[dtid.x].ThreadGroupCountX = (pair_count + CollideThreadCount - 1) / CollideThreadCount;
+	g_bin_dispatch_args[dtid.x].ThreadGroupCountX = dtid.x == COLLISION_BIN_POLYTOPE_VS_POLYTOPE
+		? min(pair_count, PolytopePairGroupLimit)
+		: (pair_count + CollideThreadCount - 1) / CollideThreadCount;
 	g_bin_dispatch_args[dtid.x].ThreadGroupCountY = 1;
 	g_bin_dispatch_args[dtid.x].ThreadGroupCountZ = 1;
 }
@@ -465,20 +472,6 @@ void CollidePairPolytopeVsTriangle(uint pair_index)
 	bool hit = PolytopeVsTriangle(shape_hi, hi2w, shape_lo, lo2w, g_verts, g_faces, g_edges, col);
 	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
 }
-void CollidePairPolytopeVsPolytope(uint pair_index)
-{
-	GpuCollisionPair pair;
-	GpuShape shape_a, shape_b;
-	float4x4 a2w, b2w;
-	LoadPair(pair_index, pair, shape_a, shape_b, a2w, b2w);
-
-	GpuContact col;
-
-	// Same-type bins keep the original broadphase ordering. PolytopeVsPolytope returns the axis from its first shape toward its second, so reversing the
-	// call here would produce a B->A axis while the stored contact still uses body_idx_a/body_idx_b.
-	bool hit = PolytopeVsPolytope(shape_a, a2w, shape_b, b2w, g_verts, g_faces, g_edges, col);
-	StoreCollisionResult(pair, shape_a, shape_b, hit, col);
-}
 
 // Cylinder pairs use the generic GJK paths. In the mixed bins, shape_hi is the cylinder.
 void CollidePairCylinderVsSphere(uint pair_index)
@@ -562,7 +555,6 @@ COLLISION_BIN_ENTRY(CSCollidePolytopeVsSphere,   COLLISION_BIN_POLYTOPE_VS_SPHER
 COLLISION_BIN_ENTRY(CSCollidePolytopeVsBox,      COLLISION_BIN_POLYTOPE_VS_BOX,      CollidePairPolytopeVsBox)
 COLLISION_BIN_ENTRY(CSCollidePolytopeVsLine,     COLLISION_BIN_POLYTOPE_VS_LINE,     CollidePairPolytopeVsLine)
 COLLISION_BIN_ENTRY(CSCollidePolytopeVsTriangle, COLLISION_BIN_POLYTOPE_VS_TRIANGLE, CollidePairPolytopeVsTriangle)
-COLLISION_BIN_ENTRY(CSCollidePolytopeVsPolytope, COLLISION_BIN_POLYTOPE_VS_POLYTOPE, CollidePairPolytopeVsPolytope)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsSphere,   COLLISION_BIN_CYLINDER_VS_SPHERE,   CollidePairCylinderVsSphere)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsBox,      COLLISION_BIN_CYLINDER_VS_BOX,      CollidePairCylinderVsConvex)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsLine,     COLLISION_BIN_CYLINDER_VS_LINE,     CollidePairCylinderVsLine)
@@ -570,6 +562,114 @@ COLLISION_BIN_ENTRY(CSCollideCylinderVsTriangle, COLLISION_BIN_CYLINDER_VS_TRIAN
 COLLISION_BIN_ENTRY(CSCollideCylinderVsPolytope, COLLISION_BIN_CYLINDER_VS_POLYTOPE, CollidePairCylinderVsConvex)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsCylinder, COLLISION_BIN_CYLINDER_VS_CYLINDER, CollidePairCylinderVsCylinder)
 #undef COLLISION_BIN_ENTRY
+
+// ---- Cooperative polytope vs polytope ----
+// Hull-vs-hull SAT tests thousands of candidate axes per pair, so one thread per pair leaves too few threads in flight to hide memory latency.
+// Instead, each pair gets a whole thread group: the lanes share the face axes, then the edge-pair axes in chunks of A's edges, and a group-wide
+// reduction selects the same axis as the serial 'PolytopeVsPolytope' (see 'PolytopeSat' in collision.hlsli).
+static const uint PolytopeSatEdgeChunk = 8;
+groupshared uint gs_sat_separated_phase; // The earliest phase in which a lane found a separating axis, or 0xFFFFFFFF
+groupshared uint gs_sat_best_key;        // Least depth bit pattern of the lanes' best axes
+groupshared uint gs_sat_best_order;      // Least test-sequence position among the lanes whose depth matches 'gs_sat_best_key'
+groupshared float4 gs_sat_best_axis;
+groupshared float gs_sat_best_depth;
+
+numthreads(CSCollidePolytopeVsPolytope, PolytopeSatLaneCount, 1, 1)
+void CSCollidePolytopeVsPolytope(uint3 GID(gid), uint3 GTID(gtid))
+{
+	// Every value that controls the loops below is uniform across the group, so every lane reaches every barrier
+	uint lane = gtid.x;
+	uint pair_count = min(g_bin_counts[COLLISION_BIN_POLYTOPE_VS_POLYTOPE], g.max_pair_count);
+	for (uint slot = gid.x; slot < pair_count; slot += PolytopePairGroupLimit)
+	{
+		// Load the pair. Same-type bins keep the broadphase order, so the SAT axis points from body A toward body B as the stored contact expects.
+		GpuCollisionPair pair;
+		GpuShape shape_a, shape_b;
+		float4x4 a2w_, b2w_;
+		LoadPair(g_bin_pair_indices[COLLISION_BIN_POLYTOPE_VS_POLYTOPE * g.max_pair_count + slot], pair, shape_a, shape_b, a2w_, b2w_);
+		if (shape_a.face_count == 0 || shape_b.face_count == 0 || shape_a.edge_count == 0 || shape_b.edge_count == 0)
+			continue;
+
+		// Each lane keeps its own best axis; lane 0 resets the group state. A later pair must first wait for every lane to finish reading the previous pair's state.
+		if (slot != gid.x)
+			GroupMemoryBarrierWithGroupSync();
+
+		float4x4 a2w, b2w, a2p, b2p;
+		PolytopeSat sat;
+		PolytopeSatBegin(shape_a, a2w_, shape_b, b2w_, a2w, b2w, a2p, b2p, sat);
+		if (lane == 0)
+		{
+			gs_sat_separated_phase = 0xFFFFFFFFu;
+			gs_sat_best_key = 0xFFFFFFFFu;
+			gs_sat_best_order = 0xFFFFFFFFu;
+			gs_sat_best_axis = sat.axis;
+			gs_sat_best_depth = sat.depth;
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		// Phase 0 tests the face axes; phase 'c + 1' tests the edge-pair axes of A's edge chunk 'c'. Most separated pairs exit after the face phase.
+		// Separation is recorded as the earliest phase that found it, so a lane that reads the flag after a barrier cannot see a later phase's write
+		// and every lane makes the same decision to stop.
+		uint edge_count_a = (uint)shape_a.edge_count;
+		uint phase_count = 1 + (edge_count_a + PolytopeSatEdgeChunk - 1) / PolytopeSatEdgeChunk;
+		bool separated = false;
+		for (uint phase = 0; phase != phase_count && !separated; ++phase)
+		{
+			// Run this phase's share of the axes
+			if (phase == 0)
+			{
+				PolytopeSatFaces(lane, PolytopeSatLaneCount, shape_a, a2p, shape_b, b2p, g_verts, g_faces, sat);
+			}
+			else
+			{
+				uint edge_a_begin = (phase - 1) * PolytopeSatEdgeChunk;
+				uint edge_a_end = min(edge_a_begin + PolytopeSatEdgeChunk, edge_count_a);
+				PolytopeSatEdges(lane, PolytopeSatLaneCount, edge_a_begin, edge_a_end, shape_a, a2p, shape_b, b2p, g_verts, g_faces, g_edges, sat);
+			}
+
+			// Share any separation with the group
+			if (sat.separated)
+				InterlockedMin(gs_sat_separated_phase, phase);
+
+			GroupMemoryBarrierWithGroupSync();
+			separated = gs_sat_separated_phase <= phase;
+		}
+		if (separated)
+			continue;
+
+		// Find the least depth among the lanes' best axes. Kept depths are never negative, and 'abs' maps -0 to +0,
+		// so the bit patterns order the same way as the values.
+		bool has_axis = sat.order != 0xFFFFFFFFu;
+		uint key = asuint(abs(sat.depth));
+		if (has_axis)
+			InterlockedMin(gs_sat_best_key, key);
+
+		GroupMemoryBarrierWithGroupSync();
+
+		// Among equally deep axes, the serial SAT keeps the first one tested
+		if (has_axis && key == gs_sat_best_key)
+			InterlockedMin(gs_sat_best_order, sat.order);
+
+		GroupMemoryBarrierWithGroupSync();
+
+		// Each axis is tested by exactly one lane, so exactly one lane owns the winning order. If no lane kept an axis, the defaults from lane 0 remain.
+		if (has_axis && sat.order == gs_sat_best_order)
+		{
+			gs_sat_best_axis = sat.axis;
+			gs_sat_best_depth = sat.depth;
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		// Build the contact manifold from the winning axis, using the unshifted transforms
+		if (lane == 0)
+		{
+			GpuContact col;
+			ContactClear(col);
+			FindContactManifold(shape_a, a2w, shape_b, b2w, gs_sat_best_axis, gs_sat_best_depth, g_verts, col);
+			StoreCollisionResult(pair, shape_a, shape_b, true, col);
+		}
+	}
+}
 
 // Calculates the number of thread groups needed for the resolve shader
 // based on the number of contacts found, and writes to the dispatch arguments buffer.

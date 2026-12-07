@@ -75,7 +75,9 @@ namespace pr::physics
 		std::vector<bool> m_planned;
 		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and spacing (see PlanFor).
 		uint64_t m_plan_generation = 0;                            // Incremented on every full replan; entries not used by the latest one are dropped.
-		size_t m_shape_count = 0;
+		uint64_t m_layout = 0;                                     // ShapeCache layout that the packed-index plan state matches, or zero for none.
+		size_t m_shape_count = 0;                                  // Packed shape slots that the plan state covers within 'm_layout'.
+		size_t m_uploaded_patch_count = 0;                         // Leading elements of 'm_patches' that the GPU patch buffer already holds.
 		uint32_t m_max_samples[2] = {}; // Largest per-instance sample count for terrain (0) and cylinder (1) plans in this frame.
 		terrain::landscape::shared::BaselineLocalRecipe m_local_recipe_host; // Single-precision terrain recipe, prepared at construction and uploaded on first use.
 		std::vector<uint32_t> m_local_decals_host; // Single-precision terrain decal blob in the same frame as 'm_local_recipe_host', uploaded with it.

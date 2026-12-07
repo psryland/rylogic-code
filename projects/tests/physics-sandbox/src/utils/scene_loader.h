@@ -27,7 +27,7 @@ namespace physics_sandbox::scene_loader
 	//             "warm_start_scale": 0.90,     // Previous-frame impulse fraction used to seed the solver
 	//             "max_collision_pairs": 131072,// Override EngineConfig collision pair/contact capacity
 	//             "sleep_velocity_threshold_lin": 0.25, // Bodies slower than this (m/s) for 'sleep_delay_s' may sleep
-	//             "sleep_velocity_threshold_ang": 1.5,  // Bodies spinning slower than this (rad/s) for 'sleep_delay_s' may sleep
+	//             "sleep_velocity_threshold_ang": 1.5,  // Bodies spinning slower than this (rad/s), or whose bounding box points move slower than the linear threshold due to rotation, may sleep
 	//             "sleep_delay_s": 1.0,         // Time a body must stay below both thresholds before it sleeps
 	//             "selective_refresh_passes": 1, // Extra narrowphase/resolve passes over problematic contacts
 	//             "selective_refresh_body_limit": 256, // Disable selective refresh above this body count; 0 = unlimited

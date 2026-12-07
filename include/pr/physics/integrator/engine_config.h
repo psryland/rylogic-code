@@ -24,9 +24,10 @@ namespace pr::physics
 		// Bound command recording and force-module invocations for a single submitted frame.
 		int max_internal_substeps = 64;
 		
-		// Sleep thresholds: if a body has linear velocity below 'sleep_velocity_threshold_lin' and
-		// angular velocity below 'sleep_velocity_threshold_ang' for some time, it can be put to sleep.
-		// These thresholds are in world units (e.g., m/s for linear, rad/s for angular).
+		// Sleep thresholds: a body can be put to sleep after it stays slow for 'sleep_delay_s'. A body is slow when its centre of mass moves slower than
+		// 'sleep_velocity_threshold_lin' (m/s) and its rotation is slow. The rotation is slow when the angular speed is below 'sleep_velocity_threshold_ang'
+		// (rad/s), or when rotation moves no point of the body's bounding box faster than 'sleep_velocity_threshold_lin'. The second test lets thin bodies
+		// that spin about their long axis come to rest, since contact noise can give them a large angular speed with almost no surface motion.
 		bool sleeping_enabled = true;
 		float sleep_velocity_threshold_lin = 0.25f;
 		float sleep_velocity_threshold_ang = 1.50f;

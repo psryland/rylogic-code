@@ -945,41 +945,101 @@ odr float4 PolytopeFaceNormal(in_(GpuShape) shape, float4x4 s2w, uint face_index
 	GpuPolytopeFace face = faces[shape.face_offset + face_index];
 	return NormaliseSafe(float4(mul(float4(face.plane.xyz, 0), s2w).xyz, 0), float4(1, 0, 0, 0));
 }
+
+// Map 'dir' through the transpose of the rotation part of 's2w'. For a rigid 's2w' this maps a direction from the space of 's2w' into shape space.
+odr float3 PolytopeTransposeRotate(float4x4 s2w, float3 dir)
+{
+	// Row 'k' of 's2w' is the image of shape axis 'k', so dotting with each row gives the shape-space components
+	return float3(dot(s2w[0].xyz, dir), dot(s2w[1].xyz, dir), dot(s2w[2].xyz, dir));
+}
+
+// Project the vertices of 'shape', transformed by 's2w', onto 'axis' (expressed in the space of 's2w').
 odr void PolytopeProject(in_(GpuShape) shape, float4x4 s2w, float4 axis, in_(StructuredBuffer<float4>) verts, out_(float) min_dist, out_(float) max_dist)
 {
-	min_dist = +1e30f;
-	max_dist = -1e30f;
+	// dot(axis, v*M + t) == dot(v, transpose(M)*axis) + dot(axis, t) for any linear M, so map the axis once instead of transforming every vertex.
+	// This identity holds for any 's2w', not only rigid ones.
+	float3 axis_s = PolytopeTransposeRotate(s2w, axis.xyz);
+	float ofs = dot(axis.xyz, s2w[3].xyz);
+
+	// Find the extent of the vertices along the shape-space axis
+	float lo = +1e30f;
+	float hi = -1e30f;
 	for (int i = 0; i != shape.vert_count; ++i)
 	{
-		float4 vert = float4(verts[shape.vert_offset + i].xyz, 1);
-		float dist = dot(axis.xyz, mul(vert, s2w).xyz);
-		min_dist = min(min_dist, dist);
-		max_dist = max(max_dist, dist);
+		// Each vertex costs only a dot product
+		float dist = dot(verts[shape.vert_offset + i].xyz, axis_s);
+		lo = min(lo, dist);
+		hi = max(hi, dist);
 	}
+	min_dist = lo + ofs;
+	max_dist = hi + ofs;
 }
-odr bool PolytopeTestAxis(in_(GpuShape) shape_a, float4x4 a2w, in_(GpuShape) shape_b, float4x4 b2w, float4 axis, in_(StructuredBuffer<float4>) verts, inout_(float) best_depth, inout_(float4) best_axis)
+
+// The best candidate separating axis found by a polytope-vs-polytope SAT over some subset of the candidate axes.
+// 'order' is the axis's position in the full test sequence: A's face axes, then B's face axes, then the edge-pair axes with A's edge in the outer loop.
+// Merging the results of several subsets by the least (depth, order) therefore selects the same axis as testing every candidate in sequence.
+struct PolytopeSat
 {
+	float4 axis;    // Unit axis pointing from A toward B, in projection space
+	float depth;    // Overlap of the shapes along 'axis'
+	uint order;     // Test-sequence position of 'axis', or 0xFFFFFFFF if no axis has been kept
+	bool separated; // True if any tested axis separates the shapes
+};
+
+// Prepare the transforms and the empty result for a polytope SAT.
+// 'a2w' and 'b2w' include each shape's offset and are the transforms for contact generation. 'a2p' and 'b2p' are the same transforms
+// recentred on the midpoint of the shapes ("projection space"), which reduces cancellation when projecting onto the candidate axes.
+odr void PolytopeSatBegin(
+	in_(GpuShape) shape_a, float4x4 a2w_,
+	in_(GpuShape) shape_b, float4x4 b2w_,
+	out_(float4x4) a2w, out_(float4x4) b2w,
+	out_(float4x4) a2p, out_(float4x4) b2p,
+	out_(PolytopeSat) sat)
+{
+	// Recentre only the projection transforms; contact generation must use the unshifted transforms
+	a2w = mul(shape_a.s2rb, a2w_);
+	b2w = mul(shape_b.s2rb, b2w_);
+	float4 ofs = 0.5f * float4((a2w[3] + b2w[3]).xyz, 0);
+	a2p = a2w;
+	b2p = b2w;
+	a2p[3] -= ofs;
+	b2p[3] -= ofs;
+
+	sat.axis = float4(1, 0, 0, 0);
+	sat.depth = +1e30f;
+	sat.order = 0xFFFFFFFFu;
+	sat.separated = false;
+}
+
+// Test one candidate axis (any length, in projection space) at test-sequence position 'order'.
+// A separating axis sets 'sat.separated'. Otherwise the axis is kept only if it is strictly shallower, so the earliest of equally deep axes wins.
+odr void PolytopeSatTestAxis(in_(GpuShape) shape_a, float4x4 a2p, in_(GpuShape) shape_b, float4x4 b2p, float4 axis, uint order, in_(StructuredBuffer<float4>) verts, inout_(PolytopeSat) sat)
+{
+	// Zero-length axes cannot separate
 	float axis_len_sq = length_sq(axis.xyz);
 	if (axis_len_sq < 1e-12f)
-		return true;
+		return;
 
 	axis = float4(axis.xyz * rsqrt(axis_len_sq), 0);
 
+	// Measure the overlap of the shapes' projections onto the axis
 	float a_min, a_max, b_min, b_max;
-	PolytopeProject(shape_a, a2w, axis, verts, a_min, a_max);
-	PolytopeProject(shape_b, b2w, axis, verts, b_min, b_max);
-
+	PolytopeProject(shape_a, a2p, axis, verts, a_min, a_max);
+	PolytopeProject(shape_b, b2p, axis, verts, b_min, b_max);
 	float depth = min(a_max - b_min, b_max - a_min);
 	if (depth < 0)
-		return false;
-
-	if (depth < best_depth)
 	{
-		best_depth = depth;
-		best_axis = (a_min + a_max <= b_min + b_max) ? axis : -axis;
+		sat.separated = true;
+		return;
 	}
 
-	return true;
+	// Keep the shallowest axis, oriented from A toward B
+	if (depth < sat.depth)
+	{
+		sat.depth = depth;
+		sat.axis = (a_min + a_max <= b_min + b_max) ? axis : -axis;
+		sat.order = order;
+	}
 }
 odr void BoxProject(in_(GpuShape) box, float4x4 box2w, float4 axis, out_(float) min_dist, out_(float) max_dist)
 {
@@ -1047,39 +1107,168 @@ odr bool PolytopeTriangleTestAxis(in_(GpuShape) poly, float4x4 poly2w, float4 v0
 
 	return true;
 }
-odr bool PolytopeAxisInEdgeNormalCone(in_(GpuShape) shape, float4x4 s2w, in_(GpuPolytopeEdge) edge, float4 axis, in_(StructuredBuffer<GpuPolytopeFace>) faces)
+// The normal cone of a polytope edge: the arc of directions between the normals of the edge's two adjacent faces.
+// An edge-edge axis is only a candidate separating axis when it lies in the normal cones of both edges (with opposite signs).
+struct PolytopeEdgeCone
 {
+	float3 normal0;
+	float3 normal1;
+	float cos_angle;
+	float det; // 1 - cos_angle^2; the cone is degenerate when the adjacent faces are parallel
+};
+odr PolytopeEdgeCone PolytopeEdgeConeMake(float3 normal0, float3 normal1)
+{
+	// Precompute the terms shared by every axis tested against this cone
+	PolytopeEdgeCone cone;
+	cone.normal0 = normal0;
+	cone.normal1 = normal1;
+	cone.cos_angle = clamp(dot(normal0, normal1), -1.0f, +1.0f);
+	cone.det = 1.0f - cone.cos_angle * cone.cos_angle;
+	return cone;
+}
+
+// Test whether the unit vector 'axis' lies in 'cone' ('in_pos') and whether '-axis' does ('in_neg').
+// Both normals and 'axis' must be in the same space, and 'axis' must be normalised.
+odr void PolytopeEdgeConeContains(in_(PolytopeEdgeCone) cone, float3 axis, out_(bool) in_pos, out_(bool) in_neg)
+{
+	// A degenerate cone accepts no axis
 	const float Tol = 1e-5f;
+	if (cone.det < Tol * Tol)
+	{
+		in_pos = false;
+		in_neg = false;
+		return;
+	}
+
+	// Express the axis in terms of the two face normals. Negating the axis negates both weights exactly,
+	// so one evaluation answers the test for both signs.
+	float dot0 = dot(axis, cone.normal0);
+	float dot1 = dot(axis, cone.normal1);
+	float weight0 = (dot0 - cone.cos_angle * dot1) / cone.det;
+	float weight1 = (dot1 - cone.cos_angle * dot0) / cone.det;
+	in_pos = weight0 >= -Tol && weight1 >= -Tol;
+	in_neg = weight0 <= +Tol && weight1 <= +Tol;
+}
+
+// Return the normal cone of 'edge', with face normals expressed in the space of 's2w'
+odr PolytopeEdgeCone PolytopeEdgeConeFromEdge(in_(GpuShape) shape, float4x4 s2w, in_(GpuPolytopeEdge) edge, in_(StructuredBuffer<GpuPolytopeFace>) faces)
+{
+	// Transform and normalise the normals of the two faces adjacent to the edge
+	float4 normal0 = PolytopeFaceNormal(shape, s2w, edge.face0, faces);
+	float4 normal1 = PolytopeFaceNormal(shape, s2w, edge.face1, faces);
+	return PolytopeEdgeConeMake(normal0.xyz, normal1.xyz);
+}
+
+// Return true if 'axis' (any length) or '-axis' lies in the polytope edge's normal cone. Used where the other shape's edges have no cone restriction.
+odr bool PolytopeEdgeConeAcceptsEitherSign(in_(PolytopeEdgeCone) cone, float4 axis)
+{
+	// Zero-length axes cannot separate
 	float axis_len_sq = length_sq(axis.xyz);
 	if (axis_len_sq < 1e-12f)
 		return false;
 
-	axis = float4(axis.xyz * rsqrt(axis_len_sq), 0);
-	float4 normal0 = PolytopeFaceNormal(shape, s2w, edge.face0, faces);
-	float4 normal1 = PolytopeFaceNormal(shape, s2w, edge.face1, faces);
-	float cos_angle = clamp(dot(normal0.xyz, normal1.xyz), -1.0f, +1.0f);
-	float det = 1.0f - cos_angle * cos_angle;
-	if (det < Tol * Tol)
-		return false;
+	bool in_pos, in_neg;
+	PolytopeEdgeConeContains(cone, axis.xyz * rsqrt(axis_len_sq), in_pos, in_neg);
+	return in_pos || in_neg;
+}
 
-	float dot0 = dot(axis.xyz, normal0.xyz);
-	float dot1 = dot(axis.xyz, normal1.xyz);
-	float weight0 = (dot0 - cos_angle * dot1) / det;
-	float weight1 = (dot1 - cos_angle * dot0) / det;
-	return weight0 >= -Tol && weight1 >= -Tol;
-}
-odr bool PolytopeEdgePairCompatible(in_(GpuShape) shape_a, float4x4 a2w, in_(GpuPolytopeEdge) edge_a, in_(GpuShape) shape_b, float4x4 b2w, in_(GpuPolytopeEdge) edge_b, float4 axis, in_(StructuredBuffer<GpuPolytopeFace>) faces)
+// Test the face-normal axes of both polytopes, sharing them between 'lane_count' cooperating callers.
+// Caller 'lane' tests every 'lane_count'th axis of the combined sequence (A's faces then B's faces) and stops once it finds a separating axis.
+odr void PolytopeSatFaces(
+	uint lane, uint lane_count,
+	in_(GpuShape) shape_a, float4x4 a2p,
+	in_(GpuShape) shape_b, float4x4 b2p,
+	in_(StructuredBuffer<float4>) verts,
+	in_(StructuredBuffer<GpuPolytopeFace>) faces,
+	inout_(PolytopeSat) sat)
 {
-	return
-		(PolytopeAxisInEdgeNormalCone(shape_a, a2w, edge_a, +axis, faces) && PolytopeAxisInEdgeNormalCone(shape_b, b2w, edge_b, -axis, faces)) ||
-		(PolytopeAxisInEdgeNormalCone(shape_a, a2w, edge_a, -axis, faces) && PolytopeAxisInEdgeNormalCone(shape_b, b2w, edge_b, +axis, faces));
+	// The combined index doubles as the axis's test-sequence position
+	uint face_count_a = (uint)shape_a.face_count;
+	uint face_count = face_count_a + (uint)shape_b.face_count;
+	for (uint k = lane; k < face_count && !sat.separated; k += lane_count)
+	{
+		// Select the face and the transform of the polytope that owns it
+		GpuPolytopeFace face;
+		float4x4 s2p;
+		if (k < face_count_a)
+		{
+			face = faces[shape_a.face_offset + k];
+			s2p = a2p;
+		}
+		else
+		{
+			face = faces[shape_b.face_offset + (k - face_count_a)];
+			s2p = b2p;
+		}
+		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
+			continue;
+
+		float4 axis = mul(float4(face.plane.xyz, 0), s2p);
+		PolytopeSatTestAxis(shape_a, a2p, shape_b, b2p, axis, k, verts, sat);
+	}
 }
-odr bool PolytopeBoxEdgePairCompatible(in_(GpuShape) poly, float4x4 poly2w, in_(GpuPolytopeEdge) edge, float4 axis, in_(StructuredBuffer<GpuPolytopeFace>) faces)
+
+// Test the edge-pair axes formed by A's edges in ['edge_a_begin', 'edge_a_end') with all of B's edges, sharing B's edges between 'lane_count'
+// cooperating callers. Caller 'lane' tests B edges 'lane', 'lane + lane_count', ... against each A edge, and stops once it finds a separating axis.
+// The axes are formed in B's shape space, which requires 'b2p' to be rigid, as rigid-body shape transforms are.
+odr void PolytopeSatEdges(
+	uint lane, uint lane_count,
+	uint edge_a_begin, uint edge_a_end,
+	in_(GpuShape) shape_a, float4x4 a2p,
+	in_(GpuShape) shape_b, float4x4 b2p,
+	in_(StructuredBuffer<float4>) verts,
+	in_(StructuredBuffer<GpuPolytopeFace>) faces,
+	in_(StructuredBuffer<GpuPolytopeEdge>) edges,
+	inout_(PolytopeSat) sat)
 {
-	return
-		PolytopeAxisInEdgeNormalCone(poly, poly2w, edge, +axis, faces) ||
-		PolytopeAxisInEdgeNormalCone(poly, poly2w, edge, -axis, faces);
+	// Edge-pair axes follow all face axes in the test sequence
+	uint order_base = (uint)shape_a.face_count + (uint)shape_b.face_count;
+	uint edge_count_b = (uint)shape_b.edge_count;
+	for (uint i = edge_a_begin; i < edge_a_end && !sat.separated; ++i)
+	{
+		// Map A's edge direction and normal cone into B's shape space, so that B's edge data can be used straight from the buffers.
+		// The normal-cone test compares unit vectors, which is only invariant under rotation, hence the rigid 'b2p' requirement.
+		GpuPolytopeEdge edge_a = edges[shape_a.edge_offset + i];
+		if (AnySet(edge_a.flags, POLY_EDGE_IGNORE_AXES))
+			continue;
+
+		float3 dir_a = PolytopeTransposeRotate(b2p, mul(edge_a.direction, a2p).xyz);
+		PolytopeEdgeCone cone_a_p = PolytopeEdgeConeFromEdge(shape_a, a2p, edge_a, faces);
+		PolytopeEdgeCone cone_a = PolytopeEdgeConeMake(PolytopeTransposeRotate(b2p, cone_a_p.normal0), PolytopeTransposeRotate(b2p, cone_a_p.normal1));
+		for (uint j = lane; j < edge_count_b && !sat.separated; j += lane_count)
+		{
+			// Form the candidate axis from the pair of edge directions, skipping parallel edges
+			GpuPolytopeEdge edge_b = edges[shape_b.edge_offset + j];
+			if (AnySet(edge_b.flags, POLY_EDGE_IGNORE_AXES))
+				continue;
+
+			float3 axis = cross(dir_a, edge_b.direction.xyz);
+			float axis_len_sq = length_sq(axis);
+			if (axis_len_sq < 1e-12f)
+				continue;
+
+			// Only edge pairs that form a face of the Minkowski difference can give the separating axis.
+			// That requires the axis in A's normal cone and its negation in B's, or the reverse.
+			axis *= rsqrt(axis_len_sq);
+			bool in_a_pos, in_a_neg, in_b_pos, in_b_neg;
+			PolytopeEdgeConeContains(cone_a, axis, in_a_pos, in_a_neg);
+			if (!in_a_pos && !in_a_neg)
+				continue;
+
+			PolytopeEdgeCone cone_b = PolytopeEdgeConeMake(faces[shape_b.face_offset + edge_b.face0].plane.xyz, faces[shape_b.face_offset + edge_b.face1].plane.xyz);
+			PolytopeEdgeConeContains(cone_b, axis, in_b_pos, in_b_neg);
+			if (!(in_a_pos && in_b_neg) && !(in_a_neg && in_b_pos))
+				continue;
+
+			// Test the axis in the projection space
+			float4 axis_p = float4(mul(float4(axis, 0), b2p).xyz, 0);
+			PolytopeSatTestAxis(shape_a, a2p, shape_b, b2p, axis_p, order_base + i * edge_count_b + j, verts, sat);
+		}
+	}
 }
+
+// Return true if the polytopes overlap, with the contact in 'out_contact'. The cooperative GPU kernel in 'collide.hlsl' runs the same SAT stages
+// split across a thread group, and must select the same axis.
 odr bool PolytopeVsPolytope(
 	in_(GpuShape) shape_a, float4x4 a2w_,
 	in_(GpuShape) shape_b, float4x4 b2w_,
@@ -1088,72 +1277,21 @@ odr bool PolytopeVsPolytope(
 	in_(StructuredBuffer<GpuPolytopeEdge>) edges,
 	out_(GpuContact) out_contact)
 {
+	// Polytopes without faces or edges have no SAT axes
 	ContactClear(out_contact);
 	if (shape_a.face_count == 0 || shape_b.face_count == 0 || shape_a.edge_count == 0 || shape_b.edge_count == 0)
 		return false;
 
-	float4x4 a2w = mul(shape_a.s2rb, a2w_);
-	float4x4 b2w = mul(shape_b.s2rb, b2w_);
-	float4x4 a2p = a2w;
-	float4x4 b2p = b2w;
+	// Test every candidate axis in sequence, as a single caller
+	float4x4 a2w, b2w, a2p, b2p;
+	PolytopeSat sat;
+	PolytopeSatBegin(shape_a, a2w_, shape_b, b2w_, a2w, b2w, a2p, b2p, sat);
+	PolytopeSatFaces(0, 1, shape_a, a2p, shape_b, b2p, verts, faces, sat);
+	PolytopeSatEdges(0, 1, 0, (uint)shape_a.edge_count, shape_a, a2p, shape_b, b2p, verts, faces, edges, sat);
+	if (sat.separated)
+		return false;
 
-	// Recentre only the projection transforms to reduce cancellation; contact generation must still use the unshifted transforms.
-	float4 ofs = 0.5f * float4((a2p[3] + b2p[3]).xyz, 0);
-	a2p[3] -= ofs;
-	b2p[3] -= ofs;
-
-	float best_depth = +1e30f;
-	float4 best_axis = float4(1, 0, 0, 0);
-
-	for (int i = 0; i != shape_a.face_count; ++i)
-	{
-		GpuPolytopeFace face = faces[shape_a.face_offset + i];
-		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
-			continue;
-
-		float4 axis = mul(float4(face.plane.xyz, 0), a2p);
-		if (!PolytopeTestAxis(shape_a, a2p, shape_b, b2p, axis, verts, best_depth, best_axis))
-			return false;
-	}
-
-	for (int i = 0; i != shape_b.face_count; ++i)
-	{
-		GpuPolytopeFace face = faces[shape_b.face_offset + i];
-		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
-			continue;
-
-		float4 axis = mul(float4(face.plane.xyz, 0), b2p);
-		if (!PolytopeTestAxis(shape_a, a2p, shape_b, b2p, axis, verts, best_depth, best_axis))
-			return false;
-	}
-
-	for (int i = 0; i != shape_a.edge_count; ++i)
-	{
-		GpuPolytopeEdge edge_a = edges[shape_a.edge_offset + i];
-		if (AnySet(edge_a.flags, POLY_EDGE_IGNORE_AXES))
-			continue;
-
-		float4 dir_a = mul(edge_a.direction, a2p);
-		for (int j = 0; j != shape_b.edge_count; ++j)
-		{
-			GpuPolytopeEdge edge_b = edges[shape_b.edge_offset + j];
-			if (AnySet(edge_b.flags, POLY_EDGE_IGNORE_AXES))
-				continue;
-
-			float4 dir_b = mul(edge_b.direction, b2p);
-			float4 axis = float4(cross(dir_a.xyz, dir_b.xyz), 0);
-			if (length_sq(axis.xyz) < 1e-12f)
-				continue;
-
-			if (!PolytopeEdgePairCompatible(shape_a, a2p, edge_a, shape_b, b2p, edge_b, axis, faces))
-				continue;
-
-			if (!PolytopeTestAxis(shape_a, a2p, shape_b, b2p, axis, verts, best_depth, best_axis))
-				return false;
-		}
-	}
-
-	FindContactManifold(shape_a, a2w, shape_b, b2w, best_axis, best_depth, verts, out_contact);
+	FindContactManifold(shape_a, a2w, shape_b, b2w, sat.axis, sat.depth, verts, out_contact);
 	return true;
 }
 odr bool PolytopeVsBox(
@@ -1206,6 +1344,7 @@ odr bool PolytopeVsBox(
 			continue;
 
 		float4 poly_dir = mul(edge.direction, poly2p);
+		PolytopeEdgeCone cone = PolytopeEdgeConeFromEdge(poly, poly2p, edge, faces);
 		for (int j = 0; j != 3; ++j)
 		{
 			float4 box_dir = float4(box2p[j].xyz, 0);
@@ -1213,7 +1352,7 @@ odr bool PolytopeVsBox(
 			if (length_sq(axis.xyz) < 1e-12f)
 				continue;
 
-			if (!PolytopeBoxEdgePairCompatible(poly, poly2p, edge, axis, faces))
+			if (!PolytopeEdgeConeAcceptsEitherSign(cone, axis))
 				continue;
 
 			if (!PolytopeBoxTestAxis(poly, poly2p, box, box2p, axis, verts, best_depth, best_axis))
@@ -1275,13 +1414,14 @@ odr bool PolytopeVsTriangle(
 			continue;
 
 		float4 poly_dir = mul(edge.direction, poly2p);
+		PolytopeEdgeCone cone = PolytopeEdgeConeFromEdge(poly, poly2p, edge, faces);
 		for (int j = 0; j != 3; ++j)
 		{
 			float4 axis = float4(cross(poly_dir.xyz, tri_edges[j].xyz), 0);
 			if (length_sq(axis.xyz) < 1e-12f)
 				continue;
 
-			if (!PolytopeBoxEdgePairCompatible(poly, poly2p, edge, axis, faces))
+			if (!PolytopeEdgeConeAcceptsEitherSign(cone, axis))
 				continue;
 
 			if (!PolytopeTriangleTestAxis(poly, poly2p, v0, v1, v2, axis, verts, best_depth, best_axis))

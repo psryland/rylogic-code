@@ -282,7 +282,11 @@ public sealed class EngineOptions
 {
 	public int MaxCollisionPairs { get; set; } = 65536;
 	public bool SleepingEnabled { get; set; } = true;
+
+	/// <summary>Sleep speed limit (m/s) for the centre of mass, and for points on the bounding box when only rotation is considered.</summary>
 	public float SleepVelocityThresholdLinear { get; set; } = 0.25f;
+
+	/// <summary>Angular speed (rad/s) below which rotation never keeps a body awake. Faster rotation still allows sleep if no bounding box point moves faster than 'SleepVelocityThresholdLinear'.</summary>
 	public float SleepVelocityThresholdAngular { get; set; } = 1.50f;
 	public float SleepDelaySeconds { get; set; } = 1.0f;
 	public int SolverIterations { get; set; } = 8;

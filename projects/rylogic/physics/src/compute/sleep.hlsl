@@ -57,10 +57,7 @@ odr bool LowVelocity(in_(GpuRigidBody) body)
 {
 	// Only bodies with finite mass can sleep
 	float inv_mass = body.os_com_and_invmass.w;
-	BodyTwist twist = BodyTwistWS(body);
-	return inv_mass > 0.0f &&
-		dot(twist.lin, twist.lin) < sqr(g.sleep_velocity_threshold_lin) &&
-		dot(twist.ang, twist.ang) < sqr(g.sleep_velocity_threshold_ang);
+	return inv_mass > 0.0f && BelowSleepSpeed(body, g.sleep_velocity_threshold_lin, g.sleep_velocity_threshold_ang);
 }
 
 // Find the representative body for a dynamic connected component. Static bodies are stored as parent -1 and are never part of a sleep island.
