@@ -316,6 +316,31 @@ namespace pr::physics::tests
 			PR_EXPECT(body.Sleeping());
 		}
 
+		// Rotation only keeps a body awake when it moves the surface. A thin rod spinning about its long axis hardly moves its surface, so it can sleep,
+		// while the same angular speed about a short axis sweeps the rod ends quickly and keeps it awake.
+		PRUnitTestMethod(SleepUsesSurfaceSpeedOfRotation, Extended)
+		{
+			auto rod = MakeBox(v4{0.02f, 0.02f, 0.5f, 0});
+			auto& engine = SharedEngine();
+			auto const dt = 1.0f / 60.0f;
+			auto const ang_speed = 2.0f * engine.Config().sleep_velocity_threshold_ang;
+
+			RigidBody bodies[2];
+			bodies[0].Shape(collision::shape_cast(&rod), 1.0f);
+			bodies[0].O2W(m4x4::Translation(0, 0, 5));
+			bodies[0].VelocityWS(v4{0, 0, ang_speed, 0}, v4::Zero());
+			bodies[1].Shape(collision::shape_cast(&rod), 1.0f);
+			bodies[1].O2W(m4x4::Translation(5, 0, 5));
+			bodies[1].VelocityWS(v4{ang_speed, 0, 0, 0}, v4::Zero());
+
+			ResetEngineForNextTest(engine);
+			for (int step = 0; step != 61; ++step)
+				engine.Step(dt, bodies);
+
+			PR_EXPECT(bodies[0].Sleeping());
+			PR_EXPECT(!bodies[1].Sleeping());
+		}
+
 		PRUnitTestMethod(StaticContactsDoNotPreventSleep, Extended)
 		{
 			auto box = MakeBox();

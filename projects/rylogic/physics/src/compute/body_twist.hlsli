@@ -57,6 +57,40 @@ inline BodyTwist BodyTwistWS(in_(GpuRigidBody) body)
 	return twist;
 }
 
+// GPU shaders only. In C++, 'GpuRigidBody::os_bbox' is a type with different member names, so this function is not compiled there.
+#ifndef __cplusplus
+// True if 'body' moves slowly enough to count as at rest for sleeping. The centre of mass must move slower than 'lin_threshold' (m/s).
+// The rotation is slow if the angular speed is below 'ang_threshold' (rad/s), or if rotation moves no point of the body's bounding box faster than
+// 'lin_threshold'. The second test lets a thin body that spins about its long axis count as at rest, because its surface hardly moves.
+inline bool BelowSleepSpeed(in_(GpuRigidBody) body, float lin_threshold, float ang_threshold)
+{
+	// The centre of mass must be slow whatever the rotation
+	BodyTwist twist = BodyTwistWS(body);
+	if (dot(twist.lin, twist.lin) >= sqr(lin_threshold))
+		return false;
+
+	float ang_speed_sq = dot(twist.ang, twist.ang);
+	if (ang_speed_sq < sqr(ang_threshold))
+		return true;
+
+	// The speed of a point 'p' (relative to the centre of mass) due to rotation is |w x p|, which is |w| times the distance of 'p' from the rotation axis.
+	// That distance is a convex function of 'p', so its maximum over the bounding box is at a corner. The rows of 'o2w' are the object basis vectors,
+	// so multiplying the world-space 'w' by the rotation part gives 'w' in object space.
+	float3 ang_os = mul((float3x3)body.o2w, twist.ang);
+	float3 centre = body.os_bbox.centre.xyz - body.os_com_and_invmass.xyz;
+	float3 radius = body.os_bbox.radius.xyz;
+	float max_point_speed_sq = 0.0f;
+	for (int i = 0; i != 8; ++i)
+	{
+		// |w x p|^2 = |w|^2 |p|^2 - (w . p)^2
+		float3 corner = centre + radius * float3((i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f);
+		float w_dot_p = dot(ang_os, corner);
+		max_point_speed_sq = max(max_point_speed_sq, ang_speed_sq * dot(corner, corner) - sqr(w_dot_p));
+	}
+	return max_point_speed_sq < sqr(lin_threshold);
+}
+#endif
+
 // Add a world-space impulse (angular, linear) to a body's momentum. Kinematic bodies have infinite mass, so their twist is not changed.
 inline void AddBodyMomentumWS(inout_(GpuRigidBody) body, float3 ang, float3 lin)
 {

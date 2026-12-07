@@ -610,6 +610,34 @@ namespace physics_sandbox::diag
 
 			return kinetic_energy;
 		}
+		// CPU copy of the GPU sleep speed rule (see 'BelowSleepSpeed' in body_twist.hlsli), so the diagnostic counts the bodies the engine treats as at rest.
+		bool BelowSleepSpeed(physics::RigidBody const& body, v8motion const& vel, float lin_threshold, float ang_threshold)
+		{
+			// The centre of mass must be slow, and the rotation must be slow either in angle or at every corner of the bounding box
+			if (LengthSq(vel.lin) >= Sqr(lin_threshold))
+				return false;
+			if (LengthSq(vel.ang) < Sqr(ang_threshold) || !body.HasShape())
+				return true;
+
+			// Find the fastest bounding-box corner relative to the centre of mass, in world space
+			auto const& shape = body.Shape();
+			auto os_bbox = shape.m_s2r * shape.m_bbox;
+			auto centre = os_bbox.m_centre - body.CentreOfMassOS();
+			auto radius = os_bbox.m_radius;
+			auto max_point_speed_sq = 0.0f;
+			for (int i = 0; i != 8; ++i)
+			{
+				// Rotation speed of this corner
+				auto corner_os = v4{
+					centre.x + ((i & 1) ? radius.x : -radius.x),
+					centre.y + ((i & 2) ? radius.y : -radius.y),
+					centre.z + ((i & 4) ? radius.z : -radius.z),
+					0};
+				auto corner_ws = body.O2W() * corner_os;
+				max_point_speed_sq = std::max(max_point_speed_sq, LengthSq(Cross(vel.ang, corner_ws)));
+			}
+			return max_point_speed_sq < Sqr(lin_threshold);
+		}
 		SleepScanSample MeasureSleep(Scene const& scene, bool non_spheres_only)
 		{
 			auto sample = SleepScanSample{};
@@ -630,9 +658,7 @@ namespace physics_sandbox::diag
 				auto vel = body.VelocityWS();
 				auto lin_speed = Length(vel.lin);
 				auto ang_speed = Length(vel.ang);
-				auto low_velocity =
-					lin_speed < config.sleep_velocity_threshold_lin &&
-					ang_speed < config.sleep_velocity_threshold_ang;
+				auto low_velocity = BelowSleepSpeed(body, vel, config.sleep_velocity_threshold_lin, config.sleep_velocity_threshold_ang);
 
 				sample.m_dynamic_count += 1;
 				sample.m_sleeping_count += body.Sleeping() ? 1 : 0;

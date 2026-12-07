@@ -16,6 +16,7 @@
 #include "pr/physics/physics.h"
 #include "src/compute/physics_types.h"
 #include "src/compute/collide_gpu.h"
+#include "src/compute/collision.hlsli"
 #include "src/collision/shape_cache.h"
 #include "src/unittests/shared_gpu.h"
 
@@ -446,6 +447,121 @@ namespace pr::physics::tests
 				}
 			}
 			log_stream() << std::format("bad contacts: {} of {}\n", bad, count);
+			PR_EXPECT(bad == 0);
+		}
+
+		// The cooperative polytope-vs-polytope kernel must agree with the serial shader SAT (compiled as C++) for random hull pairs.
+		// The pair count exceeds the 65535 thread-group limit so some groups handle more than one pair.
+		PRUnitTestMethod(PolytopeVsPolytope_RandomHullsMatchSerial, Extended)
+		{
+			// Build a few random hulls of about the size of game tools, one with a non-identity shape-to-root transform
+			auto rng = std::default_random_engine(7);
+			auto unit = std::uniform_real_distribution<float>(-1.0f, 1.0f);
+			auto hull_bufs = std::vector<byte_data<16>>{};
+			for (int h = 0; h != 4; ++h)
+			{
+				// Points in an ellipsoid, so the hull has many faces and edges
+				auto radii = v4{0.2f + 0.1f * h, 0.5f - 0.05f * h, 0.3f, 0};
+				auto pts = std::vector<v4>{};
+				for (; pts.size() != 32;)
+				{
+					auto p = v4{unit(rng), unit(rng), unit(rng), 0};
+					if (LengthSq(p) <= 1.0f)
+						pts.push_back(v4{p.x * radii.x, p.y * radii.y, p.z * radii.z, 1});
+				}
+				auto s2r = h == 3 ? m4x4::Transform(Normalise(v4{1, 2, 3, 0}), 0.4f, v4{0.05f, -0.03f, 0.02f, 1}) : m4x4::Identity();
+				hull_bufs.push_back(collision::BuildPolytopeFromPoints(pts, s2r));
+			}
+
+			// Pack the hulls the same way the engine does
+			auto shape_cache = ShapeCache{};
+			auto shape_ids = std::vector<int>{};
+			for (auto const& buf : hull_bufs)
+				shape_ids.push_back(shape_cache.GetOrAdd(buf.as<collision::ShapePolytope>()));
+
+			// Random relative poses near contact, so the set has separated, touching, and penetrating pairs
+			auto const unique_count = 512;
+			auto const pair_count = 70000;
+			auto dist = std::uniform_real_distribution<float>(0.2f, 1.1f);
+			auto angle = std::uniform_real_distribution<float>(0.0f, constants<float>::tau);
+			auto unique_pairs = std::vector<GpuCollisionPair>{};
+			for (int i = 0; i != unique_count; ++i)
+			{
+				auto axis = Normalise(v4{unit(rng), unit(rng), unit(rng), 0} + v4{0.001f, 0, 0, 0});
+				auto dir = Normalise(v4{unit(rng), unit(rng), unit(rng), 0} + v4{0, 0.001f, 0, 0});
+				auto b2a = m4x4::Transform(axis, angle(rng), (dir * dist(rng)).w1());
+				unique_pairs.push_back(GpuCollisionPair{
+					.body_idx_a = i,
+					.body_idx_b = pair_count + i,
+					.shape_idx_a = shape_ids[i % 4],
+					.shape_idx_b = shape_ids[(i / 4) % 4],
+					.b2a = b2a,
+				});
+			}
+
+			// Run the serial SAT on the packed data for each unique pose
+			hlsl::StructuredBuffer<float4> verts;
+			hlsl::StructuredBuffer<GpuPolytopeFace> faces;
+			hlsl::StructuredBuffer<GpuPolytopeEdge> edges;
+			verts.reset(shape_cache.m_verts.size());
+			faces.reset(shape_cache.m_faces.size());
+			edges.reset(shape_cache.m_edges.size());
+			for (size_t i = 0; i != shape_cache.m_verts.size(); ++i)
+				verts[i] = shape_cache.m_verts[i];
+			for (size_t i = 0; i != shape_cache.m_faces.size(); ++i)
+				faces[i] = shape_cache.m_faces[i];
+			for (size_t i = 0; i != shape_cache.m_edges.size(); ++i)
+				edges[i] = shape_cache.m_edges[i];
+
+			// Collide each unique pose with the serial SAT
+			auto serial = std::vector<GpuContact>(unique_count);
+			auto serial_hit = std::vector<bool>(unique_count);
+			for (int i = 0; i != unique_count; ++i)
+			{
+				auto const& p = unique_pairs[i];
+				serial_hit[i] = physics::CollideShapes(shape_cache.m_shapes[p.shape_idx_a], m4x4::Identity(), shape_cache.m_shapes[p.shape_idx_b], p.b2a, verts, faces, edges, serial[i]);
+			}
+
+			// Run the GPU kernel on many copies of the unique poses
+			auto pairs = std::vector<GpuCollisionPair>{};
+			for (int i = 0; i != pair_count; ++i)
+			{
+				auto pair = unique_pairs[i % unique_count];
+				pair.body_idx_a = i;
+				pair.body_idx_b = pair_count + i;
+				pairs.push_back(pair);
+			}
+			auto out_contacts = std::vector<GpuResolveContact>(pair_count);
+			auto gpu_contacts = m_detector.DetectCollisions(m_gpu.m_job, pairs, shape_cache, out_contacts);
+
+			// Every serial hit must appear once on the GPU with the same axis, depth, and manifold
+			auto expected = 0;
+			for (int i = 0; i != pair_count; ++i)
+				expected += serial_hit[i % unique_count] ? 1 : 0;
+
+			// Match each GPU contact to its pose
+			auto seen = std::vector<bool>(pair_count);
+			auto bad = 0;
+			for (auto const& c : gpu_contacts)
+			{
+				// Compare against the serial contact for this pose
+				auto u = c.body_idx_a % unique_count;
+				auto const& s = serial[u];
+				auto ok = serial_hit[u] && !seen[c.body_idx_a] && c.feature == s.feature &&
+					FEqlRelative(c.depth, s.depth, DepthRelTol) &&
+					Dot3(Normalise(c.axis), Normalise(s.axis)) > 1.0f - 1e-5f;
+				for (int k = 0; ok && k != c.feature; ++k)
+					ok = FEqlRelative(c.manifold[k], s.manifold[k], PointTol);
+
+				seen[c.body_idx_a] = true;
+				if (!ok && bad++ < 10)
+				{
+					log_stream() << std::format("pair {}: gpu depth={:.6f} feature={}, serial hit={} depth={:.6f} feature={}\n",
+						c.body_idx_a, c.depth, c.feature, bool(serial_hit[u]), s.depth, s.feature);
+				}
+			}
+			log_stream() << std::format("polytope pairs: {} contacts of {} expected, {} bad\n", std::ssize(gpu_contacts), expected, bad);
+			PR_EXPECT(std::ssize(gpu_contacts) == expected);
 			PR_EXPECT(bad == 0);
 		}
 	};

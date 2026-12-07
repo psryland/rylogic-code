@@ -39,6 +39,11 @@ namespace pr::physics
 		int m_max_verts;
 		int m_max_faces;
 		int m_max_edges;
+		uint64_t m_uploaded_layout;                  // ShapeCache layout that the shape buffers hold, or zero when they hold none
+		int m_uploaded_shapes;                       // Leading elements of each shape buffer that match the cache in 'm_uploaded_layout'
+		int m_uploaded_verts;
+		int m_uploaded_faces;
+		int m_uploaded_edges;
 
 		explicit GpuCollisionDetector(Gpu& gpu, EngineConfig const& config);
 

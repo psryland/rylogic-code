@@ -139,14 +139,34 @@ namespace pr::physics::tests
 			auto plans = world.m_plans.get();
 			auto patches = world.m_patch_buffer.get();
 			auto patch_data = world.m_patches.data();
+			auto generation = world.m_plan_generation;
 
-			// Only the dynamic instance stream changes on an otherwise unchanged frame.
-			cache.m_changed = false;
+			// Only the dynamic instance stream changes on a frame where a shape transform was refreshed in place.
+			shape.m_base.m_s2r = m4x4::Translation(0, 0, 0.1f);
+			cache.RefreshTransform(shape.m_base);
 			body.O2W(m4x4::Translation(10, 0, 20));
 			bodies[0] = PackDynamics(body, index);
 			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
 			PR_EXPECT(world.m_plans.get() == plans && world.m_patch_buffer.get() == patches && world.m_patches.data() == patch_data);
+			PR_EXPECT(world.m_plan_generation == generation);
+
+			// Appending a shape plans only the new slot and keeps the existing ranges and boundary offset.
+			auto patch_count = world.m_patches.size();
+			auto offset = world.m_boundary_plan_offset;
+			auto other_shape = collision::ShapeSphere(0.25f);
+			auto other_index = cache.GetOrAdd(other_shape);
+			auto other_body = RigidBody(&other_shape, m4x4::Translation(-10, 0, 20), Inertia::Sphere(0.25f, 1));
+			auto two_bodies = std::array{PackDynamics(body, index), PackDynamics(other_body, other_index)};
+			world.Upload(gpu.m_job, cache, two_bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			PR_EXPECT(world.m_plan_generation == generation && world.m_boundary_plan_offset == offset);
+			PR_EXPECT(world.m_ranges[index].m_sample_count == terrain_count && world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count == wall_count);
+			PR_EXPECT(world.m_ranges[other_index].m_begin >= patch_count);
+			PR_EXPECT(world.m_ranges[other_index].m_sample_count == surface::BuildPlan(other_shape, 0.16f).m_count);
+			PR_EXPECT(world.m_ranges[other_index + world.m_boundary_plan_offset].m_sample_count == surface::BuildPlan(other_shape, 0.05f).m_count);
+
+			// A terrain-only source replans against the same cache from scratch.
 			auto terrain_only = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing);
 			terrain_only.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();

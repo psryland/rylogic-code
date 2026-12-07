@@ -14,6 +14,9 @@ namespace pr::physics
 		//  - Cached collision shape data that persists across frames.
 		//  - Shapes are only re-packed when first seen or after being evicted.
 		//  - When no shapes change between frames, the GPU upload can be skipped entirely.
+		//  - Within one 'm_layout', packed data only grows at the end of each array, and existing slots only change through RefreshTransform,
+		//    which records them in the dirty range. A consumer that remembers the layout and the array sizes it last copied therefore needs
+		//    only the appended tails and the dirty range. A different 'm_layout' means every existing index or offset may have moved.
 
 		static constexpr int StaleFrameLimit = 10; // Evict shapes unused for this many frames
 
@@ -36,7 +39,9 @@ namespace pr::physics
 		std::vector<GpuPolytopeEdge> m_edges;              // Shared polytope edge buffer
 		std::unordered_map<Shape const*, Entry> m_entries; // Shape pointer → cache entry
 		int m_frame;                                       // Current frame counter
-		bool m_changed;                                    // True if shapes were added/removed since last upload
+		uint64_t m_layout;                                 // Identity of the current packed layout, unique across all caches. Appending keeps it; repacking replaces it.
+		int m_dirty_begin;                                 // First 'm_shapes' slot changed in place since the last ClearDirty
+		int m_dirty_end;                                   // One past the last 'm_shapes' slot changed in place since the last ClearDirty
 		bool m_orphaned;                                   // True if evicted shapes left unreferenced data in the packed arrays
 
 		ShapeCache()
@@ -46,7 +51,9 @@ namespace pr::physics
 			, m_edges()
 			, m_entries()
 			, m_frame(0)
-			, m_changed(true)
+			, m_layout(NewLayout())
+			, m_dirty_begin(0)
+			, m_dirty_end(0)
 			, m_orphaned(false)
 		{}
 
@@ -63,8 +70,8 @@ namespace pr::physics
 		// Drop all cached shapes and entries. Call after any caller-owned Shape that has
 		// been passed to GetOrAdd() may have been destroyed — entry keys are raw Shape
 		// pointers and the cache cannot detect dangling pointers itself. The next
-		// GetOrAdd() will rebuild from scratch and will set m_changed so the GPU
-		// re-uploads the new shape buffer.
+		// GetOrAdd() will rebuild from scratch under a new layout, so consumers
+		// re-copy everything.
 		void Reset()
 		{
 			m_shapes.clear();
@@ -73,8 +80,16 @@ namespace pr::physics
 			m_edges.clear();
 			m_entries.clear();
 			m_frame = 0;
-			m_changed = true;
+			m_layout = NewLayout();
+			ClearDirty();
 			m_orphaned = false;
+		}
+
+		// Forget the in-place changes recorded by RefreshTransform, after the consumer has copied them.
+		void ClearDirty()
+		{
+			m_dirty_begin = 0;
+			m_dirty_end = 0;
 		}
 
 		// Forget 'shape' before its caller destroys it, so a later shape at the same address is packed from its own data.
@@ -118,8 +133,6 @@ namespace pr::physics
 				.child_count = m_shapes[idx].child_count,
 				.last_used = m_frame,
 			};
-
-			m_changed = true;
 			return idx;
 		}
 
@@ -133,10 +146,14 @@ namespace pr::physics
 			if (it == m_entries.end())
 				return;
 
-			auto& gpu = m_shapes[it->second.gpu_index];
+			auto const index = it->second.gpu_index;
+			auto& gpu = m_shapes[index];
 			gpu.s2rb = shape.m_s2r;
 			gpu.rb_bbox = shape.m_s2r * shape.m_bbox;
-			m_changed = true;
+
+			// Record the slot so consumers copy only the changed range.
+			m_dirty_begin = m_dirty_begin != m_dirty_end ? std::min(m_dirty_begin, index) : index;
+			m_dirty_end = std::max(m_dirty_end, index + 1);
 		}
 
 		// Evict shapes that haven't been used for StaleFrameLimit frames.
@@ -190,8 +207,18 @@ namespace pr::physics
 					.last_used = entry.last_used,
 				};
 			}
-			m_changed = true;
+			m_layout = NewLayout();
+			ClearDirty();
 			m_orphaned = false;
+		}
+
+	private:
+
+		// Draw a layout identity that no other layout of any cache shares, so a consumer can never confuse two layouts.
+		static uint64_t NewLayout()
+		{
+			static std::atomic<uint64_t> s_next = 0;
+			return ++s_next;
 		}
 	};
 }

@@ -32,9 +32,10 @@ namespace pr::physics
 		// Approximate number of sample groups per dispatch that keeps the GPU occupied. Fewer instances than this receive one group per sample block.
 		constexpr uint32_t TargetSampleGroups = 4096;
 
-		// Upload a complete bounded stream; callers retain buffers until the recorded job completes.
-		// Empty input reserves one addressable element without defining its contents.
-		template <typename T> void UploadStream(Gpu& gpu, GpuJob& job, D3DPtr<ID3D12Resource>& resource, std::span<T const> data, char const* name)
+		// Upload a bounded stream; callers retain buffers until the recorded job completes.
+		// Elements before 'first' are assumed to already be on the GPU from an earlier upload into the same resource, so only the tail is copied.
+		// A reallocated resource holds nothing, so it receives the whole stream. Empty input reserves one addressable element without defining its contents.
+		template <typename T> void UploadStream(Gpu& gpu, GpuJob& job, D3DPtr<ID3D12Resource>& resource, std::span<T const> data, char const* name, size_t first = 0)
 		{
 			if (data.size_bytes() > INT_MAX)
 				throw std::runtime_error("World-contact stream exceeds addressable resource size");
@@ -48,17 +49,22 @@ namespace pr::physics
 				auto const capacity = resource ? s_cast<int>(resource->GetDesc().Width / sizeof(T)) : 0;
 				auto const grown = std::min(GrowCapacity(s_cast<int>(count), capacity), INT_MAX / s_cast<int>(sizeof(T)));
 				resource = gpu.CreateResource(ResDesc::Buf<T>(grown, {}), job, name);
+				first = 0;
 			}
+
+			// Nothing beyond what the resource already holds needs copying.
+			if (first >= count)
+				return;
 
 			// Stage the source bytes and make the recorded copy visible to subsequent shader reads.
 			job.m_barriers.Transition(resource.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 			job.m_barriers.Commit();
-			auto upload = job.m_upload.Alloc<T>(s_cast<int>(count));
+			auto upload = job.m_upload.Alloc<T>(s_cast<int>(count - first));
 			if (!data.empty())
-				memcpy(upload.template ptr<T>(), data.data(), data.size_bytes());
+				memcpy(upload.template ptr<T>(), data.data() + first, (data.size() - first) * sizeof(T));
 
 			// Copy the reserved range; shaders must not read beyond the supplied element count.
-			job.m_cmd_list.CopyBufferRegion(resource.get(), 0, upload);
+			job.m_cmd_list.CopyBufferRegion(resource.get(), first * sizeof(T), upload);
 			job.m_barriers.Transition(resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			job.m_barriers.Commit();
 		}
@@ -169,6 +175,7 @@ namespace pr::physics
 	// Invalidate shape-indexed plans after their submitted work has retired.
 	void GpuWorldContacts::Reset()
 	{
+		m_layout = 0;
 		m_shape_count = 0;
 	}
 
@@ -216,29 +223,57 @@ namespace pr::physics
 		}
 		m_query_count = 0;
 
-		// ShapeCache invalidates packed indices on reset/eviction; immutable plans follow that same lifetime.
-		auto upload_plans = shapes.m_changed || m_shape_count != shapes.m_shapes.size();
-		auto const full_replan = upload_plans;
-		if (upload_plans)
+		// Plans are indexed by packed shape slot. A new cache layout may have moved every slot, so it needs a full replan. A separate boundary density
+		// keeps its ranges at a fixed offset after the terrain ranges, so appending beyond that offset also needs a full replan to move them.
+		auto const shape_count = shapes.m_shapes.size();
+		auto const separate_boundary = m_surface && m_boundary && m_spacing != m_boundary->m_surface_spacing;
+		auto const full_replan = shapes.m_layout != m_layout || (separate_boundary && shape_count > m_boundary_plan_offset);
+		auto upload_plans = full_replan;
+		if (full_replan)
 		{
 			// Plans outlive packed indices, so a new generation only marks which cached plans the current bodies still use.
 			++m_plan_generation;
 
-			// Different source densities retain independent ranges in the same cached patch stream.
-			m_boundary_plan_offset = m_surface && m_boundary && m_spacing != m_boundary->m_surface_spacing ? s_cast<uint32_t>(shapes.m_shapes.size()) : 0;
-			if (shapes.m_shapes.size() + m_boundary_plan_offset > INT_MAX / sizeof(Range))
+			// Different source densities retain independent ranges in the same cached patch stream. Spare slots before the boundary ranges
+			// let later appended shapes keep the current offset, and doubling limits how often appends force a full replan.
+			if (!separate_boundary)
+				m_boundary_plan_offset = 0;
+			else if (shape_count > m_boundary_plan_offset)
+				m_boundary_plan_offset = s_cast<uint32_t>(std::min<size_t>(2 * shape_count, INT_MAX));
+
+			auto const range_count = separate_boundary ? 2 * size_t{m_boundary_plan_offset} : shape_count;
+			if (range_count > INT_MAX / sizeof(Range))
 				throw std::runtime_error("World-contact plan ranges exceed addressable resource size");
 
 			// Rebuild ranges only when their packed shape identities have changed.
 			m_patches.clear();
-			m_ranges.assign(shapes.m_shapes.size() + m_boundary_plan_offset, {});
-			m_sources.assign(shapes.m_shapes.size(), nullptr);
-			m_planned.assign(shapes.m_shapes.size(), false);
+			m_uploaded_patch_count = 0;
+			m_ranges.assign(range_count, {});
+			m_sources.assign(shape_count, nullptr);
+			m_planned.assign(shape_count, false);
 			for (auto const& [shape, entry] : shapes.m_entries)
 				m_sources[entry.gpu_index] = shape;
 
-			// Preserve packed-index correspondence until the next shape-cache change.
-			m_shape_count = shapes.m_shapes.size();
+			// Preserve packed-index correspondence until the next layout change.
+			m_layout = shapes.m_layout;
+			m_shape_count = shape_count;
+		}
+		else if (shape_count != m_shape_count)
+		{
+			// Within one layout the cache only appends, so existing slots, ranges and patches stay valid and only the new slots need sources.
+			// The boundary ranges start at a fixed offset with spare room, so only the terrain ranges grow when the boundary is not separate.
+			assert(shape_count > m_shape_count && "A shape cache layout never shrinks");
+			if (!separate_boundary)
+				m_ranges.resize(shape_count);
+
+			m_sources.resize(shape_count, nullptr);
+			m_planned.resize(shape_count, false);
+			for (auto const& [shape, entry] : shapes.m_entries)
+			{
+				if (s_cast<size_t>(entry.gpu_index) >= m_shape_count)
+					m_sources[entry.gpu_index] = shape;
+			}
+			m_shape_count = shape_count;
 		}
 
 		// Append primitive plans in packed leaf order, descending through compound arrays.
@@ -352,11 +387,13 @@ namespace pr::physics
 			job.m_barriers.Commit();
 		}
 
-		// Refresh immutable shader streams only when packed indices or prepared plans have changed.
+		// Refresh plan streams only when packed indices or prepared plans have changed. Plans are only ever appended to the patch stream between full
+		// replans, so only its new tail needs copying. The range table is small and newly planned slots can be anywhere in it, so it is copied whole.
 		if (upload_plans)
 		{
 			UploadStream(m_gpu, job, m_plans, std::span<Range const>(m_ranges), "WorldContacts:Plans");
-			UploadStream(m_gpu, job, m_patch_buffer, std::span<surface::SurfacePatch const>(m_patches), "WorldContacts:Patches");
+			UploadStream(m_gpu, job, m_patch_buffer, std::span<surface::SurfacePatch const>(m_patches), "WorldContacts:Patches", m_uploaded_patch_count);
+			m_uploaded_patch_count = m_patches.size();
 		}
 
 		// Upload the current instance list and reserve a status word shared by all internal substeps.
