@@ -99,7 +99,6 @@ namespace pr::unittests
 			decltype(&Physics_EngineTerrainDecalsSet) EngineTerrainDecalsSet;
 		decltype(&Physics_LandscapeWithExclusions) LandscapeWithExclusions;
 		decltype(&Physics_LandscapeLocalExclusions) LandscapeLocalExclusions;
-		decltype(&Physics_ExclusionBlob) ExclusionBlob;
 		decltype(&Physics_LandscapeExcludes) LandscapeExcludes;
 		decltype(&Physics_LandscapeSurfaceExcluded) LandscapeSurfaceExcluded;
 		decltype(&Physics_EngineTerrainExclusionsSet) EngineTerrainExclusionsSet;
@@ -184,7 +183,6 @@ namespace pr::unittests
 				, EngineTerrainDecalsSet(m_module.Proc<decltype(EngineTerrainDecalsSet)>("Physics_EngineTerrainDecalsSet"))
 			, LandscapeWithExclusions(m_module.Proc<decltype(LandscapeWithExclusions)>("Physics_LandscapeWithExclusions"))
 			, LandscapeLocalExclusions(m_module.Proc<decltype(LandscapeLocalExclusions)>("Physics_LandscapeLocalExclusions"))
-			, ExclusionBlob(m_module.Proc<decltype(ExclusionBlob)>("Physics_ExclusionBlob"))
 			, LandscapeExcludes(m_module.Proc<decltype(LandscapeExcludes)>("Physics_LandscapeExcludes"))
 			, LandscapeSurfaceExcluded(m_module.Proc<decltype(LandscapeSurfaceExcluded)>("Physics_LandscapeSurfaceExcluded"))
 			, EngineTerrainExclusionsSet(m_module.Proc<decltype(EngineTerrainExclusionsSet)>("Physics_EngineTerrainExclusionsSet"))
@@ -2569,9 +2567,9 @@ namespace pr::unittests
 				cube_points.push_back({cube[3 * i + 0], cube[3 * i + 1], cube[3 * i + 2]});
 
 			auto const volumes = std::array{
-				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Terrain, .m_position = {10, -5, ground}, .m_radius = 3},
-				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Water, .m_position = {30, 30, 0}, .m_radius = 3},
-				terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::ConvexHull, .m_mask = terrain::EExclusionMask::Both, .m_position = {-20, 4, descs[2].position[2]}, .m_hull_points = cube_points},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskTerrain, .m_position = {10, -5, ground}, .m_radius = 3},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {30, 30, 0}, .m_radius = 3},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::ConvexHull, .m_mask = terrain::shared::ExclusionMaskBoth, .m_position = {-20, 4, descs[2].position[2]}, .m_hull_points = cube_points},
 			};
 			auto const reference = undecorated.WithExclusions(volumes);
 			auto desc = MakeTerrainDesc(config);
@@ -2612,19 +2610,7 @@ namespace pr::unittests
 
 			// A landscape without exclusions gives a header-only blob.
 			PR_EXPECT(api.LandscapeLocalExclusions(source, origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
-			PR_EXPECT(required == terrain::shared::ExclusionHeaderSize);
-
-			// A standalone blob keeps every mask, matches the library, and passes the well-formed check that renderers use.
-			auto const all_blob = terrain::ExclusionSet{volumes}.Local({origin[0], origin[1]});
-			PR_EXPECT(api.ExclusionBlob(descs.data(), static_cast<std::uint32_t>(descs.size()), origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
-			PR_EXPECT(required == all_blob.size());
-			blob.assign(required, std::byte{});
-			PR_EXPECT(api.ExclusionBlob(descs.data(), static_cast<std::uint32_t>(descs.size()), origin.data(), blob.data(), required, &required) == EStatus::Success);
-			PR_EXPECT(std::memcmp(blob.data(), all_blob.data(), blob.size()) == 0);
-			PR_EXPECT(terrain::shared::ExclusionBlobWellFormed(blob));
-			PR_EXPECT(!terrain::shared::ExclusionBlobWellFormed(std::span<std::byte const>(blob).first(blob.size() - 4)));
-			PR_EXPECT(api.ExclusionBlob(nullptr, 0, origin.data(), nullptr, 0, &required) == EStatus::BufferTooSmall);
-			PR_EXPECT(required == terrain::shared::ExclusionHeaderSize);
+			PR_EXPECT(required == geometry::shared::ExclusionHeaderSize);
 
 			// Invalid volumes and headers fail and leave the output handle null.
 			auto rejected = reinterpret_cast<LandscapeHandle>(std::uintptr_t{1});
@@ -2635,6 +2621,9 @@ namespace pr::unittests
 			bad = descs[0];
 			bad.header.version = 0;
 			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidStruct);
+			bad = descs[0];
+			bad.mask = static_cast<EExclusionMask>(4);
+			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidArgument);
 			bad = descs[2];
 			bad.hull_points = nullptr;
 			PR_EXPECT(api.LandscapeWithExclusions(source, &bad, 1, &rejected) == EStatus::InvalidArgument);

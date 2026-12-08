@@ -1,15 +1,16 @@
 //*********************************************
-// Physics Terrain
+// Geometry
 //  Copyright (C) Rylogic Ltd 2026
 //*********************************************
-// Exclusion volumes remove the terrain surface, the water surface, or both, inside simple shapes. A point is excluded for a mask when any volume
-// whose mask shares a bit with it contains the point, so overlapping volumes combine as a union. Volumes are metadata, never colliders.
+// Exclusion volumes are simple shapes, each tagged with selection bits (its mask). A point is excluded for a query mask when any volume whose mask
+// shares a bit with the query mask contains the point, so overlapping volumes combine as a union. The geometry gives the bits no meaning; each
+// consumer decides what a bit selects, for example whether a volume removes terrain, water, or contacts.
 //
 // This file defines the single-precision blob that ExclusionSet::Local() prepares, and ExclusionContains(), which tests a point against a blob.
 // The same reader compiles as HLSL (any stage; HLSL 2021, so templates are available) and as C++ (see ExclusionBlobView), so CPU tests can check
 // the shader arithmetic without a GPU. In HLSL the blob is read from a ByteAddressBuffer or RWByteAddressBuffer at a caller-chosen byte offset.
-#ifndef PR_PHYSICS_TERRAIN_EXCLUSION_VOLUMES_HLSLI
-#define PR_PHYSICS_TERRAIN_EXCLUSION_VOLUMES_HLSLI
+#ifndef PR_GEOMETRY_EXCLUSION_VOLUMES_HLSLI
+#define PR_GEOMETRY_EXCLUSION_VOLUMES_HLSLI
 #ifdef __cplusplus
 #include <span>
 #include <cstddef>
@@ -18,7 +19,7 @@
 #include <algorithm>
 #include <type_traits>
 #include "pr/hlsl/interop.hlsli"
-namespace pr::physics::terrain::shared
+namespace pr::geometry::shared
 {
 	// The using-declarations hide the global C library overloads, which would otherwise make these calls ambiguous.
 	using namespace pr::hlsl;
@@ -37,11 +38,6 @@ static const uint ExclusionShapeSphere = 0;
 static const uint ExclusionShapeBox = 1;
 static const uint ExclusionShapeCapsule = 2;
 static const uint ExclusionShapeConvexHull = 3;
-
-// Mask bits. A volume removes the terrain surface, the water surface, or both.
-static const uint ExclusionMaskTerrain = 1;
-static const uint ExclusionMaskWater = 2;
-static const uint ExclusionMaskBoth = 3;
 
 // The most planes that one convex hull volume may have.
 static const uint ExclusionMaxHullPlanes = 64;

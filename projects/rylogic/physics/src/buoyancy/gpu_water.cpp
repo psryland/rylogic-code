@@ -6,7 +6,6 @@
 #include "pr/physics/articulation/articulation.h"
 #include "pr/physics/rigid_body/rigid_body.h"
 #include "pr/physics/terrain/water/water_field.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.h"
 #include "src/utility/shader_recipes.h"
 
 namespace pr::physics
@@ -453,7 +452,7 @@ namespace pr::physics
 		auto stage_blob = [&job](std::span<std::byte const> blob) -> GpuAddress
 		{
 			assert(blob.size() % sizeof(uint32_t) == 0);
-			auto const words = std::max<int>(static_cast<int>(blob.size() / sizeof(uint32_t)), static_cast<int>(terrain::shared::ExclusionHeaderSize / sizeof(uint32_t)));
+			auto const words = std::max<int>(static_cast<int>(blob.size() / sizeof(uint32_t)), static_cast<int>(geometry::shared::ExclusionHeaderSize / sizeof(uint32_t)));
 			auto upload = job.m_upload.Alloc<uint32_t>(words);
 			memset(upload.ptr<std::byte>(), 0, words * sizeof(uint32_t));
 			if (!blob.empty())

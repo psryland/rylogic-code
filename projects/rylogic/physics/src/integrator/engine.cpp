@@ -254,7 +254,7 @@ namespace pr::physics
 	}
 
 	// Replace the terrain exclusion volumes on the owned terrain, keeping its recipe, decals and spacing.
-	void Engine::TerrainExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	void Engine::TerrainExclusions(std::span<geometry::ExclusionVolume const> volumes)
 	{
 		// Exclusions are part of the immutable surface value, so a change goes through the ordinary terrain path like decals.
 		if (!m_gpu_world_contacts || !m_gpu_world_contacts->m_surface)
@@ -345,13 +345,16 @@ namespace pr::physics
 	}
 
 	// Replace the volumes of a water exclusion set, keeping it unchanged when validation fails.
-	void Engine::AssignWaterExclusions(WaterExclusionState& state, std::span<terrain::ExclusionVolume const> volumes)
+	void Engine::AssignWaterExclusions(WaterExclusionState& state, std::span<geometry::ExclusionVolume const> volumes)
 	{
 		// Keep only the volumes that remove water. The filtered list reuses its capacity, so repeated updates do not allocate.
 		state.m_filtered.clear();
 		for (auto const& volume : volumes)
 		{
-			if ((static_cast<uint32_t>(volume.m_mask) & static_cast<uint32_t>(terrain::EExclusionMask::Water)) != 0 || static_cast<uint32_t>(volume.m_mask) > static_cast<uint32_t>(terrain::EExclusionMask::Both))
+			// Physics gives meaning only to the terrain and water bits, so any other mask is invalid.
+			if (!terrain::shared::ExclusionMaskValid(volume.m_mask))
+				throw std::invalid_argument("Exclusion volume mask must be a non-zero combination of the terrain and water bits");
+			if ((volume.m_mask & terrain::shared::ExclusionMaskWater) != 0)
 				state.m_filtered.push_back(volume);
 		}
 
@@ -362,7 +365,7 @@ namespace pr::physics
 	}
 
 	// Replace the static water exclusion volumes.
-	void Engine::WaterExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	void Engine::WaterExclusions(std::span<geometry::ExclusionVolume const> volumes)
 	{
 		// The GPU step reads the blob, so it must not change while a step is in flight.
 		if (m_pending_step.m_active || Closing())
@@ -378,7 +381,7 @@ namespace pr::physics
 	}
 
 	// Replace the dynamic water exclusion volumes.
-	void Engine::DynamicWaterExclusions(std::span<terrain::ExclusionVolume const> volumes)
+	void Engine::DynamicWaterExclusions(std::span<geometry::ExclusionVolume const> volumes)
 	{
 		// The GPU step reads the blob, so it must not change while a step is in flight.
 		if (m_pending_step.m_active || Closing())
@@ -406,11 +409,11 @@ namespace pr::physics
 	}
 
 	// Return the static or dynamic water exclusion set.
-	terrain::ExclusionSet const& Engine::WaterExclusions() const
+	geometry::ExclusionSet const& Engine::WaterExclusions() const
 	{
 		return m_water_exclusions_static.m_set;
 	}
-	terrain::ExclusionSet const& Engine::DynamicWaterExclusions() const
+	geometry::ExclusionSet const& Engine::DynamicWaterExclusions() const
 	{
 		return m_water_exclusions_dynamic.m_set;
 	}
@@ -420,8 +423,8 @@ namespace pr::physics
 	{
 		// Each set rejects at once when it is empty or the point is outside its bounds.
 		return
-			m_water_exclusions_static.m_set.Contains(point, terrain::EExclusionMask::Water) ||
-			m_water_exclusions_dynamic.m_set.Contains(point, terrain::EExclusionMask::Water);
+			m_water_exclusions_static.m_set.Contains(point, terrain::shared::ExclusionMaskWater) ||
+			m_water_exclusions_dynamic.m_set.Contains(point, terrain::shared::ExclusionMaskWater);
 	}
 
 	// Return true if a point is below the water surface and outside every water exclusion volume.

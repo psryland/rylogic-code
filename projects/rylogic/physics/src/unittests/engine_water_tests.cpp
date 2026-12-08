@@ -528,7 +528,7 @@ namespace pr::physics::tests
 			// The box spans the whole water column around the second sphere.
 			auto& engine = AwakeEngine();
 			engine.Water(FlatWater(2.0));
-			auto const box = terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Box, .m_mask = terrain::EExclusionMask::Water, .m_position = {10, 0, 0}, .m_half_extents = {2, 2, 100}};
+			auto const box = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {10, 0, 0}, .m_half_extents = {2, 2, 100}};
 			engine.WaterExclusions(std::span{&box, 1});
 			PR_EXPECT(engine.WaterExcludes(terrain::v3d{10, 0, 1}) && !engine.WaterExcludes(terrain::v3d{0, 0, 1}));
 			PR_EXPECT(engine.WaterWet(terrain::v3d{0, 0, 1}, 0) && !engine.WaterWet(terrain::v3d{10, 0, 1}, 0) && !engine.WaterWet(terrain::v3d{0, 0, 3}, 0));

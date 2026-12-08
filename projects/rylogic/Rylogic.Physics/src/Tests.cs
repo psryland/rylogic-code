@@ -205,9 +205,9 @@ public sealed class TestPhysics
 		var cube = new[] { new Vector3d(-1, -1, -1), new Vector3d(1, -1, -1), new Vector3d(-1, 1, -1), new Vector3d(1, 1, -1), new Vector3d(-1, -1, 1), new Vector3d(1, -1, 1), new Vector3d(-1, 1, 1), new Vector3d(1, 1, 1) };
 		var volumes = new[]
 		{
-			ExclusionVolume.Box(EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, new Vector3d(2, 2, 100)),
-			ExclusionVolume.ConvexHull(EExclusionMask.Both, new Vector3d(20, 0, 0), Quat.Identity, cube),
-			ExclusionVolume.Sphere(EExclusionMask.Terrain, new Vector3d(40, 0, 0), 5),
+			ExclusionVolume.Box((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, new Vector3d(2, 2, 100)),
+			ExclusionVolume.ConvexHull((uint)EExclusionMask.Both, new Vector3d(20, 0, 0), Quat.Identity, cube),
+			ExclusionVolume.Sphere((uint)EExclusionMask.Terrain, new Vector3d(40, 0, 0), 5),
 		};
 		engine.SetWaterExclusions(volumes);
 		var points = new[] { new Vector3d(1.5, 0, -1), new Vector3d(20.9, 0.9, 0), new Vector3d(40, 0, 0), new Vector3d(10, 0, -1) };
@@ -217,7 +217,7 @@ public sealed class TestPhysics
 		ExpectStatus(EStatus.InvalidArgument, () => engine.WaterWet(0, points, new bool[points.Length]));
 
 		// Dynamic volumes add to the static set and are replaced on their own.
-		engine.SetDynamicWaterExclusions(new[] { ExclusionVolume.Capsule(EExclusionMask.Water, new Vector3d(10, 0, 0), Quat.Identity, 0.5, 2) });
+		engine.SetDynamicWaterExclusions(new[] { ExclusionVolume.Capsule((uint)EExclusionMask.Water, new Vector3d(10, 0, 0), Quat.Identity, 0.5, 2) });
 		engine.WaterExcluded(points, excluded);
 		Assert.Equal(new[] { true, true, false, true }, excluded);
 		engine.SetDynamicWaterExclusions(Array.Empty<ExclusionVolume>());
@@ -229,17 +229,15 @@ public sealed class TestPhysics
 		Assert.Equal(new[] { false, false, true, true }, wet);
 
 		// Invalid volumes are rejected and keep the current set.
-		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.Sphere(EExclusionMask.Water, new Vector3d(0, 0, 0), -1) }));
-		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.ConvexHull(EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, cube.AsSpan(0, 2)) }));
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), -1) }));
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.ConvexHull((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), Quat.Identity, cube.AsSpan(0, 2)) }));
 		engine.WaterExcluded(points, excluded);
 		Assert.True(excluded[0]);
 		ExpectStatus(EStatus.InvalidArgument, () => engine.SetTerrainExclusions(volumes));
 
-		// A standalone blob holds every volume, and an empty list gives the 48-byte header with a zero count.
-		var blob = ExclusionVolume.BuildBlob(volumes, 0, 0);
-		Assert.Equal(3u, BitConverter.ToUInt32(blob, 0));
-		Assert.Equal(48, ExclusionVolume.BuildBlob(Array.Empty<ExclusionVolume>(), 0, 0).Length);
-		ExpectStatus(EStatus.InvalidArgument, () => ExclusionVolume.BuildBlob(new[] { ExclusionVolume.Sphere(EExclusionMask.Water, new Vector3d(0, 0, 0), -1) }, 0, 0));
+		// Physics defines only the terrain and water bits, so a zero mask or any other bit is rejected.
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.Sphere(0, new Vector3d(0, 0, 0), 1) }));
+		ExpectStatus(EStatus.InvalidArgument, () => engine.SetWaterExclusions(new[] { ExclusionVolume.Sphere((uint)EExclusionMask.Water | 4, new Vector3d(0, 0, 0), 1) }));
 
 		// A light sphere inside the box exclusion has no buoyancy and sinks, where it would float at the surface outside it.
 		using var shape = engine.CreateSphere(0.5f);

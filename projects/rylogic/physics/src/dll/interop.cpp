@@ -1111,7 +1111,7 @@ namespace pr::physics
 		// Library exclusion volumes converted from caller records, with storage for the hull points that the volumes refer to.
 		struct ExclusionVolumes
 		{
-			std::vector<terrain::ExclusionVolume> m_volumes;
+			std::vector<geometry::ExclusionVolume> m_volumes;
 			std::vector<terrain::v3d> m_points;
 		};
 
@@ -1151,9 +1151,9 @@ namespace pr::physics
 
 					hull = std::span<terrain::v3d const>{result.m_points.data() + first, d.hull_point_count};
 				}
-				result.m_volumes.push_back(terrain::ExclusionVolume{
-					.m_shape = static_cast<terrain::EExclusionShape>(d.shape),
-					.m_mask = static_cast<terrain::EExclusionMask>(d.mask),
+				result.m_volumes.push_back(geometry::ExclusionVolume{
+					.m_shape = static_cast<geometry::EExclusionShape>(d.shape),
+					.m_mask = static_cast<std::uint32_t>(d.mask),
 					.m_position = terrain::v3d{d.position[0], d.position[1], d.position[2]},
 					.m_rotation = math::Quat<double>{d.rotation[0], d.rotation[1], d.rotation[2], d.rotation[3]},
 					.m_radius = d.radius,
@@ -3327,31 +3327,6 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
 			}
 			pr::physics::CopyBlob(blob, buffer, capacity, required, "Terrain exclusion");
-		});
-	}
-
-	// Prepare the single-precision exclusion blob of caller volumes, of every mask, around a caller-chosen origin.
-	PhysicsStatus __stdcall Physics_ExclusionBlob(pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required)
-	{
-		return pr::physics::ApiCall([&]
-		{
-			if (origin_xy == nullptr || required == nullptr)
-				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Origin and required-size output are required");
-
-			// The set and blob are kept per thread so that callers who rebuild a blob every frame reuse their storage.
-			thread_local auto set = pr::physics::terrain::ExclusionSet{};
-			thread_local auto blob = std::vector<std::byte>{};
-			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
-			try
-			{
-				set.Assign(native.m_volumes);
-				set.Local(pr::physics::terrain::v2d{origin_xy[0], origin_xy[1]}, blob);
-			}
-			catch (std::invalid_argument const& ex)
-			{
-				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
-			}
-			pr::physics::CopyBlob(blob, buffer, capacity, required, "Exclusion");
 		});
 	}
 

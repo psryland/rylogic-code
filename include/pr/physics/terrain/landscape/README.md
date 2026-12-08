@@ -123,13 +123,19 @@ in the DLL), which replaces the decal list of the current terrain.
 
 ### Exclusion volumes
 
-Exclusion volumes (`pr/physics/terrain/exclusion_volumes.h`) remove the terrain
-surface, the water surface, or both inside them, for caves, tunnels, dry docks
-and boat hulls. A volume is a sphere, box, capsule (local Z axis) or convex hull
-(at most `ExclusionMaxHullPlanes` = 64 face planes) with a world position and
-rotation, and a mask of `Terrain`, `Water` or `Both`. Boundaries are inside, and
-overlapping volumes form a union. `ExclusionSet` validates and indexes volumes
-in a uniform XY grid; `Contains(point, mask)` is the CPU reference test.
+Exclusion volumes remove the terrain surface, the water surface, or both inside
+them, for caves, tunnels, dry docks and boat hulls. The shapes, containment tests,
+spatial index and blob format are shared geometry (`pr/geometry/exclusion_volumes.h`,
+`pr::geometry`): a volume is a sphere, box, capsule (local Z axis) or convex hull
+(at most `ExclusionMaxHullPlanes` = 64 face planes) with a world position,
+rotation and a non-zero mask of selection bits. Boundaries are inside, and
+overlapping volumes form a union. `geometry::ExclusionSet` validates and indexes
+volumes in a uniform XY grid; `Contains(point, mask)` is the CPU reference test.
+
+Physics gives the selection bits their meaning in
+`pr/physics/terrain/exclusion_masks.hlsli`: `ExclusionMaskTerrain` (1),
+`ExclusionMaskWater` (2) and `ExclusionMaskBoth` (3). Physics rejects a mask that
+is zero or has any other bit (`ExclusionMaskValid`).
 
 `WithExclusions(volumes)` returns a copy of the surface whose terrain exclusions
 are the volumes with the terrain bit (water-only volumes are ignored, so one list
@@ -340,16 +346,17 @@ one. `TerrainDecalGpuTests` compares the shader result with the CPU surface.
 
 ### Local exclusions
 
-`surface.LocalExclusions(origin_xy)` (or `ExclusionSet::Local`) packs the volumes
-into a `ByteAddressBuffer` blob described by `exclusion_volumes.hlsli`: a 48-byte
+`surface.LocalExclusions(origin_xy)` (or `geometry::ExclusionSet::Local`) packs the volumes
+into a `ByteAddressBuffer` blob described by `pr/geometry/exclusion_volumes.hlsli`: a 48-byte
 header, a uniform cell grid of (first, count) pairs, an index list, 96-byte
 records and the hull planes. X and Y are relative to `origin_xy`; Z is absolute.
 `ExclusionContains(buffer, offset, position, mask)` returns true when the
 position is inside any volume whose mask shares a bit with `mask`. An empty set
 gives an all-zero header, so consumers can always bind one. External shaders
 include the header directly; C++ can validate an untrusted blob with
-`ExclusionBlobWellFormed`. `ExclusionVolumeTests.BlobMatchesCpuContains`
-compares the blob reader with `ExclusionSet::Contains`.
+`ExclusionBlobWellFormed`. The geometry `ExclusionVolumeTests.BlobMatchesCpuContains`
+compares the blob reader with `ExclusionSet::Contains`; `TerrainExclusionTests`
+covers the physics use.
 
 ## Validation
 

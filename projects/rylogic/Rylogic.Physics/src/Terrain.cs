@@ -66,16 +66,11 @@ public readonly struct TerrainConfiguration
 }
 
 
-/// <summary>The analytic shape of an exclusion volume, matching EExclusionShape in physics-dll.h.</summary>
-public enum EExclusionShape : uint
-{
-	Sphere = 0,
-	Box = 1,
-	Capsule = 2,
-	ConvexHull = 3,
-}
-
-/// <summary>The surfaces an exclusion volume removes, as bit flags, matching EExclusionMask in physics-dll.h.</summary>
+/// <summary>
+/// The physics meaning of the selection bits of an ExclusionVolume (see Rylogic.Maths.ExclusionVolume.Mask), as bit flags. Values match
+/// EExclusionMask in physics-dll.h. Terrain inside a terrain volume is empty space: bodies pass through it and rest on any solid left around it.
+/// Water inside a water volume is absent: buoyancy treats those parts of a body as dry. Physics rejects masks that are zero or have other bits.
+/// </summary>
 [Flags]
 public enum EExclusionMask : uint
 {
@@ -84,74 +79,9 @@ public enum EExclusionMask : uint
 	Both = Terrain | Water,
 }
 
-/// <summary>
-/// A world-space volume, in metres, that removes terrain, water, or both inside it. Points on the boundary are inside.
-/// Terrain inside a terrain-excluding volume is empty space: bodies pass through it and rest on any solid left around it.
-/// Water inside a water-excluding volume is absent: buoyancy treats those parts of a body as dry.
-/// Create volumes with the static factory methods. Capsule axes are the volume's local Z; hull points are in volume-local space.
-/// </summary>
-public sealed class ExclusionVolume
+/// <summary>Conversion of exclusion volumes to native physics records.</summary>
+internal static class ExclusionVolumeInterop
 {
-	private ExclusionVolume(EExclusionShape shape, EExclusionMask mask, Vector3d position, Quat rotation, double radius, Vector3d half_extents, double half_length, Vector3d[]? hull_points)
-	{
-		Shape = shape;
-		Mask = mask;
-		Position = position;
-		Rotation = rotation;
-		Radius = radius;
-		HalfExtents = half_extents;
-		HalfLength = half_length;
-		HullPoints = hull_points ?? Array.Empty<Vector3d>();
-	}
-
-	/// <summary>Create a sphere of 'radius' centred on 'position'.</summary>
-	public static ExclusionVolume Sphere(EExclusionMask mask, Vector3d position, double radius)
-	{
-		return new ExclusionVolume(EExclusionShape.Sphere, mask, position, Quat.Identity, radius, default, 0, null);
-	}
-
-	/// <summary>Create a box with 'half_extents' along its local axes, centred on 'position' with orientation 'rotation'.</summary>
-	public static ExclusionVolume Box(EExclusionMask mask, Vector3d position, Quat rotation, Vector3d half_extents)
-	{
-		return new ExclusionVolume(EExclusionShape.Box, mask, position, rotation, 0, half_extents, 0, null);
-	}
-
-	/// <summary>Create a capsule of 'radius' whose axis segment runs from -half_length to +half_length along its local Z.</summary>
-	public static ExclusionVolume Capsule(EExclusionMask mask, Vector3d position, Quat rotation, double radius, double half_length)
-	{
-		return new ExclusionVolume(EExclusionShape.Capsule, mask, position, rotation, radius, default, half_length, null);
-	}
-
-	/// <summary>Create the convex hull of 'points' (volume-local space). The points are copied.</summary>
-	public static ExclusionVolume ConvexHull(EExclusionMask mask, Vector3d position, Quat rotation, ReadOnlySpan<Vector3d> points)
-	{
-		return new ExclusionVolume(EExclusionShape.ConvexHull, mask, position, rotation, 0, default, 0, points.ToArray());
-	}
-
-	/// <summary>The analytic shape.</summary>
-	public EExclusionShape Shape { get; }
-
-	/// <summary>The surfaces this volume removes.</summary>
-	public EExclusionMask Mask { get; }
-
-	/// <summary>World-space position of the volume origin.</summary>
-	public Vector3d Position { get; }
-
-	/// <summary>Orientation of the volume. Need not be unit length but must not be zero.</summary>
-	public Quat Rotation { get; }
-
-	/// <summary>Sphere or capsule radius.</summary>
-	public double Radius { get; }
-
-	/// <summary>Box half extents along the local axes.</summary>
-	public Vector3d HalfExtents { get; }
-
-	/// <summary>Capsule half length along the local Z axis.</summary>
-	public double HalfLength { get; }
-
-	/// <summary>Convex hull points in volume-local space.</summary>
-	public IReadOnlyList<Vector3d> HullPoints { get; }
-
 	/// <summary>Convert 'volumes' to native records and pass them to 'call' with their count. Hull points stay pinned only for the call.</summary>
 	internal static unsafe void WithNative(IReadOnlyList<ExclusionVolume> volumes, Func<IntPtr, uint, EStatus> call)
 	{
@@ -169,6 +99,7 @@ public sealed class ExclusionVolume
 			var next = 0;
 			for (var i = 0; i != volumes.Count; ++i)
 			{
+				// The mask is passed through unchanged so the native side reports bits that physics does not define.
 				var v = volumes[i];
 				var first = next;
 				foreach (var p in v.HullPoints)
@@ -193,33 +124,6 @@ public sealed class ExclusionVolume
 			}
 			Native.Check(call((IntPtr)descs_ptr, (uint)descs.Length));
 		}
-	}
-
-	/// <summary>
-	/// Build the single-precision exclusion blob of 'volumes', of every mask, with X and Y relative to ('origin_x', 'origin_y') and Z absolute
-	/// (see exclusion_volumes.hlsli). Renderers read it with ExclusionContains and choose the mask they test; for example the View3D ocean takes a
-	/// blob with its origin at the world origin. An empty list gives a header-only blob.
-	/// </summary>
-	public static unsafe byte[] BuildBlob(IReadOnlyList<ExclusionVolume> volumes, double origin_x, double origin_y)
-	{
-		// Query the size, then fill a buffer of exactly that size. The native side builds the blob in reused per-thread storage.
-		var blob = Array.Empty<byte>();
-		var origin = new[] { origin_x, origin_y };
-		WithNative(volumes, (ptr, count) =>
-		{
-			// A size query reports BufferTooSmall with the required size.
-			fixed (double* origin_ptr = origin)
-			{
-				var status = Native.Physics_ExclusionBlob(ptr, count, origin_ptr, IntPtr.Zero, 0, out var required);
-				if (status != EStatus.BufferTooSmall)
-					return status;
-
-				blob = new byte[required];
-				fixed (byte* blob_ptr = blob)
-					return Native.Physics_ExclusionBlob(ptr, count, origin_ptr, (IntPtr)blob_ptr, required, out required);
-			}
-		});
-		return blob;
 	}
 }
 

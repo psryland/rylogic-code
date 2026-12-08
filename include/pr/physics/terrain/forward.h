@@ -25,6 +25,7 @@
 #include "pr/math/math.h"
 #include "pr/collision/shape.h"
 #include "pr/geometry/convex_hull.h"
+#include "pr/geometry/exclusion_volumes.h"
 
 namespace pr::physics::terrain
 {

@@ -494,16 +494,17 @@ namespace pr::physics::terrain::landscape
 	}
 
 	// Return a copy of this surface whose terrain exclusion volumes are those of 'volumes' that exclude terrain.
-	BaselineSurface BaselineSurface::WithExclusions(std::span<ExclusionVolume const> volumes) const
+	BaselineSurface BaselineSurface::WithExclusions(std::span<geometry::ExclusionVolume const> volumes) const
 	{
 		// Keep only the volumes whose mask includes terrain. Water-only volumes belong to water consumers.
-		auto terrain = std::vector<ExclusionVolume>{};
+		auto terrain = std::vector<geometry::ExclusionVolume>{};
 		terrain.reserve(volumes.size());
 		for (auto const& volume : volumes)
 		{
-			// Masks are tested as bits; invalid masks are left for the set's validation to reject.
-			auto const mask = static_cast<uint32_t>(volume.m_mask);
-			if ((mask & terrain::shared::ExclusionMaskTerrain) != 0 || mask > terrain::shared::ExclusionMaskBoth)
+			// Physics gives meaning only to the terrain and water bits, so any other mask is invalid.
+			if (!terrain::shared::ExclusionMaskValid(volume.m_mask))
+				throw std::invalid_argument("Exclusion volume mask must be a non-zero combination of the terrain and water bits");
+			if ((volume.m_mask & terrain::shared::ExclusionMaskTerrain) != 0)
 				terrain.push_back(volume);
 		}
 
@@ -511,16 +512,16 @@ namespace pr::physics::terrain::landscape
 		auto surface = *this;
 		surface.m_exclusions = nullptr;
 		if (!terrain.empty())
-			surface.m_exclusions = std::make_shared<ExclusionSet const>(terrain);
+			surface.m_exclusions = std::make_shared<geometry::ExclusionSet const>(terrain);
 
 		return surface;
 	}
 
 	// Return this surface's terrain exclusion volumes.
-	ExclusionSet const& BaselineSurface::Exclusions() const noexcept
+	geometry::ExclusionSet const& BaselineSurface::Exclusions() const noexcept
 	{
 		// Surfaces without exclusions share one empty set.
-		static ExclusionSet const empty;
+		static geometry::ExclusionSet const empty;
 		return m_exclusions ? *m_exclusions : empty;
 	}
 
@@ -535,7 +536,7 @@ namespace pr::physics::terrain::landscape
 	bool BaselineSurface::Excludes(v3d point) const noexcept
 	{
 		// A surface without exclusions does no work.
-		return m_exclusions && m_exclusions->Contains(point, EExclusionMask::Terrain);
+		return m_exclusions && m_exclusions->Contains(point, terrain::shared::ExclusionMaskTerrain);
 	}
 
 	// Return true if the surface point above 'position_xy' is removed.
@@ -546,7 +547,7 @@ namespace pr::physics::terrain::landscape
 			return false;
 
 		auto const sample = Sample(position_xy);
-		return m_exclusions->Contains(v3d{position_xy.x, position_xy.y, sample.m_height}, EExclusionMask::Terrain);
+		return m_exclusions->Contains(v3d{position_xy.x, position_xy.y, sample.m_height}, terrain::shared::ExclusionMaskTerrain);
 	}
 
 	// Sample a caller-owned batch in stable order without retaining caller buffers.

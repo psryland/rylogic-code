@@ -5,7 +5,6 @@
 #include "pr/game-systems/forward.h"
 #include "pr/game-systems/ocean/ocean_surface.h"
 #include "pr/game-systems/ocean/ocean_surface.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.hlsli"
 
 #ifdef NDEBUG
 #define PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(file) PR_STRINGISE(game-systems/src/shaders/hlsl/compiled/release/##file)
@@ -462,13 +461,13 @@ namespace pr::game_systems::ocean
 				throw std::invalid_argument("Ocean object is required");
 			if (blob.size() > OceanExclusionRegionSize)
 				throw std::invalid_argument("Ocean exclusion blob is larger than the exclusion region");
-			if (!blob.empty() && !pr::physics::terrain::shared::ExclusionBlobWellFormed(blob))
+			if (!blob.empty() && !pr::geometry::shared::ExclusionBlobWellFormed(blob))
 				throw std::invalid_argument("Ocean exclusion blob is malformed");
 
 			// An empty blob is written as a zeroed header, which holds no volumes. The write lands between frames, so no frame sees a partial blob.
 			if (blob.empty())
 			{
-				std::array<std::byte, pr::physics::terrain::shared::ExclusionHeaderSize> empty = {};
+				std::array<std::byte, pr::geometry::shared::ExclusionHeaderSize> empty = {};
 				View3D_ObjectProceduralBufferWrite(object, offset, empty.data(), empty.size());
 				return;
 			}

@@ -3107,6 +3107,15 @@ namespace Rylogic.UnitTests
 		private static bool s_available;
 		private static View3d? s_view3d;
 
+		/// <summary>The shared View3d instance, or null when the native DLL is unavailable.</summary>
+		public static View3d? Instance
+		{
+			get
+			{
+				return Init() ? s_view3d : null;
+			}
+		}
+
 		/// <summary>Try to initialise View3d for validation. Returns true if available.</summary>
 		private static bool Init()
 		{

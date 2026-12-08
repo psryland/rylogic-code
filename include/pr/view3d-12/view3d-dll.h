@@ -1245,6 +1245,38 @@ namespace pr
 			double m_churn_mps;          // Rough speed (m/s) at which the foam pattern wanders in place.
 		};
 
+		// The analytic shape of an exclusion volume. Values match 'pr/geometry/exclusion_volumes.hlsli'.
+		enum class EExclusionShape :uint32_t
+		{
+			Sphere = 0,
+			Box = 1,
+			Capsule = 2,
+			ConvexHull = 3,
+		};
+
+		// One world-space exclusion volume, in metres, for View3D_ExclusionBlob. 'm_mask' is a non-zero set of selection bits whose meaning belongs to
+		// the blob's consumer; for example the ocean draws no water inside volumes with its water bit (2). The volume is placed at 'm_position' with
+		// orientation 'm_rotation', a quaternion (x, y, z, w) that need not be unit length but must not be zero. Each shape reads only its own fields:
+		//  Sphere:     'm_radius'.
+		//  Box:        'm_half_extents' along the volume's local axes.
+		//  Capsule:    'm_radius', and 'm_half_length' along the volume's local Z (the axis segment runs from -half_length to +half_length).
+		//  ConvexHull: 'm_hull_point_count' (x, y, z) triples at 'm_hull_points', in volume-local space. They are read only during the call.
+		// Points on a volume's boundary are inside it. See pr::geometry::ExclusionSet for validation limits.
+		struct ExclusionVolumeDesc
+		{
+			EExclusionShape m_shape;
+			uint32_t m_mask;
+			double m_position[3];
+			double m_rotation[4];
+			double m_radius;
+			double m_half_extents[3];
+			double m_half_length;
+			double const* m_hull_points;
+			uint32_t m_hull_point_count;
+			uint32_t m_reserved;
+		};
+		static_assert(sizeof(ExclusionVolumeDesc) == 120);
+
 		// The result of an atmosphere function. On failure, View3D_AtmosphereLastError describes it.
 		enum class EAtmosphereStatus :int32_t
 		{
@@ -2437,13 +2469,20 @@ extern "C"
 	VIEW3D_API BOOL __stdcall View3D_OceanShoreSourceSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void* buffer, uint32_t const* params);
 
 	// Set the static or dynamic water exclusion blob of 'object' (created with 'ocean'). No water is drawn at points inside any volume, of either
-	// blob, whose mask has the water bit. 'blob' is 'size' bytes of one exclusion blob (see pr/physics/terrain/exclusion_volumes.hlsli), built with
-	// its origin at the world origin, for example by Physics_ExclusionBlob. It may be at most OceanExclusionRegionSize (256 KiB) bytes. A null 'blob'
+	// blob, whose mask has the water bit (2). 'blob' is 'size' bytes of one exclusion blob (see pr/geometry/exclusion_volumes.hlsli), built with
+	// its origin at the world origin, for example by View3D_ExclusionBlob. It may be at most OceanExclusionRegionSize (256 KiB) bytes. A null 'blob'
 	// with a zero 'size' removes every volume. Use the static blob for zones that rarely change, and the dynamic blob for zones that move each frame.
 	// Oceans start with no exclusions. Takes effect from the next frame. Exclusions hide the drawn water only; View3D_OceanHeight, the foam, and
 	// other users of the ocean buffer still see the full surface.
 	VIEW3D_API BOOL __stdcall View3D_OceanExclusionsSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void const* blob, uint32_t size);
 	VIEW3D_API BOOL __stdcall View3D_OceanDynamicExclusionsSet(pr::view3d::Ocean ocean, pr::view3d::Object object, void const* blob, uint32_t size);
+
+	// Pack 'count' exclusion volumes into one exclusion blob (see pr/geometry/exclusion_volumes.hlsli) about 'origin_xy' (two finite doubles):
+	// X and Y are stored relative to the origin and Z is absolute. Every mask is kept. 'out_required' always receives the blob size in bytes, and
+	// the blob is copied to 'buffer' when 'capacity' is at least that size; otherwise nothing is copied and false is returned without an error
+	// report, so a null 'buffer' with a zero 'capacity' queries the size. No volumes give a header-only blob. Invalid volumes report an error
+	// through the dll error callback, so the dll must be initialised. The blob is built on the CPU and needs no device work.
+	VIEW3D_API BOOL __stdcall View3D_ExclusionBlob(pr::view3d::ExclusionVolumeDesc const* volumes, uint32_t count, double const* origin_xy, void* buffer, uint32_t capacity, uint32_t& out_required);
 
 	// Return in 'out_height_m' the height of the drawn surface at the finite world position 'x_m', 'y_m', for the last frame passed to
 	// View3D_OceanUpdate, which must have been called. The waves are evaluated on the CPU exactly as the vertex shader draws them.

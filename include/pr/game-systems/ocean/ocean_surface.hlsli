@@ -9,6 +9,7 @@
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "pr/physics/terrain/water/water_depth.hlsli"
 #include "pr/physics/terrain/water/wind_sea.hlsli"
+#include "pr/geometry/exclusion_volumes.hlsli"
 
 #ifdef __cplusplus
 namespace pr::game_systems::ocean
@@ -44,8 +45,12 @@ static const uint OceanFlagShowRippleStrength = 8;
 // Curtain vertex IDs follow the lattice's, as top and bottom pairs ordered anticlockwise from above.
 static const uint OceanCurtainSegments = 8192;
 
+// The exclusion volume selection bit that hides the drawn water. No water is drawn inside a volume whose mask has this bit (see
+// pr/geometry/exclusion_volumes.hlsli for the meaning of the mask).
+static const uint OceanExclusionMaskWater = 2;
+
 // The size in bytes of each water exclusion region in the procedural buffer. A region holds one exclusion blob (see
-// pr/physics/terrain/exclusion_volumes.hlsli), so a blob larger than this cannot be drawn.
+// pr/geometry/exclusion_volumes.hlsli), so a blob larger than this cannot be drawn.
 static const uint OceanExclusionRegionSize = 256 * 1024;
 
 // The procedural constants block. View3D copies exactly 1024 bytes, so the reserved tail pads the block to that size.

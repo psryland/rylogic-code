@@ -10,7 +10,6 @@
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "pr/physics/terrain/water/water_depth.hlsli"
 #include "pr/game-systems/ocean/ocean_surface.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.hlsli"
 
 // Read one wave element as stored, before the local wind sets its amplitude and crest sharpness.
 WaterFieldElement OceanLoadElement(uint index)
@@ -140,7 +139,7 @@ bool OceanWaterExcluded(float3 world)
 {
 	// Each blob is cheap to reject when empty, or when the position is outside its grid or height range.
 	return
-		ExclusionContains(g_ocean_buffer, g_ocean.exclusions.x, world, ExclusionMaskWater) ||
-		ExclusionContains(g_ocean_buffer, g_ocean.exclusions.y, world, ExclusionMaskWater);
+		ExclusionContains(g_ocean_buffer, g_ocean.exclusions.x, world, OceanExclusionMaskWater) ||
+		ExclusionContains(g_ocean_buffer, g_ocean.exclusions.y, world, OceanExclusionMaskWater);
 }
 #endif
