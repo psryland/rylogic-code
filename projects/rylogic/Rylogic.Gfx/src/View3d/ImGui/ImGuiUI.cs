@@ -132,6 +132,13 @@ public enum EStyleColour
 {
 	Text = 0,
 	TextDisabled = 1,
+	FrameBg = 7,
+	FrameBgHovered = 8,
+	FrameBgActive = 9,
+	SliderGrab = 19,
+	SliderGrabActive = 20,
+	PlotHistogram = 43,
+	PlotHistogramHovered = 44,
 }
 
 /// <summary>Colour editor flags. Values match ImGuiColorEditFlags.</summary>
@@ -161,7 +168,7 @@ public enum EColorEditFlags
 public sealed unsafe class ImGuiUI : IDisposable
 {
 	/// <summary>Version of the 'imgui.dll' exports that this wrapper expects.</summary>
-	internal const uint ApiVersion = 0x00020003U;
+	internal const uint ApiVersion = 0x00020004U;
 
 	private const string Dll = "imgui";
 	private static IntPtr s_module;
@@ -406,6 +413,26 @@ public sealed unsafe class ImGuiUI : IDisposable
 		ImGui_SetNextItemWidth(Ctx, width);
 	}
 
+	/// <summary>Let widgets submitted later that overlap the next widget take the mouse from it. Without this, the first widget under the mouse keeps it.</summary>
+	public void SetNextItemAllowOverlap()
+	{
+		ImGui_SetNextItemAllowOverlap(Ctx);
+	}
+
+	/// <summary>The screen position, in pixels, at which the next widget will be placed.</summary>
+	public (float X, float Y) GetCursorScreenPos()
+	{
+		float x, y;
+		ImGui_GetCursorScreenPos(Ctx, &x, &y);
+		return (x, y);
+	}
+
+	/// <summary>Place the next widget at a screen position, in pixels. Widgets placed this way may overlap earlier widgets.</summary>
+	public void SetCursorScreenPos(float x, float y)
+	{
+		ImGui_SetCursorScreenPos(Ctx, x, y);
+	}
+
 	/// <summary>Push a scope that makes the IDs of following widgets unique. Pair with 'PopID'.</summary>
 	public void PushID(string id)
 	{
@@ -507,6 +534,13 @@ public sealed unsafe class ImGuiUI : IDisposable
 	{
 		fixed (int* p_value = &value)
 			return ImGui_SliderInt(Ctx, label, p_value, minimum, maximum, format, (int)flags);
+	}
+
+	/// <summary>A vertical float slider of the given size in pixels. The label is not drawn; use '##id' labels for unique IDs.</summary>
+	public bool VSliderFloat(string label, float width, float height, ref float value, float minimum, float maximum, string format = "%.3f", ESliderFlags flags = ESliderFlags.None)
+	{
+		fixed (float* p_value = &value)
+			return ImGui_VSliderFloat(Ctx, label, width, height, p_value, minimum, maximum, format, (int)flags);
 	}
 
 	/// <summary>A value changed by dragging. 'minimum' == 'maximum' means unbounded.</summary>
@@ -646,6 +680,14 @@ public sealed unsafe class ImGuiUI : IDisposable
 			ImGui_PlotLines(Ctx, label, p_values, values.Length, 0, overlay, float.IsNaN(scale_min) ? float.MaxValue : scale_min, float.IsNaN(scale_max) ? float.MaxValue : scale_max, width, height);
 	}
 
+	/// <summary>A bar graph of 'values', one equal-width bar per value. NaN scale limits are found from the data. Zero sizes use defaults.</summary>
+	public void PlotHistogram(string label, float[] values, string? overlay = null, float scale_min = float.NaN, float scale_max = float.NaN, float width = 0f, float height = 0f)
+	{
+		// ImGui uses FLT_MAX to mean "find from the data".
+		fixed (float* p_values = values)
+			ImGui_PlotHistogram(Ctx, label, p_values, values.Length, 0, overlay, float.IsNaN(scale_min) ? float.MaxValue : scale_min, float.IsNaN(scale_max) ? float.MaxValue : scale_max, width, height);
+	}
+
 	/// <summary>The native context, which must not be used after disposal.</summary>
 	private IntPtr Ctx => m_ctx != IntPtr.Zero ? m_ctx : throw new ObjectDisposedException(nameof(ImGuiUI));
 
@@ -732,6 +774,9 @@ public sealed unsafe class ImGuiUI : IDisposable
 	[DllImport(Dll)] private static extern void ImGui_SeparatorText(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label);
 	[DllImport(Dll)] private static extern void ImGui_Spacing(IntPtr ctx);
 	[DllImport(Dll)] private static extern void ImGui_SetNextItemWidth(IntPtr ctx, float width);
+	[DllImport(Dll)] private static extern void ImGui_SetNextItemAllowOverlap(IntPtr ctx);
+	[DllImport(Dll)] private static extern void ImGui_GetCursorScreenPos(IntPtr ctx, float* x, float* y);
+	[DllImport(Dll)] private static extern void ImGui_SetCursorScreenPos(IntPtr ctx, float x, float y);
 	[DllImport(Dll)] private static extern void ImGui_PushID(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
 	[DllImport(Dll)] private static extern void ImGui_PopID(IntPtr ctx);
 	[DllImport(Dll)] private static extern void ImGui_BeginDisabled(IntPtr ctx, [MarshalAs(UnmanagedType.U1)] bool disabled);
@@ -746,6 +791,7 @@ public sealed unsafe class ImGuiUI : IDisposable
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_Checkbox(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, bool* v);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_SliderFloat(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* v, float v_min, float v_max, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, int flags);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_SliderInt(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, int* v, int v_min, int v_max, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, int flags);
+	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_VSliderFloat(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float w, float h, float* v, float v_min, float v_max, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, int flags);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_DragFloat(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* v, float speed, float v_min, float v_max, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, int flags);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_InputFloat(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* v, float step, float step_fast, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, int flags);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_InputText(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, byte* buf, UIntPtr buf_size, int flags);
@@ -762,6 +808,7 @@ public sealed unsafe class ImGuiUI : IDisposable
 	[DllImport(Dll)] private static extern void ImGui_PopStyleColor(IntPtr ctx, int count);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_ColorEdit3(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* col, int flags);
 	[DllImport(Dll)] private static extern void ImGui_PlotLines(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* values, int values_count, int values_offset, [MarshalAs(UnmanagedType.LPUTF8Str)] string? overlay_text, float scale_min, float scale_max, float graph_w, float graph_h);
+	[DllImport(Dll)] private static extern void ImGui_PlotHistogram(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string label, float* values, int values_count, int values_offset, [MarshalAs(UnmanagedType.LPUTF8Str)] string? overlay_text, float scale_min, float scale_max, float graph_w, float graph_h);
 
 	#endregion
 }

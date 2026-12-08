@@ -135,6 +135,18 @@ namespace pr::compute::pix
 		#endif
 	}
 
+	// Mark a point in a command list. Unlike detail markers this is always recorded when PIX events are enabled, so device-removed breadcrumbs
+	// (DRED) can name the work nearest a GPU fault. Use it only for draws that are few per frame.
+	template<typename CONTEXT, typename... ARGS>
+	inline void Marker(CONTEXT* context, char const* format, ARGS... args)
+	{
+		#if PR_PIX_ENABLED
+		PIXSetMarker(context, 0xFF90AA3F, format, args...);
+		#else
+		(void)context, format, (args, ...);
+		#endif
+	}
+
 	// Emit completed-readback diagnostics on the CPU without another GPU wait.
 	template<typename... ARGS>
 	inline void CompletedDetailMarker(char const* format, ARGS... args)

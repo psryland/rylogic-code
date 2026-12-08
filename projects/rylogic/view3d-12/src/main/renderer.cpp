@@ -141,7 +141,8 @@ namespace pr::rdr12
 			{
 				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE));
 				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE));
-				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, TRUE));
+				// Without a debugger a break ends the process. Warnings are often harmless, so only stop on them when someone can continue.
+				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, IsDebuggerPresent()));
 			}
 
 			// Suppress the CREATERESOURCE_STATE_IGNORED warning because ID3D11On12 is generating these.

@@ -46,7 +46,7 @@ namespace dll
 	namespace bridge = pr::view3d::ui;
 
 	// Version of this DLL's exported functions. Must match the client header and the managed wrapper.
-	constexpr std::uint32_t ApiVersion = 0x00020003U;
+	constexpr std::uint32_t ApiVersion = 0x00020004U;
 
 	struct InitArgs
 	{
@@ -678,6 +678,18 @@ extern "C"
 	{
 		Call(ctx, [&] { ImGui::SetNextItemWidth(width); });
 	}
+	__declspec(dllexport) void __stdcall ImGui_SetNextItemAllowOverlap(Context& ctx)
+	{
+		Call(ctx, [&] { ImGui::SetNextItemAllowOverlap(); });
+	}
+	__declspec(dllexport) void __stdcall ImGui_GetCursorScreenPos(Context& ctx, float* x, float* y)
+	{
+		Call(ctx, [&] { auto pos = ImGui::GetCursorScreenPos(); *x = pos.x; *y = pos.y; });
+	}
+	__declspec(dllexport) void __stdcall ImGui_SetCursorScreenPos(Context& ctx, float x, float y)
+	{
+		Call(ctx, [&] { ImGui::SetCursorScreenPos(ImVec2(x, y)); });
+	}
 	__declspec(dllexport) void __stdcall ImGui_PushID(Context& ctx, char const* id)
 	{
 		Call(ctx, [&] { ImGui::PushID(id); });
@@ -748,6 +760,10 @@ extern "C"
 	{
 		return Call(ctx, [&] { return ImGui::SliderInt(label, v, v_min, v_max, format, static_cast<ImGuiSliderFlags>(flags)); });
 	}
+	__declspec(dllexport) bool __stdcall ImGui_VSliderFloat(Context& ctx, char const* label, float w, float h, float* v, float v_min, float v_max, char const* format, int flags)
+	{
+		return Call(ctx, [&] { return ImGui::VSliderFloat(label, ImVec2(w, h), v, v_min, v_max, format, static_cast<ImGuiSliderFlags>(flags)); });
+	}
 	__declspec(dllexport) bool __stdcall ImGui_DragFloat(Context& ctx, char const* label, float* v, float speed, float v_min, float v_max, char const* format, int flags)
 	{
 		return Call(ctx, [&] { return ImGui::DragFloat(label, v, speed, v_min, v_max, format, static_cast<ImGuiSliderFlags>(flags)); });
@@ -803,5 +819,9 @@ extern "C"
 	__declspec(dllexport) void __stdcall ImGui_PlotLines(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h)
 	{
 		Call(ctx, [&] { ImGui::PlotLines(label, values, values_count, values_offset, overlay_text, scale_min, scale_max, ImVec2(graph_w, graph_h)); });
+	}
+	__declspec(dllexport) void __stdcall ImGui_PlotHistogram(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h)
+	{
+		Call(ctx, [&] { ImGui::PlotHistogram(label, values, values_count, values_offset, overlay_text, scale_min, scale_max, ImVec2(graph_w, graph_h)); });
 	}
 }

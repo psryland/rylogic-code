@@ -122,8 +122,12 @@ namespace pr::compute
 						<< " (" << static_cast<unsigned>(operation) << ")\n";
 				}
 
-				auto context_count = std::min(node->BreadcrumbContextsCount, MaxContextsPerNode);
-				for (auto index = 0U; node->pBreadcrumbContexts != nullptr && index != context_count; ++index)
+				// Show the contexts (event and marker names) nearest the printed operations, because those name the work that was in progress.
+				// Contexts are in breadcrumb order, so take the last ones that start before the end of the printed window.
+				auto context_end = 0U;
+				for (; node->pBreadcrumbContexts != nullptr && context_end != node->BreadcrumbContextsCount && node->pBreadcrumbContexts[context_end].BreadcrumbIndex < end; ++context_end) {}
+				auto context_begin = context_end > MaxContextsPerNode ? context_end - MaxContextsPerNode : 0U;
+				for (auto index = context_begin; node->pBreadcrumbContexts != nullptr && index != context_end; ++index)
 				{
 					auto const& context = node->pBreadcrumbContexts[index];
 					report
