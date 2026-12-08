@@ -22,6 +22,9 @@
 #include <fstream>
 #include <unordered_map>
 #include <algorithm>
+#include <numeric>
+#include <random>
+#include <bit>
 #include <regex>
 #include <optional>
 #include <ranges>

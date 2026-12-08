@@ -165,7 +165,7 @@ namespace pr::physics
 	// Sort the body index list based on the bounding box bounds
 	void GpuSortAndSweep::Sort(GpuJob& job, int body_count, D3DPtr<ID3D12Resource> aabb, D3DPtr<ID3D12Resource> aabb_idx)
 	{
-		// Defer sorting to the radix sorter. This wills sort the "payload" in 'aabb_idx' based on the "keys" in 'aabb'
+		// Defer sorting to the merge sorter. This sorts the "payload" in 'aabb_idx' based on the "keys" in 'aabb'
 		m_sorter.Bind(job, 2*body_count, aabb, aabb_idx);
 		m_sorter.Sort("Physics::SortBroadphaseEndpoints", job.m_cmd_list);
 	}

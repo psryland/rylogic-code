@@ -120,13 +120,17 @@ sort algorithm, dispatch count, or queue policy; compare runs with the same sett
 The three physics sort purposes are `Physics::SortBroadphaseEndpoints`,
 `Physics::SortContactPriority`, and `Physics::SortCoupledContactEndpoints`.
 Their current inputs are respectively twice the body count, the live contact count clamped
-to the current pass's contact capacity, and twice the coupled-contact capacity. Contact-priority
-sorting uses the existing GPU-counted radix path; its inactive suffix is neither initialized
-nor sorted. Scratch retains its high-water allocation across smaller pass capacities.
+to the current pass's contact capacity, and twice the coupled-contact capacity. Broadphase and
+contact-priority sorting use the stable GPU merge sort (`pr/compute/merge_sort`): each
+4096-element tile is sorted in group-shared memory, then each merge pass doubles the sorted
+run width, so its work and dispatch count grow with the active length rather than a fixed
+13 radix dispatches. Coupled-contact endpoint sorting uses the radix sort because it always
+sorts its full fixed capacity. Contact-priority sorting is GPU-counted; its inactive suffix is
+neither initialized nor sorted. Scratch retains its high-water allocation across smaller pass capacities.
 GPU-counted passes read the same four shader constants through GPU-written, 256-byte-aligned
 constant-buffer views. One shared dispatch-only indirect signature replaces root-argument
-updates; no counter readback is needed. Full and partial grids retain their existing indexing
-and are bound separately when the D3D12 dispatch-dimension limit requires both.
+updates; no counter readback is needed. A GPU-counted merge sort records one merge record per
+pass its bound capacity could need; passes not needed for the live count have zero groups.
 CPU-known passes retain root constants. Both parameter sources compile the same sorting
 kernels; count-source pipeline variants are created only when that capability is first used.
 Coupled-contact endpoint sorting still includes inactive entries; do not mistake its live
@@ -143,7 +147,9 @@ colour commands and barriers remain even for zero-group entries.
 
 Stable `RadixSort::Pass`, `SweepUp`, `Scan`, `SweepDown`, dispatch and barrier regions
 separate the four byte passes. Associated PIX markers carry radix shift, input count,
-partition size and dispatch dimensions. `Resolve::*` regions distinguish cache clearing,
+partition size and dispatch dimensions. Merge sorts use `MergeSort::TileSort` and
+`MergeSort::MergePass` regions whose markers carry the tile count, pass count and dispatch
+dimensions (or the indirect record index for GPU-counted sorts). `Resolve::*` regions distinguish cache clearing,
 key generation, priority propagation, colouring, warm start, position and velocity
 iterations, colour batches and their barriers. Changing indices are markers, not region names.
 
@@ -151,8 +157,8 @@ iterations, colour batches and their barriers. Changing indices are markers, not
 `Physics::Substep` carries its index. After the existing completion fence,
 `Physics::ResolveCounts` CPU markers identify the same engine/time/substep and report
 the main solve's GPU-generated pair/contact counts, resolve dispatch dimensions, and the
-clamped `sort_keys` / `sort_partitions`. Empty counts generate zero-group sweep and scan
-records; argument setup and histogram reset remain fixed costs.
+clamped `sort_keys` / `sort_tiles` (4096-key merge-sort tiles). Empty counts generate zero-group
+merge records; argument setup and the tile-sort record remain fixed costs.
 These diagnostic copies share the already submitted job and its completion fence;
 there is no extra submission or CPU/GPU synchronization round trip. They do not describe
 selective-refresh subsets. `Physics::Completed` reports frame maxima and must not be

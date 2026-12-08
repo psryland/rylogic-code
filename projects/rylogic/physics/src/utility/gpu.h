@@ -9,6 +9,7 @@
 #include "pr/compute/compute_pso.h"
 #include "pr/compute/compute_step.h"
 #include "pr/compute/radix_sort/radix_sort.h"
+#include "pr/compute/merge_sort/merge_sort.h"
 #include "pr/compute/shaders/shader_compiler.h"
 #include "pr/compute/utility/root_signature.h"
 #include "pr/compute/utility/wrappers.h"
@@ -22,8 +23,11 @@ namespace pr::physics
 	using ComputeStep = ::pr::compute::ComputeStep;
 	using GpuUploadBuffer = ::pr::compute::GpuUploadBuffer;
 	using ReadbackAlloc = ::pr::compute::GpuReadbackBuffer::Allocation;
-	using BoundsSorter = ::pr::compute::gpu_radix_sort::GpuRadixSort<float, uint32_t, true, GpuQueueType>;
-	using ContactSorter = ::pr::compute::gpu_radix_sort::GpuRadixSort<float, uint32_t, true, GpuQueueType>;
+	// Broadphase endpoints and contact priorities are short sorts (about two keys per body or one per live contact), so the merge sort's
+	// work and dispatch count, which grow with the active length, beat the radix sort's fixed 13 dispatches. Coupled-contact endpoints are
+	// sorted over their full fixed capacity, where the radix sort's linear work suits better.
+	using BoundsSorter = ::pr::compute::gpu_merge_sort::GpuMergeSort<float, uint32_t, true, GpuQueueType>;
+	using ContactSorter = ::pr::compute::gpu_merge_sort::GpuMergeSort<float, uint32_t, true, GpuQueueType>;
 	using ContactEndpointSorter = ::pr::compute::gpu_radix_sort::GpuRadixSort<uint32_t, uint32_t, true, GpuQueueType>;
 
 	struct Gpu

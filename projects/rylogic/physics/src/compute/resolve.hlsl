@@ -7,7 +7,7 @@
 // Pipeline:
 //   1. CSComputeCollisionTimes - estimates time-of-impact and writes the first sort key.
 //   2. Shock-priority passes   - optionally propagate contact priority through body/contact adjacency and rewrite the sort key.
-//   3. RadixSort               - stably sorts the live contact prefix by g_contact_times using the GPU count. Driven from C++, not an entry point here.
+//   3. Sort                    - stably sorts the live contact prefix by g_contact_times using the GPU count. Driven from C++, not an entry point here.
 //   4. CSAssignColours         - greedily graph-colours the sorted contacts so independent contacts can be solved together.
 //   5. CSPositionSolve         - split position correction, dispatched once per colour or serially for a colour-overflow frame.
 //   6. CSResolve               - velocity impulse solve, dispatched once per colour or serially for a colour-overflow frame.
@@ -18,7 +18,7 @@
 //
 // Scratch ownership:
 //   - g_contact_times is first a sort-key buffer, then a temporary priority buffer during shock propagation, then the final sort-key buffer again.
-//   - g_contact_order starts as [0..contact_count) and is permuted by the external radix sort.
+//   - g_contact_order starts as [0..contact_count) and is permuted by the external stable sort.
 //   - g_colours is used as uint/asfloat scratch for Jacobi shock-priority propagation, then reset and reused as the final per-contact colour assignment.
 //     Two extra elements store the frame-wide overflow flag and occupied-colour mask.
 //   The CPU records leading colours separately, then one complete group-wide tail. A stale head never omits newly occupied colours.
@@ -112,8 +112,8 @@ StructuredBuffer<GpuMaterial> resource(g_materials, t1);
 RWStructuredBuffer<GpuRigidBody> resource(g_bodies, u0);
 RWStructuredBuffer<uint> resource(g_colours, u1);
 RWStructuredBuffer<GpuResolveContact> resource(g_contacts, u2);
-RWStructuredBuffer<float> resource(g_contact_times, u3); // scratch: collision_time keys for radix sort
-RWStructuredBuffer<uint> resource(g_contact_order, u4);   // scratch: contact indices for radix sort
+RWStructuredBuffer<float> resource(g_contact_times, u3); // scratch: collision_time keys for the contact sort
+RWStructuredBuffer<uint> resource(g_contact_order, u4);   // scratch: contact indices for the contact sort
 RWStructuredBuffer<uint> resource(g_body_contact_head, u5); // scratch: body -> first contact+1 for priority adjacency, 0 means empty
 RWStructuredBuffer<uint> resource(g_contact_next_a, u6);    // scratch: next contact+1 in body A's adjacency list
 RWStructuredBuffer<uint> resource(g_contact_next_b, u7);    // scratch: next contact+1 in body B's adjacency list
@@ -665,7 +665,7 @@ bool ContactEnabledAt(uint idx)
 	return ContactEnabledFor(g_contacts[idx]);
 }
 
-// Compute the local contact-priority tie-breaker that is folded into the collision-time radix key.
+// Compute the local contact-priority tie-breaker that is folded into the collision-time sort key.
 // Lower values sort earlier. The key favours low support contacts, high momentum, closing velocity, and deeper penetration.
 float PropagationSortKey(GpuResolveContact c, GpuRigidBody bodyA, GpuRigidBody bodyB)
 {
@@ -989,7 +989,7 @@ void CSCommitShockPriority(int3 DTID(dtid))
 	g_contact_times[contact_idx] = asfloat(g_colours[contact_idx]);
 }
 
-// Convert final propagated priority back into radix-sort keys and reset colour scratch ready for graph colouring.
+// Convert final propagated priority back into sort keys and reset colour scratch ready for graph colouring.
 // Larger propagated priority sorts earlier via the negative sign; the local key remains a bottom-up/support/depth tie-breaker.
 numthreads(CSFinalizeShockPriority, ResolveThreadCount, 1, 1)
 void CSFinalizeShockPriority(int3 DTID(dtid))
@@ -1076,7 +1076,7 @@ void CSAssignColours(int3 DTID(dtid))
 	int contact_count = ContactCount();
 	for (int i = 0; i != contact_count; ++i)
 	{
-		// g_contact_order is the radix-sorted permutation. Colouring in this order is what turns the contact-priority sort into actual solve order.
+		// g_contact_order is the sorted permutation. Colouring in this order is what turns the contact-priority sort into actual solve order.
 		int idx = g_contact_order[i];
 		GpuResolveContact c = g_contacts[idx];
 		// Contacts outside this pass receive the MaxColours sentinel, which every colour pass skips.
@@ -1171,7 +1171,7 @@ void CSAssignColours(int3 GTID(gtid))
 			gs_colour_body[s] = ColourNoBody;
 		GroupMemoryBarrierWithGroupSync();
 
-		// Stage the chunk's contacts in sorted order and give each dynamic body a table slot. g_contact_order is the radix-sorted permutation;
+		// Stage the chunk's contacts in sorted order and give each dynamic body a table slot. g_contact_order is the sorted permutation;
 		// colouring in this order is what turns the contact-priority sort into actual solve order.
 		for (int j = (int)thread; j < chunk_count; j += ColourThreadCount)
 		{

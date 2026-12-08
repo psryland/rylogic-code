@@ -94,6 +94,7 @@
 #include "pr/compute/compute_pso.h"
 #include "pr/compute/gpu_job.h"
 #include "pr/compute/gpu.h"
+#include "pr/compute/merge_sort/merge_sort.h"
 #include "pr/compute/radix_sort/radix_sort.h"
 #include "pr/compute/resource/gpu_transfer_allocation.h"
 #include "pr/compute/shaders/source_resolver.h"

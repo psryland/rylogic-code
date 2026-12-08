@@ -2,12 +2,12 @@
 // Physics Sandbox — GPU Sort-and-Sweep Broadphase
 //  Copyright (C) Rylogic Ltd 2026
 //*********************************************
-// GPU-accelerated sort-and-sweep broadphase using radix sort.
+// GPU-accelerated sort-and-sweep broadphase using a stable merge sort.
 //
 // Algorithm:
 //   1. Choose the primary sort axis (axis with max position variance)
 //   2. Pack 2N AABB endpoints (min + max per body) as float keys
-//   3. GPU radix sort the endpoints
+//   3. GPU merge sort the endpoints
 //   4. GPU sweep: each start bound walks a bounded prefix of its interval.
 //      Cooperative thread groups finish longer intervals, testing cached 3D bounds.
 //   5. Emit pairs that overlap on all 3 axes.

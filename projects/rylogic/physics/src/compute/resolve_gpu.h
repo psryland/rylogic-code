@@ -23,7 +23,7 @@ namespace pr::physics
 	{
 		Gpu& m_gpu;                               // Lightweight D3D12 wrapper (device + command queue)
 		EngineConfig const& m_config;             // Engine configuration parameters
-		ContactSorter m_contact_sorter;           // Radix sort: key=collision_time (float), payload=contact_index (uint32)
+		ContactSorter m_contact_sorter;           // Stable merge sort: key=collision_time (float), payload=contact_index (uint32)
 		ComputeStep m_cs_compute_times;           // Parallel: compute collision times per contact
 		ComputeStep m_cs_clear_shock_lists;       // Parallel: clear body->contact adjacency heads
 		ComputeStep m_cs_seed_shock_priority;     // Parallel: seed contact priority and build adjacency
@@ -44,8 +44,8 @@ namespace pr::physics
 		D3DPtr<ID3D12Resource> m_r_materials;     // GPU buffer: StructuredBuffer<GpuMaterial>
 		D3DPtr<ID3D12Resource> m_r_colours;       // GPU buffer: RWStructuredBuffer<uint> per-contact colour assignment
 		D3DPtr<ID3D12Resource> m_r_colour_dispatch; // Dispatch-only arguments: unchanged live grid for occupied colours, zero groups otherwise
-		D3DPtr<ID3D12Resource> m_r_contact_times; // GPU buffer: float keys (collision_time) for radix sort
-		D3DPtr<ID3D12Resource> m_r_contact_order; // GPU buffer: uint32 payloads (contact indices) for radix sort
+		D3DPtr<ID3D12Resource> m_r_contact_times; // GPU buffer: float keys (collision_time) for the contact sort
+		D3DPtr<ID3D12Resource> m_r_contact_order; // GPU buffer: uint32 payloads (contact indices) for the contact sort
 		D3DPtr<ID3D12Resource> m_r_body_contact_head;
 		D3DPtr<ID3D12Resource> m_r_contact_next_a;
 		D3DPtr<ID3D12Resource> m_r_contact_next_b;
