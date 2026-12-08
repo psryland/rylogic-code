@@ -304,11 +304,24 @@ namespace pr::rdr12
 		{
 			ID3D12Resource* m_dst;              // The copy destination. Unused by dispatches.
 			int64_t m_ofs;                      // The copy destination byte offset. Unused by dispatches.
-			D3DPtr<ID3D12Resource> m_src;       // Owns the immutable mapped upload range until the command list takes a reference.
+			D3DPtr<ID3D12Resource> m_src;       // The upload page that holds the copy source or dispatch constants. See 'UploadPage'.
 			int64_t m_src_ofs;
 			int64_t m_size;
 			D3DPtr<ID3D12PipelineState> m_pso;  // The producer pipeline, or null for a copy.
 			iv3 m_groups;                       // The producer thread-group counts.
+		};
+
+		// A persistently mapped upload buffer that holds staged copy sources and dispatch constants. Pages are reused, because creating and
+		// destroying upload buffers is far more expensive than the copies. A page moves from staging (written by 'Stage' and read by pending work)
+		// to in flight (read by recorded commands) when 'Flush' records its work, and to free once the GPU has passed the flush's sync point.
+		struct UploadPage
+		{
+			D3DPtr<ID3D12Resource> m_res; // The upload buffer.
+			std::byte* m_mem;             // The persistent CPU mapping of 'm_res'. The CPU only writes it.
+			int64_t m_capacity;           // The size of 'm_res': one small-upload page, or a power of two for a large upload.
+			D3DPtr<ID3D12Fence> m_fence;  // The fence of the last flush that recorded work reading this page. Null while the page is free.
+			uint64_t m_sync_point;        // The value of 'm_fence' after which the GPU no longer reads this page.
+			int64_t m_freed_at;           // The flush count when the page became free. Used to retire idle pages.
 		};
 
 		Renderer* m_rdr;
@@ -329,9 +342,13 @@ namespace pr::rdr12
 		std::vector<Proxy> m_proxies;                // One per list. Sized once, so instance addresses are stable.
 		std::unordered_map<uint64_t, ViewScratch> m_views; // Classification scratch, keyed by consuming view.
 		std::vector<PendingWork> m_pending;          // Uploads and producer dispatches recorded by the next 'Flush', in submission order.
-		D3DPtr<ID3D12Resource> m_stage;              // Append-only small-upload page. A consumed range is never written again.
-		std::byte* m_stage_mem = nullptr;            // Persistent mapping of m_stage; only accessed under m_mutex or during construction.
-		int64_t m_stage_used = 0;
+		UploadPage m_stage = {};                     // The active small-upload page, or a null resource. Appended to; a reserved range is not written again until the page is recycled.
+		int64_t m_stage_used = 0;                    // The bytes of 'm_stage' already reserved.
+		bool m_stage_unflushed = false;              // True if pending work reads 'm_stage'.
+		std::vector<UploadPage> m_pages_unflushed;   // Full small pages and large pages that pending work reads.
+		std::vector<UploadPage> m_pages_in_flight;   // Pages that recorded commands read until their sync point.
+		std::vector<UploadPage> m_pages_free;        // Pages ready for reuse, the most recently freed last.
+		int64_t m_flush_count = 0;                   // The number of 'Flush' calls, the clock for retiring idle pages.
 		std::vector<uint8_t> m_produce_cs;           // The bytecode of the cached producer pipeline.
 		D3DPtr<ID3D12RootSignature> m_produce_sig;   // The producer root signature. See 'population.hlsli' for the bindings.
 		D3DPtr<ID3D12PipelineState> m_produce_pso;   // The pipeline for the most recent producer bytecode.
@@ -389,8 +406,10 @@ namespace pr::rdr12
 		void Produce(std::span<uint8_t const> cs, std::span<std::byte const> constants, iv3 groups);
 
 		// Record the pending uploads and producer dispatches into 'cmd_list'. Call before any consumer of this frame reads the population.
-		// Producer dispatches bind their buffers through descriptors in 'heap', which this call sets on 'cmd_list'.
-		void Flush(GfxCmdList& cmd_list, GpuViewHeap& heap);
+		// Producer dispatches bind their buffers through descriptors in 'heap', which this call sets on 'cmd_list'. 'gsync' is the timeline that
+		// will execute 'cmd_list': the list must execute on the renderer's graphics queue before the next sync point is added to 'gsync'.
+		// Call once per frame, even with no pending work, because each call also recycles the upload pages that the GPU has finished with.
+		void Flush(GfxCmdList& cmd_list, GpuViewHeap& heap, GpuSync const& gsync);
 
 		// Return the classification scratch buffer for 'view_key', growing it to at least 'size' bytes.
 		ID3D12Resource* ViewBuffer(uint64_t view_key, int64_t size);
@@ -416,6 +435,13 @@ namespace pr::rdr12
 
 		// Queue work and return its write-only upload bytes. Fill them before releasing m_mutex or publishing the newly constructed population.
 		std::byte* Stage(PendingWork work, int64_t size, int alignment);
+
+		// Return a free upload page of exactly 'capacity' bytes, creating one if none is free. Callers hold 'm_mutex' or have exclusive access.
+		UploadPage AcquireUploadPage(int64_t capacity);
+
+		// Mark the staging pages as read by work that executes with the next sync point on 'gsync', free the pages that the GPU has finished
+		// reading, and destroy free pages that have been idle for a long time. Callers hold 'm_mutex'.
+		void RecycleUploadPages(GpuSync const& gsync);
 
 		// Publish readback slots whose copies have completed. Callers hold 'm_mutex'.
 		void PollDiagnostics();

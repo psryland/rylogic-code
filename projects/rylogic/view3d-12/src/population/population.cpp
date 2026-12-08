@@ -599,12 +599,14 @@ namespace pr::rdr12
 	}
 
 	// Record the pending uploads and producer dispatches into 'cmd_list'.
-	void Population::Flush(GfxCmdList& cmd_list, GpuViewHeap& heap)
+	void Population::Flush(GfxCmdList& cmd_list, GpuViewHeap& heap, GpuSync const& gsync)
 	{
 		// Take the pending work, so callers can queue more while this frame records. The diagnostics count the work as it is taken.
+		// Upload pages are recycled even when there is no pending work, so idle populations still free and retire their pages.
 		std::vector<PendingWork> pending;
 		{
 			std::lock_guard lock(m_mutex);
+			RecycleUploadPages(gsync);
 			pending.swap(m_pending);
 			for (auto const& p : pending)
 			{
@@ -898,44 +900,138 @@ namespace pr::rdr12
 		std::memcpy(mem, data.data(), data.size());
 	}
 
-	// Reserve write-only bytes in an immutable queue entry. The active small page is appended to, never rewound.
+	// Reserve write-only bytes in an immutable queue entry. The active small page is appended to, never rewound, until it is recycled.
 	std::byte* Population::Stage(PendingWork work, int64_t size, int alignment)
 	{
-		// Pack ordinary uploads into the minimum committed buffer granularity. Large uploads get exact-sized buffers, not permanent high-water storage.
+		// Pack ordinary uploads into pages of the minimum committed buffer granularity.
 		constexpr int64_t page_size = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-		auto large = size >= page_size;
-		auto ofs = PadTo<int64_t>(m_stage_used, alignment);
-		auto mem = m_stage_mem;
-		if (large || !m_stage || size > page_size - ofs)
+		std::byte* mem = nullptr;
+		int64_t ofs = 0;
+		if (size >= page_size)
 		{
-			// Persistent mapping is valid until resource destruction. This CPU never reads an upload page.
-			auto page = CreateBuffer(m_rdr->d3d(), large ? size : page_size, D3D12_RESOURCE_FLAG_NONE, "Population:Upload", D3D12_HEAP_TYPE_UPLOAD);
-			auto read_range = D3D12_RANGE{};
-			Check(page->Map(0, &read_range, reinterpret_cast<void**>(&mem)));
-			ofs = 0;
-			work.m_src = page;
-			if (!large)
-			{
-				// Only the active small page remains here. Older pages are owned by their pending entries or recorded commands.
-				m_stage = std::move(page);
-				m_stage_mem = mem;
-				m_stage_used = 0;
-			}
+			// A large upload gets a page of its own. Rounding the size up to a power of two lets later uploads of a similar size reuse the page.
+			auto page = AcquireUploadPage(s_cast<int64_t>(std::bit_ceil(s_cast<uint64_t>(size))));
+			mem = page.m_mem;
+			work.m_src = page.m_res;
+			m_pages_unflushed.push_back(std::move(page));
 		}
 		else
 		{
-			// GPU work on the same resource reads earlier, disjoint ranges only.
-			work.m_src = m_stage;
+			// Start a new active page when the upload does not fit. A full page that pending work still reads waits for the next flush to tag it;
+			// otherwise it already carries the tag of the last flush that read it.
+			ofs = PadTo<int64_t>(m_stage_used, alignment);
+			if (m_stage.m_res == nullptr || size > page_size - ofs)
+			{
+				if (m_stage.m_res != nullptr)
+					(m_stage_unflushed ? m_pages_unflushed : m_pages_in_flight).push_back(std::move(m_stage));
+
+				m_stage = AcquireUploadPage(page_size);
+				m_stage_used = 0;
+				m_stage_unflushed = false;
+				ofs = 0;
+			}
+
+			// GPU work on the same page reads earlier, disjoint ranges only.
+			mem = m_stage.m_mem;
+			work.m_src = m_stage.m_res;
+			m_stage_used = ofs + size;
+			m_stage_unflushed = true;
 		}
 
 		// Reserve the immutable range before returning writable bytes; no window, speculative fence value or managed pointer is stored.
 		work.m_src_ofs = ofs;
 		work.m_size = size;
 		m_pending.push_back(std::move(work));
-		if (!large)
-			m_stage_used = ofs + size;
-
 		return mem + ofs;
+	}
+
+	// Return a free upload page of exactly 'capacity' bytes, creating one if none is free.
+	Population::UploadPage Population::AcquireUploadPage(int64_t capacity)
+	{
+		// Reuse the most recently freed matching page, so pages that stay unused age out and are retired by 'RecycleUploadPages'.
+		for (auto i = m_pages_free.size(); i-- != 0;)
+		{
+			if (m_pages_free[i].m_capacity != capacity)
+				continue;
+
+			auto page = std::move(m_pages_free[i]);
+			m_pages_free.erase(m_pages_free.begin() + i);
+			return page;
+		}
+
+		// Create and map a new page. The persistent mapping is valid until the resource is destroyed. This CPU never reads an upload page.
+		auto res = CreateBuffer(m_rdr->d3d(), capacity, D3D12_RESOURCE_FLAG_NONE, "Population:Upload", D3D12_HEAP_TYPE_UPLOAD);
+		auto read_range = D3D12_RANGE{};
+		std::byte* mem = nullptr;
+		Check(res->Map(0, &read_range, reinterpret_cast<void**>(&mem)));
+		return UploadPage{
+			.m_res = std::move(res),
+			.m_mem = mem,
+			.m_capacity = capacity,
+			.m_fence = nullptr,
+			.m_sync_point = 0,
+			.m_freed_at = 0,
+		};
+	}
+
+	// Tag the staging pages with the next sync point of 'gsync', free the pages that the GPU has finished reading, and retire idle free pages.
+	void Population::RecycleUploadPages(GpuSync const& gsync)
+	{
+		// Free pages that stay unused for this many flushes are destroyed, so a burst of uploads does not keep its memory forever.
+		constexpr int64_t IdleFlushLimit = 300;
+
+		// The commands recorded by this flush execute before the next sync point is added to 'gsync', so that sync point marks when the GPU has
+		// finished reading these pages. A page may be re-tagged on a different window's fence. That is safe because every window submits to the
+		// same graphics queue in order, so a later sync point on any fence completes after all earlier work on the queue.
+		auto sync_point = gsync.NextSyncPoint();
+		for (auto& page : m_pages_unflushed)
+		{
+			page.m_fence = gsync.m_fence;
+			page.m_sync_point = sync_point;
+			m_pages_in_flight.push_back(std::move(page));
+		}
+		m_pages_unflushed.clear();
+		if (m_stage_unflushed)
+		{
+			m_stage.m_fence = gsync.m_fence;
+			m_stage.m_sync_point = sync_point;
+			m_stage_unflushed = false;
+		}
+		++m_flush_count;
+
+		// Free the in-flight pages that the GPU has finished reading. Neighbouring pages usually share a fence, so its completed value is read
+		// once per run of pages. Recorded command lists hold their own references, so a page freed here is never destroyed while in use.
+		ID3D12Fence* fence = nullptr;
+		uint64_t completed = 0;
+		size_t keep = 0;
+		for (size_t i = 0; i != m_pages_in_flight.size(); ++i)
+		{
+			// Keep pages that the GPU may still read, compacting them to the front of the list.
+			auto& page = m_pages_in_flight[i];
+			assert(page.m_fence != nullptr && "Only pages read by flushed work are in flight");
+			if (page.m_fence.get() != fence)
+			{
+				fence = page.m_fence.get();
+				completed = fence->GetCompletedValue();
+			}
+			if (completed < page.m_sync_point)
+			{
+				if (keep != i)
+					m_pages_in_flight[keep] = std::move(page);
+
+				++keep;
+				continue;
+			}
+
+			// Move the finished page to the free list, stamped with the flush count for retirement.
+			page.m_fence = nullptr;
+			page.m_freed_at = m_flush_count;
+			m_pages_free.push_back(std::move(page));
+		}
+		m_pages_in_flight.resize(keep);
+
+		// Retire free pages that have been idle too long.
+		std::erase_if(m_pages_free, [&](UploadPage const& page) { return m_flush_count - page.m_freed_at > IdleFlushLimit; });
 	}
 
 	// Create the classification pipeline.
