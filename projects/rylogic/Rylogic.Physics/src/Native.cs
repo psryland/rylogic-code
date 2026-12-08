@@ -230,7 +230,7 @@ internal static unsafe partial class Native
 	{
 		internal NativeHeader m_header;
 		internal EExclusionShape m_shape;
-		internal EExclusionMask m_mask;
+		internal uint m_mask;
 		internal Vector3d m_position;
 		internal double m_rotation_x;
 		internal double m_rotation_y;
@@ -512,7 +512,6 @@ internal static unsafe partial class Native
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineTerrainExclusionsSet(ulong engine, IntPtr volumes, uint count);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterExclusionsSet(ulong engine, IntPtr volumes, uint count);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineDynamicWaterExclusionsSet(ulong engine, IntPtr volumes, uint count);
-	[DllImport(Dll)] internal static extern unsafe EStatus Physics_ExclusionBlob(IntPtr volumes, uint count, double* origin_xy, IntPtr buffer, uint capacity, out uint required);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterExcluded(ulong engine, Vector3d* points, byte* excluded, int count);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterWet(ulong engine, double time_s, Vector3d* points, byte* wet, int count);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineCylindricalBoundarySet(ulong engine, CylindricalBoundaryConfiguration* boundary);

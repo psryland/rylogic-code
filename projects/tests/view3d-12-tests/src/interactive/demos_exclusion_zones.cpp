@@ -16,7 +16,8 @@
 #include "pr/view3d-12/view3d-dll.h"
 #include "pr/view3d-12/utility/conversion.h"
 #include "pr/physics/terrain/water/water_field_types.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.h"
+#include "pr/geometry/exclusion_volumes.h"
+#include "pr/physics/terrain/exclusion_masks.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface.h"
 #include "demo.h"
 #include "controls_panel.h"
@@ -26,6 +27,7 @@ namespace view3d_test
 	namespace
 	{
 		namespace api = pr::view3d;
+		namespace geometry = pr::geometry;
 		namespace terrain = pr::physics::terrain;
 		using terrain::v2d;
 		using terrain::v3d;
@@ -55,7 +57,7 @@ namespace view3d_test
 			api::Object m_boat_zone;
 
 			// The boat's dynamic set and blob are kept so rebuilding them every frame reuses their storage.
-			terrain::ExclusionSet m_boat_set;
+			geometry::ExclusionSet m_boat_set;
 			std::vector<std::byte> m_boat_blob;
 			double m_wave_time;
 			double m_boat_angle;
@@ -157,8 +159,8 @@ namespace view3d_test
 				// The ocean's blobs are relative to the world origin.
 				auto const centre = v3d{ -35, -25, 0 };
 				auto const radius = 10.0;
-				auto const volumes = std::array{ terrain::ExclusionVolume{ .m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Water, .m_position = centre, .m_radius = radius } };
-				auto const blob = terrain::ExclusionSet{ volumes }.Local(v2d{ 0, 0 });
+				auto const volumes = std::array{ geometry::ExclusionVolume{ .m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = centre, .m_radius = radius } };
+				auto const blob = geometry::ExclusionSet{ volumes }.Local(v2d{ 0, 0 });
 				if (!View3D_OceanExclusionsSet(m_ocean, m_ocean_object, blob.data(), static_cast<uint32_t>(blob.size())))
 					throw std::runtime_error("Ocean exclusions set failed");
 
@@ -181,7 +183,7 @@ namespace view3d_test
 				auto const pos = v3d{ BoatCircle * std::cos(m_boat_angle), BoatCircle * std::sin(m_boat_angle), 0.0 };
 				auto const heading = m_boat_angle + 1.5707963267948966;
 				auto const rotation = pr::math::Quat<double>(v3d{ 0, 0, 1 }, heading);
-				auto const volumes = std::array{ terrain::ExclusionVolume{ .m_shape = terrain::EExclusionShape::Box, .m_mask = terrain::EExclusionMask::Water, .m_position = pos, .m_rotation = rotation, .m_half_extents = v3d{ 6, 2.5, 3 } } };
+				auto const volumes = std::array{ geometry::ExclusionVolume{ .m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = pos, .m_rotation = rotation, .m_half_extents = v3d{ 6, 2.5, 3 } } };
 				m_boat_set.Assign(volumes);
 				m_boat_set.Local(v2d{ 0, 0 }, m_boat_blob);
 				if (!View3D_OceanDynamicExclusionsSet(m_ocean, m_ocean_object, m_boat_blob.data(), static_cast<uint32_t>(m_boat_blob.size())))
@@ -221,7 +223,7 @@ namespace view3d_test
 				auto const capsule_rotation = pr::math::Quat<double>(v3d{ 0, 1, 0 }, 1.3);
 				auto const capsule_radius = 5.0;
 				auto const capsule_half_length = 14.0;
-				auto const volumes = std::array{ terrain::ExclusionVolume{ .m_shape = terrain::EExclusionShape::Capsule, .m_mask = terrain::EExclusionMask::Terrain, .m_position = v3d{ 0, 0, centre_height }, .m_rotation = capsule_rotation, .m_radius = capsule_radius, .m_half_length = capsule_half_length } };
+				auto const volumes = std::array{ geometry::ExclusionVolume{ .m_shape = geometry::EExclusionShape::Capsule, .m_mask = terrain::shared::ExclusionMaskTerrain, .m_position = v3d{ 0, 0, centre_height }, .m_rotation = capsule_rotation, .m_radius = capsule_radius, .m_half_length = capsule_half_length } };
 				surface = surface.WithExclusions(volumes);
 
 				// Generate the mesh, dropping each triangle whose centroid's surface point is excluded.

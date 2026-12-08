@@ -10,7 +10,8 @@
 #include "pr/physics/surface/surface_sampling.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface_local.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.hlsli"
+#include "pr/geometry/exclusion_volumes.hlsli"
+#include "pr/physics/terrain/exclusion_masks.hlsli"
 
 // Generate contacts between physical shapes and two optional, shapeless world surfaces:
 //   mode 0: the procedural heightfield z = height(x,y);

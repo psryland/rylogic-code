@@ -191,7 +191,7 @@ namespace pr::physics
 		void ForgetShape(collision::Shape const& shape);
 
 		// Select the hulls that may be wet during a frame of 'elapsed_s' seconds and stage their inputs for each of its 'substeps' substeps.
-		// 'exclusions_static' and 'exclusions_dynamic' are the water exclusion blobs around the world origin (see ExclusionSet::Local).
+		// 'exclusions_static' and 'exclusions_dynamic' are the water exclusion blobs around the world origin (see geometry::ExclusionSet::Local).
 		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic);
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,

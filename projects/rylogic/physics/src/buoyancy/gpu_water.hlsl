@@ -42,7 +42,8 @@ static const float3 WaterUp = float3(0.0f, 0.0f, 1.0f);
 
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "pr/physics/buoyancy/wave_resistance.hlsli"
-#include "pr/physics/terrain/exclusion_volumes.hlsli"
+#include "pr/geometry/exclusion_volumes.hlsli"
+#include "pr/physics/terrain/exclusion_masks.hlsli"
 
 // One threadgroup's (or one hull's) sums over its samples. Each sample at offset r from the centre of mass contributes a
 // damping rate d that resists the velocity of its point, and wet samples contribute a waterline stiffness k that resists
@@ -157,7 +158,7 @@ StructuredBuffer<SurfacePatch> resource(g_surface_patches, t9);
 StructuredBuffer<BuoySurfPrimRecord> resource(g_surf_prim_records, t11);
 StructuredBuffer<int> resource(g_group_hulls, t12);
 
-// Static and dynamic water exclusion blobs around the world origin (see exclusion_volumes.hlsli). Water inside either is absent.
+// Static and dynamic water exclusion blobs around the world origin (see pr/geometry/exclusion_volumes.hlsli). Water inside either is absent.
 ByteAddressBuffer resource(g_water_exclusions_static, t2);
 ByteAddressBuffer resource(g_water_exclusions_dynamic, t4);
 

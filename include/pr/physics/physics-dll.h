@@ -665,7 +665,7 @@ namespace pr::physics
 	};
 	static_assert(sizeof(TerrainDecalDesc) == 48);
 
-	// The analytic shape of an exclusion volume. Values match 'exclusion_volumes.hlsli'.
+	// The analytic shape of an exclusion volume. Values match 'pr/geometry/exclusion_volumes.hlsli'.
 	enum class EExclusionShape : std::uint32_t
 	{
 		Sphere = 0,
@@ -674,7 +674,7 @@ namespace pr::physics
 		ConvexHull = 3,
 	};
 
-	// The surfaces that an exclusion volume removes, as bit flags. Values match 'exclusion_volumes.hlsli'.
+	// The surfaces that an exclusion volume removes, as bit flags. Values match 'pr/physics/terrain/exclusion_masks.hlsli'. Other bits are invalid.
 	enum class EExclusionMask : std::uint32_t
 	{
 		Terrain = 1,
@@ -689,7 +689,7 @@ namespace pr::physics
 	//  Box:        'half_extents' along the volume's local axes.
 	//  Capsule:    'radius', and 'half_length' along the volume's local Z (the axis segment runs from -half_length to +half_length).
 	//  ConvexHull: 'hull_point_count' (x, y, z) triples at 'hull_points', in volume-local space. They are read only during the call that takes the desc.
-	// Points on a volume's boundary are inside it. See pr::physics::terrain::ExclusionSet for validation limits.
+	// Points on a volume's boundary are inside it. See pr::geometry::ExclusionSet for validation limits.
 	struct ExclusionVolumeDesc
 	{
 		StructHeader header;
@@ -1182,15 +1182,9 @@ extern "C"
 	// tunnels. Decals are kept. Fails with InvalidArgument for an invalid volume. Destroy the result with Physics_LandscapeDestroy.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeWithExclusions(pr::physics::LandscapeHandle source, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, pr::physics::LandscapeHandle* landscape);
 
-	// Prepare the single-precision exclusion blob for ExclusionContains ('exclusion_volumes.hlsli'), with X and Y relative to 'origin_xy' and Z
+	// Prepare the single-precision exclusion blob for ExclusionContains ('pr/geometry/exclusion_volumes.hlsli'), with X and Y relative to 'origin_xy' and Z
 	// absolute. Size queries work as for Physics_LandscapeLocalDecals. A landscape without exclusions gives a header-only blob.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeLocalExclusions(pr::physics::LandscapeHandle landscape, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required);
-
-	// Prepare the single-precision exclusion blob of the 'count' volumes in 'volumes', of every mask, with X and Y relative to 'origin_xy' and Z
-	// absolute. This is for consumers that are not a landscape or engine, such as a renderer that hides water inside the volumes; readers choose
-	// the mask they test. Size queries work as for Physics_LandscapeLocalDecals, and zero volumes give a header-only blob. Fails with InvalidArgument
-	// for an invalid volume, or InvalidStruct for an incompatible header.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_ExclusionBlob(pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count, double const* origin_xy, void* buffer, std::uint32_t capacity, std::uint32_t* required);
 
 	// For each of the 'count' points in 'points_xyz' ((x, y, z) triples, metres), write 1 to 'excluded' if the point is inside a terrain exclusion
 	// volume, and 0 otherwise. Non-finite points are not excluded.

@@ -51,6 +51,9 @@
 #include "view3d-12/src/dll/context.h"
 #include "view3d-12/src/dll/v3d_window.h"
 
+// Shared CPU/HLSL headers define HLSL keyword macros (such as 'semantic') that clash with View3D names, so they come after every other header.
+#include "pr/geometry/exclusion_volumes.h"
+
 using namespace pr;
 using namespace pr::rdr12;
 using namespace pr::view3d;
@@ -3332,7 +3335,74 @@ VIEW3D_API BOOL __stdcall View3D_OceanDynamicExclusionsSet(view3d::Ocean ocean, 
 	}
 	CatchAndReport(View3D_OceanDynamicExclusionsSet, , FALSE);
 }
-VIEW3D_API BOOL __stdcall View3D_OceanHeight(view3d::Ocean ocean, double x_m, double y_m, double& out_height_m)
+VIEW3D_API BOOL __stdcall View3D_ExclusionBlob(view3d::ExclusionVolumeDesc const* volumes, uint32_t count, double const* origin_xy, void* buffer, uint32_t capacity, uint32_t& out_required)
+{
+	try
+	{
+		// The size is zero unless a blob is built.
+		out_required = 0;
+		if (count != 0 && volumes == nullptr)
+			throw std::invalid_argument("Exclusion volumes are required when the count is not zero");
+		if (origin_xy == nullptr)
+			throw std::invalid_argument("Exclusion blob origin is required");
+		if (buffer == nullptr && capacity != 0)
+			throw std::invalid_argument("Exclusion blob buffer is null");
+
+		// Copy the hull points into storage sized up front, so the spans that refer to it stay valid.
+		auto point_count = size_t{};
+		for (auto const& d : std::span(volumes, count))
+		{
+			// Only hulls read their points.
+			if (d.m_shape != view3d::EExclusionShape::ConvexHull)
+				continue;
+			if (d.m_hull_point_count != 0 && d.m_hull_points == nullptr)
+				throw std::invalid_argument("Exclusion hull points are required when the hull point count is not zero");
+
+			point_count += d.m_hull_point_count;
+		}
+		auto points = std::vector<math::Vec3<double>>{};
+		auto descs = std::vector<geometry::ExclusionVolume>{};
+		points.reserve(point_count);
+		descs.reserve(count);
+		for (auto const& d : std::span(volumes, count))
+		{
+			// The shape value is passed through unchanged so the geometry library reports unknown shapes.
+			auto hull = std::span<math::Vec3<double> const>{};
+			if (d.m_shape == view3d::EExclusionShape::ConvexHull)
+			{
+				// Hull points are (x, y, z) triples in volume-local space.
+				auto const first = points.size();
+				for (auto j = uint32_t{}; j != d.m_hull_point_count; ++j)
+					points.push_back(math::Vec3<double>{d.m_hull_points[3 * j + 0], d.m_hull_points[3 * j + 1], d.m_hull_points[3 * j + 2]});
+
+				hull = std::span<math::Vec3<double> const>{points.data() + first, d.m_hull_point_count};
+			}
+			descs.push_back(geometry::ExclusionVolume{
+				.m_shape = static_cast<geometry::EExclusionShape>(d.m_shape),
+				.m_mask = d.m_mask,
+				.m_position = {d.m_position[0], d.m_position[1], d.m_position[2]},
+				.m_rotation = math::Quat<double>{d.m_rotation[0], d.m_rotation[1], d.m_rotation[2], d.m_rotation[3]},
+				.m_radius = d.m_radius,
+				.m_half_extents = {d.m_half_extents[0], d.m_half_extents[1], d.m_half_extents[2]},
+				.m_half_length = d.m_half_length,
+				.m_hull_points = hull,
+			});
+		}
+
+		// Build the blob and copy it out only when the caller's buffer is large enough.
+		auto const blob = geometry::ExclusionSet{descs}.Local(math::Vec2<double>{origin_xy[0], origin_xy[1]});
+		if (blob.size() > std::numeric_limits<uint32_t>::max())
+			throw std::invalid_argument("Exclusion blob is too large");
+
+		out_required = static_cast<uint32_t>(blob.size());
+		if (capacity < out_required)
+			return FALSE;
+
+		std::memcpy(buffer, blob.data(), blob.size());
+		return TRUE;
+	}
+	CatchAndReport(View3D_ExclusionBlob, , FALSE);
+}VIEW3D_API BOOL __stdcall View3D_OceanHeight(view3d::Ocean ocean, double x_m, double y_m, double& out_height_m)
 {
 	try
 	{

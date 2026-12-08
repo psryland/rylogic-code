@@ -47,7 +47,7 @@ namespace pr::game_systems::ocean
 		virtual void SetShoreSource(pr::view3d::Object object, ID3D12Resource* buffer, std::span<uint32_t const, 12> params) = 0;
 
 		// Replace the static or dynamic water exclusion blob of 'object'. No water is drawn at points inside a volume of either blob whose mask has
-		// the water bit. Each blob is one ExclusionSet::Local blob (see pr/physics/terrain/exclusion_volumes.hlsli) with its origin at the world origin,
+		// OceanExclusionMaskWater. Each blob is one ExclusionSet::Local blob (see pr/geometry/exclusion_volumes.hlsli) with its origin at the world origin,
 		// of at most OceanExclusionRegionSize bytes; an empty span removes every volume. The static blob is for zones that rarely change; the dynamic
 		// blob is for zones that move every frame, so replacing it never rebuilds the static zones. Throws for a blob that is too large or malformed.
 		// Exclusions hide the drawn water only. Height, the foam history, and other users of the buffer still see the full surface.

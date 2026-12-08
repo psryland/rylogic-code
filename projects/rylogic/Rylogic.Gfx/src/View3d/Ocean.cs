@@ -434,8 +434,8 @@ public sealed partial class View3d
 
 		/// <summary>
 		/// Set the static water exclusion blob of 'model'. No water is drawn at points inside any volume, of either the static or dynamic blob, whose
-		/// mask has the water bit. 'blob' is one exclusion blob built with its origin at the world origin (for example by Rylogic.Physics
-		/// ExclusionVolume.BuildBlob), of at most <see cref="ExclusionRegionSize"/> bytes; an empty span removes every volume. Use this for zones that
+		/// mask has the water bit. 'blob' is one exclusion blob built with its origin at the world origin (for example by
+		/// <see cref="ExclusionBlob"/>), of at most <see cref="ExclusionRegionSize"/> bytes; an empty span removes every volume. Use this for zones that
 		/// rarely change. Takes effect from the next frame. Exclusions hide the drawn water only; <see cref="HeightAt"/> still sees the full surface.
 		/// </summary>
 		public unsafe void SetExclusions(Object model, ReadOnlySpan<byte> blob)

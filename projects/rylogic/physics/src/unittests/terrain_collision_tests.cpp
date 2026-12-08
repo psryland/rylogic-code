@@ -350,7 +350,7 @@ namespace pr::physics::tests
 			auto& gpu = SharedTestGpu();
 			auto engine = Engine({}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
 			engine.Terrain(FlatTerrain());
-			auto const hole = terrain::ExclusionVolume{.m_shape = terrain::EExclusionShape::Sphere, .m_mask = terrain::EExclusionMask::Terrain, .m_position = {10, 0, 0}, .m_radius = 4};
+			auto const hole = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskTerrain, .m_position = {10, 0, 0}, .m_radius = 4};
 			engine.TerrainExclusions(std::span{&hole, 1});
 			engine.Material(Material{.m_elasticity_norm = 0});
 			auto box = collision::ShapeBox(v4(1, 1, 1, 0));

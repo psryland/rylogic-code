@@ -119,6 +119,7 @@
 #include "pr/game-systems/sky/celestial_clock.h"
 #include "pr/geometry/3ds.h"
 #include "pr/geometry/convex_hull.h"
+#include "pr/geometry/exclusion_volumes.h"
 #include "pr/geometry/index_buffer.h"
 #include "pr/geometry/p3d.h"
 #include "pr/geometry/reflect.h"

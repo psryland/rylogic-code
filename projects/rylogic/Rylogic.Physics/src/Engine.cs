@@ -85,30 +85,30 @@ public sealed class Engine :IDisposable
 	}
 
 	/// <summary>
-	/// Replace the exclusion volumes on the engine's terrain between completed frames, keeping its decals. Requires terrain. Only volumes whose mask
-	/// includes Terrain are used; an empty list removes all exclusions. SetTerrain replaces the terrain without decals or exclusions.
+	/// Replace the exclusion volumes on the engine's terrain between completed frames, keeping its decals. Requires terrain. Every mask must be a non-zero
+	/// combination of EExclusionMask bits, and only volumes with the Terrain bit are used; an empty list removes all exclusions. SetTerrain replaces the terrain without decals or exclusions.
 	/// </summary>
 	public void SetTerrainExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineTerrainExclusionsSet(Handle, ptr, count));
+		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineTerrainExclusionsSet(Handle, ptr, count));
 	}
 
 	/// <summary>
-	/// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes Water are used. Water inside a volume
+	/// Replace the static water exclusion volumes between completed frames. Masks are as for SetTerrainExclusions, and only volumes with the Water bit are used. Water inside a volume
 	/// is absent, so buoyancy treats those parts of a body as dry. The volumes persist across SetWater calls; an empty list removes them.
 	/// </summary>
 	public void SetWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineWaterExclusionsSet(Handle, ptr, count));
+		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineWaterExclusionsSet(Handle, ptr, count));
 	}
 
 	/// <summary>Replace the dynamic water exclusion volumes, for volumes that move every frame such as boat hulls. Semantics are as for SetWaterExclusions.</summary>
 	public void SetDynamicWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolume.WithNative(volumes, (ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(Handle, ptr, count));
+		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(Handle, ptr, count));
 	}
 
 	/// <summary>Write true to the same index of 'excluded' for each world-space point inside a static or dynamic water exclusion volume. Does not need water.</summary>

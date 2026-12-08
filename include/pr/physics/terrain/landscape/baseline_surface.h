@@ -5,7 +5,7 @@
 #pragma once
 #include "pr/physics/terrain/forward.h"
 #include "pr/physics/terrain/surface_sample.h"
-#include "pr/physics/terrain/exclusion_volumes.h"
+#include "pr/physics/terrain/exclusion_masks.hlsli"
 #include "pr/physics/terrain/landscape/baseline_types.hlsli"
 
 namespace pr::physics::terrain::landscape
@@ -82,7 +82,7 @@ namespace pr::physics::terrain::landscape
 	// and shaders apply LocalDecals() on top (see BaselineApplyDecalsLocal in baseline_surface_local.hlsli).
 	// A surface may also carry terrain exclusion volumes, which remove the surface inside them. The solid is everything below the height field less the
 	// union of the volumes. Sample() still returns the full height field; Excludes() and SurfaceExcluded() report what the volumes remove, and shaders
-	// test LocalExclusions() with ExclusionContains (see exclusion_volumes.hlsli). Decals and exclusions are independent: each 'With' call keeps the other.
+	// test LocalExclusions() with ExclusionContains (see pr/geometry/exclusion_volumes.hlsli). Decals and exclusions are independent: each 'With' call keeps the other.
 	class BaselineSurface
 	{
 	public:
@@ -117,13 +117,13 @@ namespace pr::physics::terrain::landscape
 		// 32-bit words; see BaselineDecalLocalHeader for its layout. A surface without decals gives a header-only blob that changes nothing.
 		std::vector<std::byte> LocalDecals(Position origin_xy) const;
 
-		// Return a copy of this surface whose terrain exclusion volumes are those of 'volumes' that exclude terrain, replacing any existing exclusions.
-		// Volumes whose mask is water only are ignored, so a caller may pass one list for terrain and water. The copy shares the recipe and decals.
-		// Volumes are validated as for ExclusionSet::Assign, which throws invalid_argument for an invalid volume.
-		BaselineSurface WithExclusions(std::span<ExclusionVolume const> volumes) const;
+		// Return a copy of this surface whose terrain exclusion volumes are those of 'volumes' that have ExclusionMaskTerrain, replacing any existing exclusions.
+		// Volumes whose mask is ExclusionMaskWater only are ignored, so a caller may pass one list for terrain and water. The copy shares the recipe and decals.
+		// Volumes are validated as for geometry::ExclusionSet::Assign, and a mask with bits other than ExclusionMaskBoth is invalid. Throws invalid_argument for an invalid volume.
+		BaselineSurface WithExclusions(std::span<geometry::ExclusionVolume const> volumes) const;
 
 		// Return this surface's terrain exclusion volumes. A surface without exclusions returns an empty set.
-		ExclusionSet const& Exclusions() const noexcept;
+		geometry::ExclusionSet const& Exclusions() const noexcept;
 
 		// Prepare the single-precision exclusion blob for ExclusionContains, with X and Y relative to 'origin_xy' and Z absolute. Every volume in the
 		// blob has the terrain mask. A surface without exclusions gives a header-only blob.
@@ -153,6 +153,6 @@ namespace pr::physics::terrain::landscape
 		BaselineSurfaceConfig m_config;
 		shared::BaselineRecipe m_recipe;
 		std::shared_ptr<DecalGrid const> m_decals;
-		std::shared_ptr<ExclusionSet const> m_exclusions;
+		std::shared_ptr<geometry::ExclusionSet const> m_exclusions;
 	};
 }
