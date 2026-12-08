@@ -26,7 +26,7 @@ struct ID3D12GraphicsCommandList;
 namespace pr::rdr12::imgui
 {
 	// Version of the DLL's exported functions that this header expects
-	constexpr std::uint32_t ApiVersion = 0x00020003U;
+	constexpr std::uint32_t ApiVersion = 0x00020004U;
 
 	// Opaque DLL context handle. Defined within the DLL.
 	struct Context;
@@ -92,6 +92,9 @@ namespace pr::rdr12::imgui
 		x(, SeparatorText      , void (__stdcall*)(Context& ctx, char const* label))\
 		x(, Spacing            , void (__stdcall*)(Context& ctx))\
 		x(, SetNextItemWidth   , void (__stdcall*)(Context& ctx, float width))\
+		x(, SetNextItemAllowOverlap, void (__stdcall*)(Context& ctx))\
+		x(, GetCursorScreenPos , void (__stdcall*)(Context& ctx, float* x, float* y))\
+		x(, SetCursorScreenPos , void (__stdcall*)(Context& ctx, float x, float y))\
 		x(, PushID             , void (__stdcall*)(Context& ctx, char const* id))\
 		x(, PopID              , void (__stdcall*)(Context& ctx))\
 		x(, PushStyleColor     , void (__stdcall*)(Context& ctx, int idx, float r, float g, float b, float a))\
@@ -108,6 +111,7 @@ namespace pr::rdr12::imgui
 		x(, Checkbox           , bool (__stdcall*)(Context& ctx, char const* label, bool* v))\
 		x(, SliderFloat        , bool (__stdcall*)(Context& ctx, char const* label, float* v, float v_min, float v_max, char const* format, int flags))\
 		x(, SliderInt          , bool (__stdcall*)(Context& ctx, char const* label, int* v, int v_min, int v_max, char const* format, int flags))\
+		x(, VSliderFloat       , bool (__stdcall*)(Context& ctx, char const* label, float w, float h, float* v, float v_min, float v_max, char const* format, int flags))\
 		x(, DragFloat          , bool (__stdcall*)(Context& ctx, char const* label, float* v, float speed, float v_min, float v_max, char const* format, int flags))\
 		x(, InputFloat         , bool (__stdcall*)(Context& ctx, char const* label, float* v, float step, float step_fast, char const* format, int flags))\
 		x(, InputText          , bool (__stdcall*)(Context& ctx, char const* label, char* buf, size_t buf_size, int flags))\
@@ -121,7 +125,8 @@ namespace pr::rdr12::imgui
 		x(, BeginTabItem       , bool (__stdcall*)(Context& ctx, char const* label, int flags))\
 		x(, EndTabItem         , void (__stdcall*)(Context& ctx))\
 		x(, ColorEdit3         , bool (__stdcall*)(Context& ctx, char const* label, float* col, int flags))\
-		x(, PlotLines          , void (__stdcall*)(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h))
+		x(, PlotLines          , void (__stdcall*)(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h))\
+		x(, PlotHistogram      , void (__stdcall*)(Context& ctx, char const* label, float const* values, int values_count, int values_offset, char const* overlay_text, float scale_min, float scale_max, float graph_w, float graph_h))
 		#define PR_IMGUI_FUNCTION_MEMBERS(prefix, name, function_type) using prefix##name##Fn = function_type; prefix##name##Fn prefix##name = {};
 		PR_IMGUI_API(PR_IMGUI_FUNCTION_MEMBERS)
 		#undef PR_IMGUI_FUNCTION_MEMBERS
@@ -309,6 +314,22 @@ namespace pr::rdr12::imgui
 		{
 			ImGuiDll::get().SetNextItemWidth(*m_ctx, width);
 		}
+
+		// Let items submitted later that overlap the next item take the mouse from it.
+		void SetNextItemAllowOverlap()
+		{
+			ImGuiDll::get().SetNextItemAllowOverlap(*m_ctx);
+		}
+
+		// The position, in screen pixels, at which the next item will be placed. Setting it lets items overlap.
+		void GetCursorScreenPos(float* x, float* y)
+		{
+			ImGuiDll::get().GetCursorScreenPos(*m_ctx, x, y);
+		}
+		void SetCursorScreenPos(float x, float y)
+		{
+			ImGuiDll::get().SetCursorScreenPos(*m_ctx, x, y);
+		}
 		void PushID(char const* id)
 		{
 			ImGuiDll::get().PushID(*m_ctx, id);
@@ -377,6 +398,10 @@ namespace pr::rdr12::imgui
 		{
 			return ImGuiDll::get().SliderInt(*m_ctx, label, v, v_min, v_max, format, flags);
 		}
+		bool VSliderFloat(char const* label, float w, float h, float* v, float v_min, float v_max, char const* format = "%.3f", int flags = 0)
+		{
+			return ImGuiDll::get().VSliderFloat(*m_ctx, label, w, h, v, v_min, v_max, format, flags);
+		}
 		bool DragFloat(char const* label, float* v, float speed = 1.0f, float v_min = 0.0f, float v_max = 0.0f, char const* format = "%.3f", int flags = 0)
 		{
 			return ImGuiDll::get().DragFloat(*m_ctx, label, v, speed, v_min, v_max, format, flags);
@@ -434,6 +459,10 @@ namespace pr::rdr12::imgui
 		void PlotLines(char const* label, float const* values, int values_count, int values_offset = 0, char const* overlay_text = nullptr, float scale_min = FLT_MAX, float scale_max = FLT_MAX, float graph_w = 0, float graph_h = 0)
 		{
 			ImGuiDll::get().PlotLines(*m_ctx, label, values, values_count, values_offset, overlay_text, scale_min, scale_max, graph_w, graph_h);
+		}
+		void PlotHistogram(char const* label, float const* values, int values_count, int values_offset = 0, char const* overlay_text = nullptr, float scale_min = FLT_MAX, float scale_max = FLT_MAX, float graph_w = 0, float graph_h = 0)
+		{
+			ImGuiDll::get().PlotHistogram(*m_ctx, label, values, values_count, values_offset, overlay_text, scale_min, scale_max, graph_w, graph_h);
 		}
 	};
 }

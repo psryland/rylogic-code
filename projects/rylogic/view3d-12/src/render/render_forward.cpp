@@ -1650,7 +1650,9 @@ namespace pr::rdr12
 			for (; r_end != end && accepted(r_end); ++r_end) {}
 			if (r_end != r)
 			{
+				// Name the run in the command list, so a device-removed report can say which population draws the GPU was working on.
 				auto const count = s_cast<size_t>(r_end - r);
+				pix::Marker(m_cmd_list.get(), "View3D::Population %s (%d draws)", dles[r].m_nugget->m_model->m_name.c_str(), s_cast<int>(count));
 				DrawNuggets(frame, m_cmd_list, pipe_state, dles.subspan(r, count), r, ESubPass::Opaque, draws.subspan(r, count));
 			}
 			r = r_end;
@@ -1705,6 +1707,8 @@ namespace pr::rdr12
 			auto const* vb_view = &nugget.m_model->m_vb_view;
 			if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
 			{
+				// Name the skinned model in the command list, so a device-removed report can say which skinned draw the GPU was working on.
+				pix::Marker(cmd_list.get(), "View3D::Skinned %s", nugget.m_model->m_name.c_str());
 				vb_view = &rdr().SkinnedGeometry().VBufView(cmd_list, m_upload_buffer, *nugget.m_model, pose);
 
 				// Compute skinning can bind a compute PSO while updating the vertex buffer. The cached graphics PSO state is no longer reliable.
