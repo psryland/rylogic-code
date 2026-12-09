@@ -49,7 +49,7 @@ struct WorldRange
 };
 
 // Packed body, shape, and child identity; matches GpuWorldContacts::Instance.
-// candidate_offset is the first of this leaf's candidate slots, one per sample of its larger plan.
+// candidate_offset is the first of this leaf's candidate slots, one per sample of its larger plan, relative to the start of its batch.
 struct WorldInstance
 {
 	uint body, shape, child, candidate_offset;
@@ -69,6 +69,7 @@ struct WorldCandidate
 // terrain and cylinder can select different cached plans through plan_offset.
 // dt is the time (seconds) until the next integration drift that the drift clamps must cover; zero writes empty clamps.
 // speculative_only is nonzero when only the drift clamps are refreshed and no contacts are appended.
+// instance_base is the first instance of the batch being dispatched; group.x indexes instances from there.
 cbuffer Params : register(b0)
 {
 	uint endpoint, max_contacts, plan_offset;
@@ -80,6 +81,7 @@ cbuffer Params : register(b0)
 	uint block_groups;
 	float dt;
 	uint speculative_only;
+	uint instance_base;
 };
 StructuredBuffer<GpuRigidBody> bodies : register(t0);
 StructuredBuffer<GpuShape> shapes : register(t1);
@@ -273,14 +275,15 @@ WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordi
 	return candidate;
 }
 
-// Evaluate one sample per lane per block. group.x selects the leaf instance; the 'block_groups' Y groups of a leaf take turns over its
+// Evaluate one sample per lane per block. group.x selects the leaf instance within the batch; the 'block_groups' Y groups of a leaf take turns over its
 // 64-sample blocks. Spreading blocks over several groups keeps the GPU busy when there are few leaves; striding keeps large populations
 // from launching and testing eligibility once per block.
 numthreads(CSWorldSamples, 64, 1, 1)
 void CSWorldSamples(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
 	// shape.s2rb maps the leaf into body space; body.o2w then places it in world space. rb_bbox already includes the leaf placement.
-	WorldInstance instance = instances[group.x];
+	uint instance_index = instance_base + group.x;
+	WorldInstance instance = instances[instance_index];
 	GpuRigidBody body = bodies[instance.body];
 	GpuShape shape = shapes[instance.shape];
 	float4x4 s2w = mul(shape.s2rb, body.o2w);
@@ -334,7 +337,8 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
 	// Repeat the sample pass's eligibility test. Skipped leaves have no stored candidates for this dispatch, but their drift clamps are still
 	// cleared so integration never applies a plane from an older pose or instance list.
-	WorldInstance instance = instances[group.x];
+	uint instance_index = instance_base + group.x;
+	WorldInstance instance = instances[instance_index];
 	GpuRigidBody body = bodies[instance.body];
 	GpuShape shape = shapes[instance.shape];
 	BBox bounds = shape.rb_bbox.Transform(body.o2w);
@@ -343,7 +347,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	if (!LeafParticipates(instance, body, bounds, recipe, false))
 	{
 		if (lane < DriftClampSlotsPerMode)
-			StoreDriftClamp(group.x, lane, (WorldCandidate)0, w2a);
+			StoreDriftClamp(instance_index, lane, (WorldCandidate)0, w2a);
 
 		return;
 	}
@@ -418,7 +422,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 
 	// Publish this mode's drift clamps for the next integration, including empty quadrants.
 	if (lane < DriftClampSlotsPerMode)
-		StoreDriftClamp(group.x, lane, speculative[lane], w2a);
+		StoreDriftClamp(instance_index, lane, speculative[lane], w2a);
 
 	// Convert selected contacts to body-A space, as the ordinary solver expects. World normals point toward the body, so negate
 	// them for the solver's A-to-B axis. The world endpoint is static and shapeless; materials still come from both participants.

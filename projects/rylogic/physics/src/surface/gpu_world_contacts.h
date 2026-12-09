@@ -37,11 +37,22 @@ namespace pr::physics
 		};
 
 		// Packed body and primitive indices, with the child identity retained for contact matching.
-		// 'm_candidate_offset' is the first of this leaf's candidate slots, one per sample of its larger plan.
+		// 'm_candidate_offset' is the first of this leaf's candidate slots, one per sample of its larger plan, relative to the start of its batch.
 		struct Instance
 		{
 			uint32_t m_body, m_shape, m_child, m_candidate_offset;
 		};
+
+		// A run of consecutive instances whose candidate slots fit the shared candidate storage together. Batches are dispatched in turn and
+		// reuse the same storage, so its size is bounded by the largest batch rather than by the whole population's surface.
+		struct Batch
+		{
+			uint32_t m_first, m_count;      // Instance range.
+			uint32_t m_max_samples[2];      // Largest per-instance sample count for terrain (0) and cylinder (1) plans in this batch.
+		};
+
+		// Default candidate slots shared by every batch. A single leaf with more samples gets a batch of its own and grows the storage to fit.
+		static constexpr uint32_t DefaultCandidateBudget = 1u << 21;
 
 		// Stored sample result; matches WorldCandidate in gpu_world_contacts.hlsl.
 		struct Candidate
@@ -78,7 +89,8 @@ namespace pr::physics
 		uint64_t m_layout = 0;                                     // ShapeCache layout that the packed-index plan state matches, or zero for none.
 		size_t m_shape_count = 0;                                  // Packed shape slots that the plan state covers within 'm_layout'.
 		size_t m_uploaded_patch_count = 0;                         // Leading elements of 'm_patches' that the GPU patch buffer already holds.
-		uint32_t m_max_samples[2] = {}; // Largest per-instance sample count for terrain (0) and cylinder (1) plans in this frame.
+		std::vector<Batch> m_batches;                              // This frame's instance batches, in instance order.
+		uint32_t m_candidate_budget = DefaultCandidateBudget;      // Candidate slots a batch may claim before the next batch starts.
 		terrain::landscape::shared::BaselineLocalRecipe m_local_recipe_host; // Single-precision terrain recipe, prepared at construction and uploaded on first use.
 		std::vector<uint32_t> m_local_decals_host; // Single-precision terrain decal blob in the same frame as 'm_local_recipe_host', uploaded with it.
 		std::vector<uint32_t> m_local_exclusions_host; // Single-precision terrain exclusion blob in the same frame, uploaded with it.
