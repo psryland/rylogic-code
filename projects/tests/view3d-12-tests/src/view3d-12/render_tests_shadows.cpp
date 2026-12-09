@@ -268,6 +268,33 @@ namespace render_tests
 		// Point lights render six cube face views
 		shadow_difference("Point light cube shadow missing");
 
+		// A shadow model replaces only the caster's shadow geometry. A strip at x in [20,21] casts its shadow at x in [10,12], outside the tested region,
+		// and clearing the shadow model restores the caster's own shadow. Shadow geometry is captured when an object joins the scene, so the caster is re-added.
+		{
+			auto strip = fixture.QuadRect(20, 21, 40);
+			View3D_WindowRemoveObject(fixture.m_window, strip);
+			auto readd_caster = [&]
+			{
+				// Recapture the caster's shadow geometry
+				View3D_WindowRemoveObject(fixture.m_window, caster);
+				View3D_WindowAddObject(fixture.m_window, caster);
+			};
+
+			// Reference images without any caster shadow, with the strip's shadow, then with the caster's own shadow again
+			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
+			auto without_shadow = fixture.Image();
+			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
+			View3D_ObjectShadowModelSet(caster, strip, nullptr);
+			readd_caster();
+			auto strip_shadow = fixture.Image();
+			View3D_ObjectShadowModelSet(caster, nullptr, nullptr);
+			readd_caster();
+			auto own_shadow = fixture.Image();
+			fixture.CheckErrors();
+			Require(std::abs(shadow_region(strip_shadow) - shadow_region(without_shadow)) < 0.02f, "Shadow model did not replace the caster's shadow geometry");
+			Require(shadow_region(own_shadow) < 0.5f * shadow_region(without_shadow), "Clearing the shadow model did not restore the caster's shadow");
+		}
+
 		// Spot lights render one perspective view
 		light.m_type = api::ELight::Spot;
 		light.m_direction = api::Vec4{-0.6f, 0, -0.8f, 0};
@@ -314,7 +341,7 @@ namespace render_tests
 		Require(!fixture.m_errors.empty(), "Non power-of-two atlas size was accepted");
 		fixture.m_errors.clear();
 		Require(View3D_ShadowSettingsGet(fixture.m_window).m_atlas_size == 1024, "Rejected shadow settings changed the scene");
-		std::cout << "PASS point/spot shadow views, viewport batching, shadow light limit, atlas resize, and settings validation: MSAA " << samples << '\n';
+		std::cout << "PASS point/spot shadow views, shadow model replacement, viewport batching, shadow light limit, atlas resize, and settings validation: MSAA " << samples << '\n';
 	}
 
 	// Verify directional light cascades, the shadow edge filter sizes, and shadow view caching

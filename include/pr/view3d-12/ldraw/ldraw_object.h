@@ -43,6 +43,7 @@ namespace pr::rdr12::ldraw
 		x(ModelPtr    ,m_model       ,EInstComp::ModelPtr          )/* 4 or 8 bytes, align 8 */\
 		x(MaterialPtr ,m_material    ,EInstComp::MaterialPtr       )/* 4 or 8 bytes, align 8 */\
 		x(PosePtr     ,m_pose        ,EInstComp::PosePtr           )/* 4 or 8 bytes, align 8 */\
+		x(ModelPtr    ,m_shadow_model,EInstComp::ShadowModelPtr    )/* 4 or 8 bytes, align 8 */\
 		x(PipeStates  ,m_pso         ,EInstComp::PipeStates        )/*    104 bytes, align 8 */\
 		x(Colour32    ,m_colour      ,EInstComp::TintColour32      )/*      4 bytes, align 4 */\
 		x(Colour32    ,m_colour_blend,EInstComp::ColourBlend32     )/*      4 bytes, align 4 */\
@@ -313,6 +314,13 @@ namespace pr::rdr12::ldraw
 		// additive. Sorted transparency ignores it. 'fraction' must be in [0,1].
 		float AdditiveFraction(char const* name = nullptr) const;
 		void AdditiveFraction(float fraction, char const* name = nullptr);
+
+		// Get/Set the model that this object or child objects matching 'name' (see Apply) draw into shadow maps in place of their own model. Null (the
+		// default) casts the object's own model. A simpler model makes shadow drawing cheaper while the object keeps its detail on screen. A skinned
+		// shadow model is posed by the object's pose, so it must use the same skeleton as the object's model. The getter returns the first match's
+		// model, or null if absent. For 'difference-mode' drawlist management, remove and re-add an object that is in a scene after changing this.
+		ModelPtr ShadowModel(char const* name = nullptr) const;
+		void ShadowModel(ModelPtr model, char const* name = nullptr);
 
 		// Get/Set the reflectivity of this object or child objects matching 'name' (see Apply)
 		float Reflectivity(char const* name = nullptr) const;

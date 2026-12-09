@@ -128,4 +128,12 @@ namespace pr::rdr12
 		auto const* pskin = inst.find<PosePtr>(EInstComp::PosePtr);
 		return pskin ? *pskin : nullptr;
 	}
+
+	// Return the model to draw into shadow maps in place of the instance's model, or null if the instance's model casts its own shadow.
+	ModelPtr FindShadowModel(BaseInstance const& inst)
+	{
+		// A missing component and a null pointer both mean the instance's own model.
+		auto const* pmodel = inst.find<ModelPtr>(EInstComp::ShadowModelPtr);
+		return pmodel ? *pmodel : nullptr;
+	}
 }

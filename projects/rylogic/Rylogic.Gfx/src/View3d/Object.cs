@@ -994,6 +994,18 @@ namespace Rylogic.Gfx
 			}
 
 			/// <summary>
+			/// Draw the model of 'source' (not its children) into shadow maps in place of the model of this object (or child objects matching 'name';
+			/// see ColourSet). Null 'source' restores the object's own shadow. A simpler model makes shadow drawing cheaper while the object keeps its
+			/// detail on screen. A skinned shadow model is posed by this object's pose, so it must use the same skeleton. Instances created from this
+			/// object copy the setting. Set it before adding the object to a scene, or remove and re-add the object after changing it.
+			/// </summary>
+			public void ShadowModelSet(Object? source, string? name = null)
+			{
+				// Apply the shadow model to the selected instance scope.
+				View3D_ObjectShadowModelSet(Handle, source?.Handle ?? HObject.Zero, name);
+			}
+
+			/// <summary>
 			/// Get/Set the screen-door dither word of stock-shader draws of this object (or child objects matching 'name'; see ColourSet).
 			/// Zero (the default) draws every pixel. Build words with 'Population.DitherWord' to cross-fade this object with a population instance.</summary>
 			public uint DitherGet(string? name = null)

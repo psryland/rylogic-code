@@ -4826,6 +4826,20 @@ VIEW3D_API void __stdcall View3D_ObjectAdditiveFractionSet(view3d::Object object
 	CatchAndReport(View3D_ObjectAdditiveFractionSet, ,);
 }
 
+// Set the model drawn into shadow maps in place of the object's model. See View3D_ObjectShadowModelSet's public contract.
+VIEW3D_API void __stdcall View3D_ObjectShadowModelSet(view3d::Object object, view3d::Object source, char const* name)
+{
+	// Use the normal DLL error reporting and serialization boundary.
+	try
+	{
+		// The source object's own model is the shadow model, in the same way that population LODs use their objects' models.
+		Validate(object);
+		DllLockGuard;
+		object->ShadowModel(source != nullptr ? source->m_model : nullptr, name);
+	}
+	CatchAndReport(View3D_ObjectShadowModelSet, ,);
+}
+
 // Reset the object colour back to its default
 VIEW3D_API void __stdcall View3D_ObjectResetColour(view3d::Object object, char const* name)
 {

@@ -170,6 +170,10 @@ namespace pr::rdr12
 		if (AnySet(GetFlags(inst), EInstFlag::ShadowCastExclude))
 			return;
 
+		// An instance with a shadow model casts that model's shadow instead. Its nuggets reference it, so skinning and bounds below use the shadow model with the instance's pose.
+		if (auto shadow_model = FindShadowModel(inst); shadow_model != nullptr)
+			nuggets = shadow_model->m_nuggets;
+
 		auto material_override = FindMaterial(inst);
 
 		// Use the default nuggets. This means alpha objects will cast shadows as if they were opaque

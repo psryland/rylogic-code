@@ -6260,6 +6260,7 @@ namespace pr::rdr12::ldraw
 				obj->m_emissive = source->m_emissive;
 				obj->m_soft_depth = source->m_soft_depth;
 				obj->m_additive = source->m_additive;
+				obj->m_shadow_model = source->m_shadow_model;
 				obj->m_group_tint = source->m_group_tint;
 				obj->m_root_anim = source->m_root_anim;
 				obj->m_flipbook = source->m_flipbook;
@@ -6646,6 +6647,7 @@ namespace pr::rdr12::ldraw
 		obj->m_emissive = existing->m_emissive;
 		obj->m_soft_depth = existing->m_soft_depth;
 		obj->m_additive = existing->m_additive;
+		obj->m_shadow_model = existing->m_shadow_model;
 
 		// Recursively create instances of the child objects
 		for (auto& child : existing->m_child)
