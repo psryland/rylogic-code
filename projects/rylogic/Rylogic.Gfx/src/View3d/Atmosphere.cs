@@ -411,7 +411,8 @@ public sealed partial class View3d
 		}
 
 		/// <summary>
-		/// Submit one step of 'dt' seconds, and tracer advection when tracers exist, without waiting for the GPU. The heat sources are copied and
+		/// Submit the first part of one step of 'dt' seconds without waiting for the GPU; <see cref="PollStep"/> and <see cref="CompleteStep"/> submit the rest,
+		/// including tracer advection when tracers exist. The heat sources are copied and
 		/// apply to this step only; at most 64. Floor temperatures and outside air persist from <see cref="SetFloorTemperatures"/> and <see cref="SetOutsideAir"/>.
 		/// The air is sampled at each of 'probes' (world points, w = 1, at most 64) once the step has updated it; read the samples with <see cref="CopyProbes"/> after the step finishes.
 		/// When 'surface_wind_height' is positive, the horizontal wind at that height (m) above each column floor is also sampled; read it with <see cref="CopySurfaceWind"/>.
@@ -492,7 +493,13 @@ public sealed partial class View3d
 				Check(View3D_AtmosphereOutsideAirSet(handle, ptr, outside_air.Length));
 		}
 
-		/// <summary>Finish the step in flight if the GPU has completed it, without waiting. Returns true when no step is in flight after the call.</summary>
+		/// <summary>
+		/// Without waiting: once the GPU has completed the last submitted part of the step in flight, submit its next part, or finish the step after its last part.
+		/// A step runs on the GPU in several short parts so that it never holds the GPU for long, so call this regularly while a step is in flight.
+		/// Each call submits at most one part. With one pressure V-cycle, a step has up to four parts (the V-cycle's restriction, coarse solve, and
+		/// correction, then the tracer, probe, and surface wind work), so it finishes no sooner than the fourth call after <see cref="BeginStep"/>.
+		/// Returns true when no step is in flight after the call.
+		/// </summary>
 		public bool PollStep()
 		{
 			// Ask the native atmosphere without blocking.
@@ -500,7 +507,7 @@ public sealed partial class View3d
 			return idle != 0;
 		}
 
-		/// <summary>Wait for and finish the step in flight. Fails with <see cref="EAtmosphereStatus.NoStepPending"/> when there is none.</summary>
+		/// <summary>Submit any remaining parts of the step in flight, then wait for and finish it. Fails with <see cref="EAtmosphereStatus.NoStepPending"/> when there is none.</summary>
 		public void CompleteStep()
 		{
 			// Block until the GPU finishes the step.

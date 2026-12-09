@@ -29,6 +29,10 @@ namespace pr::game_systems::atmosphere
 		, m_surface_wind(m_solver, m_gpu, shader_cache)
 		, m_published_slot(-1)
 		, m_pending()
+		, m_step_dt()
+		, m_step_probes()
+		, m_step_surface_wind_height()
+		, m_step_submitted(true)
 		, m_probe_samples()
 		, m_surface_wind_field()
 		, m_failed(false)
@@ -60,12 +64,14 @@ namespace pr::game_systems::atmosphere
 		m_failed = true;
 		auto const result = m_gpu.m_job.TryClose(timeout);
 		if (result == S_OK)
+		{
 			m_pending = {};
-
+			m_step_submitted = true;
+		}
 		return result;
 	}
 
-	// Record and submit one step.
+	// Record and submit the first part of one step.
 	void AtmosphereRecord::BeginStep(AtmosphereStepDesc const& s)
 	{
 		Call([&]() -> ApiRejection
@@ -106,33 +112,45 @@ namespace pr::game_systems::atmosphere
 			for (auto const& p : probes_in)
 				probes.push_back(v4{ p.x, p.y, p.z, p.w });
 
-			// Record the step, tracer advection, probe samples, and surface wind. The finishing call collects the copies. The solver's own step
-			// checks are the last rejection; after them, every failure leaves a partly recorded step.
+			// Record the step's first part, which ends with the restriction legs of the solver's first pressure V-cycle. The solver's own step checks are the last rejection;
+			// after them, every failure leaves a partly recorded step. The tracer, probe, and surface wind work reads the finished field, so it is
+			// recorded by the last part, from the inputs kept here.
 			auto& job = m_gpu.m_job;
-			if (auto const rejection = InvalidInput(m_solver.Step(job, s.m_dt, heat_sources)); rejection.Rejected())
+			if (auto const rejection = InvalidInput(m_solver.BeginStep(job, s.m_dt, heat_sources)); rejection.Rejected())
 				return rejection;
 
-			if (m_tracers)
-				m_tracers->Advect(job, s.m_dt);
-
-			m_probes.Record(job, probes);
-			if (s.m_surface_wind_height > 0.0f)
-				m_surface_wind.Record(job, s.m_surface_wind_height);
-
+			m_step_dt = s.m_dt;
+			m_step_probes = std::move(probes);
+			m_step_surface_wind_height = s.m_surface_wind_height;
+			m_step_submitted = false;
 			m_pending = job.Submit();
 			return {};
 		});
 	}
 
-	// Finish the step in flight if the GPU has executed it.
+	// Submit the next part of the step in flight, or finish it, once the GPU has executed the previous part.
 	bool AtmosphereRecord::PollStep()
 	{
 		auto idle = false;
 		Call([&]() -> ApiRejection
 		{
-			// Finishing a step that the GPU has already executed does not wait.
-			if (Pending() && m_gpu.m_job.m_gsync.CompletedSyncPoint() >= m_pending.m_sync_point)
-				FinishStep();
+			// Nothing is submitted until the GPU has executed the previous part, so the parts never queue back to back on the GPU.
+			auto& job = m_gpu.m_job;
+			if (Pending() && job.m_gsync.CompletedSyncPoint() >= m_pending.m_sync_point)
+			{
+				if (m_step_submitted)
+				{
+					// The last part has run, so the step's outputs can be published.
+					FinishStep();
+				}
+				else
+				{
+					// 'Complete' does not wait here; it only reopens recording for the next part.
+					job.Complete(m_pending);
+					RecordNextPart();
+					m_pending = job.Submit();
+				}
+			}
 
 			idle = !Pending();
 			return {};
@@ -140,7 +158,7 @@ namespace pr::game_systems::atmosphere
 		return idle;
 	}
 
-	// Wait for and finish the step in flight.
+	// Submit every remaining part of the step in flight, then wait for and finish it.
 	void AtmosphereRecord::CompleteStep()
 	{
 		Call([&]() -> ApiRejection
@@ -148,6 +166,17 @@ namespace pr::game_systems::atmosphere
 			// There is nothing to wait for without a submitted step.
 			if (!Pending())
 				return ApiRejection{ .m_status = EStatus::NoStepPending, .m_message = "No atmosphere step is in flight" };
+
+			// The caller is waiting anyway, so the remaining parts go in one submission.
+			if (!m_step_submitted)
+			{
+				auto& job = m_gpu.m_job;
+				job.Complete(m_pending);
+				while (!m_step_submitted)
+					RecordNextPart();
+
+				m_pending = job.Submit();
+			}
 
 			FinishStep();
 			return {};
@@ -381,7 +410,29 @@ namespace pr::game_systems::atmosphere
 		return static_cast<bool>(m_pending);
 	}
 
-	// Wait for the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
+	// Record the next part of the step in flight into the job.
+	void AtmosphereRecord::RecordNextPart()
+	{
+		// The solver's parts come first; the tracers, probes, and surface wind read the field that its last part writes.
+		auto& job = m_gpu.m_job;
+		if (m_solver.StepRecording())
+		{
+			m_solver.ContinueStep(job);
+			return;
+		}
+
+		// The last part. The finishing call collects the probe and surface wind copies.
+		if (m_tracers)
+			m_tracers->Advect(job, m_step_dt);
+
+		m_probes.Record(job, m_step_probes);
+		if (m_step_surface_wind_height > 0.0f)
+			m_surface_wind.Record(job, m_step_surface_wind_height);
+
+		m_step_submitted = true;
+	}
+
+	// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
 	void AtmosphereRecord::FinishStep()
 	{
 		// The step's outputs are published only after its GPU work has finished. A failure after 'Complete' can leave the outputs partly

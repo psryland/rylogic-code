@@ -15,7 +15,7 @@ namespace pr::game_systems::atmosphere
 		constexpr wchar_t const* AtmosphereEntryPoints[] = {
 			L"CSInitialise", L"CSAdvect", L"CSVorticity", L"CSForcesHeat", L"CSDivergence", L"CSMgSmooth", L"CSMgSmallLevels", L"CSMgResidual",
 			L"CSMgRestrict", L"CSMgProlongate", L"CSNormalisePressure", L"CSProject", L"CSInitialiseTracers", L"CSAdvectTracers", L"CSSampleProbes",
-			L"CSSampleSurfaceWind",
+			L"CSSampleSurfaceWind", L"CSBuildColumnGeometry",
 		};
 
 		// Compile one atmosphere kernel. Constructors and precompilation share this so their cache keys match.
@@ -34,7 +34,7 @@ namespace pr::game_systems::atmosphere
 		constexpr auto MgCoarseColumns = 4;
 
 		// Levels with at most this many columns along X and Y run in one fused thread group. Must match ATMOSPHERE_FUSED_COLUMNS in atmosphere.hlsl.
-		constexpr auto MgFusedColumns = 32;
+		constexpr auto MgFusedColumns = 16;
 
 		// Thread group of the column kernels, which run one thread per vertical column. Must match ATMOSPHERE_COLUMN_THREAD_X/Y in atmosphere.hlsl.
 		constexpr auto AtmosphereColumnThreadGroup = iv3{ 8, 8, 1 };
@@ -660,6 +660,7 @@ namespace pr::game_systems::atmosphere
 		ComputeStep m_mg_prolongate;
 		ComputeStep m_normalise_pressure;
 		ComputeStep m_project;
+		ComputeStep m_build_column_geometry;
 		D3DPtr<ID3D12Resource> m_u[2];
 		D3DPtr<ID3D12Resource> m_v[2];
 		D3DPtr<ID3D12Resource> m_w[2];
@@ -691,6 +692,26 @@ namespace pr::game_systems::atmosphere
 		std::vector<MgLevel> m_levels;
 		int m_current;
 
+		// The stages of a V-cycle that the split step records as separate parts. See 'RecordPressurePart'.
+		enum class EVCycleStage
+		{
+			Down,
+			SmallLevels,
+			Up,
+		};
+
+		// The pressure solve of a step whose parts are recorded into separate command lists. See 'AtmosphereSolver::BeginStep'.
+		struct StepProgress
+		{
+			float m_dt;                  // The step's duration, for the constants of the remaining parts.
+			int m_src;                   // The field slot the pressure solve reads.
+			int m_dst;                   // The field slot the projection writes.
+			int m_next_cycle;            // The next V-cycle to record.
+			EVCycleStage m_next_stage;   // The next stage of V-cycle 'm_next_cycle' to record.
+			bool m_recording;            // True while parts remain to be recorded.
+		};
+		StepProgress m_step;
+
 		// Compile kernels and allocate persistent field buffers.
 		Impl(Gpu& gpu, AtmosphereConfig config, IShaderCache* cache)
 			: m_gpu(gpu)
@@ -709,6 +730,7 @@ namespace pr::game_systems::atmosphere
 			, m_mg_prolongate()
 			, m_normalise_pressure()
 			, m_project()
+			, m_build_column_geometry()
 			, m_u{}
 			, m_v{}
 			, m_w{}
@@ -724,6 +746,7 @@ namespace pr::game_systems::atmosphere
 			, m_pending_outside_air()
 			, m_all_columns_active()
 			, m_current(0)
+			, m_step()
 		{
 			// Validate once before any GPU resources are created.
 			m_config.Validate();
@@ -760,6 +783,13 @@ namespace pr::game_systems::atmosphere
 			m_mg_prolongate = make_step(L"CSMgProlongate", "MgProlongate");
 			m_normalise_pressure = make_step(L"CSNormalisePressure", "NormalisePressure");
 			m_project = make_step(L"CSProject", "Project");
+
+			// The column-geometry build writes the buffer that every other kernel reads as g_floor_height, so it has its own small root signature.
+			m_build_column_geometry.m_sig = RootSig(ERootSigFlags::ComputeOnly)
+				.U32<CBufAtmosphere>(hlsl::ECBufReg::b0)
+				.UAV(hlsl::EUAVReg::u10)
+				.Create(gpu, "GameSystems.Atmosphere.BuildColumnGeometry.RootSig");
+			m_build_column_geometry.m_pso = ComputePSO(m_build_column_geometry.m_sig.get(), CompileAtmosphereKernel(L"CSBuildColumnGeometry", cache)).Cache(cache).Create(gpu, "GameSystems.Atmosphere.BuildColumnGeometry.PSO");
 			Allocate(gpu.m_job);
 			InitialiseReference(gpu.m_job);
 		}
@@ -851,34 +881,135 @@ namespace pr::game_systems::atmosphere
 			}
 		}
 
-		// Run one recursive multigrid V-cycle from 'level_index'.
-		void VCycle(GpuJob& job, CBufAtmosphere cb, int level_index)
+		// Return the index of the first pressure level small enough for the fused kernel. The coarsest level always qualifies.
+		int FusedLevelIndex() const
+		{
+			// Levels shrink monotonically, so the first small level ends the chain of separately dispatched levels.
+			for (int i = 0; i != isize(m_levels); ++i)
+			{
+				if (m_levels[i].m_nx <= MgFusedColumns && m_levels[i].m_ny <= MgFusedColumns)
+					return i;
+			}
+			throw std::logic_error("The coarsest pressure level must fit the fused multigrid kernel");
+		}
+
+		// Record the down leg of a V-cycle on 'level_index': smooth, then restrict the residual to the next coarser level.
+		void VCycleDown(GpuJob& job, CBufAtmosphere const& cb, int level_index)
 		{
 			// Coarse levels receive residual equations; the finest level starts with the physical divergence from the MAC field.
-			auto const& level = m_levels[level_index];
-			if (level.m_nx <= MgFusedColumns && level.m_ny <= MgFusedColumns)
-			{
-				// Small levels cannot fill the GPU, so the rest of the V-cycle runs in one thread group with group barriers between passes.
-				auto level_cb = LevelConstants(cb, level_index, 0);
-				level_cb.m_mg_passes = m_config.m_pressure_coarse_smooth;
-				level_cb.m_mg_smooth = s_cast<uint32_t>(m_config.m_pressure_pre_smooth) | (s_cast<uint32_t>(m_config.m_pressure_post_smooth) << 16);
-				Run(job, m_mg_small_levels, level_cb, iv3{ 1, 1, 1 });
-				Barrier(job, EFieldWrites::Pressure | EFieldWrites::Residual | EFieldWrites::Divergence);
-				return;
-			}
-
 			// Pre-smoothing damps cell-scale errors before residual restriction.
+			auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), MgDetailName(level_index, true));
 			SmoothLevel(job, cb, level_index, m_config.m_pressure_pre_smooth);
 			DispatchLevel(job, m_mg_residual, LevelConstants(cb, level_index, 0), m_levels[level_index]);
 			Barrier(job, EFieldWrites::Residual);
 			DispatchLevel(job, m_mg_restrict, LevelConstants(cb, level_index, 0), m_levels[level_index + 1]); // dispatched over the child level's cells
 			Barrier(job, EFieldWrites::Divergence | EFieldWrites::Pressure);
+		}
 
-			// The coarse correction removes long wavelengths that local smoothing cannot reach on large grids.
-			VCycle(job, cb, level_index + 1);
+		// Record the rest of a V-cycle from the small level 'level_index' down, in one fused dispatch.
+		void VCycleSmallLevels(GpuJob& job, CBufAtmosphere const& cb, int level_index)
+		{
+			// Small levels cannot fill the GPU, so the rest of the V-cycle runs in one thread group with group barriers between passes.
+			// This coarse correction removes long wavelengths that local smoothing cannot reach on large grids.
+			auto level_cb = LevelConstants(cb, level_index, 0);
+			level_cb.m_mg_passes = m_config.m_pressure_coarse_smooth;
+			level_cb.m_mg_smooth = s_cast<uint32_t>(m_config.m_pressure_pre_smooth) | (s_cast<uint32_t>(m_config.m_pressure_post_smooth) << 16);
+			auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), "Atmosphere::MgSmallLevels");
+			Run(job, m_mg_small_levels, level_cb, iv3{ 1, 1, 1 });
+			Barrier(job, EFieldWrites::Pressure | EFieldWrites::Residual | EFieldWrites::Divergence);
+		}
+
+		// Record the up leg of a V-cycle on 'level_index': add the coarse correction, then smooth.
+		void VCycleUp(GpuJob& job, CBufAtmosphere const& cb, int level_index)
+		{
+			// Post-smoothing removes the cell-scale error that interpolating the coarse correction introduces.
+			auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), MgDetailName(level_index, false));
 			DispatchLevel(job, m_mg_prolongate, LevelConstants(cb, level_index, 0), m_levels[level_index]);
 			Barrier(job, EFieldWrites::Pressure);
 			SmoothLevel(job, cb, level_index, m_config.m_pressure_post_smooth);
+		}
+
+		// Return the stable profiler region name for the down ('down' true) or up half of a V-cycle on 'level_index'. Deep levels share one name.
+		static char const* MgDetailName(int level_index, bool down)
+		{
+			// Region names are aggregated by the profiler, so they must be string literals rather than formatted per call.
+			static constexpr char const* down_names[] = { "Atmosphere::MgDown0", "Atmosphere::MgDown1", "Atmosphere::MgDown2", "Atmosphere::MgDown3+" };
+			static constexpr char const* up_names[] = { "Atmosphere::MgUp0", "Atmosphere::MgUp1", "Atmosphere::MgUp2", "Atmosphere::MgUp3+" };
+			auto const i = std::min(level_index, 3);
+			return down ? down_names[i] : up_names[i];
+		}
+
+		// Record the next part of the pressure solve described by 'm_step', into a command list with the step's fields already bound.
+		// Each V-cycle is recorded as up to three parts: the down legs of the separately dispatched levels, the fused small levels, and the up legs.
+		// The part with the last stage of the last V-cycle (or the only part, with no V-cycles) also normalises and projects.
+		void RecordPressurePart(GpuJob& job)
+		{
+			// Only the forces kernel reads heat sources, so the pressure parts use constants with none.
+			auto const cb = Constants(m_step.m_dt, 0, 0);
+			auto const cycles = m_config.m_pressure_vcycles;
+			auto const fused = FusedLevelIndex();
+			for (auto recorded = false; !recorded && m_step.m_next_cycle != cycles;)
+			{
+				// Warm-started V-cycles preserve the previous pressure on the finest level and rebuild coarse corrections from the current residual.
+				// A stage with no levels records nothing, so the loop moves on to the next stage rather than submitting an empty part.
+				auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), "Atmosphere::VCycle");
+				switch (m_step.m_next_stage)
+				{
+					case EVCycleStage::Down:
+					{
+						// Restrict from the finest level down to the first small level.
+						for (int i = 0; i != fused; ++i)
+							VCycleDown(job, cb, i);
+
+						recorded = fused != 0;
+						m_step.m_next_stage = EVCycleStage::SmallLevels;
+						break;
+					}
+					case EVCycleStage::SmallLevels:
+					{
+						// One dispatch solves every small level.
+						VCycleSmallLevels(job, cb, fused);
+						recorded = true;
+						m_step.m_next_stage = EVCycleStage::Up;
+						break;
+					}
+					case EVCycleStage::Up:
+					{
+						// Correct from the level above the small levels back up to the finest level, which completes the V-cycle.
+						for (int i = fused; i-- != 0;)
+							VCycleUp(job, cb, i);
+
+						recorded = fused != 0;
+						m_step.m_next_stage = EVCycleStage::Down;
+						++m_step.m_next_cycle;
+						break;
+					}
+					default:
+					{
+						throw std::logic_error("Unknown V-cycle stage");
+					}
+				}
+			}
+			if (m_step.m_next_cycle != cycles)
+				return;
+
+			// Remove the pressure's free constant, then subtract the metric face gradient to make the field divergence free.
+			auto pix_project = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), "Atmosphere::Project");
+			Dispatch(job, m_normalise_pressure, cb);
+			Barrier(job, EFieldWrites::Pressure | EFieldWrites::Residual);
+			if (m_config.m_boundaries.m_x_min == EAtmosphereBoundary::Solid && m_config.m_boundaries.m_x_max == EAtmosphereBoundary::Solid && m_config.m_boundaries.m_y_min == EAtmosphereBoundary::Solid && m_config.m_boundaries.m_y_max == EAtmosphereBoundary::Solid)
+			{
+				// A fully enclosed domain needs the second normalisation phase.
+				auto normalise_cb = cb;
+				normalise_cb.m_mg_phase = 1;
+				Dispatch(job, m_normalise_pressure, normalise_cb);
+				Barrier(job, EFieldWrites::Pressure);
+			}
+
+			// Later readers bind the projected fields as SRVs or copy sources, and that transition orders these writes.
+			Dispatch(job, m_project, cb);
+			m_current = m_step.m_dst;
+			m_step.m_recording = false;
 		}
 
 		// Create all persistent buffers.
@@ -897,12 +1028,13 @@ namespace pr::game_systems::atmosphere
 			m_divergence_buffer = CreateBuffer<float>(m_gpu, job, MultigridCellCount(), "Atmosphere:Divergence");
 			m_residual_buffer = CreateBuffer<float>(m_gpu, job, MultigridCellCount(), "Atmosphere:Residual");
 			m_source_sentinel = CreateSrvSentinel<GpuHeatSource>(m_gpu, job, "Atmosphere:SourceSentinel");
-			m_floor_height = m_gpu.CreateResource(ResDesc::Buf<float>(grid.ColumnCount() + MultigridColumnCount(), {}).def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), job, "Atmosphere:FloorHeightAndActiveMask");
+			m_floor_height = m_gpu.CreateResource(ResDesc::Buf<float>(grid.ColumnCount() + ColumnRecordCount(), {}).usage(EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), job, "Atmosphere:FloorHeightAndColumnRecords");
 			m_floor_temperature = m_gpu.CreateResource(ResDesc::Buf<float>(grid.ColumnCount(), {}).def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), job, "Atmosphere:FloorTemperature");
 			m_outside_air = m_gpu.CreateResource(ResDesc::Buf<GpuOutsideAir>(grid.ColumnCount(), {}).def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), job, "Atmosphere:OutsideAir");
 			auto const floors = grid.m_floor_heights.empty() ? FlatFloors() : grid.m_floor_heights;
 			UploadFloors(job, floors);
 			UploadActiveMask(job);
+			BuildColumnGeometry(job);
 
 			// Start with floors at the reference temperature and calm outside air, so a solver with no caller forcing stays at rest.
 			m_pending_floor_temperatures.resize(floors.size());
@@ -941,11 +1073,25 @@ namespace pr::game_systems::atmosphere
 		// Return the total column slots needed by all pressure levels.
 		int MultigridColumnCount() const
 		{
-			// The active mask is packed by level using the same level order as the pressure buffers, but without the vertical layers.
+			// Column records are packed by level using the same level order as the pressure buffers, but without the vertical layers.
 			auto result = 0;
 			for (auto const& level : m_levels)
 				result += level.m_nx * level.m_ny;
 			return result;
+		}
+
+		// Return the number of floats in one column record. Must match ColumnRecordStride in atmosphere.hlsl.
+		int ColumnRecordStride() const
+		{
+			// A record holds the column state, then the height of each of the cell_count.z + 1 vertical faces.
+			return m_config.m_grid.m_cell_count.z + 2;
+		}
+
+		// Return the number of floats in the column records of all pressure levels.
+		int ColumnRecordCount() const
+		{
+			// Every level column has one record.
+			return MultigridColumnCount() * ColumnRecordStride();
 		}
 
 		// Return flat floors for a uniform-box configuration.
@@ -966,14 +1112,14 @@ namespace pr::game_systems::atmosphere
 			UploadBuffer(job, m_floor_height.get(), floor_heights);
 		}
 
-		// Upload the fine and coarsened active masks used by all solver levels.
+		// Upload the fine and coarsened active masks used by all solver levels, as the states of the column records. Call BuildColumnGeometry afterwards.
 		void UploadActiveMask(GpuJob& job)
 		{
 			// Coarse columns are active only when every fine child column is active. Coarse levels then hold zero pressure on or inside the fine
 			// mask boundary, so their corrections never extend the domain past the fine boundary and overshoot. The fine smoother resolves the rim.
 			auto const& grid = m_config.m_grid;
-			auto masks = std::vector<float>{};
-			masks.reserve(MultigridColumnCount());
+			auto records = std::vector<float>{};
+			records.reserve(ColumnRecordCount());
 			for (auto const& level : m_levels)
 			{
 				for (int y = 0; y != level.m_ny; ++y)
@@ -997,15 +1143,45 @@ namespace pr::game_systems::atmosphere
 									break;
 							}
 						}
-						masks.push_back(active ? 1.0f : 0.0f);
+						// Any non-zero state marks an active column. BuildColumnGeometry replaces it with air or solid and fills the zeroed faces.
+						records.push_back(active ? 1.0f : 0.0f);
+						records.insert(records.end(), ColumnRecordStride() - 1, 0.0f);
 					}
 				}
 			}
 
 			job.m_barriers.Transition(m_floor_height.get(), D3D12_RESOURCE_STATE_COPY_DEST).Commit();
-			auto upload = job.m_upload.Alloc<float>(isize(masks));
-			memcpy(upload.ptr<float>(), masks.data(), masks.size() * sizeof(float));
+			auto upload = job.m_upload.Alloc<float>(isize(records));
+			memcpy(upload.ptr<float>(), records.data(), records.size() * sizeof(float));
 			job.m_cmd_list.CopyBufferRegion(m_floor_height.get(), sizeof(float) * grid.ColumnCount(), upload);
+			job.m_barriers.Transition(m_floor_height.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE).Commit();
+		}
+
+		// Rebuild the column states and cached face heights of every pressure level from the uploaded floors and active masks.
+		// Call after any floor or mask upload, before the next solver kernel reads g_floor_height.
+		void BuildColumnGeometry(GpuJob& job)
+		{
+			// The build has its own root signature and pipeline, so the solver must rebind both before its next dispatch.
+			ResetBinding();
+			job.m_barriers.Transition(m_floor_height.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS).Commit();
+			job.m_cmd_list.SetPipelineState(m_build_column_geometry.m_pso.get());
+			job.m_cmd_list.SetComputeRootSignature(m_build_column_geometry.m_sig.get());
+			job.m_cmd_list.SetComputeRootUnorderedAccessView(1, m_floor_height.get());
+			auto const cb = Constants(0.0f, 0, 0);
+
+			// Coarse levels read the level-0 states, so they run first, before level 0 replaces its uploaded masks. Coarse levels write only
+			// their own records, so they need no barriers between them.
+			for (int i = isize(m_levels); i-- != 0;)
+			{
+				// Each level runs one thread per level column.
+				if (i == 0)
+					job.m_barriers.UAV(m_floor_height.get()).Commit();
+
+				auto const& level = m_levels[i];
+				job.m_cmd_list.SetComputeRoot32BitConstants(0, LevelConstants(cb, i, 0));
+				auto const dispatch = DispatchCount(iv3{ level.m_nx, level.m_ny, 1 }, AtmosphereColumnThreadGroup);
+				job.m_cmd_list.Dispatch(dispatch.x, dispatch.y, dispatch.z);
+			}
 			job.m_barriers.Transition(m_floor_height.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE).Commit();
 		}
 
@@ -1327,6 +1503,7 @@ namespace pr::game_systems::atmosphere
 
 		// Upload the remapped physical state and the new floor metric for subsequent GPU steps.
 		m_impl->UploadFloors(job, m_impl->m_config.m_grid.m_floor_heights);
+		m_impl->BuildColumnGeometry(job);
 		UploadState(job, state);
 		return {};
 	}
@@ -1369,7 +1546,22 @@ namespace pr::game_systems::atmosphere
 	// Record one solver step into 'job'. The caller owns command submission and completion.
 	AtmosphereInputCheck AtmosphereSolver::Step(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources)
 	{
+		// Record every part into the same command list.
+		if (auto const check = BeginStep(job, dt, heat_sources); !check.Accepted())
+			return check;
+
+		while (StepRecording())
+			ContinueStep(job);
+
+		return {};
+	}
+
+	// Record the first part of one solver step into 'job'.
+	AtmosphereInputCheck AtmosphereSolver::BeginStep(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources)
+	{
 		// Reject invalid per-step values before anything is recorded.
+		if (m_impl->m_step.m_recording)
+			throw std::logic_error("The previous atmosphere step still has parts to record");
 		if (!std::isfinite(dt) || dt < 0.0f)
 			return { "Atmosphere step dt must be finite and non-negative" };
 		if (isize(heat_sources) > MaxHeatSources)
@@ -1398,15 +1590,17 @@ namespace pr::game_systems::atmosphere
 		// Floor temperatures and outside air are uploaded only when they changed since the last step.
 		m_impl->UploadPending(job);
 
-		// Run advection, heat/forces, MAC divergence, multigrid pressure, and metric face-gradient subtraction.
+		// Run advection, heat/forces, and MAC divergence, then the first part of the pressure solve.
 		auto src = m_impl->m_current;
 		auto dst = 1 - src;
 		auto cb = m_impl->Constants(dt, isize(heat_sources), 0);
 		auto& impl = *m_impl;
+		auto pix_step = pix::EventScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), 0xFF00FFFF, "Atmosphere::Step");
 		impl.ResetBinding();
 		if (dt != 0.0f)
 		{
 			// A zero-duration step is a pure projection of the caller's MAC field; semi-Lagrangian sampling is intentionally skipped because sampling a terrain-following face at its world position is not an exact identity on sloped columns.
+			auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), "Atmosphere::AdvectForces");
 			impl.BindFields(job, src, dst, source_buffer);
 			impl.Dispatch(job, impl.m_advect, cb);
 			src = dst;
@@ -1424,28 +1618,40 @@ namespace pr::game_systems::atmosphere
 		}
 
 		// The pressure solve and projection all read the same 'src' fields and write 'dst' only in the final projection.
-		impl.BindFields(job, src, dst, source_buffer);
-		impl.Dispatch(job, impl.m_divergence, cb);
-		impl.Barrier(job, Impl::EFieldWrites::Divergence);
-		for (int cycle = 0; cycle != impl.m_config.m_pressure_vcycles; ++cycle)
 		{
-			// Warm-started V-cycles preserve the previous pressure on the finest level and rebuild coarse corrections from the current residual.
-			impl.VCycle(job, cb, 0);
-		}
-		impl.Dispatch(job, impl.m_normalise_pressure, cb);
-		impl.Barrier(job, Impl::EFieldWrites::Pressure | Impl::EFieldWrites::Residual);
-		if (impl.m_config.m_boundaries.m_x_min == EAtmosphereBoundary::Solid && impl.m_config.m_boundaries.m_x_max == EAtmosphereBoundary::Solid && impl.m_config.m_boundaries.m_y_min == EAtmosphereBoundary::Solid && impl.m_config.m_boundaries.m_y_max == EAtmosphereBoundary::Solid)
-		{
-			auto normalise_cb = cb;
-			normalise_cb.m_mg_phase = 1;
-			impl.Dispatch(job, impl.m_normalise_pressure, normalise_cb);
-			impl.Barrier(job, Impl::EFieldWrites::Pressure);
+			auto pix = pix::DetailScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), "Atmosphere::Divergence");
+			impl.BindFields(job, src, dst, source_buffer);
+			impl.Dispatch(job, impl.m_divergence, cb);
+			impl.Barrier(job, Impl::EFieldWrites::Divergence);
 		}
 
-		// Later readers bind the projected fields as SRVs or copy sources, and that transition orders these writes.
-		impl.Dispatch(job, impl.m_project, cb);
-		impl.m_current = dst;
+		// The first part also runs the down legs of the first V-cycle, so it does the most work of all parts. See 'Impl::RecordPressurePart'.
+		impl.m_step = Impl::StepProgress{ .m_dt = dt, .m_src = src, .m_dst = dst, .m_next_cycle = 0, .m_next_stage = Impl::EVCycleStage::Down, .m_recording = true };
+		impl.RecordPressurePart(job);
 		return {};
+	}
+
+	// True while a step begun with 'BeginStep' has parts left to record.
+	bool AtmosphereSolver::StepRecording() const
+	{
+		// The last part clears the flag when it records the projection.
+		return m_impl->m_step.m_recording;
+	}
+
+	// Record the next part of the step begun with 'BeginStep'.
+	void AtmosphereSolver::ContinueStep(GpuJob& job)
+	{
+		// Recording a part with no step in progress is a caller error.
+		auto& impl = *m_impl;
+		if (!impl.m_step.m_recording)
+			throw std::logic_error("No atmosphere step has parts left to record");
+
+		// The part may be the first atmosphere work in a fresh command list, so the pipeline and fields are bound again. The heat sources are
+		// read only by the first part, so later parts bind the sentinel and need not retain the first part's upload memory.
+		auto pix_step = pix::EventScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), 0xFF00FFFF, "Atmosphere::Step");
+		impl.ResetBinding();
+		impl.BindFields(job, impl.m_step.m_src, impl.m_step.m_dst, GpuAddress(impl.m_source_sentinel));
+		impl.RecordPressurePart(job);
 	}
 
 	// Read the full staggered field after all previously recorded work in 'job' has completed.
@@ -1802,6 +2008,7 @@ namespace pr::game_systems::atmosphere
 		++m_impl->m_frame;
 		auto cb = m_impl->m_solver.m_impl->Constants(dt, 0, 0);
 		auto tracer_cb = m_impl->TracerConstants();
+		auto pix = pix::EventScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), 0xFF00C0FF, "Atmosphere::Tracers");
 		m_impl->Dispatch(job, m_impl->m_advect, cb, tracer_cb, src, dst);
 		m_impl->Barrier(job, dst);
 		m_impl->m_current = dst;

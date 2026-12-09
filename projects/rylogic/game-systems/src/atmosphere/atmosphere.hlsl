@@ -51,7 +51,7 @@
 #define ATMOSPHERE_THREAD_Y 8
 #define ATMOSPHERE_THREAD_Z 4
 #define ATMOSPHERE_COARSE_COLUMNS 4 // the coarsest multigrid level has at most this many columns along X and Y
-#define ATMOSPHERE_FUSED_COLUMNS 32 // levels with at most this many columns along X and Y run in one CSMgSmallLevels thread group
+#define ATMOSPHERE_FUSED_COLUMNS 16 // levels with at most this many columns along X and Y run in one CSMgSmallLevels thread group
 #define ATMOSPHERE_COLUMN_THREAD_X 8 // column kernels run one thread per column, so their groups are flat in Z
 #define ATMOSPHERE_COLUMN_THREAD_Y 8
 #define ATMOSPHERE_MAX_LAYERS 32 // largest supported 'cell_count.z'; sizes the per-thread vertical solve arrays. Must match MaxLayers in atmosphere.cpp
@@ -175,7 +175,7 @@ StructuredBuffer<float> resource(g_w_in, t2);                     // input W fac
 StructuredBuffer<float> resource(g_temperature_in, t3);           // input cell-centred temperature, K
 StructuredBuffer<float> resource(g_floor_temperature, t4);        // floor temperature, one per column, K
 StructuredBuffer<HeatSource> resource(g_sources, t5);             // active heat sources
-StructuredBuffer<float> resource(g_floor_height, t6);             // one floor height per fine column, then one active mask per multigrid level
+StructuredBuffer<float> resource(g_floor_height, t6);             // one floor height per fine column, then one column record per multigrid level column. See ColumnRecord
 StructuredBuffer<OutsideAir> resource(g_outside_air, t7);         // outside air, one entry per column
 
 // One advected tracer particle. Must match GpuTracerParticle in atmosphere.cpp.
@@ -216,6 +216,8 @@ struct CBufAtmosphereSurfaceWind
 };
 
 RWStructuredBuffer<float2> resource(g_surface_wind_out, u9);        // output horizontal wind, one per column, m/s
+
+RWStructuredBuffer<float> resource(g_column_geometry_out, u10);     // the floor and column-record buffer that g_floor_height reads, while the records are built
 
 ConstantBuffer<CBufAtmosphere> resource(g, b0);                   // per-dispatch constants
 ConstantBuffer<CBufAtmosphereTracers> resource(gt, b1);             // per-dispatch tracer constants
@@ -268,10 +270,29 @@ int ColumnIndex(int2 c)
 	return c.y * g.cell_count.x + c.x;
 }
 
-// Return the start of the packed active-mask region in g_floor_height.
-int ActiveMaskOffset()
+// Return the start of the packed column-record region in g_floor_height.
+int ColumnRecordOffset()
 {
 	return g.cell_count.x * g.cell_count.y;
+}
+
+// Column states stored in the first slot of each column record. Any non-zero state is an active column.
+static const float ColumnStateInactive = 0.0f;
+static const float ColumnStateAir = 1.0f;
+static const float ColumnStateSolid = 2.0f;
+
+// Return the number of floats in one column record: the column state, then the world-space Z of each of the cell_count.z + 1 vertical faces.
+// The CPU uploads each record with the active mask as its state and zero faces. CSBuildColumnGeometry then writes the air or solid state and the faces.
+// Caching the faces matters because each face height needs a log and a pow, and the pressure operator reads dozens of them per cell.
+int ColumnRecordStride()
+{
+	return g.cell_count.z + 2;
+}
+
+// Return the position in g_floor_height of the record for the fine-grid column 'c', which must be valid.
+int ColumnRecord(int2 c)
+{
+	return ColumnRecordOffset() + ColumnIndex(c) * ColumnRecordStride();
 }
 
 // Return true when a fine-grid column coordinate is inside the domain.
@@ -338,20 +359,20 @@ float FloorHeight(int2 c)
 bool ColumnActive(int2 c)
 {
 	c = ClampColumn(c);
-	return g_floor_height[ActiveMaskOffset() + ColumnIndex(c)] != 0.0f;
+	return g_floor_height[ColumnRecord(c)] != ColumnStateInactive;
 }
 
 // Return true when a valid fine-grid column is deliberately outside the solve.
 bool ColumnInactive(int2 c)
 {
-	return InColumns(c) && g_floor_height[ActiveMaskOffset() + ColumnIndex(c)] == 0.0f;
+	return InColumns(c) && g_floor_height[ColumnRecord(c)] == ColumnStateInactive;
 }
 
-// Return true when the nearest valid column is active air.
+// Return true when the nearest valid column is active air: active, with its floor below the lid.
 bool ColumnAir(int2 c)
 {
 	c = ClampColumn(c);
-	return ColumnActive(c) && FloorHeight(c) < g.lid_z;
+	return g_floor_height[ColumnRecord(c)] == ColumnStateAir;
 }
 
 // Return an active-air column near 'c' so sample coordinates never need geometry from an inactive column.
@@ -380,7 +401,7 @@ int2 NearestAirColumn(int2 c)
 bool ColumnSolid(int2 c)
 {
 	c = ClampColumn(c);
-	return ColumnActive(c) && FloorHeight(c) >= g.lid_z;
+	return g_floor_height[ColumnRecord(c)] == ColumnStateSolid;
 }
 
 // Return 'n' when that neighbour column is active air, otherwise 'c'. Layer-slope differences use this so solid and inactive
@@ -433,11 +454,17 @@ float ColumnHeight(int2 c)
 	return ColumnHeightAt(FloorHeight(c));
 }
 
+// Return the world-space Z of vertical face 'z' in a column whose floor is at 'floor_height'.
+float FaceZAt(float floor_height, int z)
+{
+	float h = ColumnHeightAt(floor_height);
+	return floor_height + SigmaFace(h, z) * h;
+}
+
 // Return the world-space Z of a vertical face in one fine-grid column.
 float FaceZ(int2 c, int z)
 {
-	float h = ColumnHeight(c);
-	return FloorHeight(c) + SigmaFace(h, z) * h;
+	return FaceZAt(FloorHeight(c), z);
 }
 
 // Return the world-space Z of a cell centre in one fine-grid column.
@@ -1151,7 +1178,7 @@ int LevelIndex(MgLevel level, int3 c)
 	return level.offset + (c.z * level.size.y + c.y) * level.size.x + c.x;
 }
 
-// Return the packed active-mask index for one column on 'level'.
+// Return the packed column number of one column on 'level'. Levels are packed in order, so level 0's column numbers equal ColumnIndex.
 int LevelColumnIndex(MgLevel level, int2 c)
 {
 	return level.offset / g.cell_count.z + c.y * level.size.x + c.x;
@@ -1169,11 +1196,17 @@ float PressureAt(int3 c)
 	return PressureAtLevel(MgFineLevel(), c);
 }
 
+// Return the position in g_floor_height of the record for the nearest valid column on 'level'. See ColumnRecordStride.
+int LevelColumnRecord(MgLevel level, int2 c)
+{
+	c = clamp(c, int2(0, 0), level.size - 1);
+	return ColumnRecordOffset() + LevelColumnIndex(level, c) * ColumnRecordStride();
+}
+
 // Return true when a column on 'level' is active in the coarsened mask.
 bool LevelColumnActive(MgLevel level, int2 c)
 {
-	c = clamp(c, int2(0, 0), level.size - 1);
-	return g_floor_height[ActiveMaskOffset() + LevelColumnIndex(level, c)] != 0.0f;
+	return g_floor_height[LevelColumnRecord(level, c)] != ColumnStateInactive;
 }
 
 // Map a column on 'level' to its representative fine-grid column, the child nearest its centre.
@@ -1184,18 +1217,16 @@ int2 FineColumnFromLevel(MgLevel level, int2 c)
 	return ClampColumn(min(c * level.scale + (level.scale >> 1), g.cell_count.xy - 1));
 }
 
-// Return true when the nearest valid column on 'level' is active air.
+// Return true when the nearest valid column on 'level' is active air. Coarse columns take air or solid from their representative fine column.
 bool LevelColumnAir(MgLevel level, int2 c)
 {
-	c = clamp(c, int2(0, 0), level.size - 1);
-	return LevelColumnActive(level, c) && !ColumnSolid(FineColumnFromLevel(level, c));
+	return g_floor_height[LevelColumnRecord(level, c)] == ColumnStateAir;
 }
 
 // Return true when the nearest valid active column on 'level' is solid.
 bool LevelColumnSolid(MgLevel level, int2 c)
 {
-	c = clamp(c, int2(0, 0), level.size - 1);
-	return LevelColumnActive(level, c) && ColumnSolid(FineColumnFromLevel(level, c));
+	return g_floor_height[LevelColumnRecord(level, c)] == ColumnStateSolid;
 }
 
 // Return 'n' when that neighbour column on 'level' is air, otherwise 'c'. See MetricNeighbour.
@@ -1205,13 +1236,11 @@ int2 LevelMetricNeighbour(MgLevel level, int2 c, int2 n)
 	return !LevelColumnAir(level, n) ? c : n;
 }
 
-// Return world-space face height for a column on 'level'.
+// Return world-space face height for a column on 'level'. Coarse columns use the floor of their representative fine column.
 float FaceZLevel(MgLevel level, int2 c, int z)
 {
-	// Coarse columns use the floor of their representative fine column.
-	float floor_height = FloorHeight(FineColumnFromLevel(level, c));
-	float h = ColumnHeightAt(floor_height);
-	return floor_height + SigmaFace(h, z) * h;
+	// Read the face cached by CSBuildColumnGeometry. Faces outside the column clamp to its floor or lid, as SigmaFace does.
+	return g_floor_height[LevelColumnRecord(level, c) + 1 + clamp(z, 0, g.cell_count.z)];
 }
 
 // Return world-space centre height for a cell on 'level'.
@@ -1398,6 +1427,31 @@ float PressureOperatorLevel(MgLevel level, int3 c)
 	float gy_lo = 0.5f * (PressureGradientYLevel(level, int3(c.x, c.y, z0)) + PressureGradientYLevel(level, int3(c.x, c.y + 1, z0)));
 	float gy_hi = 0.5f * (PressureGradientYLevel(level, int3(c.x, c.y, z1)) + PressureGradientYLevel(level, int3(c.x, c.y + 1, z1)));
 	return -(base_div - z_x * (gx_hi - gx_lo) / z_span - z_y * (gy_hi - gy_lo) / z_span);
+}
+
+// Fill the column records of the active multigrid level from the fine floors and the uploaded active masks. See ColumnRecordStride.
+// Coarse-level threads read level-0 records, so dispatch every coarse level before level 0 and order them with a UAV barrier.
+numthreads(CSBuildColumnGeometry, ATMOSPHERE_COLUMN_THREAD_X, ATMOSPHERE_COLUMN_THREAD_Y, 1)
+void CSBuildColumnGeometry(uint3 dtid : SV_DispatchThreadID)
+{
+	// Skip threads past the edge of the level. Only the writable view is read, because g_floor_height is not bound to this kernel.
+	MgLevel level = MgActiveLevel();
+	int2 c = int2(dtid.xy);
+	if (!InLevelColumns(level, c))
+		return;
+
+	// Coarse columns take air or solid and their faces from the representative fine column. On level 0 that is the column itself.
+	int rec = ColumnRecordOffset() + LevelColumnIndex(level, c) * ColumnRecordStride();
+	int2 rep = FineColumnFromLevel(level, c);
+	float floor_height = g_column_geometry_out[ColumnIndex(rep)];
+	bool active = g_column_geometry_out[rec] != ColumnStateInactive;
+	bool rep_active = g_column_geometry_out[ColumnRecordOffset() + ColumnIndex(rep) * ColumnRecordStride()] != ColumnStateInactive;
+	bool solid = rep_active && floor_height >= g.lid_z;
+	g_column_geometry_out[rec] = active ? (solid ? ColumnStateSolid : ColumnStateAir) : ColumnStateInactive;
+
+	// Cache every face height so the solver does not repeat the log and pow in SigmaFace.
+	for (int z = 0; z <= g.cell_count.z; ++z)
+		g_column_geometry_out[rec + 1 + z] = FaceZAt(floor_height, z);
 }
 
 // Initialise both MAC velocity and scalar fields to a reference atmosphere at rest.

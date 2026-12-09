@@ -412,6 +412,20 @@ namespace pr::game_systems::atmosphere
 		// non-negative radius and relaxation rate. After any exception the solver and 'job' may hold part of a step; close the job before destroying them.
 		AtmosphereInputCheck Step(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources = {});
 
+		// Record the first part of one solver step into 'job'. Same inputs and rejections as 'Step'. Splitting a step into parts lets a caller submit
+		// each part separately, so the GPU never runs the whole step as one long command list. While 'StepRecording' is true the caller must record
+		// every remaining part with 'ContinueStep', in order, each into a command list that executes after the previous part's, and must record no
+		// other work that reads or changes this solver's field (read backs, floor changes, tracers, probes, or surface wind) until the last part.
+		// The parts together have the same results as 'Step'. Throws std::logic_error while the previous step has parts left.
+		AtmosphereInputCheck BeginStep(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources = {});
+
+		// True while a step begun with 'BeginStep' has parts left to record. Each pressure V-cycle splits into up to three parts (restriction, the
+		// fused coarse solve, and correction), so a step with one V-cycle has three parts on grids larger than the fused levels, and one with none.
+		bool StepRecording() const;
+
+		// Record the next part of the step begun with 'BeginStep' into 'job'. Throws std::logic_error when no part is left.
+		void ContinueStep(GpuJob& job);
+
 		// Read the full staggered field after all previously recorded work in 'job' has completed.
 		AtmosphereState ReadBack(GpuJob& job);
 
