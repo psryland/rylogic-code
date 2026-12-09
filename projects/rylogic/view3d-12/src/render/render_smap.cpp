@@ -311,6 +311,10 @@ namespace pr::rdr12
 			}
 			else
 			{
+				// Switch projection modes together, even for cascades whose normal refresh is deferred.
+				if (settings.m_use_lispsm != m_settings.m_use_lispsm)
+					m_cache.Invalidate();
+
 				m_settings = settings;
 			}
 		}

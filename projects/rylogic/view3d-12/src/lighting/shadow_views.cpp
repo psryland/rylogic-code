@@ -24,15 +24,15 @@ namespace pr::rdr12
 	// A shadow view before its atlas region is known
 	struct ShadowViewRequest
 	{
-		m4x4  m_w2s;        // Perspective views: the final world to clip transform. Orthographic views: the light orientation (rotation only)
+		m4x4  m_w2s;        // Final world to clip transform, or the light orientation for a texel-snapped orthographic view
 		v4    m_centre;     // Orthographic views: centre of the sphere that the view covers
 		float m_radius;     // Orthographic views: radius of the sphere that the view covers
 		float m_depth_min;  // Orthographic views: signed distance along the light direction from 'm_centre' to the near plane (<= -m_radius)
 		float m_depth_max;  // Orthographic views: signed distance along the light direction from 'm_centre' to the far plane (>= m_radius)
-		float m_bias_scale; // World size of the view across its width. For perspective views, per unit distance from the light
+		float m_bias_scale; // World width at clip W = 1 for directional views, or per world unit from the light for spot and point views
 		v2    m_fade_depth; // Distances from the camera (start, end) over which the shadow fades to fully lit. An end of zero means no fade
 		int   m_size;        // Requested width and height (in pixels)
-		bool  m_ortho;      // True for orthographic views
+		bool  m_snap_to_texels; // Fit and snap an orthographic projection after the atlas region size is known
 	};
 
 	// Return the height (in pixels) that a sphere at 'centre' with 'radius' covers on screen. Returns the largest float if unknown or if the camera is inside the sphere.
@@ -44,6 +44,70 @@ namespace pr::rdr12
 			return std::numeric_limits<float>::max();
 
 		return camera.m_viewport_height * 2 * radius / camera.ViewSizeAt(dist).y;
+	}
+
+	// Fit a LiSPSM projection to the camera slice, retaining the request's full caster depth range.
+	static void WarpDirectionalView(ShadowViewRequest& req, ShadowCamera const& camera, v4 x, float sin_gamma, float zn, float zf)
+	{
+		// Put the warp along the camera's forward direction projected across the light rays. The light still looks down local -Z.
+		auto z = req.m_w2s.z;
+		auto y = Cross(z, x);
+		auto l2w = m4x4{x, y, z, req.m_centre};
+		auto w2l = InvertOrthonormal(l2w);
+
+		// Bound the eight receiver corners across the light rays. A caster anywhere along a covered ray has the same X, Y and W.
+		auto corners = std::array<v4, 8>{};
+		auto bounds = BBox::Reset();
+		auto corner = 0;
+		for (auto dist : {zn, zf})
+		{
+			// Each end of the slice is a camera-aligned rectangle.
+			auto half = 0.5f * camera.ViewSizeAt(dist);
+			auto centre = w2l * (camera.m_c2w.pos - dist * camera.m_c2w.z);
+			auto dx = half.x * (w2l * camera.m_c2w.x);
+			auto dy = half.y * (w2l * camera.m_c2w.y);
+			corners[corner++] = centre - dx - dy;
+			corners[corner++] = centre + dx - dy;
+			corners[corner++] = centre - dx + dy;
+			corners[corner++] = centre + dx + dy;
+		}
+		for (auto pt : corners)
+			Grow(bounds, pt);
+
+		// Start Y at the near edge of the light-space rectangle, so W is at least one throughout it.
+		// The LiSPSM near distance (Wimmer et al., EGSR 2004) grows toward infinity as the light and view axes align.
+		auto height = bounds.SizeY();
+		auto near_y = bounds.Lower().y;
+		auto inv_near = sin_gamma / (zn + std::sqrt(zn * zf));
+		auto far_w = 1 + height * inv_near;
+		l2w.pos += near_y * y;
+
+		// Fit X after the divide: the extrema of X/W on a convex slice with positive W occur at its corners.
+		auto xmin = std::numeric_limits<float>::max();
+		auto xmax = -xmin;
+		for (auto pt : corners)
+		{
+			// Distant corners may need less atlas width than corners closer to the camera.
+			auto warped_x = pt.x / (1 + (pt.y - near_y) * inv_near);
+			xmin = std::min(xmin, warped_x);
+			xmax = std::max(xmax, warped_x);
+		}
+
+		// Divide by W = 1 + Y / near, then fit X and Y to [-1,1]. Light depth is -Z / W; its range can only shrink
+		// since the original depth interval contains zero. Subtract the near depth after the divide to get D3D depth [0,1].
+		auto width = xmax - xmin;
+		auto x_offset = -(xmax + xmin) / width;
+		auto inv_depth_range = 1.0f / (req.m_depth_max - req.m_depth_min);
+		auto depth_offset = -req.m_depth_min * inv_depth_range;
+		auto warp = m4x4{
+			v4(2 / width, 0, 0, 0),
+			v4(x_offset * inv_near, 2 * far_w / height - inv_near, depth_offset * inv_near, inv_near),
+			v4(0, 0, -inv_depth_range, 0),
+			v4(x_offset, -1, depth_offset, 1),
+		};
+		req.m_w2s = warp * InvertOrthonormal(l2w);
+		req.m_bias_scale = std::max(width, height);
+		req.m_snap_to_texels = false;
 	}
 
 	// Add the cascade views for a directional light. Views are left empty when no casters are within the shadow distance.
@@ -74,6 +138,11 @@ namespace pr::rdr12
 		if (zf <= zn)
 			return;
 
+		// A perspective camera needs variation only across the light rays. Along parallel axes there is no such direction.
+		auto warp_x = Cross(cam_fwd, rot.z);
+		auto sin_gamma = Length(warp_x);
+		auto warp_enabled = settings.m_use_lispsm && !camera.m_orthographic && sin_gamma > std::numeric_limits<float>::epsilon();
+
 		// Split the depth range into cascades. Each cascade covers the bounding sphere of its slice of the camera view.
 		auto count = std::clamp(light.m_shadow_cascades > 0 ? light.m_shadow_cascades : settings.m_cascade_count, 1, MaxShadowCascades);
 		float splits[MaxShadowCascades + 1];
@@ -91,10 +160,11 @@ namespace pr::rdr12
 		// Add a view of the sphere ('view_centre', 'view_radius'). Receivers and casters outside a view's depth range are clamped to its near
 		// or far plane, where they can no longer be ordered. The depth range therefore covers all casters as well as the view's sphere,
 		// so a clamped receiver is always in front of, or behind, every caster on its light ray.
-		auto add_view = [&](v4 view_centre, float view_radius, int cascade)
+		auto add_view = [&](v4 view_centre, float view_radius, int cascade, float s0, float s1)
 		{
+			// Start with the standard view so only the projection changes when the warp is active.
 			auto d = Dot(centre - view_centre, dir);
-			views.push_back({
+			auto req = ShadowViewRequest{
 				.m_w2s = rot,
 				.m_centre = view_centre,
 				.m_radius = view_radius,
@@ -103,8 +173,12 @@ namespace pr::rdr12
 				.m_bias_scale = 2 * view_radius,
 				.m_fade_depth = fade,
 				.m_size = cascade_size(cascade),
-				.m_ortho = true,
-			});
+				.m_snap_to_texels = true,
+			};
+			if (warp_enabled)
+				WarpDirectionalView(req, camera, warp_x / sin_gamma, sin_gamma, s0, s1);
+
+			views.push_back(req);
 		};
 		for (int c = 0; c != count; ++c)
 		{
@@ -124,10 +198,10 @@ namespace pr::rdr12
 			// A cascade that would cover all of the casters is replaced by one fitted to the casters. Further cascades are not needed.
 			if (r >= radius)
 			{
-				add_view(centre, radius, c);
+				add_view(centre, radius, c, s0, zf);
 				break;
 			}
-			add_view(cam_pos + t * cam_fwd, r, c);
+			add_view(cam_pos + t * cam_fwd, r, c, s0, s1);
 		}
 	}
 
@@ -180,7 +254,7 @@ namespace pr::rdr12
 			{
 				case ELight::Directional:
 				{
-					// Orthographic cascades along the camera view
+					// Cascades along the camera view
 					DirectionalViews(light, centre, radius, camera, settings, views);
 					break;
 				}
@@ -195,7 +269,7 @@ namespace pr::rdr12
 					auto tan_half = std::tan(std::min(light.m_outer_angle, math::DegreesToRadians(170.0f)) * 0.5f) * (1.0f + 8.0f / size);
 					auto l2w = m4x4::LookAt(light.m_position, light.m_position + dir, Perpendicular(dir, v4::YAxis()));
 					auto proj = m4x4::ProjectionPerspective(2 * zn * tan_half, 2 * zn * tan_half, zn, zf, true);
-					views.push_back({ .m_w2s = proj * InvertOrthonormal(l2w), .m_bias_scale = 2 * tan_half, .m_size = size, .m_ortho = false });
+					views.push_back({ .m_w2s = proj * InvertOrthonormal(l2w), .m_bias_scale = 2 * tan_half, .m_size = size });
 					break;
 				}
 				case ELight::Point:
@@ -213,7 +287,7 @@ namespace pr::rdr12
 					{
 						// Each face looks along its axis from the light position
 						auto l2w = m4x4::LookAt(light.m_position, light.m_position + face_dir[f], face_up[f]);
-						views.push_back({ .m_w2s = proj * InvertOrthonormal(l2w), .m_bias_scale = 2 * tan_half, .m_size = size, .m_ortho = false });
+						views.push_back({ .m_w2s = proj * InvertOrthonormal(l2w), .m_bias_scale = 2 * tan_half, .m_size = size });
 					}
 					break;
 				}
@@ -249,13 +323,13 @@ namespace pr::rdr12
 			{
 				auto const& req = requests[v];
 				out.m_views.push_back(ShadowView{
-					.m_w2s = req.m_ortho ? OrthographicViewTransform(req, rects[v].SizeX()) : req.m_w2s,
+					.m_w2s = req.m_snap_to_texels ? OrthographicViewTransform(req, rects[v].SizeX()) : req.m_w2s,
 					.m_atlas_rect = rects[v],
 					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / rects[v].SizeX(),
 					.m_fade_depth = req.m_fade_depth,
 					.m_light_index = i,
 					.m_face = v - first,
-					.m_clamp_depth = req.m_ortho,
+					.m_clamp_depth = lights[i].m_type == ELight::Directional,
 				});
 			}
 		}

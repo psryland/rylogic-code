@@ -163,6 +163,59 @@ namespace view3d_test
 			}
 		};
 
+		// Compare uniform and warped directional shadow maps at the same resolution.
+		struct LispsmDemo :IDemo
+		{
+			DemoContext m_ctx;
+			demo::SceneObjects m_scene;
+			view3d::ShadowSettings m_settings;
+
+			// Set up a fixed low camera and a row of thin shadow casters at increasing distances.
+			explicit LispsmDemo(DemoContext const& ctx)
+				: m_ctx(ctx)
+				, m_scene(ctx.m_window)
+				, m_settings(View3D_ShadowSettingsGet(ctx.m_window))
+			{
+				// The near posts expose coarse shadow edges, and the distant posts show where the warp spends fewer texels.
+				m_scene.Add("*Plane ground FFC0C0C0 { *Data {40 120} *AxisId {+3} *o2w {*pos {0 54 0}} }");
+				for (auto dist : {3, 6, 12, 24, 48, 96})
+				{
+					// Use identical posts so apparent changes in their shadows come from distance and projection.
+					auto script = std::format("*Box post FF4080FF {{ *Data {{0.16 0.16 2.4}} *o2w {{*pos {{-1 {} 1.2}}}} }}", dist);
+					m_scene.Add(script.c_str());
+				}
+				View3D_CameraOrthographicSet(ctx.m_window, FALSE);
+				View3D_CameraPositionSet(ctx.m_window, {0, 0, 2.5f, 1}, {0, 18, 0.5f, 1}, {0, 0, 1, 0});
+				View3D_CameraClipPlanesSet(ctx.m_window, 1, 140, view3d::EClipPlanes::Both);
+				View3D_AmbientSet(ctx.m_window, 0xFF202020);
+				demo::EditLight(ctx.m_window, 0, [](view3d::Light& light)
+				{
+					// A cross-light gives the warp a direction close to the camera's forward axis.
+					light.m_type = view3d::ELight::Directional;
+					light.m_direction = view3d::Vec4{0.85f, 0.1f, -0.5f, 0};
+					light.m_cam_relative = FALSE;
+					light.m_cast_shadow = 1.0f;
+					light.m_shadow_cascades = 1;
+					light.m_shadow_resolution = 512;
+					light.m_on = TRUE;
+				});
+
+				// Use one fixed view in either mode so the only setting that changes is the projection.
+				m_settings.m_atlas_size = 512;
+				m_settings.m_max_shadow_lights = 1;
+				m_settings.m_shadow_distance = 120;
+				m_settings.m_use_lispsm = FALSE;
+				View3D_ShadowSettingsSet(ctx.m_window, m_settings);
+				ctx.m_controls.AddLabel(L"One 512 x 512 shadow map in both modes");
+				ctx.m_controls.AddCheckBox(L"LiSPSM (off: standard)", false, [this](bool on)
+				{
+					// Keep the camera, light and atlas fixed during the comparison.
+					m_settings.m_use_lispsm = on;
+					View3D_ShadowSettingsSet(m_ctx.m_window, m_settings);
+				});
+			}
+		};
+
 		// The kind of sky shown by the skybox demo
 		enum class ESky
 		{
@@ -685,6 +738,12 @@ namespace view3d_test
 	std::unique_ptr<IDemo> CreateShadowsDemo(DemoContext const& ctx)
 	{
 		return std::make_unique<ShadowsDemo>(ctx);
+	}
+	// Create the directional shadow projection comparison scene.
+	std::unique_ptr<IDemo> CreateLispsmDemo(DemoContext const& ctx)
+	{
+		// The scene owns its objects and controls until the next demo is selected.
+		return std::make_unique<LispsmDemo>(ctx);
 	}
 	std::unique_ptr<IDemo> CreateSkyboxDemo(DemoContext const& ctx)
 	{

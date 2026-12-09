@@ -119,12 +119,15 @@ float ShadowVisibility(Texture2D<float> atlas, SamplerComparisonState cmp_sample
 		ShadowView view = views[first + i];
 		float margin = view.bias.y * 0.5f + 1.0f;
 
-		// Perspective views have texels that grow with distance from the light, so their normal offset is scaled by that distance
-		float offset = DirectionalLight(light) ? view.bias.x : view.bias.x * length(light_to_pos.xyz);
+		// LiSPSM texels grow with clip W (one for standard directional views). Local light texels grow with distance from the light.
+		float offset = view.bias.x * (DirectionalLight(light) ? max(0.0f, mul(ws_pos, view.w2s).w) : length(light_to_pos.xyz));
 		float4 pos = float4(ws_pos.xyz + offset * norm, 1.0f);
 
 		// Project into the view
 		float4 ss_pos = mul(pos, view.w2s);
+		if (ss_pos.w <= 0.0f)
+			continue;
+
 		ss_pos.xyz /= ss_pos.w;
 		float2 uv = float2(0.5f + 0.5f * ss_pos.x, 0.5f - 0.5f * ss_pos.y);
 
@@ -136,7 +139,7 @@ float ShadowVisibility(Texture2D<float> atlas, SamplerComparisonState cmp_sample
 		// The blend ends at the filter-safe border. A receiver inside the view but outside this inset can still use its clamped sample
 		// if no coarser view covers it, rather than losing a valid shadow.
 		float2 inset = margin * texel / view.atlas_rect.xy;
-		bool inside = ss_pos.w > 0 && all(uv >= 0.0f) && all(uv <= 1.0f) && ss_pos.z >= 0.0f && ss_pos.z <= 1.0f;
+		bool inside = all(uv >= 0.0f) && all(uv <= 1.0f) && ss_pos.z >= 0.0f && ss_pos.z <= 1.0f;
 
 		// Missing coarse coverage must not discard a valid finer shadow or fade it to light.
 		if (!inside)

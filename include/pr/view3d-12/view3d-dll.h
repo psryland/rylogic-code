@@ -1016,6 +1016,7 @@ namespace pr
 			int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the full rate cascades. View and content changes wait for the cascade's turn. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
 			int   m_full_rate_cascade_count;      // The number of directional cascades, counting from the nearest, that refresh every frame. At least one
 			float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
+			BOOL  m_use_lispsm;                   // Warp directional cascades for perspective cameras. Spot and point projections are unchanged.
 		};
 		struct TextureOptions
 		{

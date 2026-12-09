@@ -1275,6 +1275,9 @@ namespace Rylogic.Gfx
 			/// <summary>Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.</summary>
 			public float MinCasterRadiusRatio;
 
+			/// <summary>Warp directional cascades for perspective cameras. Spot and point projections are unchanged.</summary>
+			public bool UseLiSPSM;
+
 			/// <summary>Default shadow settings</summary>
 			public static ShadowSettings Default()
 			{
