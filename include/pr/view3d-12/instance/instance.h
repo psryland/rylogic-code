@@ -49,6 +49,7 @@ namespace pr::rdr12
 		EmissiveScale,       // float - multiplies the material emissive colour; missing means 1
 		SoftDepth,           // float - depth over which transparent surfaces fade out in front of opaque surfaces; missing or zero means hard
 		AdditiveFraction,    // float - fraction of weighted transparent light that adds to the scene rather than blending over it; missing means 0
+		ShadowModelPtr,      // rdr::ModelPtr - the model drawn into shadow maps in place of 'ModelPtr'; missing or null means the instance's model
 	};
 
 	// Instance flags
@@ -117,6 +118,7 @@ namespace pr::rdr12
 			case EInstComp::EmissiveScale:       { return std::is_same_v<Comp, float>; }
 			case EInstComp::SoftDepth:           { return std::is_same_v<Comp, float>; }
 			case EInstComp::AdditiveFraction:    { return std::is_same_v<Comp, float>; }
+			case EInstComp::ShadowModelPtr:      { return std::is_same_v<Comp, ModelPtr>; }
 			default: { throw std::runtime_error("Unknown instance component type"); }
 		}
 	}
@@ -219,6 +221,9 @@ namespace pr::rdr12
 
 	// Return the skin override in this instance (if exists)
 	PosePtr FindPose(BaseInstance const& inst);
+
+	// Return the model to draw into shadow maps in place of the instance's model, or null if the instance's model casts its own shadow.
+	ModelPtr FindShadowModel(BaseInstance const& inst);
 
 	// Cast from a 'BaseInstance' pointer to an instance type
 	template <typename InstType> constexpr InstType const* cast(BaseInstance const* base_ptr)

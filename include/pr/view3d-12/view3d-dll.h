@@ -2931,6 +2931,12 @@ extern "C"
 	VIEW3D_API float __stdcall View3D_ObjectAdditiveFractionGet(pr::view3d::Object object, char const* name);
 	VIEW3D_API void __stdcall View3D_ObjectAdditiveFractionSet(pr::view3d::Object object, float fraction, char const* name);
 
+	// Set the model drawn into shadow maps in place of the model of 'object' or child objects matching 'name' (see LdrObject::Apply). The shadow model
+	// is the model of 'source' (not its children); null 'source' restores the object's own shadow. A simpler model makes shadow drawing cheaper while
+	// the object keeps its detail on screen. A skinned shadow model is posed by the object's pose, so it must use the same skeleton. Objects created
+	// as instances of 'object' copy the setting. Set it before adding the object to a scene, or remove and re-add the object after changing it.
+	VIEW3D_API void __stdcall View3D_ObjectShadowModelSet(pr::view3d::Object object, pr::view3d::Object source, char const* name);
+
 	// Resource batches ******************************
 
 	// Begin a resource batch on the calling thread. Until the matching 'View3D_ResourceBatchEnd', resource creation calls made on this thread

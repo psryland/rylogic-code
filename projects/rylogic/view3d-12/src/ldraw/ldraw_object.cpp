@@ -1177,6 +1177,26 @@ namespace pr::rdr12::ldraw
 		}, name);
 	}
 
+	// Return the shadow model of the first selected object.
+	ModelPtr LdrObject::ShadowModel(char const* name) const
+	{
+		// A missing selection reports the own-model shadow of a new object.
+		auto obj = Child(name);
+		return obj ? obj->m_shadow_model : nullptr;
+	}
+
+	// Set the model that the selected objects draw into shadow maps in place of their own model.
+	void LdrObject::ShadowModel(ModelPtr model, char const* name)
+	{
+		// Each selected instance holds its own reference, even when models are shared.
+		Apply([&](LdrObject* obj)
+		{
+			// The shadow map step reads this when the object is added to a scene.
+			obj->m_shadow_model = model;
+			return true;
+		}, name);
+	}
+
 	// Get/Set the reflectivity of this object or child objects matching 'name' (see Apply)
 	float LdrObject::Reflectivity(char const* name) const
 	{
