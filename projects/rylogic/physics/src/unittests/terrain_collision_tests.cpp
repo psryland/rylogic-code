@@ -1286,6 +1286,53 @@ namespace pr::physics::tests
 			PR_EXPECT(FEqlAbsolute(crowded.O2W().pos, before.pos, 1e-7f));
 		}
 
+		// Leaves whose combined samples exceed the candidate budget are split into batches that reuse the candidate storage, and every batch
+		// still resolves its own leaves.
+		PRUnitTestMethod(CandidateBatchesResolveEveryLeaf, Extended)
+		{
+			// Identical large boxes far apart, so each needs the same terrain impulse and none touch each other.
+			auto shape = collision::ShapeBox(v4(50, 50, 50, 0));
+			auto boxes = std::vector<RigidBody>{};
+			for (auto x : {-150.0f, -50.0f, 50.0f, 150.0f})
+			{
+				boxes.emplace_back(&shape, m4x4::Translation(x, 0, 24.995f), Inertia::Box(v4(25, 25, 25, 0), 1));
+				boxes.back().VelocityWS(v4::Zero(), v4(0, 0, -1, 0));
+			}
+
+			// Confirm that this population forms several batches, with candidate offsets restarting in each one.
+			auto& gpu = SharedTestGpu();
+			auto cache = ShapeCache{};
+			auto index = cache.GetOrAdd(shape);
+			auto packed = std::vector<GpuRigidBody>{};
+			for (auto const& box : boxes)
+				packed.push_back(PackDynamics(box, index));
+
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing);
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			log_stream() << std::format("Candidate batches: samples_per_box={} batches={}\n", world.m_ranges[index].m_sample_count, world.m_batches.size());
+			PR_EXPECT(world.m_batches.size() > 1);
+			for (auto const& batch : world.m_batches)
+				PR_EXPECT(world.m_instances[batch.m_first].m_candidate_offset == 0);
+
+			// Step through the engine and require the same arresting impulse on every box, including those in later batches.
+			auto engine = Engine(EngineConfig{.solver_iterations = 1, .push_out_iterations = 0, .velocity_baumgarte = 0, .selective_refresh_passes = 0}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
+			engine.Material(Material{.m_friction_static = 0, .m_elasticity_norm = 0});
+			engine.Terrain(FlatTerrain());
+			auto bodies = std::vector<RigidBody*>{};
+			for (auto& box : boxes)
+				bodies.push_back(&box);
+
+			engine.Step(0.00001f, bodies);
+			for (auto const& box : boxes)
+			{
+				log_stream() << std::format("Candidate batches: box x={:.1f} vz={:.6f}\n", box.O2W().pos.x, box.VelocityWS().lin.z);
+				PR_EXPECT(box.VelocityWS().lin.z > -0.1f);
+				PR_EXPECT(std::abs(box.VelocityWS().lin.z - boxes[0].VelocityWS().lin.z) < 1e-4f);
+			}
+		}
+
 		// Opposite sides of a hollow retain independent normals, and penetrating depth is the local tangent-plane distance.
 		PRUnitTestMethod(HollowNormalsAndDepth, Extended)
 		{

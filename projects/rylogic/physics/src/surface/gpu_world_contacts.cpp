@@ -26,6 +26,7 @@ namespace pr::physics
 			uint32_t m_block_groups;
 			float m_dt;
 			uint32_t m_speculative_only;
+			uint32_t m_instance_base;
 		};
 		static_assert(sizeof(GpuWorldContacts::Candidate) == 36, "Candidate must match the HLSL WorldCandidate stride");
 
@@ -315,8 +316,10 @@ namespace pr::physics
 		// Skip infinite-mass bodies and bodies whose collision filter rejects the world. Generate missing plans only when a shape first becomes dynamic.
 		m_instances.clear();
 		m_clamp_ranges.assign(bodies.size(), GpuDriftClampRange{});
-		m_max_samples[0] = m_max_samples[1] = 0;
-		auto candidate_total = uint64_t{0};
+		m_batches.clear();
+		auto batch_candidates = uint32_t{0};
+		auto candidate_count = uint32_t{1};
+		auto max_samples = uint32_t{0};
 		for (uint32_t i = 0; i != bodies.size(); ++i)
 		{
 			auto const& body = bodies[i];
@@ -350,17 +353,26 @@ namespace pr::physics
 						throw std::runtime_error("World contacts exceed 65535 convex instance groups");
 
 					// One dispatch group per sampled leaf in X, within the API's dimension limit; sample blocks use Y.
-					// Each leaf owns enough consecutive candidate slots for the larger of its two plans, so storage grows with the total
-					// sample count rather than with the instance count times the largest plan.
+					// Each leaf owns enough consecutive candidate slots for the larger of its two plans. Slots are claimed only within the current
+					// batch, and a leaf that would overflow the budget starts a new batch that reuses the same storage after the previous batch
+					// is dispatched. Storage therefore stays bounded however many large leaves are awake.
 					auto const terrain_samples = m_ranges[begin + child].m_sample_count;
 					auto const boundary_samples = m_ranges[begin + child + m_boundary_plan_offset].m_sample_count;
-					if ((candidate_total + std::max(terrain_samples, boundary_samples)) * sizeof(Candidate) > INT_MAX)
-						throw std::runtime_error("World-contact candidate storage exceeds addressable resource size");
+					auto const leaf_candidates = std::max(terrain_samples, boundary_samples);
+					if (m_batches.empty() || uint64_t(batch_candidates) + leaf_candidates > m_candidate_budget)
+					{
+						m_batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, {0, 0}});
+						batch_candidates = 0;
+					}
 
-					m_instances.push_back(Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), s_cast<uint32_t>(candidate_total)});
-					m_max_samples[0] = std::max(m_max_samples[0], terrain_samples);
-					m_max_samples[1] = std::max(m_max_samples[1], boundary_samples);
-					candidate_total += std::max(terrain_samples, boundary_samples);
+					auto& batch = m_batches.back();
+					m_instances.push_back(Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), batch_candidates});
+					batch.m_count += 1;
+					batch.m_max_samples[0] = std::max(batch.m_max_samples[0], terrain_samples);
+					batch.m_max_samples[1] = std::max(batch.m_max_samples[1], boundary_samples);
+					batch_candidates += leaf_candidates;
+					candidate_count = std::max(candidate_count, batch_candidates);
+					max_samples = std::max(max_samples, leaf_candidates);
 				}
 			}
 			m_clamp_ranges[i].count = s_cast<uint32_t>(m_instances.size()) - m_clamp_ranges[i].first;
@@ -370,14 +382,13 @@ namespace pr::physics
 		if (full_replan)
 			std::erase_if(m_plan_cache, [this](auto const& entry) { return entry.second.m_generation != m_plan_generation; });
 
-		// Each dispatch's 64-sample blocks must fit within the API's Y-dimension limit.
-		auto const max_samples = std::max(m_max_samples[0], m_max_samples[1]);
+		// Each dispatch's 64-sample blocks must fit within the API's Y-dimension limit. A single leaf within that limit also fits
+		// addressable candidate storage, so the largest batch, which exceeds the budget only when it holds one such leaf, always fits too.
 		if ((uint64_t(max_samples) + 63) / 64 > 65535)
 			throw std::runtime_error("World-contact sample blocks exceed the dispatch Y-dimension limit");
 
-		// Reserve the candidate slots that the instances claimed above.
-		auto const candidate_count = std::max<size_t>(1, s_cast<size_t>(candidate_total));
-		if (!m_candidates || m_candidates->GetDesc().Width < candidate_count * sizeof(Candidate))
+		// Reserve the candidate slots of the largest batch; every batch reuses them in turn.
+		if (!m_candidates || m_candidates->GetDesc().Width < uint64_t(candidate_count) * sizeof(Candidate))
 		{
 			// Grow geometrically, within the addressable limit, so that slowly increasing instance counts rarely reallocate.
 			auto const capacity = m_candidates ? s_cast<int>(m_candidates->GetDesc().Width / sizeof(Candidate)) : 0;
@@ -491,39 +502,42 @@ namespace pr::physics
 		// Launch enough sample groups to fill the GPU, but no more. Each group strides over the leaf's 64-sample blocks, so a large population
 		// whose leaves mostly fail the eligibility test does not pay launch and eligibility costs once per block.
 		auto const boundary = m_boundary.value_or(CylindricalBoundaryConfig{});
-		auto const max_samples = m_max_samples[mode];
-		auto const instance_count = s_cast<uint32_t>(m_instances.size());
-		auto const block_count = std::max<uint32_t>(1, (max_samples + 63) / 64);
-		auto const block_groups = std::clamp<uint32_t>((TargetSampleGroups + instance_count - 1) / instance_count, 1, block_count);
-		auto const constants = Constants{
-			.m_endpoint = s_cast<uint32_t>(endpoint), .m_max_contacts = s_cast<uint32_t>(max_contacts), .m_plan_offset = mode == 0 ? 0 : m_boundary_plan_offset,
-			.m_height_upper = m_height_upper, .m_sleeping_enabled = sleeping_enabled ? 1 : 0, .m_island_count = island_count,
-			.m_mode = s_cast<uint32_t>(mode), .m_material = s_cast<uint32_t>(boundary.m_material_id),
-			.m_centre_x = boundary.m_centre_x, .m_centre_y = boundary.m_centre_y, .m_radius = boundary.m_radius,
-			.m_spacing = boundary.m_surface_spacing, .m_block_groups = block_groups, .m_dt = dt,
-			.m_speculative_only = dispatch == nullptr ? 1u : 0u};
-
-		// Both stages bind the same constants and resources. The sample stage evaluates every sample in parallel; selection then
-		// reads the stored candidates after a UAV barrier, so results match a serial walk of each plan.
-		for (auto* step : {&m_pipeline.m_samples, &m_pipeline.m_step})
+		for (auto const& batch : m_batches)
 		{
-			job.m_cmd_list.SetPipelineState(step->m_pso.get());
-			job.m_cmd_list.SetComputeRootSignature(step->m_sig.get());
-			job.m_cmd_list.AddComputeRoot32BitConstants(constants);
-			for (auto resource : {bodies, shapes, m_recipe.get(), m_plans.get(), m_patch_buffer.get(), m_instance_buffer.get(), sleep_islands, m_local_recipe.get(), m_local_decals.get(), m_local_exclusions.get()})
-				job.m_cmd_list.AddComputeRootShaderResourceView(resource);
+			// Size the sample groups per batch because batches differ in leaf count and plan size.
+			auto const block_count = std::max<uint32_t>(1, (batch.m_max_samples[mode] + 63) / 64);
+			auto const block_groups = std::clamp<uint32_t>((TargetSampleGroups + batch.m_count - 1) / batch.m_count, 1, block_count);
+			auto const constants = Constants{
+				.m_endpoint = s_cast<uint32_t>(endpoint), .m_max_contacts = s_cast<uint32_t>(max_contacts), .m_plan_offset = mode == 0 ? 0 : m_boundary_plan_offset,
+				.m_height_upper = m_height_upper, .m_sleeping_enabled = sleeping_enabled ? 1 : 0, .m_island_count = island_count,
+				.m_mode = s_cast<uint32_t>(mode), .m_material = s_cast<uint32_t>(boundary.m_material_id),
+				.m_centre_x = boundary.m_centre_x, .m_centre_y = boundary.m_centre_y, .m_radius = boundary.m_radius,
+				.m_spacing = boundary.m_surface_spacing, .m_block_groups = block_groups, .m_dt = dt,
+				.m_speculative_only = dispatch == nullptr ? 1u : 0u, .m_instance_base = batch.m_first};
 
-			// Bind append destinations and candidate storage after the read-only streams in root-signature order.
-			for (auto resource : {counters, contacts, m_status.get(), m_candidates.get(), m_clamps.get()})
-				job.m_cmd_list.AddComputeRootUnorderedAccessView(resource);
+			// Both stages bind the same constants and resources. The sample stage evaluates every sample in parallel; selection then
+			// reads the stored candidates after a UAV barrier, so results match a serial walk of each plan. The barrier after selection
+			// also lets the next batch overwrite the shared candidate storage.
+			for (auto* step : {&m_pipeline.m_samples, &m_pipeline.m_step})
+			{
+				job.m_cmd_list.SetPipelineState(step->m_pso.get());
+				job.m_cmd_list.SetComputeRootSignature(step->m_sig.get());
+				job.m_cmd_list.AddComputeRoot32BitConstants(constants);
+				for (auto resource : {bodies, shapes, m_recipe.get(), m_plans.get(), m_patch_buffer.get(), m_instance_buffer.get(), sleep_islands, m_local_recipe.get(), m_local_decals.get(), m_local_exclusions.get()})
+					job.m_cmd_list.AddComputeRootShaderResourceView(resource);
 
-			// One group per leaf for selection; the sample stage adds 'block_groups' Y groups that share the leaf's 64-sample blocks.
-			auto const blocks = step == &m_pipeline.m_samples ? s_cast<int>(block_groups) : 1;
-			job.m_cmd_list.Dispatch(s_cast<int>(m_instances.size()), blocks, 1);
-			job.m_barriers.UAV(m_candidates.get());
-			job.m_barriers.UAV(m_status.get());
-			job.m_barriers.UAV(m_clamps.get());
-			job.m_barriers.Commit();
+				// Bind append destinations and candidate storage after the read-only streams in root-signature order.
+				for (auto resource : {counters, contacts, m_status.get(), m_candidates.get(), m_clamps.get()})
+					job.m_cmd_list.AddComputeRootUnorderedAccessView(resource);
+
+				// One group per leaf for selection; the sample stage adds 'block_groups' Y groups that share the leaf's 64-sample blocks.
+				auto const blocks = step == &m_pipeline.m_samples ? s_cast<int>(block_groups) : 1;
+				job.m_cmd_list.Dispatch(s_cast<int>(batch.m_count), blocks, 1);
+				job.m_barriers.UAV(m_candidates.get());
+				job.m_barriers.UAV(m_status.get());
+				job.m_barriers.UAV(m_clamps.get());
+				job.m_barriers.Commit();
+			}
 		}
 
 		// A clamp-only refresh appends no contacts, so the solver's dispatch arguments are unchanged.
