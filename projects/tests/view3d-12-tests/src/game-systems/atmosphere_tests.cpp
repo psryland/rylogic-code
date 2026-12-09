@@ -527,6 +527,137 @@ namespace pr::game_systems::tests
 			PR_EXPECT(small_ms >= 0.0);
 			PR_EXPECT(large_ms >= 0.0);
 		}
+
+		PRUnitTestMethod(GameShapedStepCost, Stress)
+		{
+			// Time a large terrain-following domain with a round active area, a quarter of a million tracers, and the game's light pressure settings.
+			// Each component runs alone on an otherwise idle queue, so the wall time per step is close to its exclusive GPU cost.
+			// Set PR_GPU_STAMPS and PR_PIX_DETAIL=1 for a per-phase breakdown of the solver step.
+			// Record on the shared job so no other permanently open job region blocks the GPU stamp report.
+			auto& gpu = SharedTestGpu();
+			auto& job = gpu.m_job;
+			auto const cells = iv3{ 252, 252, 6 };
+			auto floors = std::vector<float>(cells.x * cells.y, 0.0f);
+			auto active = std::vector<uint8_t>(cells.x * cells.y, 0);
+			for (int y = 0; y != cells.y; ++y)
+			{
+				// Hills of up to 150 m inside a round dish; columns outside the dish take their air from outside.
+				for (int x = 0; x != cells.x; ++x)
+				{
+					auto const px = (x + 0.5f) / cells.x - 0.5f;
+					auto const py = (y + 0.5f) / cells.y - 0.5f;
+					floors[y * cells.x + x] = 150.0f * std::max(0.0f, std::sin(px * 20.0f) * std::cos(py * 17.0f));
+					active[y * cells.x + x] = px * px + py * py < 0.25f ? 1 : 0;
+				}
+			}
+			auto config = AtmosphereConfig{
+				.m_grid = AtmosphereGrid{ .m_cell_count = cells, .m_origin = v4{ -0.5f * cells.x * 32.0f, -0.5f * cells.y * 32.0f, 0.0f, 1.0f }, .m_dx = 32.0f, .m_lid_z = 250.0f, .m_first_layer_thickness = 5.0f, .m_floor_heights = std::move(floors), .m_active_columns = std::move(active) },
+				.m_boundaries = AtmosphereBoundaries{ .m_x_min = EAtmosphereBoundary::Open, .m_x_max = EAtmosphereBoundary::Open, .m_y_min = EAtmosphereBoundary::Open, .m_y_max = EAtmosphereBoundary::Open, .m_z_min = EAtmosphereBoundary::Solid, .m_z_max = EAtmosphereBoundary::Solid },
+				.m_wall_drag = AtmosphereWallDrag{ .m_z_min = 0.02f },
+				.m_reference = AtmosphereReferenceProfile{ .m_temperature_at_origin = 288.0f, .m_lapse_rate = -0.004f, .m_min_temperature = 250.0f },
+				.m_floor_exchange_rate = 0.01f,
+				.m_lid_temperature = 287.0f,
+				.m_lid_relaxation_rate = 0.01f,
+				.m_pressure_vcycles = 1,
+				.m_pressure_pre_smooth = 2,
+				.m_pressure_post_smooth = 2,
+				.m_pressure_coarse_smooth = 4,
+				.m_open_edge_band = 0,
+				.m_vertical_viscosity = 20.0f,
+			};
+			auto solver = AtmosphereSolver{ gpu, config, &SharedTestShaderCache() };
+			auto tracers = AtmosphereTracers{ solver, gpu, AtmosphereTracerConfig{ .m_particle_count = 262'144, .m_seed = 1, .m_max_age = 20.0f, .m_break_density = 0.25f, .m_upper_density = 0.0f, .m_break_height = 0.07f }, &SharedTestShaderCache() };
+			PR_EXPECT(solver.SetOutsideAir(UniformOutsideAir(solver.Config().m_grid, v2{ 6.0f, 2.0f })).Accepted());
+			gpu.m_job.Run();
+
+			// Spin up the wind so the timed steps see moving air, then time each component alone and the whole step together.
+			// Each part of a step is submitted alone, as the game does, so the fingerprint below also checks that splitting a step changes no result.
+			auto const dt = 4.0f / 60.0f;
+			for (int i = 0; i != 60; ++i)
+			{
+				PR_EXPECT(solver.BeginStep(job, dt).Accepted());
+				job.Run();
+				while (solver.StepRecording())
+				{
+					solver.ContinueStep(job);
+					job.Run();
+				}
+				tracers.Advect(job, dt);
+				job.Run();
+			}
+
+			// Print a hash of the spun-up fields and particles, so a change that should not alter results can be checked against an earlier build.
+			{
+				auto const state = solver.ReadBack(job);
+				auto const particles = tracers.ReadBack(job);
+				auto hash = 14695981039346656037ull;
+				std::printf("Atmosphere game-shaped fingerprints u v w T p: ");
+				auto const mix = [&](void const* data, size_t size)
+				{
+					// FNV-1a over the raw bytes, so any bit difference changes the hash.
+					for (auto p = static_cast<uint8_t const*>(data), end = p + size; p != end; ++p)
+						hash = (hash ^ *p) * 1099511628211ull;
+				};
+				for (auto const* field : { &state.m_u_faces, &state.m_v_faces, &state.m_w_faces, &state.m_temperature, &state.m_pressure })
+				{
+					// Report each field separately so a difference can be traced to the phase that writes it.
+					hash = 14695981039346656037ull;
+					mix(field->data(), field->size() * sizeof(float));
+					std::printf("%016llx ", hash);
+				}
+				hash = 14695981039346656037ull;
+				mix(particles.data(), particles.size() * sizeof(AtmosphereTracerParticle));
+				std::printf("tracers %016llx\n", hash);
+			}
+			auto const time = [&](int steps, auto record)
+			{
+				// Average the synchronous wall time of 'steps' submissions.
+				auto const beg = std::chrono::steady_clock::now();
+				for (int i = 0; i != steps; ++i)
+				{
+					record();
+					job.Run();
+				}
+				auto const end = std::chrono::steady_clock::now();
+				return std::chrono::duration<double, std::milli>(end - beg).count() / steps;
+			};
+			auto const empty_ms = time(200, [&] {});
+			auto const solver_ms = time(300, [&] { PR_EXPECT(solver.Step(job, dt).Accepted()); });
+			auto const tracers_ms = time(300, [&] { tracers.Advect(job, dt); });
+			auto const all_ms = time(1500, [&] { PR_EXPECT(solver.Step(job, dt).Accepted()); tracers.Advect(job, dt); });
+			std::printf("Atmosphere game-shaped 252x252x6 wall ms per submission: empty %.3f, solver %.3f, tracers %.3f, solver+tracers %.3f\n", empty_ms, solver_ms, tracers_ms, all_ms);
+			PR_EXPECT(all_ms >= 0.0);
+
+			// Time each part of a split step, which bounds how long one atmosphere submission holds the GPU.
+			auto part_ms = std::vector<double>{};
+			for (int i = 0; i != 300; ++i)
+			{
+				// Each part is submitted and waited for alone.
+				auto part = size_t{};
+				auto const run_part = [&](auto record)
+				{
+					// Accumulate the wall time of this part index.
+					auto const beg = std::chrono::steady_clock::now();
+					record();
+					job.Run();
+					auto const end = std::chrono::steady_clock::now();
+					if (part == part_ms.size())
+						part_ms.push_back(0.0);
+
+					part_ms[part++] += std::chrono::duration<double, std::milli>(end - beg).count() / 300;
+				};
+				run_part([&] { PR_EXPECT(solver.BeginStep(job, dt).Accepted()); });
+				while (solver.StepRecording())
+					run_part([&] { solver.ContinueStep(job); });
+
+				run_part([&] { tracers.Advect(job, dt); });
+			}
+			std::printf("Atmosphere game-shaped split step wall ms per part:");
+			for (auto ms : part_ms)
+				std::printf(" %.3f", ms);
+
+			std::printf("\n");
+		}
 	};
 
 

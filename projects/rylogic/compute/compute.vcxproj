@@ -75,6 +75,7 @@
     <ClInclude Include="$(RylogicRoot)include\pr\compute\gpu.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\particle_collision\collision_builder.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\particle_collision\particle_collision.h" />
+    <ClInclude Include="$(RylogicRoot)include\pr\compute\merge_sort\merge_sort.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\radix_sort\radix_sort.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\spatial_partition\spatial_partition.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\resource\descriptor_store.h" />
@@ -114,6 +115,7 @@
     <None Include="src\compute\spatial_partition\spatial_partition.hlsli" />
     <FxCompile Include="src\compute\fluid_simulation\fluid_simulation.hlsl" EntryPointName="ApplyForces" />
     <FxCompile Include="src\compute\particle_collision\particle_collision.hlsl" EntryPointName="Integrate" />
+    <FxCompile Include="src\compute\merge_sort\merge_sort.hlsl" EntryPointName="MergePass" />
     <FxCompile Include="src\compute\radix_sort\radix_sort.hlsl" EntryPointName="SweepDown" />
     <FxCompile Include="src\compute\spatial_partition\spatial_partition.hlsl" EntryPointName="BuildLookup" />
   </ItemGroup>

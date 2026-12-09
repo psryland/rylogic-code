@@ -2586,10 +2586,14 @@ extern "C"
 	// Destroy an atmosphere after waiting up to 'timeout_ms' for its GPU work. Fails with Timeout, leaving the handle valid, when the GPU work does not finish in time.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereDestroy(pr::view3d::Atmosphere atmosphere, uint32_t timeout_ms);
 
-	// Submit one step, and tracer advection when tracers exist, without waiting for the GPU. Fails with StepPending while a step is in flight.
+	// Submit the first part of one step without waiting for the GPU. PollStep and CompleteStep submit the remaining parts, which include tracer advection
+	// when tracers exist. Fails with StepPending while a step is in flight.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereBeginStep(pr::view3d::Atmosphere atmosphere, pr::view3d::AtmosphereStepDesc const* step);
 
-	// Finish the step in flight if the GPU has completed it, without waiting. 'idle' is set to 1 when no step is in flight after the call.
+	// Without waiting: once the GPU has completed the last submitted part of the step in flight, submit its next part, or finish the step after its last part.
+	// Call it regularly while a step is in flight, because each call submits at most one part. 'idle' is set to 1 when no step is in flight after the call.
+	// With one pressure V-cycle, a step has up to four parts (the V-cycle's restriction, coarse solve, and correction, then the tracer, probe, and surface
+	// wind work), so it finishes no sooner than the fourth poll after BeginStep.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmospherePollStep(pr::view3d::Atmosphere atmosphere, int32_t* idle);
 
 	// Copy the probe samples of the last finished step, in the order of its probes. 'required' is the sample count, which is zero before the
@@ -2602,7 +2606,7 @@ extern "C"
 	// a step is in flight.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereSurfaceWindCopy(pr::view3d::Atmosphere atmosphere, pr::view3d::Vec2* wind, uint32_t capacity, uint32_t* required);
 
-	// Wait for and finish the step in flight. Fails with NoStepPending when there is none.
+	// Submit any remaining parts of the step in flight, then wait for and finish it. Fails with NoStepPending when there is none.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereCompleteStep(pr::view3d::Atmosphere atmosphere);
 
 	// Change the column floor heights (one per column, as in AtmosphereDesc) and remap the air in changed columns. Blocks; requires no step in flight.

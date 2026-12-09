@@ -467,6 +467,61 @@ namespace pr::game_systems::tests
 			Step(*record, 1);
 		}
 
+		// Polling submits a step in separate parts. On a grid with levels above the fused coarse solve, each part must be its own submission,
+		// and the polled step must give exactly the field, probe samples, and surface wind that one 'CompleteStep' gives.
+		PRUnitTestMethod(PolledStepPartsMatchCompleteStep, Quick)
+		{
+			// A 40x40 grid has two separately dispatched levels (40 and 20 columns) above the fused 10-column level, so its V-cycle splits into three parts.
+			auto config = RecordConfig();
+			config.m_grid.m_cell_count = iv3{ 40, 40, 4 };
+			auto const columns = config.m_grid.ColumnCount();
+			auto const tracers = atmosphere::AtmosphereTracerConfig{ .m_particle_count = 64, .m_seed = 1 };
+			auto make = [&]
+			{
+				// Both records start from the same state.
+				auto record = std::unique_ptr<AtmosphereRecord, CloseRecord>(new AtmosphereRecord(SharedTestGpu().m_gpu.device(), config, tracers, &SharedTestShaderCache()));
+				record->Initialise();
+				auto const air = std::vector<AtmosphereOutsideAir>(columns, AtmosphereOutsideAir{ .m_wind = { 1.5f, 0.5f }, .m_temperature_offset = 2.0f, .m_reserved = 0.0f });
+				record->SetOutsideAir(air.data(), columns);
+				return record;
+			};
+			auto polled = make();
+			auto completed = make();
+
+			// Step both records with a heat source, a probe, and surface wind, so every part's work affects the compared outputs.
+			auto const heat = AtmosphereHeatSource{ .m_centre = { 20.0f, 20.0f, 1.0f, 1.0f }, .m_radius = 4.0f, .m_heating_rate = 2.0f, .m_target_temperature = 300.0f, .m_relaxation_rate = 0.1f };
+			auto const probe = Vector4{ 20.0f, 20.0f, 1.0f, 1.0f };
+			auto const desc = AtmosphereStepDesc{ .m_dt = 0.1f, .m_heat_source_count = 1, .m_heat_sources = &heat, .m_probe_count = 1, .m_surface_wind_height = 1.0f, .m_probes = &probe };
+			for (int step = 0; step != 3; ++step)
+			{
+				// Poll until idle, counting submissions: the first part, then the coarse solve, the correction, and the tracer, probe, and surface wind work.
+				auto& gsync = polled->m_gpu.m_job.m_gsync;
+				auto const first = gsync.LastAddedSyncPoint();
+				polled->BeginStep(desc);
+				while (!polled->PollStep())
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+				PR_EXPECT(gsync.LastAddedSyncPoint() == first + 4);
+
+				completed->BeginStep(desc);
+				completed->CompleteStep();
+			}
+
+			// Every output matches bit for bit.
+			PR_EXPECT(SameCells(ReadCells(*polled), ReadCells(*completed)));
+			auto required = std::uint32_t{};
+			auto polled_probe = AtmosphereProbeSample{};
+			auto completed_probe = AtmosphereProbeSample{};
+			polled->CopyProbes(&polled_probe, 1, required);
+			completed->CopyProbes(&completed_probe, 1, required);
+			PR_EXPECT(required == 1 && std::memcmp(&polled_probe, &completed_probe, sizeof(AtmosphereProbeSample)) == 0);
+			auto polled_wind = std::vector<Vector2>(columns);
+			auto completed_wind = std::vector<Vector2>(columns);
+			polled->CopySurfaceWind(polled_wind.data(), static_cast<std::uint32_t>(columns), required);
+			completed->CopySurfaceWind(completed_wind.data(), static_cast<std::uint32_t>(columns), required);
+			PR_EXPECT(required == static_cast<std::uint32_t>(columns) && std::memcmp(polled_wind.data(), completed_wind.data(), columns * sizeof(Vector2)) == 0);
+		}
+
 		// An invalid heat source is rejected by the solver's step checks, after the inputs are converted but before anything is recorded.
 		PRUnitTestMethod(RejectedHeatSourceRecordsNoWork, Quick)
 		{

@@ -72,8 +72,16 @@ namespace pr::game_systems::atmosphere
 		// The tracer slot holding the particles from the last finished step, or from creation. A step in flight writes a different slot.
 		int m_published_slot;
 
-		// The step in flight on the GPU, if any.
+		// The last submitted part of the step in flight on the GPU, if any.
 		GpuJob::RunHandle m_pending;
+
+		// The inputs of the step in flight that its last part uses. That part advects the tracers and samples the probes and surface wind.
+		float m_step_dt;
+		std::vector<v4> m_step_probes;
+		float m_step_surface_wind_height;
+
+		// True once every part of the step in flight has been submitted.
+		bool m_step_submitted;
 
 		// The probe samples of the last finished step.
 		std::vector<atmosphere::AtmosphereProbeSample> m_probe_samples;
@@ -100,13 +108,16 @@ namespace pr::game_systems::atmosphere
 		// Close without publishing results. The HRESULT and caller-owned timeout have the same contract as GpuJob::TryClose.
 		HRESULT TryClose(DWORD timeout) noexcept;
 
-		// Record and submit one step. Throws AtmosphereException with EStatus::StepPending while a step is in flight.
+		// Record and submit the first part of one step. Later parts are submitted by PollStep and CompleteStep.
+		// Throws AtmosphereException with EStatus::StepPending while a step is in flight.
 		void BeginStep(AtmosphereStepDesc const& step);
 
-		// Finish the step in flight if the GPU has executed it. Returns true when no step is in flight.
+		// Submit the next part of the step in flight once the GPU has executed the previous part, or finish the step after its last part.
+		// Never waits. Returns true when no step is in flight. Each call submits at most one part, so the GPU runs the step in short pieces.
 		bool PollStep();
 
-		// Wait for and finish the step in flight. Throws AtmosphereException with EStatus::NoStepPending when there is none.
+		// Submit every remaining part of the step in flight, then wait for and finish it.
+		// Throws AtmosphereException with EStatus::NoStepPending when there is none.
 		void CompleteStep();
 
 		// Copy the probe samples of the last finished step. 'required' receives the sample count, even when 'capacity' is too small.
@@ -141,7 +152,10 @@ namespace pr::game_systems::atmosphere
 		// True while a submitted step has not been finished.
 		bool Pending() const;
 
-		// Wait for the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
+		// Record the next part of the step in flight into the job: the next solver part while any remain, then the tracer, probe, and surface wind work.
+		void RecordNextPart();
+
+		// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
 		void FinishStep();
 
 		// Run 'op' as one ABI call. 'op' returns its own rejection, which is thrown as an AtmosphereException and leaves the atmosphere usable.

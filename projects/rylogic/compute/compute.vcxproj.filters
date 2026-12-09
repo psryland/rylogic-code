@@ -16,6 +16,9 @@
     <Filter Include="src\compute">
       <UniqueIdentifier>{4c35f14d-0188-4f8e-a230-24725e5b7a68}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\compute\merge_sort">
+      <UniqueIdentifier>{3e9979c8-f732-4381-afc0-7b54a17379b2}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\compute\radix_sort">
       <UniqueIdentifier>{8be39e4f-8ef2-4958-a815-d450928f76bc}</UniqueIdentifier>
     </Filter>
@@ -39,6 +42,9 @@
     </Filter>
     <Filter Include="pr\compute\particle_collision">
       <UniqueIdentifier>{d97c919e-84d7-4775-85bb-8593e1ed91b7}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="pr\compute\merge_sort">
+      <UniqueIdentifier>{1ff1e429-6c52-491c-b53d-1e85af6c87ad}</UniqueIdentifier>
     </Filter>
     <Filter Include="pr\compute\radix_sort">
       <UniqueIdentifier>{79727046-7f04-4c4e-866e-3e74c4a72e50}</UniqueIdentifier>
@@ -70,6 +76,9 @@
     </FxCompile>
     <FxCompile Include="src\compute\particle_collision\particle_collision.hlsl">
       <Filter>src\compute\particle_collision</Filter>
+    </FxCompile>
+    <FxCompile Include="src\compute\merge_sort\merge_sort.hlsl">
+      <Filter>src\compute\merge_sort</Filter>
     </FxCompile>
     <FxCompile Include="src\compute\radix_sort\radix_sort.hlsl">
       <Filter>src\compute\radix_sort</Filter>
@@ -139,6 +148,9 @@
     </ClInclude>
     <ClInclude Include="$(RylogicRoot)include\pr\compute\particle_collision\particle_collision.h">
       <Filter>pr\compute\particle_collision</Filter>
+    </ClInclude>
+    <ClInclude Include="$(RylogicRoot)include\pr\compute\merge_sort\merge_sort.h">
+      <Filter>pr\compute\merge_sort</Filter>
     </ClInclude>
     <ClInclude Include="$(RylogicRoot)include\pr\compute\radix_sort\radix_sort.h">
       <Filter>pr\compute\radix_sort</Filter>

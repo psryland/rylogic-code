@@ -302,7 +302,6 @@ namespace pr::physics::tests
 			auto const poison_order = std::vector<uint32_t>(capacity, 0xdeadbeefU);
 			ID3D12Resource const* sort_scratch = nullptr;
 			ID3D12Resource const* payload_scratch = nullptr;
-			ID3D12Resource const* histogram = nullptr;
 			for (auto count : {capacity, 0, 1, 63, 64, 65, 4097, 7679, 7680, 7681, capacity, 0, 17})
 			{
 				// Grow once, then retain the large allocation while the current pass becomes compact, including a clamped attempted-count case.
@@ -368,15 +367,27 @@ namespace pr::physics::tests
 					}
 				}
 
-				// Every radix pass must use the clamped live count and its partition grid, including zero work after a full-capacity pass.
-				auto const blocks = static_cast<uint32_t>((count + 7679) / 7680);
-				for (auto pass = 0; pass != ContactSorter::RadixPasses; ++pass)
+				// The tile and merge records must use the clamped live count, including zero work after a full-capacity pass.
+				// Merge records cover the passes the bound clamp could need; only the trailing passes the live count needs have groups.
+				auto const pass_count = [](int n)
 				{
-					auto const* partial = arguments.ptr<uint32_t>() + (pass * ContactSorter::IndirectArgumentsPerPass + 1) * (ContactSorter::IndirectArgumentStride / sizeof(uint32_t));
-					auto const* scan = partial + ContactSorter::IndirectArgumentStride / sizeof(uint32_t);
-					PR_EXPECT(partial[0] == static_cast<uint32_t>(count) && partial[2] == blocks);
-					PR_EXPECT(partial[4] == blocks && partial[5] == 1 && partial[6] == 1);
-					PR_EXPECT(scan[2] == blocks && scan[4] == (count != 0 ? 256U : 0U));
+					auto const tiles = static_cast<uint32_t>((n + ContactSorter::TileSize - 1) / ContactSorter::TileSize);
+					return tiles > 1 ? std::bit_width(tiles - 1) : 0;
+				};
+				auto const stride = ContactSorter::IndirectArgumentStride / sizeof(uint32_t);
+				auto const* records = arguments.ptr<uint32_t>();
+				auto const tiles = static_cast<uint32_t>((count + ContactSorter::TileSize - 1) / ContactSorter::TileSize);
+				auto const passes = pass_count(count);
+				auto const max_passes = pass_count(std::max(1, count));
+				PR_EXPECT(records[0] == static_cast<uint32_t>(count) && records[2] == static_cast<uint32_t>(passes & 1));
+				PR_EXPECT(records[4] == tiles && records[5] == 1 && records[6] == 1);
+				for (auto k = 0; k != max_passes; ++k)
+				{
+					auto const* record = records + (1 + k) * stride;
+					auto const live = k + passes >= max_passes;
+					PR_EXPECT(record[0] == static_cast<uint32_t>(count));
+					PR_EXPECT(record[1] == (live ? ContactSorter::TileSize << (k + passes - max_passes) : 0U));
+					PR_EXPECT(record[4] == (live ? static_cast<uint32_t>((count + ContactSorter::MergeThreads - 1) / ContactSorter::MergeThreads) : 0U));
 				}
 
 				// Shrinking and regrowing the current-pass clamp must not churn the retained scratch allocations.
@@ -385,10 +396,8 @@ namespace pr::physics::tests
 				{
 					sort_scratch = sorter.m_sort[1].get();
 					payload_scratch = sorter.m_payload[1].get();
-					histogram = sorter.m_pass_histogram.get();
 				}
 				PR_EXPECT(sorter.m_sort[1].get() == sort_scratch && sorter.m_payload[1].get() == payload_scratch);
-				PR_EXPECT(sorter.m_pass_histogram.get() == histogram);
 				PR_EXPECT(sorter.m_size == std::max(1, count));
 			}
 		}
