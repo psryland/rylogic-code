@@ -10,6 +10,7 @@ function New-CIFixture([string]$Root)
 		@{ Name = 'other'; References = @() },
 		@{ Name = 'other_app'; References = @('other') },
 		@{ Name = 'p3d'; References = @() },
+		@{ Name = 'code_sync'; References = @() },
 		@{ Name = 'linked'; References = @(); Source = '$(RylogicRoot)projects\core\shared.cpp' },
 		@{ Name = 'aggregate'; References = @('core', 'app', 'consumer', 'other', 'linked') }
 	)
@@ -26,6 +27,10 @@ function New-CIFixture([string]$Root)
 		if ($name -eq 'p3d')
 		{
 			$paths[$name] = 'projects\tools\p3d\p3d.vcxproj'
+		}
+		if ($name -eq 'code_sync')
+		{
+			$paths[$name] = 'projects\tools\code_sync\code_sync.vcxproj'
 		}
 		$ids[$name] = '{' + [guid]::NewGuid().ToString().ToUpperInvariant() + '}'
 	}
@@ -66,6 +71,27 @@ function Assert-CI($Condition, [string]$Message)
 	}
 }
 
+# Verify implicit CodeSync consumers retain full builds without widening documentation-only changes.
+function Test-CodeSyncSelection([string]$Solution)
+{
+	# Both sides of a rename must preserve the shared tool's implicit consumers.
+	foreach ($change in @(
+		@{ filename = 'projects/tools/code_sync/src/main.cpp' },
+		@{ filename = 'projects/core/moved.cpp'; previous_filename = 'projects/tools/code_sync/src/main.cpp'; status = 'renamed' },
+		@{ filename = 'projects/tools/code_sync/src/main.cpp'; previous_filename = 'projects/core/moved.cpp'; status = 'renamed' }
+	))
+	{
+		# Full selection must include unrelated projects and the packaging validation root.
+		$selection = Get-CISelection $Solution @($change)
+		Assert-CI ($selection.Mode -eq 'Full' -and $selection.Reason -like 'Shared or build input: projects\tools\code_sync\*') 'CodeSync changes must be classified as shared build inputs.'
+		Assert-CI ($selection.Projects.Count -eq 9 -and $selection.Projects -contains 'build\nuget\Rylogic.Native.Dev.vcxproj') 'CodeSync changes must retain every original build root.'
+	}
+
+	# Documentation under the shared tool keeps the existing no-build behavior.
+	$selection = Get-CISelection $Solution @(@{ filename = 'projects/tools/code_sync/README.md' })
+	Assert-CI ($selection.Mode -eq 'Affected' -and !$selection.Projects.Count) 'CodeSync documentation alone should not require a build.'
+}
+
 # Keep comparison tests offline and record the actual immutable endpoint requested.
 function gh
 {
@@ -84,6 +110,7 @@ try
 {
 	New-CIFixture $root
 	$solution = Join-Path $root 'Rylogic.sln'
+	Test-CodeSyncSelection $solution
 
 	# Consumer closure must precede prerequisite closure, or unrelated consumers of common prerequisites get selected.
 	$selection = Get-CISelection $solution @(@{ filename = 'projects/core/main.cpp' })
@@ -107,10 +134,10 @@ try
 	{
 		$selection = Get-CISelection $solution @(@{ filename = $file })
 		Assert-CI ($selection.Mode -eq 'Full') "Expected full selection for $file."
-		Assert-CI ($selection.Projects.Count -eq 8) "Full selection omitted projects for $file."
+		Assert-CI ($selection.Projects.Count -eq 9) "Full selection omitted projects for $file."
 	}
 	$selection = Get-CISelection $solution @() 'Non-PR run'
-	Assert-CI ($selection.Mode -eq 'Full' -and $selection.Projects.Count -eq 8) 'Main must retain the full solution.'
+	Assert-CI ($selection.Mode -eq 'Full' -and $selection.Projects.Count -eq 9) 'Main must retain the full solution.'
 	$selection = Get-CISelection $solution @(@{ filename = 'docs/example.md' })
 	Assert-CI ($selection.Mode -eq 'Affected' -and !$selection.Projects.Count) 'Documentation-only selection should be empty.'
 	$selection = Get-CISelection $solution @(@{ filename = 'projects/tools/p3d/tests/test_texture_cook.py' })

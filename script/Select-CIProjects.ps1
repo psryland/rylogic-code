@@ -71,7 +71,8 @@ function Get-CISelection([string]$Solution, [object[]]$Changes, [string]$FullRea
 		{
 			continue
 		}
-		if ($path -match '^(include|sdk|build|script|\.github)\\' -or
+		# CodeSync runs implicitly before other projects compile, outside the project-reference graph.
+		if ($path -match '^(include|sdk|build|script|\.github|projects\\tools\\code_sync)\\' -or
 			$path -notmatch '\\' -or
 			$path -match '\.(h|hpp|hxx|inl|hlsl|hlsli|props|targets|csproj|vcxproj|sln|config|csx)$')
 		{
