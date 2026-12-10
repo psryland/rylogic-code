@@ -42,6 +42,8 @@ namespace pr::physics
 			double m_broadphase_ms = 0;
 			double m_collide_ms = 0;
 			double m_terrain_gpu_ms = 0; // GPU timestamp sum across terrain substeps; other timings measure host work/waits.
+			int m_terrain_cull_units_tested = 0; // Terrain 32-sample cull units tested by the cull stage, summed across substeps.
+			int m_terrain_cull_units_culled = 0; // Tested cull units proven out of reach of the terrain, whose samples were skipped.
 			double m_water_gpu_ms = 0; // GPU timestamp sum across water substeps.
 			double m_resolve_ms = 0;
 			double m_selective_ms = 0;
@@ -316,14 +318,15 @@ namespace pr::physics
 		EngineConfig const& Config() const;
 		void Config(EngineConfig const& config);
 
-		// Replace or disable the owned static terrain between completed frames. Uses the shared sampling default unless overridden.
-		void Terrain(std::optional<terrain::landscape::BaselineSurface> surface, float spacing = ::pr::physics::surface::DefaultSpacing);
+		// Replace or disable the owned static terrain between completed frames. Each body is sampled against it with a request from 'policy' (see
+		// surface::SamplePolicy); the default samples every body at the shared default spacing.
+		void Terrain(std::optional<terrain::landscape::BaselineSurface> surface, surface::SamplePolicy const& policy = {});
 
-		// Replace the decals on the owned terrain between completed frames, keeping its recipe and spacing. See BaselineSurface::WithDecals.
+		// Replace the decals on the owned terrain between completed frames, keeping its recipe and sample policy. See BaselineSurface::WithDecals.
 		// Like a terrain replacement, this wakes sleeping bodies on the next step. Throws if the engine has no terrain.
 		void TerrainDecals(std::span<terrain::landscape::TerrainDecal const> decals);
 
-		// Replace the terrain exclusion volumes on the owned terrain between completed frames, keeping its recipe, decals and spacing.
+		// Replace the terrain exclusion volumes on the owned terrain between completed frames, keeping its recipe, decals and sample policy.
 		// See BaselineSurface::WithExclusions. Like a terrain replacement, this wakes sleeping bodies on the next step. Throws if the engine has no terrain.
 		void TerrainExclusions(std::span<geometry::ExclusionVolume const> volumes);
 

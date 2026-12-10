@@ -14,7 +14,7 @@ namespace pr::physics
 	// The water surface is a height field over world XY with +Z up. A point is wet when it is below the sampled water surface.
 	// The water has its own gravity (see m_gravity), which acts along -Z. The gravity of each body only moves that body; it does not change the
 	// water's up direction or pressure, so a body with a custom gravity direction still sees the same water surface.
-	// Each body's collision shape is covered by surface cells (see m_surface_spacing). The water pressure, drag, and inertia forces are integrated over the
+	// Each body's collision shape is covered by surface cells (see m_surface). The water pressure, drag, and inertia forces are integrated over the
 	// wet cells, and the dry part of each cell feels air drag. The result is applied with a linearly implicit update, so light bodies settle onto the water
 	// instead of bouncing off it. Water is not a collision contact, so material restitution has no effect on it.
 	//
@@ -81,10 +81,11 @@ namespace pr::physics
 		// be used for them.
 		float m_wave_resistance = 1.0f;
 
-		// Maximum surface-cell diameter in shape-local metres. Buoyancy and drag are both integrated over these cells. Small hulls are sampled
-		// more finely so each gets at least buoyancy::MinSurfaceSamplesPerHull visible samples (see buoyancy::BuildHullSurfacePlans). Smaller
-		// values cost more GPU work per body.
-		float m_surface_spacing = buoyancy::DefaultSurfaceSpacing;
+		// How each body's surface is covered with cells (see surface::SamplePolicy); 'm_finest_detail' is the smallest radius of curvature of the
+		// water surface. Buoyancy and drag are both integrated over these cells. Each body gets a request from the size of its whole shape, and
+		// small hulls are sampled more finely so each gets at least buoyancy::MinSurfaceSamplesPerHull visible samples (see
+		// buoyancy::BuildHullSurfacePlans). Smaller spacings cost more GPU work per body.
+		surface::SamplePolicy m_surface = surface::SamplePolicy::Fixed(buoyancy::DefaultSurfaceSpacing);
 
 		// The air above the water. Only bodies that touch the water feel air drag from this model; bodies flying clear of the water feel none.
 		Air m_air;
@@ -94,7 +95,7 @@ namespace pr::physics
 		bool m_enable_diagnostics = false;
 
 		// Throw invalid_argument unless every parameter is finite, the density and gravity are positive, the drag coefficients and scales are
-		// non-negative, and the spacing is valid.
+		// non-negative, and the surface sample policy is valid.
 		void Validate() const;
 	};
 

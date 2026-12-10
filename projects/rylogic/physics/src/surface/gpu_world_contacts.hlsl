@@ -20,9 +20,16 @@
 // this shader does not integrate motion, apply impulses, move a body back inside, or clamp its velocity.
 //
 // A compound body has one instance per primitive leaf, and articulation proxies use the same path. Cached shape-local surface plans supply points.
-// Contact generation has two passes. CSWorldSamples evaluates every sample of every leaf in parallel, one lane per sample, and stores the
-// candidate at its sample ordinal. CSWorldContacts then runs one 64-lane group per leaf and selects contacts from those candidates in ordinal
-// order. A contact-producing leaf retains at most eight normal directions and four representative points per direction.
+// Contact generation has two passes. CSWorldSamples evaluates every sample of every leaf in parallel, one lane per sample. It stores each valid
+// candidate at its sample ordinal and, for each 64-sample block, a 64-bit mask of the stored slots. CSWorldContacts then runs one 64-lane group per
+// leaf, skips the blocks whose mask is empty, and selects contacts from the stored candidates in ordinal order. Its cost therefore follows the number
+// of candidates, not the number of samples. A contact-producing leaf retains at most eight normal directions and four representative points per direction.
+//
+// The terrain adds a cull pass first. CSWorldCull tests one 32-sample cull unit (half a block, owning one mask word) per thread against proven bounds
+// of the terrain's slope near the unit (see TerrainAbsent). A unit that cannot reach the surface within 'dt' gets an empty mask word and is not sampled.
+// The surviving units are appended to a list, and their count becomes the X dimension of an indirect dispatch of CSWorldSurvivors, which samples each
+// with one 32-lane group exactly as CSWorldSamples would. Units smaller than blocks keep the bounds tight on thin, spread-out shapes.
+// The cull only removes units that would store no candidate, so the contacts and drift clamps are the same as sampling every block.
 //
 // Invariant: valid finite shape geometry and a rigid current pose determine touching contact geometry, independently of speed or step size.
 // Positive depth means a sample is on the forbidden side. Any representable depth is submitted to the ordinary solver.
@@ -40,19 +47,32 @@
 //
 // status[0] accumulates failure flags; status[1..5] identifies the first failing source and its body, shape, sample and detail.
 // These are invariant/domain/resource diagnostics, never a normal response to fast motion or a large overlap.
+// status[6] and status[7] count the terrain cull units that the cull stage tested and culled across the frame's dispatches.
 // Engine::CompleteStep checks this after GPU completion and rejects the frame before publishing caller-visible body state.
 
-// Patch span and total sample count for one packed primitive; matches GpuWorldContacts::Range.
+// Patch span, total sample count and first cull-unit bound for one packed primitive; matches GpuWorldContacts::Range.
 struct WorldRange
 {
-	uint begin, patch_count, sample_count, pad;
+	uint begin, patch_count, sample_count, block_first;
+};
+
+// Shape-local box containing every sample position of one 32-sample cull unit of a plan; matches GpuWorldContacts::BlockBound.
+struct WorldBlockBound
+{
+	float4 centre;
+	float4 extent;
 };
 
 // Packed body, shape, and child identity; matches GpuWorldContacts::Instance.
-// candidate_offset is the first of this leaf's candidate slots, one per sample of its larger plan, relative to the start of its batch.
+// candidate_offset[mode] is the first of this leaf's candidate slots for that mode, one per sample of the mode's plan, relative to the start of
+// the leaf's batch for that mode. It is a multiple of 64, so each 64-sample block has its own pair of valid-mask words.
+// chunk_first[mode] is the leaf's first sample chunk within that batch. A chunk is 'chunk_blocks' consecutive 64-sample blocks.
 struct WorldInstance
 {
-	uint body, shape, child, candidate_offset;
+	uint body, shape, child;
+	uint candidate_offset[2];
+	uint chunk_first[2];
+	uint pad;
 };
 
 // A sampled world-space position and its surface normal and contact depth. Depth is negative only for a drift-clamp candidate, which is
@@ -65,11 +85,12 @@ struct WorldCandidate
 };
 
 // Dispatch constants; layout must match GpuWorldContacts::Constants.
-// height_upper bounds the entire terrain recipe, not just the current patch. spacing is the cylinder's sample coverage margin;
-// terrain and cylinder can select different cached plans through plan_offset.
+// height_upper bounds the entire terrain recipe, not just the current patch. wall_max_spacing is the largest spacing of any cylinder plan, and so
+// the cylinder's sample coverage margin; terrain and cylinder can select different cached plans through plan_offset.
 // dt is the time (seconds) until the next integration drift that the drift clamps must cover; zero writes empty clamps.
 // speculative_only is nonzero when only the drift clamps are refreshed and no contacts are appended.
-// instance_base is the first instance of the batch being dispatched; group.x indexes instances from there.
+// instance_base and instance_count give the instances of the batch being dispatched. Selection indexes them with group.x; the sample stage
+// launches one group per sample chunk and finds the chunk's leaf from chunk_first. batch_index selects the batch's indirect arguments in cull_args.
 cbuffer Params : register(b0)
 {
 	uint endpoint, max_contacts, plan_offset;
@@ -77,11 +98,13 @@ cbuffer Params : register(b0)
 	int sleeping_enabled, island_count;
 	uint mode, boundary_material;
 	double centre_x, centre_y, radius;
-	float spacing;
-	uint block_groups;
+	float wall_max_spacing;
+	uint chunk_blocks;
 	float dt;
 	uint speculative_only;
 	uint instance_base;
+	uint instance_count;
+	uint batch_index;
 };
 StructuredBuffer<GpuRigidBody> bodies : register(t0);
 StructuredBuffer<GpuShape> shapes : register(t1);
@@ -93,13 +116,20 @@ StructuredBuffer<GpuSleepIsland> sleep_islands : register(t6);
 ByteAddressBuffer local_recipe : register(t7);
 ByteAddressBuffer local_decals : register(t8);
 ByteAddressBuffer local_exclusions : register(t9);
+StructuredBuffer<WorldBlockBound> block_bounds : register(t10);
+ByteAddressBuffer pages : register(t11); // Terrain slope pages; see GpuWorldContacts::UpdatePages for the layout.
 RWStructuredBuffer<GpuCollisionCounters> counters : register(u0);
 RWStructuredBuffer<GpuResolveContact> contacts : register(u1);
 RWStructuredBuffer<uint> status : register(u2);
 RWStructuredBuffer<WorldCandidate> candidates : register(u3);
 RWStructuredBuffer<GpuDriftClampPlane> clamps : register(u4);
+RWStructuredBuffer<uint> masks : register(u5);
+RWStructuredBuffer<uint> cull_args : register(u6); // Indirect dispatch arguments, three words per terrain batch.
+RWStructuredBuffer<uint> survivors : register(u7); // Cull unit indices ('chunk * 2 + half') of the current batch's surviving terrain units.
 
 groupshared WorldCandidate batch[64];
+groupshared uint block_mask[2][2];
+groupshared uint chunk_masks[64];
 groupshared WorldCandidate selected[32];
 groupshared WorldCandidate speculative[DriftClampSlotsPerMode];
 groupshared float3 normals[8];
@@ -175,7 +205,7 @@ bool LeafParticipates(WorldInstance instance, GpuRigidBody body, BBox bounds, Ba
 	if (mode != 0)
 	{
 		double2 furthest = abs((double2)bounds.centre.xy - double2(centre_x, centre_y)) + (double2)bounds.radius.xy;
-		double inner_radius = radius - spacing - 0.001 - reach;
+		double inner_radius = radius - wall_max_spacing - 0.001 - reach;
 		if (inner_radius > 0 && furthest.x * furthest.x + furthest.y * furthest.y < inner_radius * inner_radius)
 			return false;
 	}
@@ -275,30 +305,274 @@ WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordi
 	return candidate;
 }
 
-// Evaluate one sample per lane per block. group.x selects the leaf instance within the batch; the 'block_groups' Y groups of a leaf take turns over its
-// 64-sample blocks. Spreading blocks over several groups keeps the GPU busy when there are few leaves; striding keeps large populations
-// from launching and testing eligibility once per block.
-numthreads(CSWorldSamples, 64, 1, 1)
-void CSWorldSamples(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+// Evaluate one sample per lane per block. group.x selects one chunk of the batch's sample blocks; its leaf is the last instance of the batch whose
+// first chunk is at or before it. Every group has the same bounded number of blocks, so leaves of very different sizes share the GPU evenly.
+// Return the index, within the current batch, of the leaf that owns sample chunk 'chunk_index'. A leaf without samples in this mode owns no chunk
+// and shares its first chunk with the next leaf, so taking the last instance whose first chunk is at or before 'chunk_index' selects the owner.
+// An index past the batch's chunks returns the last leaf.
+uint FindChunkLeaf(uint chunk_index)
+{
+	// Binary search over the batch's ascending first chunks.
+	uint lo = 0, hi = instance_count;
+	while (hi - lo > 1)
+	{
+		uint mid = lo + (hi - lo) / 2;
+		if (instances[instance_base + mid].chunk_first[mode] <= chunk_index) lo = mid;
+		else hi = mid;
+	}
+	return lo;
+}
+
+// Find the slope bound of terrain cell (ix, iy), where cell (ix, iy) covers [ix, ix + 1] x [iy, iy + 1] times the 4 m cell size. Returns infinity
+// when the cell's page is not built or the cell has no proven bound, so the caller never culls against it.
+float CellSlopeBound(int ix, int iy)
+{
+	// The blob starts with the hash table capacity, a power of two, followed by {page x, page y, pool index} slots. An empty slot has an all-ones
+	// pool index. The table always has an empty slot, so the linear probe ends.
+	uint capacity = pages.Load(0);
+	int px = ix >> 4, py = iy >> 4;
+	uint slot = (((uint)px * 73856093u) ^ ((uint)py * 19349663u)) & (capacity - 1);
+	for (;;)
+	{
+		// Stop at the matching page or the first empty slot.
+		uint3 entry = pages.Load3((1 + 3 * slot) * 4);
+		if (entry.z == 0xFFFFFFFFu)
+			return asfloat(0x7F800000u);
+		if (entry.x == (uint)px && entry.y == (uint)py)
+		{
+			// Each page holds 16 x 16 cell bounds in rows along +Y, after the table.
+			uint word = 1 + 3 * capacity + entry.z * 256 + (uint)(iy & 15) * 16 + (uint)(ix & 15);
+			return asfloat(pages.Load(word * 4));
+		}
+		slot = (slot + 1) & (capacity - 1);
+	}
+}
+
+// Return true if no sample in the block bounded by 'bound' can be on or near the terrain at the current pose, or reach it within 'dt'.
+// 'reach' is how far any point of the leaf can move within 'dt'. Such a block would store no candidate, so it can be skipped.
+// Returns false when the bounds needed to prove this are missing, so the block is sampled as usual.
+bool TerrainAbsent(WorldBlockBound bound, float4x4 s2w, float reach)
+{
+	// Place the shape-local block bound in world space. The world box contains the rotated box; the slack covers the rounding of the transform.
+	float3 c = mul(float4(bound.centre.xyz, 1), s2w).xyz;
+	float3 ext = abs(bound.extent.x * s2w[0].xyz) + abs(bound.extent.y * s2w[1].xyz) + abs(bound.extent.z * s2w[2].xyz);
+	ext += 1e-4f + 1e-6f * (abs(c) + ext);
+	if (!all(isfinite(c)) || !all(isfinite(ext)))
+		return false;
+
+	// Find the 4 m cells under the box. Blocks are small, so a box over many cells is unusual and is simply sampled.
+	// The cell range is checked in float before conversion, so a huge or distant box cannot overflow the integer cell indices or their count.
+	float fx0 = floor((c.x - ext.x) * 0.25f), fx1 = floor((c.x + ext.x) * 0.25f);
+	float fy0 = floor((c.y - ext.y) * 0.25f), fy1 = floor((c.y + ext.y) * 0.25f);
+	if ((fx1 - fx0 + 1) * (fy1 - fy0 + 1) > 16 || max(max(abs(fx0), abs(fx1)), max(abs(fy0), abs(fy1))) > 1e9f)
+		return false;
+
+	int ix0 = (int)fx0, ix1 = (int)fx1;
+	int iy0 = (int)fy0, iy1 = (int)fy1;
+
+	// Take the largest slope bound over those cells. Every segment from the box centre to a sample lies in them.
+	float slope = 0;
+	for (int iy = iy0; iy <= iy1; ++iy)
+	{
+		// Scan one row of cells.
+		for (int ix = ix0; ix <= ix1; ++ix)
+			slope = max(slope, CellSlopeBound(ix, iy));
+	}
+	if (!isfinite(slope))
+		return false;
+
+	// Evaluate the terrain at the box centre the same way the samples do. A failed evaluation is left for the samples to report.
+	float4 region_weights;
+	BaselineLocalResult field = BaselineEvaluateLocal(local_recipe, 0, c.xy, region_weights);
+	BaselineApplyDecalsLocal(local_decals, 0, c.xy, field);
+	if (field.m_status != 0 || !isfinite(field.m_height))
+		return false;
+
+	// The terrain under any sample is at most the centre height plus the slope bound times the horizontal distance. The 0.02 m covers the
+	// single-precision evaluator's height error at the centre and at the sample, up to 0.01 m each. A sample stores no candidate when its depth,
+	// the height gap times the normal's Z component, is below -(0.001 + reach). That component is at least 1 / sqrt(1 + slope^2), where 0.1 covers the
+	// single-precision gradient error; the test also keeps an extra millimetre of margin.
+	// These fixed allowances assume the recipe is evaluated within the local evaluator's validated accuracy (see landscape/README.md). An
+	// ill-conditioned recipe, whose large terms cancel, has no fixed float error bound; its per-sample evaluations are then equally unreliable,
+	// so culling it may differ from exhaustive sampling. Keeping recipes well conditioned is the recipe author's responsibility.
+	float height = field.m_height + slope * length(ext.xy) + 0.02f;
+	float nz = rsqrt(1 + (slope + 0.1f) * (slope + 0.1f)) * (1 - 1e-4f);
+	return (c.z - ext.z - height) * nz > 0.002f + reach;
+}
+
+// Evaluate one sample per lane per block of sample chunk 'chunk_index' of the current batch. Every lane of the group must call this with the same
+// chunk, because its block loop holds group barriers. 'report' lets the leaf's first chunk record invalid queries.
+void SampleChunk(uint chunk_index, uint lane)
 {
 	// shape.s2rb maps the leaf into body space; body.o2w then places it in world space. rb_bbox already includes the leaf placement.
-	uint instance_index = instance_base + group.x;
+	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
 	WorldInstance instance = instances[instance_index];
+	uint chunk = chunk_index - instance.chunk_first[mode];
 	GpuRigidBody body = bodies[instance.body];
 	GpuShape shape = shapes[instance.shape];
 	float4x4 s2w = mul(shape.s2rb, body.o2w);
 	BBox bounds = shape.rb_bbox.Transform(body.o2w);
 	BaselineRecipe recipe = recipes[0];
-	if (!LeafParticipates(instance, body, bounds, recipe, lane == 0 && group.y == 0))
+	if (!LeafParticipates(instance, body, bounds, recipe, lane == 0 && chunk == 0))
 		return;
 
-	// Blocks beyond this leaf's sample count exist only because another leaf has more samples.
-	// Store at the sample's ordinal so selection sees the same order as a serial walk of the plan.
+	// Start with empty masks in both halves of the double buffer.
+	if (lane < 4) block_mask[lane >> 1][lane & 1] = 0;
+	GroupMemoryBarrierWithGroupSync();
+
+	// Blocks beyond this leaf's sample count exist only because another leaf has more samples. Store only valid candidates, at the sample's ordinal,
+	// so selection sees the same order as a serial walk of the plan. Each block also publishes a 64-bit mask of its valid lanes, which lets
+	// selection skip blocks with no candidates and read only the stored slots. The block loop is uniform across the group, so it may hold barriers.
 	WorldRange plan = plans[instance.shape + plan_offset];
 	BodyTwist twist = BodyTwistWS(body);
 	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
-	for (uint ordinal = group.y * 64 + lane; ordinal < plan.sample_count; ordinal += block_groups * 64)
-		candidates[instance.candidate_offset + ordinal] = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+	uint offset = instance.candidate_offset[mode];
+	uint block_count = (plan.sample_count + 63) / 64;
+	uint block_end = min(block_count, (chunk + 1) * chunk_blocks);
+	for (uint block = chunk * chunk_blocks, parity = 0; block < block_end; ++block, parity ^= 1)
+	{
+		// Evaluate this lane's sample and store it only when selection may use it.
+		uint ordinal = block * 64 + lane;
+		WorldCandidate candidate = (WorldCandidate)0;
+		if (ordinal < plan.sample_count)
+			candidate = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+		if (candidate.valid)
+		{
+			candidates[offset + ordinal] = candidate;
+			InterlockedOr(block_mask[parity][lane >> 5], 1u << (lane & 31));
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		// Publish the block's mask, including an empty one, and clear this half. The next iteration writes the other half, and this half is not
+		// written again until after the next barrier, so the clear cannot race with a later block's bits.
+		if (lane < 2)
+		{
+			masks[offset / 32 + block * 2 + lane] = block_mask[parity][lane];
+			block_mask[parity][lane] = 0;
+		}
+	}
+}
+
+// Evaluate every sample of every leaf of the batch, one group per sample chunk.
+numthreads(CSWorldSamples, 64, 1, 1)
+void CSWorldSamples(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+	// Every chunk is sampled.
+	SampleChunk(group.x, lane);
+}
+
+// Decide, one thread per terrain cull unit of the batch, whether the unit can store a candidate. A terrain chunk is one 64-sample block, and a cull
+// unit is either half of it, so it owns one valid-mask word. Culled units get an empty mask word; the others are appended to 'survivors' as
+// 'chunk * 2 + half', and their count is added to the X dimension of the batch's indirect arguments.
+numthreads(CSWorldCull, 64, 1, 1)
+void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+	// Find this thread's unit, chunk and leaf. Threads past the batch's units map to the last leaf beyond its own blocks, so the block test excludes them.
+	uint unit_index = group.x * 64 + lane;
+	uint chunk_index = unit_index >> 1;
+	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
+	WorldInstance instance = instances[instance_index];
+	WorldRange plan = plans[instance.shape + plan_offset];
+	uint block = chunk_index - instance.chunk_first[mode];
+	uint unit = block * 2 + (unit_index & 1);
+	uint block_count = (plan.sample_count + 63) / 64;
+	uint unit_count = (plan.sample_count + 31) / 32;
+	bool valid = block < block_count;
+
+	// A non-participating leaf is skipped by sampling and selection anyway. Report invalid queries from the leaf's first unit only, as sampling would.
+	bool survive = false, tested = false;
+	if (valid)
+	{
+		// Keep the unit unless the terrain is provably out of reach of all its samples. The second half of a leaf's last block can hold no samples;
+		// it is not tested, but still publishes the empty mask word that sampling the block would have written.
+		GpuRigidBody body = bodies[instance.body];
+		GpuShape shape = shapes[instance.shape];
+		BBox bounds = shape.rb_bbox.Transform(body.o2w);
+		BaselineRecipe recipe = recipes[0];
+		if (LeafParticipates(instance, body, bounds, recipe, unit == 0))
+		{
+			// A culled unit publishes the empty mask word that sampling would have written.
+			if (unit < unit_count)
+			{
+				float4x4 s2w = mul(shape.s2rb, body.o2w);
+				float reach = dt > 0 ? LeafSpeedBound(body, bounds) * dt : 0;
+				tested = true;
+				survive = !TerrainAbsent(block_bounds[plan.block_first + unit], s2w, reach);
+			}
+			if (!survive)
+				masks[instance.candidate_offset[mode] / 32 + unit] = 0;
+		}
+	}
+
+	// Append the survivors with one atomic per wave. Every lane reaches this point, as the wave operations require.
+	uint count = WaveActiveCountBits(survive);
+	uint prefix = WavePrefixCountBits(survive);
+	uint tested_count = WaveActiveCountBits(tested);
+	uint culled_count = tested_count - WaveActiveCountBits(tested && survive);
+	uint base = 0;
+	if (WaveIsFirstLane() && count != 0)
+		InterlockedAdd(cull_args[batch_index * 3], count, base);
+
+	// Count the tested and culled units for diagnostics.
+	if (WaveIsFirstLane() && tested_count != 0)
+	{
+		InterlockedAdd(status[6], tested_count);
+		InterlockedAdd(status[7], culled_count);
+	}
+
+	base = WaveReadLaneFirst(base);
+	if (survive)
+		survivors[base + prefix] = unit_index;
+}
+
+// Evaluate one sample per lane of cull unit 'unit_index' ('chunk * 2 + half') of the current batch, and publish the unit's mask word. Every lane of the
+// group must call this with the same unit, because it holds group barriers. Only the terrain samples by cull unit, and its chunk is one block.
+void SampleUnit(uint unit_index, uint lane)
+{
+	// Find the unit's leaf and its place in the leaf's plan. Survivors come from the cull, so the unit lies within the leaf's samples.
+	uint chunk_index = unit_index >> 1;
+	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
+	WorldInstance instance = instances[instance_index];
+	uint unit = (chunk_index - instance.chunk_first[mode]) * 2 + (unit_index & 1);
+	GpuRigidBody body = bodies[instance.body];
+	GpuShape shape = shapes[instance.shape];
+	float4x4 s2w = mul(shape.s2rb, body.o2w);
+	BBox bounds = shape.rb_bbox.Transform(body.o2w);
+	BaselineRecipe recipe = recipes[0];
+	if (!LeafParticipates(instance, body, bounds, recipe, false))
+		return;
+
+	// Start with an empty mask word.
+	if (lane == 0) block_mask[0][0] = 0;
+	GroupMemoryBarrierWithGroupSync();
+
+	// Evaluate this lane's sample and store it at its ordinal only when selection may use it, exactly as SampleChunk would.
+	WorldRange plan = plans[instance.shape + plan_offset];
+	BodyTwist twist = BodyTwistWS(body);
+	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
+	uint offset = instance.candidate_offset[mode];
+	uint ordinal = unit * 32 + lane;
+	WorldCandidate candidate = (WorldCandidate)0;
+	if (ordinal < plan.sample_count)
+		candidate = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+	if (candidate.valid)
+	{
+		candidates[offset + ordinal] = candidate;
+		InterlockedOr(block_mask[0][0], 1u << lane);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// Publish the unit's mask word, including an empty one.
+	if (lane == 0)
+		masks[offset / 32 + unit] = block_mask[0][0];
+}
+
+// Evaluate the samples of the surviving terrain cull units, one 32-lane group per survivor.
+numthreads(CSWorldSurvivors, 32, 1, 1)
+void CSWorldSurvivors(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+	// The survivor list holds cull unit indices within the batch.
+	SampleUnit(survivors[group.x], lane);
 }
 
 // Return the 2D coordinates that place a candidate in one of four spatial quadrants around the leaf's bounds centre.
@@ -330,6 +604,51 @@ void StoreDriftClamp(uint instance_index, uint quadrant, WorldCandidate candidat
 	clamps[instance_index * DriftClampSlotsPerInstance + mode * DriftClampSlotsPerMode + quadrant] = clamp;
 }
 
+// Merge one valid candidate into the group's selected contacts and drift-clamp candidates. Call it from one lane, in sample ordinal order,
+// because ties keep the earlier candidate. 'ordinal' identifies the sample in failure reports.
+void SelectCandidate(WorldCandidate c, uint ordinal, WorldInstance instance, BBox bounds)
+{
+	// Keep one representative in each of four spatial quadrants so a face can resist rotation as well as translation.
+	float2 offset = SelectionOffset(c.position.xyz, c.normal_depth.xyz, bounds);
+	uint quadrant = (offset.x >= 0 ? 1 : 0) + (offset.y >= 0 ? 2 : 0);
+
+	// A clear candidate only limits drift. Keep the one predicted to cross furthest in its quadrant; ties keep the earlier ordinal.
+	if (c.normal_depth.w < 0)
+	{
+		if (!speculative[quadrant].valid || c.position.w > speculative[quadrant].position.w)
+			speculative[quadrant] = c;
+
+		return;
+	}
+	if (speculative_only != 0)
+		return;
+
+	// Group nearby normal directions (cos(10 degrees) = 0.98480775). Keep distinct slopes separate rather than averaging
+	// them into a fictional surface. Selection order is deterministic for a given sample plan.
+	uint cluster = 0;
+	for (; cluster != cluster_count; ++cluster)
+		if (dot(normals[cluster], c.normal_depth.xyz) >= 0.98480775f) break;
+	if (cluster == cluster_count)
+	{
+		if (cluster_count == 8)
+		{
+			ReportFailure(5, instance, ordinal, mode);
+			return;
+		}
+		normals[cluster_count++] = c.normal_depth.xyz;
+	}
+
+	// Prefer deeper points, then farther points for nearly tied depth, to preserve useful leverage. These are reduced samples,
+	// not an exact manifold.
+	uint slot = 4 * cluster + quadrant;
+	WorldCandidate old = selected[slot];
+	float2 old_offset = SelectionOffset(old.position.xyz, c.normal_depth.xyz, bounds);
+	bool replace = old.valid == 0 || c.normal_depth.w > old.normal_depth.w + 0.0001f;
+	if (abs(c.normal_depth.w - old.normal_depth.w) <= 0.0001f)
+		replace = replace || dot(offset, offset) > dot(old_offset, old_offset);
+	if (replace) selected[slot] = c;
+}
+
 // Append selected surface contacts and store drift clamps for one primitive per group from the candidates of CSWorldSamples.
 // Report excess slope groups through status.
 numthreads(CSWorldContacts, 64, 1, 1)
@@ -352,72 +671,50 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 		return;
 	}
 
-	// Stream stored candidates in batches. 'selected' and 'speculative' persist across batches; 'batch' is scratch.
+	// Stream stored candidates one 64-sample block at a time. 'selected' and 'speculative' persist across blocks; 'batch' is scratch.
 	// The fixed 8 x 4 capacity bounds solver output per leaf. Exceeding the normal-group capacity is an error, not silent truncation.
 	if (lane < 32) selected[lane] = (WorldCandidate)0;
 	if (lane < DriftClampSlotsPerMode) speculative[lane] = (WorldCandidate)0;
 	if (lane == 0) cluster_count = 0;
 	GroupMemoryBarrierWithGroupSync();
 	WorldRange plan = plans[instance.shape + plan_offset];
-	for (uint base = 0; base < plan.sample_count; base += 64)
+	uint offset = instance.candidate_offset[mode];
+	uint block_count = (plan.sample_count + 63) / 64;
+	for (uint chunk = 0; chunk < block_count; chunk += 32)
 	{
-		// Make every lane's stored candidate visible before selecting contacts in primitive ordinal order.
-		uint ordinal = base + lane;
-		WorldCandidate stored = (WorldCandidate)0;
-		if (ordinal < plan.sample_count)
-			stored = candidates[instance.candidate_offset + ordinal];
-
-		batch[lane] = stored;
+		// Load the valid masks of up to 32 blocks together. Most blocks of a resting leaf hold no candidates, so reading the masks first
+		// lets the group skip those blocks without loading any candidate. The first barrier keeps the previous chunk's masks until every lane has read them.
 		GroupMemoryBarrierWithGroupSync();
-		if (lane == 0)
+		uint chunk_blocks = min(32u, block_count - chunk);
+		chunk_masks[lane] = lane < chunk_blocks * 2 ? masks[offset / 32 + chunk * 2 + lane] : 0;
+		GroupMemoryBarrierWithGroupSync();
+		for (uint b = 0; b != chunk_blocks; ++b)
 		{
-			for (uint i = 0; i != 64; ++i)
+			// Every lane reads the same mask, so skipping an empty block is uniform across the group.
+			uint2 mask = uint2(chunk_masks[b * 2 + 0], chunk_masks[b * 2 + 1]);
+			if (all(mask == 0))
+				continue;
+
+			// Load only the stored candidates. The sample pass leaves the other slots unwritten, and selection never reads them.
+			uint base = (chunk + b) * 64;
+			if ((mask[lane >> 5] >> (lane & 31)) & 1)
+				batch[lane] = candidates[offset + base + lane];
+			GroupMemoryBarrierWithGroupSync();
+
+			// Select from the valid lanes in ordinal order, which matches a serial walk of the plan.
+			if (lane == 0)
 			{
-				WorldCandidate c = batch[i];
-				if (!c.valid) continue;
-
-				// Keep one representative in each of four spatial quadrants so a face can resist rotation as well as translation.
-				float2 offset = SelectionOffset(c.position.xyz, c.normal_depth.xyz, bounds);
-				uint quadrant = (offset.x >= 0 ? 1 : 0) + (offset.y >= 0 ? 2 : 0);
-
-				// A clear candidate only limits drift. Keep the one predicted to cross furthest in its quadrant; ties keep the earlier ordinal.
-				if (c.normal_depth.w < 0)
+				for (uint word = 0; word != 2; ++word)
 				{
-					if (!speculative[quadrant].valid || c.position.w > speculative[quadrant].position.w)
-						speculative[quadrant] = c;
-
-					continue;
-				}
-				if (speculative_only != 0)
-					continue;
-
-				// Group nearby normal directions (cos(10 degrees) = 0.98480775). Keep distinct slopes separate rather than averaging
-				// them into a fictional surface. Selection order is deterministic for a given sample plan.
-				uint cluster = 0;
-				for (; cluster != cluster_count; ++cluster)
-					if (dot(normals[cluster], c.normal_depth.xyz) >= 0.98480775f) break;
-				if (cluster == cluster_count)
-				{
-					if (cluster_count == 8)
+					for (uint bits = mask[word]; bits != 0; bits &= bits - 1)
 					{
-						ReportFailure(5, instance, base + i, mode);
-						continue;
+						uint i = word * 32 + firstbitlow(bits);
+						SelectCandidate(batch[i], base + i, instance, bounds);
 					}
-					normals[cluster_count++] = c.normal_depth.xyz;
 				}
-
-				// Prefer deeper points, then farther points for nearly tied depth, to preserve useful leverage. These are reduced samples,
-				// not an exact manifold.
-				uint slot = 4 * cluster + quadrant;
-				WorldCandidate old = selected[slot];
-				float2 old_offset = SelectionOffset(old.position.xyz, c.normal_depth.xyz, bounds);
-				bool replace = old.valid == 0 || c.normal_depth.w > old.normal_depth.w + 0.0001f;
-				if (abs(c.normal_depth.w - old.normal_depth.w) <= 0.0001f)
-					replace = replace || dot(offset, offset) > dot(old_offset, old_offset);
-				if (replace) selected[slot] = c;
 			}
+			GroupMemoryBarrierWithGroupSync();
 		}
-		GroupMemoryBarrierWithGroupSync();
 	}
 
 	// Publish this mode's drift clamps for the next integration, including empty quadrants.

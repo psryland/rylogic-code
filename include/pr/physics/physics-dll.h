@@ -48,8 +48,8 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000C0000U;
-	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 4U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000D0000U;
+	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 5U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
 
 	// Reported in place of a compound child index when the shape involved has no child identity.
@@ -706,7 +706,19 @@ namespace pr::physics
 	};
 	static_assert(sizeof(ExclusionVolumeDesc) == 128);
 
-	// Complete immutable baseline terrain settings. Zero spacing selects the engine's shared surface-sampling default.
+	// How a body's surface is covered with sample cells; see pr::physics::surface::SamplePolicy. All values are metres. Zero selects the default
+	// for each field: no curvature limit for 'finest_detail', the owner's default spacing for 'min_spacing', and 'min_spacing' for 'max_spacing'.
+	// So a zeroed value gives the owner's fixed default spacing, and a single 'min_spacing' gives that fixed spacing.
+	struct SurfaceSamplingDesc
+	{
+		float finest_detail;
+		float min_spacing;
+		float max_spacing;
+		std::uint32_t reserved;
+	};
+	static_assert(sizeof(SurfaceSamplingDesc) == 16);
+
+	// Complete immutable baseline terrain settings. 'surface' is how each body is sampled against the terrain.
 	struct TerrainDesc
 	{
 		StructHeader header;
@@ -714,8 +726,7 @@ namespace pr::physics
 		std::int32_t material_id;
 		double supported_coordinate, sea_level_bias, uplift_height, mountain_base, basin_depth, basin_threshold;
 		TerrainBand regional_base, region_selector, region_uplift, domain_warp, plains, hills, mountains, basin_selector;
-		float surface_spacing;
-		std::uint32_t reserved;
+		SurfaceSamplingDesc surface;
 	};
 
 	// One landscape sample: height in metres, dimensionless XY height derivatives, and the surface material.
@@ -728,16 +739,17 @@ namespace pr::physics
 	};
 	static_assert(sizeof(SurfaceSampleDesc) == 32);
 
-	// Infinite-height inward cylinder and surface-sample spacing; all distances are metres.
+	// Infinite-height inward cylinder and how each body is sampled against its wall; all distances are metres. The wall's 'finest_detail' is
+	// always its radius, so 'surface.finest_detail' must be zero.
 	struct CylindricalBoundaryDesc
 	{
 		StructHeader header;
 		Vector2d centre;
 		double radius;
 		std::int32_t material_id;
-		float surface_spacing;
+		SurfaceSamplingDesc surface;
 	};
-	static_assert(sizeof(CylindricalBoundaryDesc) == 40);
+	static_assert(sizeof(CylindricalBoundaryDesc) == 56);
 
 	#pragma endregion
 
@@ -755,7 +767,8 @@ namespace pr::physics
 
 	// A water surface with buoyancy, drag, added mass, and wave damping for every dynamic shaped body and articulation link.
 	// The force parameters match 'pr::physics::WaterConfig'; see engine_water.h for their meaning and defaults. Densities are kg/m³, time constants
-	// are seconds, and 'surface_spacing' is in metres. 'air_density' is the air that acts on the dry part of bodies touching the water.
+	// are seconds, and 'surface' is how each body's surface is sampled, with 'surface.finest_detail' the smallest radius of curvature of the water
+	// surface. 'air_density' is the air that acts on the dry part of bodies touching the water.
 	// 'gravity' (m/s², positive) is the gravity of the water itself, acting along world -Z; the gravity of each body does not change the water forces.
 	// The surface is the still-water 'level' plus 'element_count' elements from 'elements'; the engine copies them.
 	// Wave amplitudes are corrected for depth only after terrain heights are supplied with Physics_EngineWaterBathymetrySet.
@@ -776,7 +789,7 @@ namespace pr::physics
 		float added_mass_coefficient;
 		float radiation_damping;
 		float wave_resistance;
-		float surface_spacing;
+		SurfaceSamplingDesc surface;
 		float air_density;
 		float breaking_ratio;
 		float shore_sharpness;
@@ -784,7 +797,7 @@ namespace pr::physics
 		std::int32_t element_count;
 		WaterElement const* elements;
 	};
-	static_assert(sizeof(WaterDesc) == 88);
+	static_assert(sizeof(WaterDesc) == 96);
 
 	// Terrain heights sampled on a regular world-space grid, used to correct waves for water depth.
 	// Node (i, j) is at origin + (i, j) * cell_size and its height is heights[j * width + i]. The engine copies the heights.
@@ -1153,7 +1166,7 @@ extern "C"
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_WindSeaCreate(pr::physics::WindSeaDesc const* desc, pr::physics::WindSeaHandle* wind_sea);
 	PHYSICS_API void __stdcall Physics_WindSeaDestroy(pr::physics::WindSeaHandle wind_sea);
 
-	// Create an immutable landscape from 'desc' without an engine or GPU device. 'desc->surface_spacing' is not used.
+	// Create an immutable landscape from 'desc' without an engine or GPU device. 'desc->surface' is not used.
 	// The landscape is safe to sample from many threads at once. Destroy it with Physics_LandscapeDestroy.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_LandscapeCreate(pr::physics::TerrainDesc const* desc, pr::physics::LandscapeHandle* landscape);
 	PHYSICS_API void __stdcall Physics_LandscapeDestroy(pr::physics::LandscapeHandle landscape);

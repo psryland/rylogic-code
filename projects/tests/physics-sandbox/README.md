@@ -127,8 +127,9 @@ damping, rolling resistance, water or hidden ground collider. The render mesh us
 canonical recipe/height/normal as collision but is only a visual approximation.
 
 The existing `scene.terrain` block now installs physical terrain as well as its preview.
-`surface_spacing` is finite and positive and inherits the shared **0.16 m** default. An explicit scene override affects
-terrain collision (and the surface overlay in scenes without water), not buoyancy.
+The optional `surface_finest_detail`, `surface_min_spacing` and `surface_max_spacing` keys set the terrain collision `surface::SamplePolicy`.
+They default to a flat counterpart and a fixed spacing of the shared **0.16 m**. An explicit scene override affects
+terrain collision (and the surface overlay in scenes without water), not buoyancy. The water `forces` block accepts the same three keys for buoyancy.
 Optional `recipe` settings are `sea_level_bias`, `uplift_height`, `mountain_base_height`,
 `supported_coordinate_abs`, and the bands `regional_base`, `region_selector`, `region_uplift`,
 `plains`, `hills`, `mountains`, `domain_warp`. Bands accept `amplitude`, `wavelength`, `octaves`,
@@ -184,9 +185,9 @@ No buoyancy registration, water or submerged state is required. The **B** key re
 
 This is a geometry visualization, not a new physics sampling policy.
 
-- Surface geometry comes from `physics::surface::BuildPlan` and `EmitSurfaceSample` at the spacing of the physics the scene exercises:
-  the scene's `WaterConfig::m_surface_spacing` (default `buoyancy::DefaultSurfaceSpacing`) when it has water, otherwise the terrain's
-  `surface_spacing` when it has terrain, otherwise the shared `surface::DefaultSpacing`.
+- Surface geometry comes from `physics::surface::BuildPlan` and `EmitSurfaceSample` with the sample policy of the physics the scene exercises:
+  the scene's `WaterConfig::m_surface` (default fixed `buoyancy::DefaultSurfaceSpacing`) when it has water, otherwise the terrain's
+  policy when it has terrain, otherwise the shared fixed `surface::DefaultSpacing`. Each body's request comes from the size of its whole shape.
   Buoyancy's per-hull minimum sample count (`buoyancy::BuildHullSurfacePlans`) is not applied, so small hulls may show fewer points than buoyancy uses.
   See `include/pr/physics/surface/README.md` for its feature, area-weight and coverage contracts. Every surviving sample is drawn; there is no display decimation.
   Corners/edges retain separate face-normal segments, rather than a single averaged normal.

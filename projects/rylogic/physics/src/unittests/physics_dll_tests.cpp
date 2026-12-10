@@ -1706,7 +1706,7 @@ namespace pr::unittests
 			auto boundary = CylindricalBoundaryDesc{
 				.header = {sizeof(CylindricalBoundaryDesc), PHYSICS_STRUCT_VERSION},
 				.radius = 100,
-				.surface_spacing = 0.05f,
+				.surface = {.min_spacing = 0.05f},
 			};
 			PR_EXPECT(fix.m_api.EngineCylindricalBoundarySet(fix.m_engine, &boundary) == EStatus::Success);
 			auto sphere = SphereShape{.common = MakeCommon(), .radius = 0.5f};
@@ -2223,7 +2223,7 @@ namespace pr::unittests
 					auto desc = CylindricalBoundaryDesc{
 						.header = {sizeof(CylindricalBoundaryDesc), PHYSICS_STRUCT_VERSION},
 						.radius = 100,
-						.surface_spacing = 0.05f,
+						.surface = {.min_spacing = 0.05f},
 					};
 					PR_EXPECT(fix.m_api.EngineCylindricalBoundarySet(fix.m_engine, &desc) == EStatus::Success);
 				}

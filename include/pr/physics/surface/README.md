@@ -5,15 +5,31 @@ line/capsule, triangle, or polytope. `surface_sampling.hlsli` emits its points, 
 area weights. **The emitter is the same source compiled as C++ and HLSL.** It has no water,
 rigid-body, interior-tetrahedron, or terrain-collision dependency.
 
-## Spacing and identity contract
+## Sample requests and policies
 
-`BuildPlan(shape, spacing)` requires finite positive spacing, measured in shape-local length units
-(metres in physics). The shared default `surface::DefaultSpacing` is **0.16 m**, used by terrain collision and the sandbox surface overlay in terrain scenes.
-Buoyancy has its own `buoyancy::DefaultSurfaceSpacing`, 0.25 m (see below).
-Counts follow geometry and spacing; they are not a budget.
+`BuildPlan(shape, request)` takes a `surface::SampleRequest`, measured in shape-local length units (metres in physics):
 
-In exact arithmetic, every surface cell has diameter at most `spacing`, and every surface point is
-within `spacing / 2` of an emitted node. Distances are planar on flat faces and **geodesic on spheres**.
+* `m_tolerance` is the largest acceptable gap between the sampled surface and the true surface where it meets the counterpart surface.
+* `m_finest_detail` is the smallest radius of curvature of the counterpart surface (terrain bumps, waves, a wall's radius). Infinity means flat.
+* `m_min_spacing` and `m_max_spacing` limit the result.
+
+Each patch direction gets its own spacing from `request.Spacing(r)`, where `r` is the primitive's own radius of curvature in that direction
+(infinity for box faces, triangles and segments, the radius for spheres, and the radius around a capsule or cylinder). Two surfaces with radii
+`R` and `r` sampled `h` apart can hide a gap of about `h^2 (1/R + 1/r) / 8` between the samples, so the spacing is
+`sqrt(8 e / (1/R + 1/r))`, clamped to `[m_min_spacing, m_max_spacing]`. Two flat surfaces hide no gap and use `m_max_spacing`.
+**This is an estimate, not a proof.** It is close only when `m_finest_detail` bounds the counterpart's curvature over the gap, and the gap can
+exceed the tolerance where `m_min_spacing` forces a larger spacing. `SampleRequest::Fixed(spacing)` sets both limits to one spacing, which makes
+the tolerance and detail irrelevant; `request.Scaled(k)` multiplies every resulting spacing by `k`. Invalid requests throw at `BuildPlan`.
+
+Consumers own a `surface::SamplePolicy` per counterpart surface: its finest detail and spacing limits. `policy.Request(extent)` gives the request
+for a body whose **whole compound shape** has bounding-box diagonal `extent` (`surface::BodyExtent(root_shape)`). The tolerance is
+`BodyTolerance(extent) = max(0.005, 0.001 * extent)`, so a large body accepts larger gaps in proportion to its size, and every primitive of one
+compound shares one request. The default policy, like `SamplePolicy::Fixed(surface::DefaultSpacing)`, uses the shared fixed spacing **0.16 m**
+for every body; `BuildPlan`'s default request is `SampleRequest::Fixed(surface::DefaultSpacing)`. Buoyancy defaults to its own fixed
+`buoyancy::DefaultSurfaceSpacing`, 0.25 m (see below). Counts follow geometry and the request; they are not a budget.
+
+In exact arithmetic, every surface cell has diameter at most the larger spacing of its two directions, and every surface point is
+within half of that of an emitted node. With a fixed request every cell diameter is at most `spacing`. Distances are planar on flat faces and **geodesic on spheres**.
 Single-precision construction/emission adds ordinary coordinate-scale rounding error. Rigid
 shape-to-root and root-to-world transforms preserve these bounds; non-rigid scaling is not supported.
 The contract concerns primitive surfaces before application-specific wet/union filtering.
@@ -25,12 +41,15 @@ triangle-strip boundaries and cube-map seams can also have coincident contributi
 adjacent integration regions, not additional surface area. A future position-only contact consumer
 may reduce positions separately; terrain contact selection belongs to the engine, not this emitter.
 
-For unchanged geometry and spacing, primitive-local ordinal, position, normal, and weight are
-deterministic. Surface identities do not depend on body registration IDs or frame order. Compound
+For unchanged geometry and request, primitive-local ordinal, position, normal, and weight are
+deterministic. A different request changes the grid counts, and so the ordinal-to-position and weight mapping; anything derived from ordinals
+(such as visibility masks) must be rebuilt with the plan. Surface identities do not depend on body registration IDs or frame order. Compound
 callers enumerate primitive children in their existing order and apply each child's shape-to-root
 transform once. Build plans directly from the primitive geometry.
 
 ## Geometry and weighting
+
+In this section `spacing` is the spacing of the direction being subdivided (see above).
 
 * **Boxes:** each face has a tensor-product rectangular grid. For edge lengths `a,b`,
   `nu = max(1, ceil(sqrt(2)*a/spacing))`, and likewise for `nv`. Hence the cell diagonal is at most
@@ -83,7 +102,7 @@ is allocation-free and uses a binary search over primitive-local cumulative patc
 `O(log patch_count)` plus constant generation work. Sphere weights require trigonometric evaluation;
 no speedup over another sampler is claimed.
 
-Sample counts grow as `O(area/spacing^2 + perimeter/spacing + face_count)`. For the default:
+Sample counts grow as `O(area/spacing^2 + perimeter/spacing + face_count)`. For a fixed 0.1 m request:
 
 | Primitive | Samples |
 | --- | ---: |
@@ -96,18 +115,22 @@ Sample counts grow as `O(area/spacing^2 + perimeter/spacing + face_count)`. For 
 No count is silently truncated. A grid dimension above 1,048,576, a primitive/hull population above
 `0x7fff0000`, or patch-buffer bytes beyond signed 32-bit addressing is rejected explicitly.
 Area-weight lower bounds must remain in the normal float range. These are representability/resource
-limits, not quality controls; callers must choose a coarser spacing or smaller geometry after rejection.
+limits, not quality controls; callers must choose a coarser request or smaller geometry after rejection.
 Allocation/device resource failures propagate normally. Extremely large valid sample populations
 can still be expensive and are not a real-time latency guarantee.
 
-`WaterConfig::m_surface_spacing` is part of the immutable shape-cache key. Like polytope derivation settings, it applies at
-registration/shape refresh; existing registrations retain their plans. It defaults to `buoyancy::DefaultSurfaceSpacing` (0.25 m).
+`WaterConfig::m_surface` (a `surface::SamplePolicy`) is part of the immutable shape-cache key: a changed policy invalidates every cached shape,
+and each shape's request comes from the policy and the size of its whole hull, so an unchanged shape's entry stays valid while the policy is
+unchanged. It defaults to `SamplePolicy::Fixed(buoyancy::DefaultSurfaceSpacing)` (0.25 m). Its `m_finest_detail` is the smallest radius of
+curvature of the water surface; the water field does not supply one, so the application chooses it.
 Buoyancy has no volume samples: the water pressure (lift), added mass, damping and drag are all integrated over the surface samples.
-Buoyancy plans come from `buoyancy::BuildHullSurfacePlans`, which builds `surface::BuildPlan` for every primitive of a hull and refines the
-spacing of the whole hull until it has at least `buoyancy::MinSurfaceSamplesPerHull` (128) visible samples. A light body floats with a
+Buoyancy plans come from `buoyancy::BuildHullSurfacePlans(hull, policy)`, which builds `surface::BuildPlan` for every primitive of a hull with
+one request from the whole hull's size, and refines that request with `Scaled` until the hull has at least `buoyancy::MinSurfaceSamplesPerHull`
+(128) visible samples. The refinement scales the spacing limits too, so it can go below the policy's minimum spacing. A light body floats with a
 shallow draft, so only the few cells near its lowest point are wet, and too few cells give a wrong floating height and false torques. A hull
-that already has 128 visible samples keeps exactly `surface::BuildPlan` at the configured spacing for each primitive, so large hulls, and
-compounds of many small primitives, get no extra samples. Terrain and other `surface::BuildPlan` callers do not get this minimum.
+that already has 128 visible samples keeps exactly its policy request, so large hulls, and compounds of many small primitives, get no extra
+samples. Terrain and other `surface::BuildPlan` callers do not get this minimum. A coarser policy changes the integration, not only the sample
+count, so trajectories change; the CPU/GPU parity tolerances compare the two paths on the same plan, not a coarse plan against a dense one.
 
 Each wet surface sample stands for a cell of area `dA` whose vertical extent is `sqrt(dA) * sin(tilt)` (`buoyancy::SurfaceCellHeight`).
 A cell crossing the waterline contributes its submerged fraction (`buoyancy::CellWetFraction`) and the mean depth of its wet part, so
@@ -125,8 +148,8 @@ Per wet cell, with `n` the outward normal and `depth_area` the wet area times th
 
 `BuoyancySampleDensityTests::SampleDensitySweep` (Extended | Stress) measures the floating behaviour (drop, tilt, push and wave
 responses of four shapes) across a grid of surface spacings against a dense reference, and reports where the default sits on that grid.
-Terrain keeps its separate `surface::DefaultSpacing`; explicit caller overrides remain available.
-`SamplerConfig::m_surface_spacing` controls each CPU oracle evaluation; `SampleHull` takes no separate
+Terrain keeps its separate default policy; explicit caller policies remain available.
+`SamplerConfig::m_surface` (a `surface::SamplePolicy`) controls each CPU oracle evaluation, which must receive the same policy as the GPU path; `SampleHull` takes no separate
 sample count and there is no alternate Halton surface path.
 
 GPU surface threads stream all ordinals using grid-stride loops. At most 128 groups per hull produce
@@ -224,14 +247,16 @@ wake semantics.
 
 The shared GPU pipeline requires FP64 and `Int64ShaderOps`, including when only the boundary is configured. Shader sources are embedded in the native DLL.
 
-Different terrain and boundary spacings have separately indexed ranges in one cached patch stream. Adding the default 0.05 m boundary does **not** change
+Terrain and boundary plans have separately indexed ranges in one cached patch stream. Each body's plans use requests from its whole root shape's
+size: the terrain policy (`Engine::Terrain(surface, policy)`) and the boundary policy (`CylindricalBoundaryConfig::Policy()`, whose finest
+detail is the boundary radius and whose limits are `m_min_spacing`/`m_max_spacing`, both 0.05 m by default). Adding the default boundary does **not** change
 the default **0.16 m terrain** sample count. Both sets are generated only when a shape first participates or packed shape indices are invalidated.
 Interior boundary queries use a conservative current-pose XY-bound rejection before enumerating samples. No previous-pose buffer or boundary-validation
 dispatch is required. Terrain timestamps measure only terrain work, not wall contacts.
 
 ### Discrete contact invariant
 
-The default is `m_surface_spacing=0.05 m`. Valid finite shape geometry and the current rigid pose determine contacts; speed, timestep, previous pose and
+The default boundary spacing is a fixed 0.05 m. Valid finite shape geometry and the current rigid pose determine contacts; speed, timestep, previous pose and
 maximum penetration are not inputs to this calculation. Any representable positive sample depth is submitted to the ordinary solver. Callers choose
 timesteps and operating conditions appropriate to their accuracy requirements; the reusable contact generator imposes no application motion policy.
 This is a discrete, optionally substepped solver, not swept/continuous collision.

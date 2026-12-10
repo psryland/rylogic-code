@@ -31,15 +31,15 @@ namespace physics_sandbox
 
 		bool m_surface_enabled = false;
 		bool m_refresh_pending = false;
-		float m_surface_spacing = physics::surface::DefaultSpacing;
+		physics::surface::SamplePolicy m_surface_policy = {};
 		std::unordered_map<collision::Shape const*, Model> m_models;
 		std::unordered_map<void const*, Instance> m_instances;
 		int m_failed_targets = 0;
 		std::string m_first_error;
 
 		// Build geometry using the existing surface emitter and compound sibling ownership rules.
-		// 'surface_spacing' is the maximum surface cell diameter in shape-local units (see surface::BuildPlan).
-		static SampleOverlayGeometry BuildGeometry(collision::Shape const& shape, float surface_spacing = physics::surface::DefaultSpacing);
+		// 'request' sets the sample density of every primitive (see surface::BuildPlan).
+		static SampleOverlayGeometry BuildGeometry(collision::Shape const& shape, physics::surface::SampleRequest const& request = physics::surface::SampleRequest::Fixed(physics::surface::DefaultSpacing));
 
 		// Include all shaped non-static bodies, without inspecting or changing their sleeping state.
 		static bool Eligible(physics::RigidBody const& body);
@@ -53,8 +53,9 @@ namespace physics_sandbox
 		// Change the overlay option; defer resource retirement until the renderer-safe refresh point.
 		void Surface(bool enabled);
 
-		// Set the surface sample spacing to display, matching the physics consumer that the scene exercises. Changing it rebuilds cached geometry.
-		void SurfaceSpacing(float spacing);
+		// Set the surface sample policy to display, matching the physics consumer that the scene exercises. Each body's request comes from the size
+		// of its whole shape (see surface::SamplePolicy). Changing it rebuilds cached geometry.
+		void SurfacePolicy(physics::surface::SamplePolicy const& policy);
 
 		// Mark cached shape data stale without releasing anything referenced by existing draw lists.
 		void Invalidate();

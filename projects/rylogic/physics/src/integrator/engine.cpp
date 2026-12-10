@@ -221,7 +221,7 @@ namespace pr::physics
 	}
 
 	// Replace or disable the owned terrain between completed frames; validate a replacement before discarding the current source.
-	void Engine::Terrain(std::optional<terrain::landscape::BaselineSurface> surface, float spacing)
+	void Engine::Terrain(std::optional<terrain::landscape::BaselineSurface> surface, surface::SamplePolicy const& policy)
 	{
 		// In-flight and closing owners must retain the resources already referenced by their GPU work.
 		if (m_pending_step.m_active || Closing())
@@ -235,7 +235,7 @@ namespace pr::physics
 		auto replacement = decltype(m_gpu_world_contacts){};
 		auto const boundary = m_gpu_world_contacts ? m_gpu_world_contacts->m_boundary : std::nullopt;
 		if (surface || boundary)
-			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), std::move(surface), spacing, boundary));
+			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), std::move(surface), policy, boundary));
 
 		// Retire cached support and request a wake only when a terrain source is added, removed, or replaced.
 		ResetCaches();
@@ -243,24 +243,24 @@ namespace pr::physics
 		m_gpu_world_contacts = std::move(replacement);
 	}
 
-	// Replace the decals on the owned terrain, keeping its recipe and spacing.
+	// Replace the decals on the owned terrain, keeping its recipe and sample policy.
 	void Engine::TerrainDecals(std::span<terrain::landscape::TerrainDecal const> decals)
 	{
 		// Decals decorate an existing terrain; a replacement surface goes through the ordinary terrain path so caches and wakes stay consistent.
 		if (!m_gpu_world_contacts || !m_gpu_world_contacts->m_surface)
 			throw std::runtime_error("Terrain decals require an engine terrain");
 
-		Terrain(m_gpu_world_contacts->m_surface->WithDecals(decals), m_gpu_world_contacts->m_terrain_spacing);
+		Terrain(m_gpu_world_contacts->m_surface->WithDecals(decals), m_gpu_world_contacts->m_terrain_policy);
 	}
 
-	// Replace the terrain exclusion volumes on the owned terrain, keeping its recipe, decals and spacing.
+	// Replace the terrain exclusion volumes on the owned terrain, keeping its recipe, decals and sample policy.
 	void Engine::TerrainExclusions(std::span<geometry::ExclusionVolume const> volumes)
 	{
 		// Exclusions are part of the immutable surface value, so a change goes through the ordinary terrain path like decals.
 		if (!m_gpu_world_contacts || !m_gpu_world_contacts->m_surface)
 			throw std::runtime_error("Terrain exclusions require an engine terrain");
 
-		Terrain(m_gpu_world_contacts->m_surface->WithExclusions(volumes), m_gpu_world_contacts->m_terrain_spacing);
+		Terrain(m_gpu_world_contacts->m_surface->WithExclusions(volumes), m_gpu_world_contacts->m_terrain_policy);
 	}
 
 	// Preserve the independent terrain source when changing the cylindrical boundary.
@@ -274,12 +274,12 @@ namespace pr::physics
 		if (!boundary && (!m_gpu_world_contacts || !m_gpu_world_contacts->m_boundary))
 			return;
 
-		// Terrain retains its immutable recipe and requested spacing.
+		// Terrain retains its immutable recipe and sample policy.
 		auto replacement = decltype(m_gpu_world_contacts){};
 		auto const surface = m_gpu_world_contacts ? m_gpu_world_contacts->m_surface : std::nullopt;
-		auto const spacing = m_gpu_world_contacts ? m_gpu_world_contacts->m_terrain_spacing : surface::DefaultSpacing;
+		auto const policy = m_gpu_world_contacts ? m_gpu_world_contacts->m_terrain_policy : surface::SamplePolicy{};
 		if (surface || boundary)
-			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), surface, spacing, boundary));
+			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), surface, policy, boundary));
 
 		// Cached contacts cannot outlive their static endpoint or changed world geometry.
 		ResetCaches();
@@ -321,7 +321,7 @@ namespace pr::physics
 				water->m_added_mass_coefficient != current.m_added_mass_coefficient ||
 				water->m_radiation_damping != current.m_radiation_damping ||
 				water->m_wave_resistance != current.m_wave_resistance ||
-				water->m_surface_spacing != current.m_surface_spacing ||
+				water->m_surface != current.m_surface ||
 				water->m_air.m_density != current.m_air.m_density;
 		}
 
@@ -1633,7 +1633,11 @@ namespace pr::physics
 
 		// Prepare world-surface plans and terrain timestamps against the packed shape indices.
 		if (m_gpu_world_contacts)
+		{
+			// The culling choice is read when this frame's dispatches are recorded.
+			m_gpu_world_contacts->m_cull_terrain = m_config.terrain_block_culling;
 			m_gpu_world_contacts->Upload(m_gpu->m_job, m_cache->m_shape_cache, m_cache->m_rb_dynamics, std::max(1, m_last_step_profile.m_substep_count), m_config.world_collision_layer, m_config.world_collision_mask);
+		}
 
 		// The broadphase reads shape data to expand compound bodies into their convex leaves, so shapes
 		// must be resident before the sweep rather than only before the narrowphase.
@@ -1997,6 +2001,8 @@ namespace pr::physics
 		{
 			auto const* status = buffers.rb_terrain.ptr<uint32_t>();
 			m_last_step_profile.m_terrain_gpu_ms = m_gpu_world_contacts->GpuTimeMs();
+			m_last_step_profile.m_terrain_cull_units_tested = s_cast<int>(status[6]);
+			m_last_step_profile.m_terrain_cull_units_culled = s_cast<int>(status[7]);
 			if (status[0] != 0)
 			{
 				// Name the producing geometry/query stage so an invariant failure is investigated at its source.

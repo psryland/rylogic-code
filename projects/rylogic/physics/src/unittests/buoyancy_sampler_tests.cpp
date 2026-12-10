@@ -61,7 +61,7 @@ namespace pr::physics::tests
 		{
 			auto box = ShapeBox(v4{2, 4, 0.5f, 0});
 			auto const spacing = 0.2f;
-			auto const plan = surface::BuildPlan(box.m_base, spacing);
+			auto const plan = surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(spacing));
 			auto normal_sum = v4::Zero();
 			auto moment = v4::Zero();
 			auto total_area = 0.0;
@@ -159,7 +159,7 @@ namespace pr::physics::tests
 			for (auto const extent : {v2{2, 1}, v2{10, 0.01f}, v2{1, 0.7f}})
 			{
 				auto triangle = ShapeTriangle(v4{-extent.x, 0, 0, 1}, v4{extent.x, 0, 0, 1}, v4{extent.x * 0.8f, extent.y, 0, 1});
-				auto const plan = surface::BuildPlan(triangle.m_base, 0.2f);
+				auto const plan = surface::BuildPlan(triangle.m_base, surface::SampleRequest::Fixed(0.2f));
 				auto area = 0.0;
 				auto moment = v4::Zero();
 				auto samples = std::vector<v4>{};
@@ -208,7 +208,7 @@ namespace pr::physics::tests
 			auto buffer = BuildPolytopeFromPoints(points, m4x4::Identity(), 0, Shape::EFlags::None, 0);
 			auto const& poly = buffer.as<ShapePolytope>();
 			PR_EXPECT(poly.m_tet_count == 0);
-			auto const plan = surface::BuildPlan(poly.m_base, 0.2f);
+			auto const plan = surface::BuildPlan(poly.m_base, surface::SampleRequest::Fixed(0.2f));
 			auto area = 0.0;
 			auto balance = v4::Zero();
 			for (uint32_t i = 0; i != plan.m_count; ++i)
@@ -246,7 +246,7 @@ namespace pr::physics::tests
 			}
 			auto slender_buffer = BuildPolytopeFromPoints(points, m4x4::Identity(), 0, Shape::EFlags::None, 0);
 			auto const& slender = slender_buffer.as<ShapePolytope>();
-			auto const slender_plan = surface::BuildPlan(slender.m_base, 0.2f);
+			auto const slender_plan = surface::BuildPlan(slender.m_base, surface::SampleRequest::Fixed(0.2f));
 			auto expected_area = 0.0;
 			for (int f = 0; f != slender.m_face_count; ++f)
 			{
@@ -270,12 +270,12 @@ namespace pr::physics::tests
 		PRUnitTestMethod(SurfacePlanValidation, Extended)
 		{
 			auto box = ShapeBox(v4{2, 2, 2, 0});
-			PR_THROWS(surface::BuildPlan(box.m_base, 0.0f), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, -1.0f), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, std::numeric_limits<float>::infinity()), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, std::numeric_limits<float>::quiet_NaN()), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, 1e-12f), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, 1e-4f), std::runtime_error);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(0.0f)), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(-1.0f)), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::infinity())), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::quiet_NaN())), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(1e-12f)), std::runtime_error);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(1e-4f)), std::runtime_error);
 			auto const plan = surface::BuildPlan(box.m_base);
 			PR_THROWS(surface::EmitSurfaceSample(plan, plan.m_count), std::runtime_error);
 
@@ -295,6 +295,172 @@ namespace pr::physics::tests
 			PR_THROWS(surface::BuildPlan(sphere.m_base), std::runtime_error);
 		}
 
+		// The spacing rule, its limits, request scaling and validation, and the body tolerance that policies derive requests from.
+		PRUnitTestMethod(SampleRequestSpacingRule, Quick)
+		{
+			// A fixed request ignores both radii.
+			auto const inf = std::numeric_limits<float>::infinity();
+			auto const nan = std::numeric_limits<float>::quiet_NaN();
+			auto const fixed = surface::SampleRequest::Fixed(0.3f);
+			PR_EXPECT(fixed.Spacing(1.0f) == 0.3f && fixed.Spacing(inf) == 0.3f);
+
+			// Spacing is sqrt(8 e / (1/R + 1/r)) inside the limits, the minimum for tight curvature, and the maximum when both surfaces are flat.
+			auto const request = surface::SampleRequest{.m_tolerance = 0.01f, .m_finest_detail = 5.0f, .m_min_spacing = 0.1f, .m_max_spacing = 4.0f};
+			PR_EXPECT(FEqlRelative(request.Spacing(inf), std::sqrt(0.4f), 1e-5f));
+			PR_EXPECT(FEqlRelative(request.Spacing(1.0f), std::sqrt(0.08f / 1.2f), 1e-5f));
+			PR_EXPECT(request.Spacing(0.01f) == 0.1f);
+			auto flat = request;
+			flat.m_finest_detail = inf;
+			PR_EXPECT(flat.Spacing(inf) == 4.0f);
+			flat.m_max_spacing = 1.0f;
+			PR_EXPECT(flat.Spacing(1e6f) == 1.0f);
+
+			// Scaling scales every spacing, including the limits, so refinement is not stopped by the original minimum.
+			auto const half = request.Scaled(0.5f);
+			PR_EXPECT(FEqlRelative(half.Spacing(1.0f), 0.5f * request.Spacing(1.0f), 1e-5f));
+			PR_EXPECT(half.Spacing(0.01f) == 0.05f);
+
+			// Invalid tolerances, details and limits are rejected.
+			auto invalid = [&](auto change)
+			{
+				// Apply one change to a valid request.
+				auto r = request;
+				change(r);
+				PR_THROWS(r.Validate(), std::invalid_argument);
+			};
+			request.Validate();
+			invalid([&](surface::SampleRequest& r) { r.m_tolerance = 0.0f; });
+			invalid([&](surface::SampleRequest& r) { r.m_tolerance = nan; });
+			invalid([&](surface::SampleRequest& r) { r.m_tolerance = inf; });
+			invalid([&](surface::SampleRequest& r) { r.m_finest_detail = 0.0f; });
+			invalid([&](surface::SampleRequest& r) { r.m_finest_detail = nan; });
+			invalid([&](surface::SampleRequest& r) { r.m_min_spacing = 0.0f; });
+			invalid([&](surface::SampleRequest& r) { r.m_min_spacing = 5.0f; });
+			invalid([&](surface::SampleRequest& r) { r.m_max_spacing = inf; });
+			PR_THROWS(surface::BuildPlan(ShapeBox(v4{1, 1, 1, 0}).m_base, surface::SampleRequest{.m_tolerance = -1.0f, .m_min_spacing = 0.1f, .m_max_spacing = 0.1f}), std::invalid_argument);
+
+			// Policies give each body the tolerance of its size, with an absolute floor for small bodies.
+			auto const policy = surface::SamplePolicy{.m_finest_detail = 5.0f, .m_min_spacing = 0.1f, .m_max_spacing = 4.0f};
+			PR_EXPECT(surface::BodyTolerance(1.0f) == surface::MinBodyTolerance);
+			PR_EXPECT(FEqlRelative(surface::BodyTolerance(100.0f), 0.1f, 1e-6f));
+			PR_EXPECT(policy.Request(100.0f).m_tolerance == surface::BodyTolerance(100.0f));
+			PR_EXPECT(policy.Request(100.0f).m_finest_detail == 5.0f && policy.Request(100.0f).m_max_spacing == 4.0f);
+			policy.Validate();
+			PR_THROWS((surface::SamplePolicy{.m_min_spacing = 1.0f, .m_max_spacing = 0.5f}.Validate()), std::invalid_argument);
+		}
+
+		// Adaptive policies sample large bodies and flat faces more coarsely, fixed policies keep today's plans, and every primitive of a
+		// compound uses the request of the whole compound.
+		PRUnitTestMethod(BodyScaledSurfacePlans, Quick)
+		{
+			auto const policy = surface::SamplePolicy{.m_finest_detail = 5.0f, .m_min_spacing = 0.05f, .m_max_spacing = 4.0f};
+
+			// A fixed policy gives the same plan for every body size, which is the plan of a fixed request.
+			auto box = ShapeBox(v4{2, 2, 2, 0});
+			auto const fixed = surface::SamplePolicy::Fixed(0.1f);
+			PR_EXPECT(surface::BuildPlan(box.m_base, fixed.Request(1.0f)).m_count == surface::BuildPlan(box.m_base, fixed.Request(1000.0f)).m_count);
+			PR_EXPECT(surface::BuildPlan(box.m_base, fixed.Request(1.0f)).m_count == 5400);
+
+			// Against a flat counterpart, flat faces use the maximum spacing, whatever the body size.
+			auto const flat_policy = surface::SamplePolicy{.m_finest_detail = std::numeric_limits<float>::infinity(), .m_min_spacing = 0.05f, .m_max_spacing = 4.0f};
+			PR_EXPECT(surface::BuildPlan(box.m_base, flat_policy.Request(surface::BodyExtent(box.m_base))).m_count <= 6 * 9);
+
+			// A large sphere accepts a larger gap than a small one, so it needs far fewer samples than its area at the small sphere's spacing would.
+			auto small_sphere = ShapeSphere(0.5f);
+			auto large_sphere = ShapeSphere(50.0f);
+			auto const small_count = surface::BuildPlan(small_sphere.m_base, policy.Request(surface::BodyExtent(small_sphere.m_base))).m_count;
+			auto const large_count = surface::BuildPlan(large_sphere.m_base, policy.Request(surface::BodyExtent(large_sphere.m_base))).m_count;
+			auto const large_at_small_request = surface::BuildPlan(large_sphere.m_base, policy.Request(surface::BodyExtent(small_sphere.m_base))).m_count;
+			PR_EXPECT(large_count > small_count);
+			PR_EXPECT(large_count * 10 < large_at_small_request);
+
+			// Spheres spread over 40 m form one large body. Each sphere uses the compound's request, not the finer request of its own size.
+			ShapeBuilder sb;
+			for (int i = 0; i != 8; ++i)
+				sb.AddShape(ShapeSphere(1.0f, m4x4::Translation(5.0f * i, 0.0f, 0.0f)));
+
+			byte_data<16> data;
+			MassProperties mp;
+			v4 model_to_com;
+			auto* compound = sb.BuildShape(data, mp, model_to_com);
+			auto const prims = CollectPrimitives(*compound);
+			auto const plans = BuildHullSurfacePlans(*compound, policy);
+			auto const compound_request = policy.Request(surface::BodyExtent(*compound));
+			for (size_t k = 0; k != prims.size(); ++k)
+			{
+				// Separate spheres hide nothing, and the compound has enough samples, so each plan is the plain plan at the compound's request.
+				auto const own = surface::BuildPlan(*prims[k], policy.Request(surface::BodyExtent(*prims[k]))).m_count;
+				PR_EXPECT(plans[k].m_hidden.m_count == 0);
+				PR_EXPECT(plans[k].m_plan.m_count == surface::BuildPlan(*prims[k], compound_request).m_count);
+				PR_EXPECT(plans[k].m_plan.m_count * 4 < own);
+			}
+		}
+
+		// A large compound sampled with an adaptive body-scaled policy stays close to a dense fixed-spacing reference for a tilted, partly
+		// immersed, moving body in sloped water. Coarser plans change the integration, so this measures the error rather than expecting equality.
+		PRUnitTestMethod(BodyScaledBuoyancyAccuracy, Extended)
+		{
+			// A felled-tree-like compound: a 12 m trunk and four branches, half sunk and tilted.
+			ShapeBuilder sb;
+			sb.AddShape(ShapeLine(12.0f, 0.4f, m4x4::Transform(v4::YAxis(), math::constants<float>::tau_by_4, v4::Origin())));
+			for (int i = 0; i != 4; ++i)
+			{
+				// Alternate branches along the trunk, angled up and out of the water.
+				auto const x = -4.0f + 2.5f * i;
+				auto const side = (i % 2) ? 1.0f : -1.0f;
+				auto const rot = RotationRad<m3x3>(side * 0.6f, 0.0f, 0.3f * side);
+				sb.AddShape(ShapeLine(4.0f, 0.15f, m4x4::Transform(rot, v4{x, side * 1.5f, 0.6f, 1})));
+			}
+			byte_data<16> data;
+			MassProperties mp;
+			v4 model_to_com;
+			auto* tree = sb.BuildShape(data, mp, model_to_com);
+
+			// Moving, tilted and partly wet in sloped water, with drag enabled, so lift, drag and the wet/dry boundary all contribute.
+			auto const body = BodyState{
+				.m_o2w = m4x4::Transform(v4::XAxis(), 0.15f, v4{0.3f, -0.2f, 0.1f, 1}),
+				.m_vel_lin_ws = v4{0.5f, 0.2f, -0.1f, 0},
+				.m_omega_ws = v4{0.05f, -0.02f, 0.1f, 0},
+			};
+			auto const field = TestField{.m_level = 0.0f, .m_a = 0.02f, .m_b = -0.01f};
+			auto cfg = SamplerConfig{.m_quadratic_drag_coefficient = 1.0f, .m_tangential_drag_coefficient = 0.1f, .m_surface = surface::SamplePolicy::Fixed(0.02f)};
+			auto const reference = SampleHull(*tree, body, WaterFrame{}, field, cfg);
+			cfg.m_surface = surface::SamplePolicy{.m_finest_detail = 2.0f, .m_min_spacing = 0.25f, .m_max_spacing = 4.0f};
+			auto const adaptive = SampleHull(*tree, body, WaterFrame{}, field, cfg);
+
+			// Count the samples of each plan to show the saving.
+			auto samples = [&](surface::SamplePolicy const& policy)
+			{
+				// Sum the visible and hidden samples of every primitive.
+				auto count = 0u;
+				for (auto const& plan : BuildHullSurfacePlans(*tree, policy))
+					count += plan.m_plan.m_count;
+
+				return count;
+			};
+			auto const reference_count = samples(surface::SamplePolicy::Fixed(0.02f));
+			auto const adaptive_count = samples(cfg.m_surface);
+			auto const default_count = samples(surface::SamplePolicy::Fixed(DefaultSurfaceSpacing));
+
+			// Errors relative to the size of the reference values.
+			auto const weight = reference.m_buoyancy_force_ws;
+			auto const volume_error = std::abs(adaptive.m_volume_m3 - reference.m_volume_m3) / reference.m_volume_m3;
+			auto const force_error = Length(adaptive.m_buoyancy_force_ws - reference.m_buoyancy_force_ws) / Length(weight);
+			auto const torque_error = Length(adaptive.m_buoyancy_torque_ws - reference.m_buoyancy_torque_ws) / (Length(weight) * 6.0f);
+			auto const drag_error = Length(adaptive.m_drag_force_ws - reference.m_drag_force_ws) / Length(reference.m_drag_force_ws);
+			auto& out = log_stream();
+			out << std::format("  [body-scaled] samples: adaptive {} default {} reference {}; volume {:.3f}% force {:.3f}% torque {:.3f}% drag {:.3f}%\n",
+				adaptive_count, default_count, reference_count, 100 * volume_error, 100 * force_error, 100 * torque_error, 100 * drag_error
+			);
+
+			// The narrow trunk and branches clamp to the minimum spacing around their circumference, so the saving comes only from their straight axes.
+			PR_EXPECT(adaptive_count < default_count);
+			PR_EXPECT(volume_error < 0.01f);
+			PR_EXPECT(force_error < 0.01f);
+			PR_EXPECT(torque_error < 0.01f);
+			PR_EXPECT(drag_error < 0.05f);
+		}
+
 		// The O(1) per-patch weight bound must cover every emitted sample of every patch kind, and stay tight for spheres.
 		PRUnitTestMethod(MaxSampleAreaBoundsEmittedWeights, Quick)
 		{
@@ -311,7 +477,7 @@ namespace pr::physics::tests
 				// Compare each patch's bound with the largest weight it actually emits.
 				for (auto spacing : {0.37f, 0.11f})
 				{
-					auto const plan = surface::BuildPlan(*shape, spacing);
+					auto const plan = surface::BuildPlan(*shape, surface::SampleRequest::Fixed(spacing));
 					auto begin = 0u;
 					for (auto const& patch : plan.m_patches)
 					{
@@ -336,7 +502,7 @@ namespace pr::physics::tests
 			// Keep the exact half-face reference between grid rows rather than on a wet/dry sample boundary.
 			auto box = ShapeBox(v4{2, 2, 2, 0});
 			auto body = BodyState{.m_vel_lin_ws = v4::XAxis()};
-			auto cfg = SamplerConfig{.m_quadratic_drag_coefficient = 1.0f, .m_surface_spacing = 0.1f};
+			auto cfg = SamplerConfig{.m_quadratic_drag_coefficient = 1.0f, .m_surface = surface::SamplePolicy::Fixed(0.1f)};
 			auto const full = SampleHull(box.m_base, body, WaterFrame{}, TestField{.m_level = 10}, cfg);
 			auto const half = SampleHull(box.m_base, body, WaterFrame{}, TestField{}, cfg);
 			PR_EXPECT(FEqlAbsolute(full.m_drag_force_ws, v4{-2000,0,0,0}, 0.05f));
@@ -346,7 +512,7 @@ namespace pr::physics::tests
 
 			// The default's 18 intervals put a row exactly on the waterline. Partial cell wetness counts that row as half wet,
 			// which recovers the exact half-face drag.
-			cfg.m_surface_spacing = surface::DefaultSpacing;
+			cfg.m_surface = surface::SamplePolicy::Fixed(surface::DefaultSpacing);
 			auto const boundary = SampleHull(box.m_base, body, WaterFrame{}, TestField{}, cfg);
 			PR_EXPECT(FEqlAbsolute(boundary.m_drag_force_ws, v4{-1000,0,0,0}, 0.05f));
 			PR_EXPECT(FEqlAbsolute(boundary.m_drag_torque_ws, v4{0,500,0,0}, 1.0f));
@@ -365,7 +531,7 @@ namespace pr::physics::tests
 			cfg.m_angular_drag_time_constant_s = 3.0f;
 			body.m_omega_ws = v4{0.1f, 0.2f, -0.3f, 0};
 			auto const coarse = SampleHull(box.m_base, body, WaterFrame{}, TestField{}, cfg);
-			cfg.m_surface_spacing = 0.037f;
+			cfg.m_surface = surface::SamplePolicy::Fixed(0.037f);
 			auto const fine = SampleHull(box.m_base, body, WaterFrame{}, TestField{}, cfg);
 			PR_EXPECT(FEqlRelative(coarse.m_volume_m3, 4.0f, 1e-4f) && FEqlRelative(fine.m_volume_m3, 4.0f, 1e-4f));
 			PR_EXPECT(FEqlRelative(coarse.m_buoyancy_force_ws, fine.m_buoyancy_force_ws, 1e-4f));
@@ -382,7 +548,7 @@ namespace pr::physics::tests
 			{
 				// Count the set mask bits of every primitive.
 				auto count = 0u;
-				for (auto const& plan : BuildHullSurfacePlans(hull, spacing))
+				for (auto const& plan : BuildHullSurfacePlans(hull, surface::SamplePolicy::Fixed(spacing)))
 				{
 					for (auto word : plan.m_visible)
 						count += static_cast<uint32_t>(std::popcount(word));
@@ -392,8 +558,8 @@ namespace pr::physics::tests
 
 			// A large box already has enough samples, so its buoyancy plan is the plain surface plan.
 			auto box = ShapeBox(v4{2.0f, 2.0f, 1.0f, 0.0f});
-			PR_EXPECT(surface::BuildPlan(box.m_base, DefaultSurfaceSpacing).m_count >= MinSurfaceSamplesPerHull);
-			PR_EXPECT(BuildHullSurfacePlans(box.m_base, DefaultSurfaceSpacing)[0].m_plan.m_count == surface::BuildPlan(box.m_base, DefaultSurfaceSpacing).m_count);
+			PR_EXPECT(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count >= MinSurfaceSamplesPerHull);
+			PR_EXPECT(BuildHullSurfacePlans(box.m_base, surface::SamplePolicy::Fixed(DefaultSurfaceSpacing))[0].m_plan.m_count == surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count);
 
 			// Small primitives of every type are refined until they reach the minimum.
 			auto sphere = ShapeSphere(0.15f);
@@ -402,7 +568,7 @@ namespace pr::physics::tests
 			auto triangle = ShapeTriangle(v4{0, 0, 0, 1}, v4{0.1f, 0, 0, 1}, v4{0, 0.1f, 0, 1});
 			for (auto const* shape : {&sphere.m_base, &small_box.m_base, &capsule.m_base, &triangle.m_base})
 			{
-				PR_EXPECT(surface::BuildPlan(*shape, DefaultSurfaceSpacing).m_count < MinSurfaceSamplesPerHull);
+				PR_EXPECT(surface::BuildPlan(*shape, surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count < MinSurfaceSamplesPerHull);
 				PR_EXPECT(visible(*shape, DefaultSurfaceSpacing) >= MinSurfaceSamplesPerHull);
 			}
 
@@ -417,19 +583,19 @@ namespace pr::physics::tests
 			v4 model_to_com;
 			auto* compound = sb.BuildShape(data, mp, model_to_com);
 			auto const prims = CollectPrimitives(*compound);
-			auto const plans = BuildHullSurfacePlans(*compound, DefaultSurfaceSpacing);
+			auto const plans = BuildHullSurfacePlans(*compound, surface::SamplePolicy::Fixed(DefaultSurfaceSpacing));
 			PR_EXPECT(visible(*compound, DefaultSurfaceSpacing) >= MinSurfaceSamplesPerHull);
 			for (size_t k = 0; k != prims.size(); ++k)
 			{
 				// Each primitive keeps its plain plan at the configured spacing.
-				auto const plain = surface::BuildPlan(*prims[k], DefaultSurfaceSpacing).m_count;
+				auto const plain = surface::BuildPlan(*prims[k], surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count;
 				PR_EXPECT(plain < MinSurfaceSamplesPerHull);
 				PR_EXPECT(plans[k].m_plan.m_count + plans[k].m_hidden.m_count == plain);
 			}
 
 			// A zero-area primitive has no pressure to resolve, so it is not refined.
 			auto thin = ShapeLine(0.2f);
-			PR_EXPECT(BuildHullSurfacePlans(thin.m_base, DefaultSurfaceSpacing)[0].m_plan.m_count == surface::BuildPlan(thin.m_base, DefaultSurfaceSpacing).m_count);
+			PR_EXPECT(BuildHullSurfacePlans(thin.m_base, surface::SamplePolicy::Fixed(DefaultSurfaceSpacing))[0].m_plan.m_count == surface::BuildPlan(thin.m_base, surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count);
 		}
 
 		// A light hollow ball (0.06 kg, r = 0.15 m) floats with a 1.14 cm draft. Only a few cells near the lowest point are wet, but the
@@ -797,7 +963,7 @@ namespace pr::physics::tests
 				r2s.push_back(InvertOrthonormal(prim->m_s2r));
 
 			// Every sample is either kept or hidden, the mask matches the per-sample rule, and every hidden sample is culled.
-			auto const plans = BuildHullSurfacePlans(*hull, DefaultSurfaceSpacing);
+			auto const plans = BuildHullSurfacePlans(*hull, surface::SamplePolicy::Fixed(DefaultSurfaceSpacing));
 			PR_EXPECT(plans.size() == prims.size());
 			auto any_hidden = false;
 			auto any_masked = false;
@@ -805,7 +971,7 @@ namespace pr::physics::tests
 			{
 				// Check each primitive's plans sample by sample.
 				auto const& p = plans[k];
-				PR_EXPECT(p.m_plan.m_count + p.m_hidden.m_count == surface::BuildPlan(*prims[k], DefaultSurfaceSpacing).m_count);
+				PR_EXPECT(p.m_plan.m_count + p.m_hidden.m_count == surface::BuildPlan(*prims[k], surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count);
 				PR_EXPECT(p.m_visible.size() == (p.m_plan.m_count + 31) / 32);
 				auto culled = [&](surface::Plan const& plan, uint32_t i)
 				{
@@ -859,7 +1025,7 @@ namespace pr::physics::tests
 				}
 
 				// Fully submerged single box: all surface samples are wet and active, none dry or culled.
-				PR_EXPECT(surf_active == static_cast<int>(BuildHullSurfacePlans(box.m_base, cfg.m_surface_spacing)[0].m_plan.m_count));
+				PR_EXPECT(surf_active == static_cast<int>(BuildHullSurfacePlans(box.m_base, cfg.m_surface)[0].m_plan.m_count));
 				PR_EXPECT(surf_dry == 0);
 				PR_EXPECT(surf_culled == 0);
 

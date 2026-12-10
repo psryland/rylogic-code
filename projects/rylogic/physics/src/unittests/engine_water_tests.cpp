@@ -153,7 +153,7 @@ namespace pr::physics::tests
 			PR_THROWS(bad.Validate(), std::invalid_argument);
 
 			bad = config;
-			bad.m_surface_spacing = 0.0f;
+			bad.m_surface.m_min_spacing = 0.0f;
 			PR_THROWS(bad.Validate(), std::exception);
 
 			// Invalid configurations are rejected without changing the engine.

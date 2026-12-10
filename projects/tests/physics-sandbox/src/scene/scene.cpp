@@ -327,7 +327,7 @@ namespace physics_sandbox
 		m_body_population = nullptr;
 		m_body_instances.clear();
 		m_sample_overlays.Reset();
-		m_sample_overlays.SurfaceSpacing(physics::surface::DefaultSpacing);
+		m_sample_overlays.SurfacePolicy(physics::surface::SamplePolicy{});
 		m_articulation_visuals.clear();
 		m_body_ptrs.clear();
 		m_articulation_ptrs.clear();
@@ -494,7 +494,7 @@ namespace physics_sandbox
 	{
 		// Give rendering and collision the same recipe while retaining independent sampling and mesh densities.
 		m_terrain_surface = std::make_unique<pr::physics::terrain::landscape::BaselineSurface>(terrain.surface);
-		m_physics.Terrain(*m_terrain_surface, terrain.surface_spacing);
+		m_physics.Terrain(*m_terrain_surface, terrain.sample_policy);
 		m_terrain_mesh = TerrainVisual::PrepareMesh(*m_terrain_surface, terrain);
 		if (m_rdr != nullptr)
 			m_terrain_gfx = std::make_unique<TerrainVisual>(*m_rdr, std::move(*m_terrain_mesh));
@@ -556,7 +556,7 @@ namespace physics_sandbox
 			.m_tangential_drag_coefficient = gpu_cfg.m_tangential_drag_coefficient,
 			.m_air_density = gpu_cfg.m_air.m_density,
 			.m_added_mass_coefficient = gpu_cfg.m_added_mass_coefficient,
-			.m_surface_spacing = gpu_cfg.m_surface_spacing,
+			.m_surface = gpu_cfg.m_surface,
 		};
 
 		// Map a sample classification to a display colour.
@@ -1361,9 +1361,9 @@ namespace physics_sandbox
 
 		// Show the surface samples used by the physics that this scene exercises: buoyancy in water scenes, otherwise terrain collision.
 		if (scene_desc.water)
-			m_sample_overlays.SurfaceSpacing(scene_desc.water->forces.m_surface_spacing);
+			m_sample_overlays.SurfacePolicy(scene_desc.water->forces.m_surface);
 		else if (scene_desc.terrain)
-			m_sample_overlays.SurfaceSpacing(scene_desc.terrain->surface_spacing);
+			m_sample_overlays.SurfacePolicy(scene_desc.terrain->sample_policy);
 
 		UpdateCollisionReadback();
 		auto const bodies_end = Clock::now();
@@ -2678,35 +2678,34 @@ namespace physics_sandbox::tests
 			PR_EXPECT(scene.VisualMode() == EVisualMode::Normal);
 		}
 
-		// Surface overlays show the spacing of the physics a scene exercises: buoyancy with water, terrain collision without.
-		PRUnitTestMethod(SurfaceSpacingFollowsSceneConsumer, Quick)
+		// Surface overlays show the sample policy of the physics a scene exercises: buoyancy with water, terrain collision without.
+		PRUnitTestMethod(SurfacePolicyFollowsSceneConsumer, Quick)
 		{
 			auto scene = Scene(nullptr);
 			auto& overlays = scene.m_sample_overlays;
 			auto scene_desc = BoxScene(v4{1, 1, 1, 0}, 2.0f);
 			scene.LoadScene(scene_desc);
-			PR_EXPECT(overlays.m_surface_spacing == physics::surface::DefaultSpacing);
+			PR_EXPECT(overlays.m_surface_policy == physics::surface::SamplePolicy{});
 
 			// Terrain-only scenes display the terrain's (possibly overridden) collision spacing.
 			scene_desc.terrain = scene_loader::TerrainDesc{};
 			scene_desc.terrain->radius_m = 16.0;
 			scene_desc.terrain->intervals = 8;
-			scene_desc.terrain->surface_spacing = 0.3f;
+			scene_desc.terrain->sample_policy = physics::surface::SamplePolicy{.m_finest_detail = 5.0f, .m_min_spacing = 0.3f, .m_max_spacing = 4.0f};
 			scene.LoadScene(scene_desc);
-			PR_EXPECT(overlays.m_surface_spacing == 0.3f);
+			PR_EXPECT(overlays.m_surface_policy == scene_desc.terrain->sample_policy);
 
 			// Water scenes display the buoyancy configuration, taking precedence over any terrain.
 			scene_desc.water = scene_loader::WaterDesc{};
 			scene.LoadScene(scene_desc);
-			PR_EXPECT(overlays.m_surface_spacing == scene.m_physics.Water()->m_surface_spacing);
-			PR_EXPECT(overlays.m_surface_spacing == physics::buoyancy::DefaultSurfaceSpacing);
+			PR_EXPECT(overlays.m_surface_policy == scene.m_physics.Water()->m_surface);
 
 			// Scenes without either consumer return to the shared default.
 			scene_desc.terrain.reset();
 			scene_desc.water.reset();
 			scene.LoadScene(scene_desc);
-			PR_EXPECT(overlays.m_surface_spacing == physics::surface::DefaultSpacing);
-			PR_THROWS(overlays.SurfaceSpacing(0.0f), std::exception);
+			PR_EXPECT(overlays.m_surface_policy == physics::surface::SamplePolicy{});
+			PR_THROWS(overlays.SurfacePolicy(physics::surface::SamplePolicy{.m_min_spacing = 0.0f}), std::exception);
 		}
 	};
 

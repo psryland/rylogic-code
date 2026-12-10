@@ -3,7 +3,10 @@
 //  Copyright (C) Rylogic Ltd 2026
 //*********************************************
 #if PR_UNITTESTS
+#include <chrono>
 #include <future>
+#include <random>
+#include <ranges>
 #include <thread>
 #include "pr/common/unittests.h"
 #include "pr/algorithm/perlin_noise.h"
@@ -480,89 +483,253 @@ namespace pr::physics::terrain::landscape::tests
 		}
 	};
 
-	PRUnitTestClass(TerrainHeightBoundsTests)
+	namespace
 	{
-		PRUnitTestMethod(RangesCoverDenseSamples, Quick)
+		// Return surfaces that cover the default terrain, other seeds, and steep, short-wavelength mountains.
+		std::vector<BaselineSurface> BoundTestSurfaces()
 		{
-			// Every sample on a grid four times denser than the cells must lie inside its cell's range and the total range.
-			auto const surface = MakeSurface();
-			auto const cell_size = 16.0;
-			auto const origin = v2d{ -512.0, -512.0 };
-			auto const bounds = HeightBounds(surface, origin, cell_size, 64);
-			PR_EXPECT(bounds.LevelCount() == 7);
+			auto steep = BaselineSurfaceConfig{.m_seed = 0x5EEDu, .m_material_id = Material::DefaultID};
+			steep.m_mountains.m_amplitude = 600.0;
+			steep.m_mountains.m_wavelength_m = 100.0;
 
-			auto const total = bounds.Total();
-			for (int y = 0; y != 256; ++y)
-			{
-				for (int x = 0; x != 256; ++x)
-				{
-					// Sample strictly inside a cell so the rectangle query selects exactly that cell.
-					auto const xy = v2d{ origin.x + (x + 0.5) * 4.0, origin.y + (y + 0.5) * 4.0 };
-					auto const height = surface.Sample(xy).m_height;
-					auto const range = bounds.Query(xy, xy);
-					PR_EXPECT(range.has_value());
-					PR_EXPECT(range->m_min <= height && height <= range->m_max);
-					PR_EXPECT(total.m_min <= height && height <= total.m_max);
-				}
-			}
-
-			// Rectangles outside the region, or inverted, have no range.
-			PR_EXPECT(!bounds.Query(v2d{ 600.0, 0.0 }, v2d{ 700.0, 10.0 }).has_value());
-			PR_EXPECT(!bounds.Query(v2d{ 10.0, 0.0 }, v2d{ 0.0, 10.0 }).has_value());
+			auto surfaces = std::vector<BaselineSurface>{};
+			surfaces.push_back(MakeSurface());
+			surfaces.push_back(BaselineSurface(BaselineSurfaceConfig{.m_material_id = Material::DefaultID}));
+			surfaces.push_back(BaselineSurface(BaselineSurfaceConfig{.m_seed = 42u, .m_material_id = Material::DefaultID}));
+			surfaces.push_back(BaselineSurface(steep));
+			return surfaces;
 		}
 
-		PRUnitTestMethod(TilesBelowSelectsExactlyTheLowTiles, Quick)
+		// Return decals that overlap each other and sit well above and below the surface near the origin.
+		std::vector<TerrainDecal> BoundTestDecals()
 		{
-			// Emitted tiles are exactly the target-level entries below the height that the visibility test accepts.
-			auto const surface = MakeSurface();
-			auto const bounds = HeightBounds(surface, v2d{ -1024.0, -1024.0 }, 16.0, 128);
-			auto const total = bounds.Total();
-			auto const height = 0.5 * (total.m_min + total.m_max);
-			auto const level = 2;
-			auto const tile_size = 16.0 * 4;
-
-			auto all = std::vector<HeightBounds::Tile>{};
-			bounds.TilesBelow(height, level, nullptr, all);
-			auto emitted = 0;
-			for (int y = 0; y != 32; ++y)
-			{
-				for (int x = 0; x != 32; ++x)
-				{
-					// Compare the pyramid entry with the traversal result for the same tile.
-					auto const min_xy = v2d{ -1024.0 + x * tile_size, -1024.0 + y * tile_size };
-					auto const range = bounds.Query(min_xy + v2d{ 1.0, 1.0 }, min_xy + v2d{ tile_size - 1.0, tile_size - 1.0 });
-					auto const found = std::ranges::any_of(all, [&](auto const& tile) { return tile.m_min_xy.x == min_xy.x && tile.m_min_xy.y == min_xy.y; });
-					PR_EXPECT(found == (range->m_min < height));
-					emitted += found ? 1 : 0;
-				}
-			}
-			PR_EXPECT(emitted == static_cast<int>(all.size()));
-			PR_EXPECT(emitted > 0 && emitted < 32 * 32);
-
-			// A visibility test prunes whole subtrees.
-			auto east = std::vector<HeightBounds::Tile>{};
-			bounds.TilesBelow(height, level, [](auto const& tile) { return tile.m_min_xy.x + tile.m_size > 0.0; }, east);
-			PR_EXPECT(std::ranges::all_of(east, [](auto const& tile) { return tile.m_min_xy.x >= 0.0; }));
-			PR_EXPECT(east.size() < all.size());
-
-			// A height below the whole region selects nothing.
-			auto none = std::vector<HeightBounds::Tile>{};
-			bounds.TilesBelow(total.m_min, 0, nullptr, none);
-			PR_EXPECT(none.empty());
+			return std::vector<TerrainDecal>{
+				{.m_centre = v2d{12.0, -7.0}, .m_pad_radius = 3.0, .m_blend_radius = 9.0, .m_height = 80.0, .m_user = 1},
+				{.m_centre = v2d{18.0, -2.0}, .m_pad_radius = 0.0, .m_blend_radius = 6.0, .m_height = -60.0, .m_user = 2},
+				{.m_centre = v2d{-140.0, 95.0}, .m_pad_radius = 10.0, .m_blend_radius = 11.0, .m_height = 30.0, .m_user = 3},
+			};
 		}
 
-		PRUnitTestMethod(RejectsInvalidGrids, Quick)
+		// Samples that test one bound: a dense grid over the rectangle, including its edges and corners, plus random interior points.
+		std::vector<v2d> BoundTestPoints(v2d min_xy, v2d max_xy, std::mt19937_64& rng)
 		{
-			// Grids must be finite, positive, and a power of two per side.
-			auto const surface = MakeSurface();
-			PR_THROWS(HeightBounds(surface, v2d{ 0, 0 }, 0.0, 8), std::invalid_argument);
-			PR_THROWS(HeightBounds(surface, v2d{ NAN, 0 }, 1.0, 8), std::invalid_argument);
-			PR_THROWS(HeightBounds(surface, v2d{ 0, 0 }, 1.0, 12), std::invalid_argument);
-			PR_THROWS(HeightBounds(surface, v2d{ 0, 0 }, 1.0, 0), std::invalid_argument);
+			auto points = std::vector<v2d>{};
+			for (int j = 0; j != 9; ++j)
+			{
+				// One row of the grid.
+				for (int i = 0; i != 9; ++i)
+					points.push_back(v2d{min_xy.x + (max_xy.x - min_xy.x) * i / 8.0, min_xy.y + (max_xy.y - min_xy.y) * j / 8.0});
+			}
+			auto unit = std::uniform_real_distribution<double>(0.0, 1.0);
+			for (int i = 0; i != 32; ++i)
+				points.push_back(v2d{min_xy.x + (max_xy.x - min_xy.x) * unit(rng), min_xy.y + (max_xy.y - min_xy.y) * unit(rng)});
 
-			auto const bounds = HeightBounds(surface, v2d{ 0, 0 }, 1.0, 1);
-			auto tiles = std::vector<HeightBounds::Tile>{};
-			PR_THROWS(bounds.TilesBelow(0.0, 1, nullptr, tiles), std::invalid_argument);
+			return points;
+		}
+
+		// How closely bounds fit the sampled surface. Ratios are the sampled range over the bound range, so 1 is a perfect fit.
+		struct Tightness
+		{
+			int m_count = 0;
+			double m_height_ratio_sum = 0.0;
+			double m_slope_ratio_sum = 0.0;
+			double m_height_width_sum = 0.0;
+			double m_slope_bound_sum = 0.0;
+
+			// Check that every point lies inside 'bound', and record how tight the bound is.
+			void Check(BaselineSurface const& surface, SurfaceBound const& bound, std::span<v2d const> points)
+			{
+				// Every sampled height and slope must lie inside the bound.
+				PR_EXPECT(bound.Bounded());
+				auto lo = std::numeric_limits<double>::infinity();
+				auto hi = -std::numeric_limits<double>::infinity();
+				auto slope = 0.0;
+				for (auto const& point : points)
+				{
+					// Compare one sample with the bound.
+					auto const sample = surface.Sample(point);
+					auto const gradient = Length(sample.m_gradient_xy);
+					PR_EXPECT(bound.m_height_min <= sample.m_height && sample.m_height <= bound.m_height_max);
+					PR_EXPECT(gradient <= bound.m_slope_max);
+					lo = std::min(lo, sample.m_height);
+					hi = std::max(hi, sample.m_height);
+					slope = std::max(slope, gradient);
+				}
+
+				// Record the fit.
+				m_count += 1;
+				m_height_ratio_sum += (hi - lo) / std::max(bound.m_height_max - bound.m_height_min, 1e-12);
+				m_slope_ratio_sum += slope / std::max(bound.m_slope_max, 1e-12);
+				m_height_width_sum += bound.m_height_max - bound.m_height_min;
+				m_slope_bound_sum += bound.m_slope_max;
+			}
+
+			// Return a one-line report of the mean fit.
+			std::string Report(std::string_view label) const
+			{
+				auto const n = std::max(m_count, 1);
+				return std::format("{}: {} bounds, mean height width {:.3f} m (sampled/bound {:.3f}), mean slope bound {:.3f} (sampled/bound {:.3f})\n",
+					label, m_count, m_height_width_sum / n, m_height_ratio_sum / n, m_slope_bound_sum / n, m_slope_ratio_sum / n);
+			}
+		};
+	}
+
+	PRUnitTestClass(TerrainSurfaceBoundsTests)
+	{
+		PRUnitTestMethod(BoundsContainSampledSurface, Quick)
+		{
+			// Random rectangles from 1 m to 64 m across, anywhere within 2 km of the origin, must contain every sampled height and slope.
+			auto rng = std::mt19937_64(0xB0D5u);
+			auto position = std::uniform_real_distribution<double>(-2000.0, 1936.0);
+			auto size = std::uniform_real_distribution<double>(1.0, 64.0);
+			auto index = 0;
+			for (auto const& surface : BoundTestSurfaces())
+			{
+				// Bound and sample each rectangle on this surface.
+				auto tightness = Tightness{};
+				for (int i = 0; i != 40; ++i)
+				{
+					auto const min_xy = v2d{position(rng), position(rng)};
+					auto const max_xy = min_xy + v2d{size(rng), size(rng)};
+					auto const points = BoundTestPoints(min_xy, max_xy, rng);
+					tightness.Check(surface, BoundSurface(surface, min_xy, max_xy), points);
+				}
+				log_stream() << tightness.Report(std::format("Surface {}", index++));
+			}
+		}
+
+		PRUnitTestMethod(BoundsContainDecoratedSurface, Quick)
+		{
+			// Rectangles over, beside, and partly inside overlapping decals must contain the decorated surface.
+			auto rng = std::mt19937_64(0xDECu);
+			auto const decals = BoundTestDecals();
+			auto const surface = MakeSurface().WithDecals(decals);
+			auto const rectangles = std::array{
+				std::pair{v2d{8.0, -10.0}, v2d{16.0, -4.0}},
+				std::pair{v2d{0.0, -20.0}, v2d{32.0, 8.0}},
+				std::pair{v2d{20.0, 0.0}, v2d{24.0, 4.0}},
+				std::pair{v2d{-152.0, 84.0}, v2d{-128.0, 108.0}},
+				std::pair{v2d{-152.0, 105.5}, v2d{-149.0, 107.0}},
+			};
+			auto tightness = Tightness{};
+			for (auto const& [min_xy, max_xy] : rectangles)
+				tightness.Check(surface, BoundSurface(surface, min_xy, max_xy), BoundTestPoints(min_xy, max_xy, rng));
+
+			log_stream() << tightness.Report("Decorated");
+
+			// A decal pulls the bound towards its height wherever it reaches.
+			auto const over = BoundSurface(surface, v2d{11.0, -8.0}, v2d{13.0, -6.0});
+			PR_EXPECT(over.m_height_max >= 80.0);
+		}
+
+		PRUnitTestMethod(GridQueriesContainSampledSurface, Quick)
+		{
+			// Grid queries for random rectangles, including single points on cell edges, must contain the decorated surface.
+			auto rng = std::mt19937_64(0x6121u);
+			auto const surface = MakeSurface().WithDecals(BoundTestDecals());
+			auto const origin = v2d{-300.0, -200.0};
+			auto const bounds = SurfaceBounds(surface, origin, 8.0, 37);
+			PR_EXPECT(bounds.CellsPerSide() == 37);
+			PR_EXPECT(bounds.Cells().size() == 37u * 37u);
+
+			auto position = std::uniform_real_distribution<double>(0.0, 8.0 * 37);
+			auto tightness = Tightness{};
+			for (int i = 0; i != 60; ++i)
+			{
+				// A random rectangle wholly inside the grid.
+				auto a = origin + v2d{position(rng), position(rng)};
+				auto b = origin + v2d{position(rng), position(rng)};
+				auto const min_xy = v2d{std::min(a.x, b.x), std::min(a.y, b.y)};
+				auto const max_xy = v2d{std::max(a.x, b.x), std::max(a.y, b.y)};
+				tightness.Check(surface, bounds.Query(min_xy, max_xy), BoundTestPoints(min_xy, max_xy, rng));
+			}
+			for (int i = 0; i != 37; ++i)
+			{
+				// Single points on cell edges and on the grid boundary.
+				auto const point = origin + v2d{8.0 * i, 8.0 * (36 - i)};
+				auto const points = std::array{point};
+				tightness.Check(surface, bounds.Query(point, point), points);
+			}
+			log_stream() << tightness.Report("Grid queries");
+
+			// Rectangles that leave the grid prove nothing.
+			PR_EXPECT(!bounds.Query(origin - v2d{1.0, 0.0}, origin + v2d{4.0, 4.0}).Bounded());
+			PR_EXPECT(!bounds.Query(origin + v2d{290.0, 290.0}, origin + v2d{300.0, 300.0}).Bounded());
+		}
+
+		PRUnitTestMethod(RedecorateMatchesFreshBuild, Quick)
+		{
+			// Redecorating reuses the undecorated cells and gives exactly the bounds of a fresh build.
+			auto const undecorated = MakeSurface();
+			auto const decorated = undecorated.WithDecals(BoundTestDecals());
+			auto const plain = SurfaceBounds(undecorated, v2d{-256.0, -256.0}, 16.0, 32);
+			auto const fresh = SurfaceBounds(decorated, v2d{-256.0, -256.0}, 16.0, 32);
+			auto const reused = plain.Redecorate(decorated);
+			auto const same = std::ranges::equal(fresh.Cells(), reused.Cells(), [](SurfaceBound const& a, SurfaceBound const& b)
+			{
+				return a.m_height_min == b.m_height_min && a.m_height_max == b.m_height_max && a.m_slope_max == b.m_slope_max;
+			});
+			PR_EXPECT(same);
+
+			// Decals widen only the cells they reach.
+			auto const changed = std::ranges::count_if(std::views::iota(size_t{0}, plain.Cells().size()), [&](size_t i)
+			{
+				return plain.Cells()[i].m_height_max != reused.Cells()[i].m_height_max || plain.Cells()[i].m_slope_max != reused.Cells()[i].m_slope_max;
+			});
+			PR_EXPECT(changed > 0 && changed < 32 * 32);
+
+			// A surface with a different recipe cannot reuse the grid.
+			auto const other = BaselineSurface(BaselineSurfaceConfig{.m_seed = 7u, .m_material_id = Material::DefaultID});
+			PR_THROWS(plain.Redecorate(other), std::invalid_argument);
+		}
+
+		PRUnitTestMethod(RejectsInvalidArguments, Quick)
+		{
+			// Grids need a finite origin, a finite positive cell size and a supported cell count. Rectangles must be finite and ordered.
+			auto const surface = MakeSurface();
+			auto const nan = std::numeric_limits<double>::quiet_NaN();
+			PR_THROWS(SurfaceBounds(surface, v2d{0, 0}, 0.0, 8), std::invalid_argument);
+			PR_THROWS(SurfaceBounds(surface, v2d{nan, 0}, 1.0, 8), std::invalid_argument);
+			PR_THROWS(SurfaceBounds(surface, v2d{0, 0}, 1.0, 0), std::invalid_argument);
+			PR_THROWS(SurfaceBounds(surface, v2d{0, 0}, 1.0, SurfaceBounds::MaxCellsPerSide + 1), std::invalid_argument);
+			PR_THROWS(BoundSurface(surface, v2d{1, 0}, v2d{0, 1}), std::invalid_argument);
+			PR_THROWS(BoundSurface(surface, v2d{0, nan}, v2d{1, 1}), std::invalid_argument);
+
+			auto const bounds = SurfaceBounds(surface, v2d{0, 0}, 1.0, 1);
+			PR_THROWS(bounds.Query(v2d{0.5, 0.5}, v2d{0.25, 0.75}), std::invalid_argument);
+
+			// Rectangles outside the supported range prove nothing.
+			auto const limit = surface.Recipe().m_supported_coordinate_abs_m;
+			PR_EXPECT(!BoundSurface(surface, v2d{limit - 1.0, 0.0}, v2d{limit + 1.0, 1.0}).Bounded());
+		}
+
+		PRUnitTestMethod(GridBuildCostAndFit, Extended)
+		{
+			// Report the build time and mean fit of a grid that covers an 8 km square, at two cell sizes.
+			auto rng = std::mt19937_64(0xC057u);
+			auto const surface = BaselineSurface(BaselineSurfaceConfig{.m_material_id = Material::DefaultID});
+			for (auto const cells_per_side : {500, 1000})
+			{
+				// Build one grid and test its cells against samples.
+				auto const cell_size = 8000.0 / cells_per_side;
+				auto const start = std::chrono::steady_clock::now();
+				auto const bounds = SurfaceBounds(surface, v2d{-4000.0, -4000.0}, cell_size, cells_per_side);
+				auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+				auto cell = std::uniform_int_distribution<int>(0, cells_per_side - 1);
+				auto tightness = Tightness{};
+				for (int i = 0; i != 200; ++i)
+				{
+					// One random cell.
+					auto const x = cell(rng);
+					auto const y = cell(rng);
+					auto const min_xy = v2d{-4000.0 + x * cell_size, -4000.0 + y * cell_size};
+					auto const max_xy = v2d{-4000.0 + (x + 1) * cell_size, -4000.0 + (y + 1) * cell_size};
+					tightness.Check(surface, bounds.Cells()[static_cast<size_t>(y) * cells_per_side + x], BoundTestPoints(min_xy, max_xy, rng));
+				}
+				log_stream() << std::format("Grid {}x{} of {} m cells built in {:.3f} s\n", cells_per_side, cells_per_side, cell_size, seconds);
+				log_stream() << tightness.Report("  Cells");
+			}
 		}
 	};
 }

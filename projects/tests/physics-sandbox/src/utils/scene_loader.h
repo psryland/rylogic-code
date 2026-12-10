@@ -42,7 +42,8 @@ namespace physics_sandbox::scene_loader
 	//             "forces": {                  // Optional water force parameters for Engine::Water; omitted values use the physics::WaterConfig defaults
 	//                 "density": 1025.0, "gravity": 9.81, "linear_drag_time_constant": 5.0, "angular_drag_time_constant": 0.75,
 	//                 "quadratic_drag_coefficient": 1.05, "tangential_drag_coefficient": 0.01, "added_mass_coefficient": 0.5,
-	//                 "radiation_damping": 1.0, "wave_resistance": 1.0, "surface_spacing": 0.25, "air_density": 1.2
+	//                 "radiation_damping": 1.0, "wave_resistance": 1.0, "air_density": 1.2,
+	//                 "surface_finest_detail": 4.0, "surface_min_spacing": 0.25, "surface_max_spacing": 0.25 // see surface::SamplePolicy
 	//             },
 	//             "waves": [
 	//                 { "direction": [1, 0], "wavelength": 8.0, "amplitude": 0.25, "phase_speed": 1.5 } // "period" is accepted as a wavelength alias
@@ -331,7 +332,7 @@ namespace physics_sandbox::scene_loader
 		pr::physics::terrain::v2d centre_xy = pr::physics::terrain::v2d::Zero();
 		double radius_m = 4000.0;
 		int intervals = 512;
-		float surface_spacing = physics::surface::DefaultSpacing; // Terrain collision, and the surface overlay in scenes without water; the preview grid and buoyancy have separate settings.
+		physics::surface::SamplePolicy sample_policy = {}; // Terrain collision, and the surface overlay in scenes without water; the preview grid and buoyancy have separate settings.
 		ETerrainDisplayMode display = ETerrainDisplayMode::Neutral;
 	};
 

@@ -20,11 +20,139 @@ namespace pr::physics::surface
 		uint32_t m_count = 0;
 	};
 
-	// Reject invalid spacing even for empty or zero-area shapes.
-	inline void ValidateSpacing(float spacing)
+	// The smallest gap tolerance that BodyTolerance returns, in metres.
+	inline constexpr float MinBodyTolerance = 0.005f;
+
+	// The gap tolerance that BodyTolerance returns per metre of body extent.
+	inline constexpr float RelativeBodyTolerance = 0.001f;
+
+	// How finely BuildPlan samples a primitive's surface. Each patch direction gets its own spacing (the largest cell diameter), chosen so that the
+	// gap that two curved surfaces can hide between neighbouring samples stays near 'm_tolerance' (see Spacing). Lengths are in shape-local units.
+	// A request with 'm_min_spacing == m_max_spacing' (see Fixed) uses that one spacing everywhere.
+	struct SampleRequest
 	{
-		if (!std::isfinite(spacing) || spacing <= 0.0f)
-			throw std::runtime_error("Surface sample spacing must be finite and positive");
+		// The largest acceptable gap between the sampled surface and the true surface where it meets the counterpart surface.
+		float m_tolerance = 0.0f;
+
+		// The smallest radius of curvature of the counterpart surface (for example terrain bumps or waves). Infinity means a flat counterpart.
+		float m_finest_detail = std::numeric_limits<float>::infinity();
+
+		// The spacing limits. The rule's spacing is clamped into [m_min_spacing, m_max_spacing].
+		float m_min_spacing = 0.0f;
+		float m_max_spacing = 0.0f;
+
+		// A request that uses 'spacing' in every patch direction.
+		static SampleRequest Fixed(float spacing)
+		{
+			// The clamp makes the tolerance irrelevant, but it must still be valid.
+			return SampleRequest{
+				.m_tolerance = spacing,
+				.m_finest_detail = std::numeric_limits<float>::infinity(),
+				.m_min_spacing = spacing,
+				.m_max_spacing = spacing,
+			};
+		}
+
+		// A request whose spacings are all scaled by 'scale', for every primitive radius.
+		SampleRequest Scaled(float scale) const
+		{
+			// Spacing grows as the square root of the tolerance, so the tolerance scales by the square.
+			return SampleRequest{
+				.m_tolerance = m_tolerance * scale * scale,
+				.m_finest_detail = m_finest_detail,
+				.m_min_spacing = m_min_spacing * scale,
+				.m_max_spacing = m_max_spacing * scale,
+			};
+		}
+
+		// Reject invalid requests even for empty or zero-area shapes.
+		void Validate() const
+		{
+			// Infinite detail (a flat counterpart) is allowed; the limits must be finite.
+			if (!std::isfinite(m_tolerance) || m_tolerance <= 0.0f)
+				throw std::invalid_argument("Surface sample tolerance must be finite and positive");
+			if (!(m_finest_detail > 0.0f))
+				throw std::invalid_argument("Surface sample finest detail must be positive");
+			if (!std::isfinite(m_min_spacing) || !std::isfinite(m_max_spacing) || m_min_spacing <= 0.0f || m_min_spacing > m_max_spacing)
+				throw std::invalid_argument("Surface sample spacing limits must be finite, positive and ordered");
+		}
+
+		// The spacing for a patch direction in which the primitive's own surface has radius of curvature 'own_radius' (infinity for flat).
+		// Two surfaces with radii R and r, sampled 'h' apart, can hide a gap of about h^2 (1/R + 1/r) / 8 between the samples, so the spacing
+		// is sqrt(8 e / (1/R + 1/r)), clamped to the limits. This is an estimate, not a proof: it is close only when 'm_finest_detail' bounds
+		// the counterpart's curvature over the gap, and the gap can exceed the tolerance where 'm_min_spacing' forces a larger spacing.
+		float Spacing(float own_radius) const
+		{
+			// Two flat surfaces hide no gap, so only the upper limit applies.
+			assert(own_radius > 0.0f);
+			auto const curvature = 1.0 / m_finest_detail + 1.0 / own_radius;
+			if (curvature == 0.0)
+				return m_max_spacing;
+
+			auto const spacing = static_cast<float>(std::sqrt(8.0 * m_tolerance / curvature));
+			return std::clamp(spacing, m_min_spacing, m_max_spacing);
+		}
+	};
+
+	// The gap tolerance for a body whose whole compound shape has bounding-box diagonal 'extent', in metres. Larger bodies accept larger gaps
+	// in proportion to their size, down to an absolute floor for small bodies.
+	inline float BodyTolerance(float extent)
+	{
+		// Apply the relative rule with its absolute floor.
+		return std::max(MinBodyTolerance, RelativeBodyTolerance * extent);
+	}
+
+	// How a consumer samples bodies against one counterpart surface: the counterpart's finest detail and the spacing limits. Each body gets its
+	// own request from the size of its whole compound shape (see Request). The defaults give a fixed spacing of 'DefaultSpacing' for every body.
+	// A larger 'm_max_spacing' lets large bodies and flat faces use fewer samples; it is safe only when 'm_finest_detail' describes the counterpart.
+	struct SamplePolicy
+	{
+		// The smallest radius of curvature of the counterpart surface. Infinity means a flat counterpart (see SampleRequest::m_finest_detail).
+		float m_finest_detail = std::numeric_limits<float>::infinity();
+
+		// The spacing limits for every body (see SampleRequest).
+		float m_min_spacing = DefaultSpacing;
+		float m_max_spacing = DefaultSpacing;
+
+		// A policy that uses 'spacing' in every patch direction for every body.
+		static SamplePolicy Fixed(float spacing)
+		{
+			// Equal limits make the body size and finest detail irrelevant.
+			return SamplePolicy{
+				.m_finest_detail = std::numeric_limits<float>::infinity(),
+				.m_min_spacing = spacing,
+				.m_max_spacing = spacing,
+			};
+		}
+
+		// The request for a body whose whole compound shape has bounding-box diagonal 'extent'.
+		SampleRequest Request(float extent) const
+		{
+			// The tolerance grows with the body's size (see BodyTolerance).
+			return SampleRequest{
+				.m_tolerance = BodyTolerance(extent),
+				.m_finest_detail = m_finest_detail,
+				.m_min_spacing = m_min_spacing,
+				.m_max_spacing = m_max_spacing,
+			};
+		}
+
+		// Reject invalid policies when a consumer is configured rather than when a body is first sampled.
+		void Validate() const
+		{
+			// The smallest body tolerance is valid, so this checks the detail and the limits.
+			Request(0.0f).Validate();
+		}
+
+		friend bool operator ==(SamplePolicy const&, SamplePolicy const&) = default;
+	};
+
+	// The diagonal of the bounding box of 'shape', including every child of a compound. Use the body's root shape so that every primitive of one body
+	// gets the same request.
+	inline float BodyExtent(collision::Shape const& shape)
+	{
+		// The bounding box radius is half of each side.
+		return 2.0f * Length(shape.m_bbox.m_radius.w0());
 	}
 
 	namespace impl
@@ -192,11 +320,15 @@ namespace pr::physics::surface
 	}
 
 	// Build a deterministic feature-preserving plan for one primitive; no volume geometry is required.
-	// Every generated surface cell has diameter <= spacing (sphere: geodesic distance), up to float rounding.
-	inline Plan BuildPlan(collision::Shape const& shape, float spacing = DefaultSpacing)
+	// Each patch direction uses 'request.Spacing(r)', where 'r' is the primitive's own radius of curvature in that direction (infinity for flat
+	// faces, triangles and segments). Each cell's diameter is no greater than the larger spacing of its two directions (sphere: geodesic
+	// distance), up to float rounding, so with a fixed request (see SampleRequest::Fixed) every cell diameter is at most that spacing.
+	// The default request uses the fixed shared default spacing.
+	inline Plan BuildPlan(collision::Shape const& shape, SampleRequest const& request = SampleRequest::Fixed(DefaultSpacing))
 	{
 		using namespace collision;
-		ValidateSpacing(spacing);
+		request.Validate();
+		auto const flat = request.Spacing(std::numeric_limits<float>::infinity());
 		auto plan = Plan{};
 		switch (shape.m_type)
 		{
@@ -209,20 +341,25 @@ namespace pr::physics::surface
 				// A thin line retains positional coverage without inventing a unique outward normal.
 				if (line.m_radius == 0)
 				{
-					impl::Segment(plan, v4(0, 0, -line.m_hlength, 1), v4(0, 0, line.m_hlength, 1), spacing);
+					impl::Segment(plan, v4(0, 0, -line.m_hlength, 1), v4(0, 0, line.m_hlength, 1), flat);
 					break;
 				}
 
 				// Split sphere-face patches at the equator and translate each hemisphere to its segment endpoint.
+				// The patches run from the -Z end to the +Z end: the -Z hemisphere, the side from -Z to +Z, then the +Z hemisphere.
+				// Consecutive sample ordinals then stay close together in space, so a bound around a run of ordinals stays small.
 				auto const sphere = ShapeSphere(line.m_radius);
-				auto const caps = BuildPlan(sphere, spacing);
-				for (auto patch : caps.m_patches)
+				auto const caps = BuildPlan(sphere, request);
+				auto const append_caps = [&](bool positive)
 				{
-					auto const side_face = patch.m_normal.z == 0;
-					for (int side = 0; side != (side_face ? 2 : 1); ++side)
+					// Append the patch, or the half of a side-face patch, that lies in the hemisphere at this end.
+					for (auto patch : caps.m_patches)
 					{
+						auto const side_face = patch.m_normal.z == 0;
+						if (!side_face && (patch.m_normal.z > 0) != positive)
+							continue;
+
 						auto cap = patch;
-						auto const positive = side_face ? side == 1 : patch.m_normal.z > 0;
 						if (side_face)
 						{
 							auto& edge = cap.m_u.z != 0 ? cap.m_u : cap.m_v;
@@ -233,23 +370,26 @@ namespace pr::physics::surface
 						cap.m_normal = v4(0, 0, positive ? line.m_hlength : -line.m_hlength, 0);
 						impl::Append(plan, cap);
 					}
-				}
+				};
+				append_caps(false);
 
-				// Fill the cylindrical side with axial and arc-length subdivisions that bound each cell diameter. The periodic angular rule
-				// needs at least three subdivisions: with fewer, the normals do not cancel and do not average to the cylinder's circular second
-				// moment, so a uniform pressure produces a net force and a linear pressure field produces the wrong force.
+				// Fill the cylindrical side with axial and arc-length subdivisions that bound each cell diameter. The side is straight along the axis
+				// and curved around it. The periodic angular rule needs at least three subdivisions: with fewer, the normals do not cancel and do not
+				// average to the cylinder's circular second moment, so a uniform pressure produces a net force and a linear pressure field produces
+				// the wrong force.
 				if (line.m_hlength != 0)
 				{
 					impl::Append(plan, SurfacePatch{
 						.m_origin = v4(0, 0, -line.m_hlength, 1), .m_u = v4(0, 0, 2 * line.m_hlength, 0),
 						.m_v = v4(line.m_radius, 0, 0, 0), .m_normal = {},
-						.m_nu = impl::Divisions(2.0 * std::sqrt(2.0) * line.m_hlength, spacing),
-						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * line.m_radius, spacing)),
+						.m_nu = impl::Divisions(2.0 * std::sqrt(2.0) * line.m_hlength, flat),
+						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * line.m_radius, request.Spacing(line.m_radius))),
 						.m_kind = 4, .m_sample_end = 0, .m_taper = line.m_radius,
 						.m_measure = static_cast<float>(math::constants<double>::tau * line.m_radius * 2 * line.m_hlength),
 						.m_pad0 = 0, .m_pad1 = 0,
 					});
 				}
+				append_caps(true);
 				break;
 			}
 			case EShape::Cylinder:
@@ -259,19 +399,23 @@ namespace pr::physics::surface
 					throw std::runtime_error("Surface cylinder dimensions must be finite, with a positive radius and a non-negative half length");
 
 				// Cover each flat end cap with a polar disc patch. The cap at -Z uses a mirrored tangent so both discs keep a right-handed basis about their outward normal.
+				// The radial direction is flat; the angular direction uses the side's spacing so the rim nodes match the side wall's.
+				// The patches run from the -Z end to the +Z end, like the 'Line' case, so consecutive sample ordinals stay close together in space.
 				auto const r = cyl.m_radius;
-				for (int side = 0; side != 2; ++side)
+				auto const around = request.Spacing(r);
+				auto const append_cap = [&](float sign)
 				{
-					auto const sign = side == 0 ? -1.0f : +1.0f;
+					// Append the disc at the end on the 'sign' side of the origin.
 					impl::Append(plan, SurfacePatch{
 						.m_origin = v4(0, 0, sign * cyl.m_hlength, 1), .m_u = v4(r, 0, 0, 0), .m_v = v4(0, sign * r, 0, 0), .m_normal = v4(0, 0, sign, 0),
-						.m_nu = impl::Divisions(std::sqrt(2.0) * r, spacing),
-						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * r, spacing)),
+						.m_nu = impl::Divisions(std::sqrt(2.0) * r, flat),
+						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * r, around)),
 						.m_kind = 6, .m_sample_end = 0, .m_taper = 0,
 						.m_measure = static_cast<float>(0.5 * math::constants<double>::tau * r * r),
 						.m_pad0 = 0, .m_pad1 = 0,
 					});
-				}
+				};
+				append_cap(-1.0f);
 
 				// Fill the side wall like the capsule side. See the 'Line' case for why at least three angular subdivisions are needed.
 				if (cyl.m_hlength != 0)
@@ -279,13 +423,14 @@ namespace pr::physics::surface
 					impl::Append(plan, SurfacePatch{
 						.m_origin = v4(0, 0, -cyl.m_hlength, 1), .m_u = v4(0, 0, 2 * cyl.m_hlength, 0),
 						.m_v = v4(r, 0, 0, 0), .m_normal = {},
-						.m_nu = impl::Divisions(2.0 * std::sqrt(2.0) * cyl.m_hlength, spacing),
-						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * r, spacing)),
+						.m_nu = impl::Divisions(2.0 * std::sqrt(2.0) * cyl.m_hlength, flat),
+						.m_nv = std::max(3u, impl::Divisions(std::sqrt(2.0) * math::constants<double>::tau * r, around)),
 						.m_kind = 4, .m_sample_end = 0, .m_taper = r,
 						.m_measure = static_cast<float>(math::constants<double>::tau * r * 2 * cyl.m_hlength),
 						.m_pad0 = 0, .m_pad1 = 0,
 					});
 				}
+				append_cap(+1.0f);
 				break;
 			}
 			case EShape::Box:
@@ -308,11 +453,12 @@ namespace pr::physics::surface
 				// A zero-radius sphere retains one position for geometry queries, with no surface-force contribution.
 				if (sphere && radius.x == 0)
 				{
-					impl::Segment(plan, v4::Origin(), v4::Origin(), spacing);
+					impl::Segment(plan, v4::Origin(), v4::Origin(), flat);
 					break;
 				}
 
-				// Each face retains its own boundary nodes; normals are never averaged at sharp features.
+				// Each face retains its own boundary nodes; normals are never averaged at sharp features. Sphere faces curve with the sphere's radius.
+				auto const spacing = sphere ? request.Spacing(radius.x) : flat;
 				for (int axis = 0; axis != 3; ++axis)
 				{
 					auto const j = (axis + 1) % 3;
@@ -348,7 +494,7 @@ namespace pr::physics::surface
 			case EShape::Triangle:
 			{
 				auto const& triangle = shape_cast<ShapeTriangle>(shape);
-				impl::Triangle(plan, triangle.m_v.x, triangle.m_v.y, triangle.m_v.z, triangle.m_v.w, spacing);
+				impl::Triangle(plan, triangle.m_v.x, triangle.m_v.y, triangle.m_v.z, triangle.m_v.w, flat);
 				break;
 			}
 			case EShape::Polytope:
@@ -357,7 +503,7 @@ namespace pr::physics::surface
 				for (int i = 0; i != poly.m_face_count; ++i)
 				{
 					auto const& face = poly.face(i);
-					impl::Triangle(plan, poly.vertex(face.m_index[0]), poly.vertex(face.m_index[1]), poly.vertex(face.m_index[2]), Normalise(face.m_plane.direction()), spacing);
+					impl::Triangle(plan, poly.vertex(face.m_index[0]), poly.vertex(face.m_index[1]), poly.vertex(face.m_index[2]), Normalise(face.m_plane.direction()), flat);
 				}
 				break;
 			}

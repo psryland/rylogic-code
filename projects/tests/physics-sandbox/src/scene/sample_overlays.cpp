@@ -136,7 +136,7 @@ namespace physics_sandbox
 		}
 	}
 
-	SampleOverlayGeometry SampleOverlays::BuildGeometry(collision::Shape const& shape, float surface_spacing)
+	SampleOverlayGeometry SampleOverlays::BuildGeometry(collision::Shape const& shape, physics::surface::SampleRequest const& request)
 	{
 		auto geometry = SampleOverlayGeometry{};
 
@@ -154,7 +154,7 @@ namespace physics_sandbox
 		auto count = size_t{0};
 		for (auto const* primitive : primitives)
 		{
-			plans.push_back(physics::surface::BuildPlan(*primitive, surface_spacing));
+			plans.push_back(physics::surface::BuildPlan(*primitive, request));
 			count += plans.back().m_count;
 			ValidatePointCount(count);
 		}
@@ -226,14 +226,14 @@ namespace physics_sandbox
 		m_surface_enabled = enabled;
 	}
 
-	void SampleOverlays::SurfaceSpacing(float spacing)
+	void SampleOverlays::SurfacePolicy(physics::surface::SamplePolicy const& policy)
 	{
-		// Reject bad spacing here so the error surfaces at scene setup rather than as a per-target overlay failure.
-		physics::surface::ValidateSpacing(spacing);
-		if (m_surface_spacing != spacing)
+		// Reject a bad policy here so the error surfaces at scene setup rather than as a per-target overlay failure.
+		policy.Validate();
+		if (m_surface_policy != policy)
 			Invalidate();
 
-		m_surface_spacing = spacing;
+		m_surface_policy = policy;
 	}
 
 	void SampleOverlays::Invalidate()
@@ -269,7 +269,9 @@ namespace physics_sandbox
 			{
 				try
 				{
-					model = BuildModels(renderer, BuildGeometry(shape, m_surface_spacing));
+					// The whole shape's size sets the request, as in the physics consumers.
+					auto const request = m_surface_policy.Request(physics::surface::BodyExtent(shape));
+					model = BuildModels(renderer, BuildGeometry(shape, request));
 				}
 				catch (std::exception const& ex)
 				{

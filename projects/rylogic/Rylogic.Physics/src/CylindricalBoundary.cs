@@ -11,15 +11,15 @@ public readonly struct CylindricalBoundaryConfiguration
 	public readonly Vector2d m_centre;
 	public readonly double m_radius;
 	public readonly int m_material_id;
-	public readonly float m_surface_spacing;
+	public readonly SurfaceSampling m_surface;
 
-	/// <summary>Specify cylinder geometry and surface-sample spacing in metres.</summary>
-	public CylindricalBoundaryConfiguration(Vector2d centre, double radius, int material_id = 0, float surface_spacing = 0.05f)
+	/// <summary>Specify cylinder geometry in metres and how each body is sampled against the wall. The wall's own radius is its finest detail, so 'surface.m_finest_detail' must be zero.</summary>
+	public CylindricalBoundaryConfiguration(Vector2d centre, double radius, int material_id = 0, SurfaceSampling surface = default)
 	{
 		m_header = NativeHeader.Create<CylindricalBoundaryConfiguration>();
 		m_centre = centre;
 		m_radius = radius;
 		m_material_id = material_id;
-		m_surface_spacing = surface_spacing;
+		m_surface = surface;
 	}
 }

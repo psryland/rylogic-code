@@ -858,6 +858,20 @@ namespace physics_sandbox::scene_loader
 		return camera;
 	}
 
+	// Override the fields of a surface sample policy with the optional 'surface_finest_detail', 'surface_min_spacing' and 'surface_max_spacing'
+	// keys of 'obj'. Absent keys keep the policy's current values; the owner validates the result.
+	template <typename JObject>
+	void ReadSamplePolicy(JObject const& obj, physics::surface::SamplePolicy& policy)
+	{
+		// Each key overrides one field.
+		if (auto const* field = obj.find("surface_finest_detail"))
+			policy.m_finest_detail = field->template to<float>();
+		if (auto const* field = obj.find("surface_min_spacing"))
+			policy.m_min_spacing = field->template to<float>();
+		if (auto const* field = obj.find("surface_max_spacing"))
+			policy.m_max_spacing = field->template to<float>();
+	}
+
 	// Parse one canonical terrain source shared by rendering and sampled GPU collision.
 	TerrainDesc ReadTerrain(pr::json::Value const& jterrain)
 	{
@@ -874,8 +888,7 @@ namespace physics_sandbox::scene_loader
 			terrain.radius_m = jradius->to<double>();
 		if (auto const* jintervals = jterrain_obj.find("intervals"))
 			terrain.intervals = jintervals->to<int>();
-		if (auto const* spacing = jterrain_obj.find("surface_spacing"))
-			terrain.surface_spacing = spacing->to<float>();
+		ReadSamplePolicy(jterrain_obj, terrain.sample_policy);
 
 		// Recipe fields map directly to the owning evaluator's validated configuration.
 		if (auto const* recipe = jterrain_obj.find("recipe"))
@@ -934,8 +947,7 @@ namespace physics_sandbox::scene_loader
 		}
 
 		// Reject unusable collision density and evaluator recipes before scene creation allocates resources.
-		if (!std::isfinite(terrain.surface_spacing) || terrain.surface_spacing <= 0)
-			throw std::runtime_error("Terrain surface_spacing must be finite and positive");
+		terrain.sample_policy.Validate();
 
 		// Delegate field-domain and octave validation to the canonical source constructor.
 		static_cast<void>(pr::physics::terrain::landscape::BaselineSurface(terrain.surface));
@@ -1046,8 +1058,8 @@ namespace physics_sandbox::scene_loader
 			read("added_mass_coefficient", config.m_added_mass_coefficient);
 			read("radiation_damping", config.m_radiation_damping);
 			read("wave_resistance", config.m_wave_resistance);
-			read("surface_spacing", config.m_surface_spacing);
 			read("air_density", config.m_air.m_density);
+			ReadSamplePolicy(jforces_obj, config.m_surface);
 		}
 		water.forces.Validate();
 		return water;
@@ -1775,9 +1787,9 @@ namespace physics_sandbox::scene_loader
 			PRUnitTestMethod(ParsesTerrainCollisionRecipe, Quick)
 			{
 				auto const defaults = ParseTerrain(R"json({"scene":{"terrain":{}}})json");
-				PR_EXPECT(defaults.terrain->surface_spacing == physics::surface::DefaultSpacing);
-				auto const desc = ParseTerrain(R"json({"scene":{"terrain":{"surface_spacing":0.2,"recipe":{"sea_level_bias":-3.0,"regional_base":{"amplitude":1.6,"wavelength":4.0,"octaves":1}}}}})json");
-				PR_EXPECT(desc.terrain->surface_spacing == 0.2f);
+				PR_EXPECT(defaults.terrain->sample_policy == physics::surface::SamplePolicy{});
+				auto const desc = ParseTerrain(R"json({"scene":{"terrain":{"surface_finest_detail":5.0,"surface_min_spacing":0.2,"surface_max_spacing":4.0,"recipe":{"sea_level_bias":-3.0,"regional_base":{"amplitude":1.6,"wavelength":4.0,"octaves":1}}}}})json");
+				PR_EXPECT((desc.terrain->sample_policy == physics::surface::SamplePolicy{.m_finest_detail = 5.0f, .m_min_spacing = 0.2f, .m_max_spacing = 4.0f}));
 				PR_EXPECT(desc.terrain->surface.m_sea_level_bias_m == -3.0);
 				PR_EXPECT(desc.terrain->surface.m_regional_base.m_amplitude == 1.6);
 				PR_EXPECT(desc.terrain->surface.m_regional_base.m_wavelength_m == 4.0);
@@ -1787,8 +1799,9 @@ namespace physics_sandbox::scene_loader
 			// Reject unusable sampling and recipe inputs before a scene creates GPU resources.
 			PRUnitTestMethod(RejectsInvalidTerrainCollisionSettings, Quick)
 			{
-				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"surface_spacing":0}}})json"), std::exception);
-				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"surface_spacing":-0.1}}})json"), std::exception);
+				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"surface_min_spacing":0}}})json"), std::exception);
+				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"surface_min_spacing":-0.1}}})json"), std::exception);
+				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"surface_min_spacing":1.0,"surface_max_spacing":0.5}}})json"), std::exception);
 				PR_THROWS(ParseTerrain(R"json({"scene":{"terrain":{"recipe":{"regional_base":{"wavelength":0}}}}})json"), std::exception);
 			}
 		};

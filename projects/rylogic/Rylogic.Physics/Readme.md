@@ -16,7 +16,7 @@ It discards the previous contact impulses, including when a collision shape was 
 
 ## Explicit GPU cleanup
 
-The native and managed runtimes must use the same API version (`0x000C0000`). Engines using the same explicitly supplied device may share a queue, but their jobs,
+The native and managed runtimes must use the same API version (`0x000D0000`). Engines using the same explicitly supplied device may share a queue, but their jobs,
 fences and resources remain independently owned.
 
 `Engine.TryDispose(timeout_ms)` permanently stops its work. `-1` requests an infinite wait; other nonnegative values

@@ -155,7 +155,7 @@ namespace pr::physics
 	void WaterConfig::Validate() const
 	{
 		// Density scales every water force, so it must be positive; clear the water to remove it.
-		surface::ValidateSpacing(m_surface_spacing);
+		m_surface.Validate();
 		if (!std::isfinite(m_density) || m_density <= 0.0f)
 			throw std::invalid_argument("Water density must be finite and positive");
 
@@ -255,9 +255,10 @@ namespace pr::physics
 	// Replace the water parameters.
 	void GpuWater::Config(WaterConfig config)
 	{
-		// Shape data depends on the surface spacing only.
+		// Shape data depends on the surface sample policy only. Each shape's request comes from the policy and the shape's own size, so a cache
+		// entry for an unchanged shape stays valid while the policy is unchanged.
 		config.Validate();
-		if (config.m_surface_spacing != m_config.m_surface_spacing)
+		if (config.m_surface != m_config.m_surface)
 			ClearShapes();
 
 		// A sleeping object that the still water passed over may now be partly wet or partly dry, so remember the levels passed through.
@@ -742,7 +743,7 @@ namespace pr::physics
 		// Build the cull-classified surface plans in the same primitive order as the flattened descriptors. The largest cell of each primitive
 		// bounds how far above the water a wet sample can be.
 		auto data = std::make_unique<CompositeShape>();
-		auto const plans = buoyancy::BuildHullSurfacePlans(shape, m_config.m_surface_spacing);
+		auto const plans = buoyancy::BuildHullSurfacePlans(shape, m_config.m_surface);
 		auto half_cell_heights = std::vector<float>(plans.size(), 0.0f);
 		auto patch_count = size_t{0};
 		for (size_t k = 0; k != plans.size(); ++k)

@@ -216,7 +216,7 @@
     <ClCompile Include="src\terrain\water\wind_sea.cpp">
       <Filter>src\terrain\water</Filter>
     </ClCompile>
-    <ClCompile Include="src\terrain\landscape\height_bounds.cpp">
+    <ClCompile Include="src\terrain\landscape\surface_bounds.cpp">
       <Filter>src\terrain\landscape</Filter>
     </ClCompile>
     <ClCompile Include="src\terrain\landscape\baseline_surface.cpp">
@@ -479,7 +479,7 @@
     <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\water\wind_sea.hlsli">
       <Filter>src\terrain\water</Filter>
     </ClInclude>
-    <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\height_bounds.h">
+    <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\surface_bounds.h">
       <Filter>src\terrain\landscape</Filter>
     </ClInclude>
     <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\baseline_surface.hlsli">

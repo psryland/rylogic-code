@@ -22,16 +22,32 @@ namespace pr::physics
 			int m_sleeping_enabled, m_island_count;
 			uint32_t m_mode, m_material;
 			double m_centre_x, m_centre_y, m_radius;
-			float m_spacing;
-			uint32_t m_block_groups;
+			float m_wall_max_spacing;
+			uint32_t m_chunk_blocks;
 			float m_dt;
 			uint32_t m_speculative_only;
 			uint32_t m_instance_base;
+			uint32_t m_instance_count;
+			uint32_t m_batch_index;
 		};
+		static_assert(sizeof(Constants) == 88, "Constants must match the HLSL Params cbuffer");
+		static_assert(sizeof(GpuWorldContacts::BlockBound) == 32, "BlockBound must match the HLSL WorldBlockBound stride");
 		static_assert(sizeof(GpuWorldContacts::Candidate) == 36, "Candidate must match the HLSL WorldCandidate stride");
+		static_assert(sizeof(GpuWorldContacts::Instance) == 32, "Instance must match the HLSL WorldInstance stride");
 
-		// Approximate number of sample groups per dispatch that keeps the GPU occupied. Fewer instances than this receive one group per sample block.
-		constexpr uint32_t TargetSampleGroups = 4096;
+		// Number of 64-sample blocks in one sample chunk. The sample stage launches one group per chunk, so the work per group is bounded and the
+		// same for every leaf, while a leaf that is asleep or away from the surface costs one eligibility test per chunk rather than per block.
+		// The terrain culls each half of a block on its own and samples only the surviving halves, so its chunk is one block. Most boundary samples are far
+		// from the wall and exit early, so large chunks launch fewer groups for the same result.
+		constexpr uint32_t ChunkBlocks[2] = { 1, 64 };
+
+		// Extra distance added to every side of a block bound. It covers the difference between this CPU emission of the sample positions and the
+		// GPU's, which can round differently.
+		constexpr double BlockSlackAbs = 1e-4;
+		constexpr double BlockSlackRel = 1e-6;
+
+		// Dispatch dimension limit, which bounds the chunks of one batch.
+		constexpr uint32_t MaxGroups = 65535;
 
 		// Upload a bounded stream; callers retain buffers until the recorded job completes.
 		// Elements before 'first' are assumed to already be on the GPU from an earlier upload into the same resource, so only the tail is copied.
@@ -81,9 +97,12 @@ namespace pr::physics
 
 	// Compile the source-independent kernels once for every set of world sources.
 	GpuWorldContactPipeline::GpuWorldContactPipeline(Gpu& gpu, IShaderCache* shader_cache)
-		: m_samples()
+		: m_cull()
+		, m_samples()
+		, m_survivors()
 		, m_step()
 		, m_dispatch()
+		, m_indirect()
 	{
 		// The pipeline includes the canonical terrain evaluator and requires double arithmetic and 64-bit integer shader operations.
 		auto options = D3D12_FEATURE_DATA_D3D12_OPTIONS{};
@@ -93,22 +112,37 @@ namespace pr::physics
 		if (!options.DoublePrecisionFloatShaderOps || !options1.Int64ShaderOps)
 			throw std::runtime_error("Sampled world collision requires FP64 and Int64ShaderOps");
 
-		// Compile the sample and selection stages, which share one root layout, and the shared dispatch update against its own layout.
+		// Compile the cull, sample and selection stages, which share one root layout, and the shared dispatch update against its own layout.
 		m_step.m_sig = RootSig(ERootSigFlags::ComputeOnly).U32<Constants>(ECBufReg::b0)
-			.SRV(ESRVReg::t0).SRV(ESRVReg::t1).SRV(ESRVReg::t2).SRV(ESRVReg::t3).SRV(ESRVReg::t4).SRV(ESRVReg::t5).SRV(ESRVReg::t6).SRV(ESRVReg::t7).SRV(ESRVReg::t8).SRV(ESRVReg::t9)
-			.UAV(EUAVReg::u0).UAV(EUAVReg::u1).UAV(EUAVReg::u2).UAV(EUAVReg::u3).UAV(EUAVReg::u4).Create(gpu, "WorldContacts:Signature");
+			.SRV(ESRVReg::t0).SRV(ESRVReg::t1).SRV(ESRVReg::t2).SRV(ESRVReg::t3).SRV(ESRVReg::t4).SRV(ESRVReg::t5).SRV(ESRVReg::t6).SRV(ESRVReg::t7).SRV(ESRVReg::t8).SRV(ESRVReg::t9).SRV(ESRVReg::t10).SRV(ESRVReg::t11)
+			.UAV(EUAVReg::u0).UAV(EUAVReg::u1).UAV(EUAVReg::u2).UAV(EUAVReg::u3).UAV(EUAVReg::u4).UAV(EUAVReg::u5).UAV(EUAVReg::u6).UAV(EUAVReg::u7).Create(gpu, "WorldContacts:Signature");
 		m_step.m_pso = ComputePSO(m_step.m_sig.get(), CompileWorldContactKernel(L"CSWorldContacts", shader_cache)).Cache(shader_cache).Create(gpu, "WorldContacts:Contacts");
 		m_samples.m_sig = m_step.m_sig;
 		m_samples.m_pso = ComputePSO(m_samples.m_sig.get(), CompileWorldContactKernel(L"CSWorldSamples", shader_cache)).Cache(shader_cache).Create(gpu, "WorldContacts:Samples");
+		m_cull.m_sig = m_step.m_sig;
+		m_cull.m_pso = ComputePSO(m_cull.m_sig.get(), CompileWorldContactKernel(L"CSWorldCull", shader_cache)).Cache(shader_cache).Create(gpu, "WorldContacts:Cull");
+		m_survivors.m_sig = m_step.m_sig;
+		m_survivors.m_pso = ComputePSO(m_survivors.m_sig.get(), CompileWorldContactKernel(L"CSWorldSurvivors", shader_cache)).Cache(shader_cache).Create(gpu, "WorldContacts:Survivors");
 		m_dispatch.m_sig = RootSig(ERootSigFlags::ComputeOnly).U32<Constants>(ECBufReg::b0).UAV(EUAVReg::u0).UAV(EUAVReg::u2).Create(gpu, "WorldContacts:DispatchSignature");
 		m_dispatch.m_pso = ComputePSO(m_dispatch.m_sig.get(), shader_code::calc_resolve_dispatch).Cache(shader_cache).Create(gpu, "WorldContacts:Dispatch");
+
+		// The terrain samples only the cull units that survive culling, so its sample stage is launched with a group count written by the GPU.
+		auto arg = D3D12_INDIRECT_ARGUMENT_DESC{
+			.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+		};
+		auto desc = D3D12_COMMAND_SIGNATURE_DESC{
+			.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS),
+			.NumArgumentDescs = 1,
+			.pArgumentDescs = &arg,
+		};
+		Check(gpu->CreateCommandSignature(&desc, nullptr, __uuidof(ID3D12CommandSignature), (void**)m_indirect.address_of()));
 	}
 
 	// Add recipes for the runtime-compiled sampled world-contact kernels.
 	void AppendWorldContactShaderRecipes(std::vector<ShaderRecipe>& recipes)
 	{
-		// The dispatch kernel is compiled at build time, so only the sample and selection stages need recipes.
-		for (auto entry_point : { L"CSWorldContacts", L"CSWorldSamples" })
+		// The dispatch kernel is compiled at build time, so only the cull, sample and selection stages need recipes.
+		for (auto entry_point : { L"CSWorldContacts", L"CSWorldSamples", L"CSWorldCull", L"CSWorldSurvivors" })
 		{
 			recipes.push_back({
 				.m_name = std::format("WorldContacts.{}", Narrow(std::wstring_view(entry_point))),
@@ -118,11 +152,11 @@ namespace pr::physics
 	}
 
 	// Own validated world sources that use a shared sampled contact pipeline.
-	GpuWorldContacts::GpuWorldContacts(Gpu& gpu, GpuWorldContactPipeline& pipeline, std::optional<terrain::landscape::BaselineSurface> surface, float spacing, std::optional<CylindricalBoundaryConfig> boundary)
-		: m_gpu(gpu), m_pipeline(pipeline), m_surface(std::move(surface)), m_boundary(boundary), m_terrain_spacing(spacing)
-		, m_spacing(m_surface ? spacing : boundary ? boundary->m_surface_spacing : spacing), m_height_upper(), m_endpoint()
+	GpuWorldContacts::GpuWorldContacts(Gpu& gpu, GpuWorldContactPipeline& pipeline, std::optional<terrain::landscape::BaselineSurface> surface, surface::SamplePolicy const& terrain, std::optional<CylindricalBoundaryConfig> boundary)
+		: m_gpu(gpu), m_pipeline(pipeline), m_surface(std::move(surface)), m_boundary(boundary), m_terrain_policy(terrain)
+		, m_primary_policy(m_surface || !boundary ? terrain : boundary->Policy()), m_height_upper(), m_endpoint()
 	{
-		surface::ValidateSpacing(spacing);
+		terrain.Validate();
 		if (m_boundary)
 			m_boundary->Validate();
 		if (m_surface && (m_surface->Config().m_material_id < 0 || m_surface->Config().m_material_id >= Material::MaxMaterialId))
@@ -181,23 +215,56 @@ namespace pr::physics
 	}
 
 	// Return the plan for a primitive leaf, sharing it between every leaf with identical plan-relevant content.
-	surface::Plan const& GpuWorldContacts::PlanFor(Shape const& shape, float spacing)
+	GpuWorldContacts::CachedPlan const& GpuWorldContacts::PlanFor(Shape const& shape, surface::SampleRequest const& request)
 	{
-		// A plan depends only on the leaf type, the spacing, and the type-specific data after the shape header. It does not depend on the
+		// A plan depends only on the leaf type, the request, and the type-specific data after the shape header. It does not depend on the
 		// shape's address, transform, bounds or material, so keying on content stays valid when shapes are repacked, reset or reallocated.
+		// Adaptive requests can vary with body size. Fixed requests have identical plans regardless of tolerance or counterpart curvature.
+		auto const plan_request = request.m_min_spacing == request.m_max_spacing ? surface::SampleRequest::Fixed(request.m_min_spacing) : request;
 		auto const data_size = static_cast<size_t>(shape.m_size) - sizeof(Shape);
-		auto key = std::string(sizeof(shape.m_type) + sizeof(spacing) + data_size, '\0');
+		auto key = std::string(sizeof(shape.m_type) + sizeof(plan_request) + data_size, '\0');
 		memcpy(key.data(), &shape.m_type, sizeof(shape.m_type));
-		memcpy(key.data() + sizeof(shape.m_type), &spacing, sizeof(spacing));
-		memcpy(key.data() + sizeof(shape.m_type) + sizeof(spacing), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
+		memcpy(key.data() + sizeof(shape.m_type), &plan_request, sizeof(plan_request));
+		memcpy(key.data() + sizeof(shape.m_type) + sizeof(plan_request), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
 
 		// Build missing plans once, inserting only after a successful build, and mark every lookup as used by the current replan generation.
 		auto it = m_plan_cache.find(key);
 		if (it == m_plan_cache.end())
-			it = m_plan_cache.emplace(std::move(key), CachedPlan{.m_plan = surface::BuildPlan(shape, spacing), .m_generation = 0}).first;
+		{
+			// Bound the shape-local positions of each run of 'CullSamples' sample ordinals, which is the unit the GPU culls as one. The positions come
+			// from the same emitter the shader uses, so the bound holds for the GPU samples up to rounding, which the slack covers.
+			auto plan = surface::BuildPlan(shape, plan_request);
+			auto blocks = std::vector<BlockBound>((plan.m_count + CullSamples - 1) / CullSamples);
+			auto lower = v4{}, upper = v4{};
+			auto ordinal = uint32_t{0};
+			for (auto const& patch : plan.m_patches)
+			{
+				// Patch-local indices run from zero up to the patch's share of the plan's ordinals.
+				auto const first = ordinal;
+				for (; ordinal != patch.m_sample_end; ++ordinal)
+				{
+					// Start a new bound at each unit boundary, and close it at the last ordinal of the unit or the plan.
+					auto const sample = surface::EmitSurfaceSample(patch, ordinal - first);
+					auto const position = v4{sample.m_pos_local.x, sample.m_pos_local.y, sample.m_pos_local.z, 0};
+					lower = ordinal % CullSamples == 0 ? position : Min(lower, position);
+					upper = ordinal % CullSamples == 0 ? position : Max(upper, position);
+					if (ordinal % CullSamples != CullSamples - 1 && ordinal + 1 != plan.m_count)
+						continue;
+
+					// Widen the bound by the slack, scaled by the magnitude of the coordinates involved.
+					auto const centre = (lower + upper) * 0.5f;
+					auto const half = (upper - lower) * 0.5f;
+					auto const slack_abs = static_cast<float>(BlockSlackAbs);
+					auto const slack = static_cast<float>(BlockSlackRel) * (Abs(centre) + half) + v4{slack_abs, slack_abs, slack_abs, 0};
+					auto& block = blocks[ordinal / CullSamples];
+					block = BlockBound{{centre.x, centre.y, centre.z, 0}, {half.x + slack.x, half.y + slack.y, half.z + slack.z, 0}};
+				}
+			}
+			it = m_plan_cache.emplace(std::move(key), CachedPlan{.m_plan = std::move(plan), .m_blocks = std::move(blocks), .m_generation = 0}).first;
+		}
 
 		it->second.m_generation = m_plan_generation;
-		return it->second.m_plan;
+		return it->second;
 	}
 
 	// Prepare cached primitive plans, this frame's instances, and timing capacity for the requested substeps.
@@ -227,7 +294,7 @@ namespace pr::physics
 		// Plans are indexed by packed shape slot. A new cache layout may have moved every slot, so it needs a full replan. A separate boundary density
 		// keeps its ranges at a fixed offset after the terrain ranges, so appending beyond that offset also needs a full replan to move them.
 		auto const shape_count = shapes.m_shapes.size();
-		auto const separate_boundary = m_surface && m_boundary && m_spacing != m_boundary->m_surface_spacing;
+		auto const separate_boundary = m_surface && m_boundary && m_primary_policy != m_boundary->Policy();
 		auto const full_replan = shapes.m_layout != m_layout || (separate_boundary && shape_count > m_boundary_plan_offset);
 		auto upload_plans = full_replan;
 		if (full_replan)
@@ -249,6 +316,8 @@ namespace pr::physics
 			// Rebuild ranges only when their packed shape identities have changed.
 			m_patches.clear();
 			m_uploaded_patch_count = 0;
+			m_block_bounds.clear();
+			m_uploaded_block_count = 0;
 			m_ranges.assign(range_count, {});
 			m_sources.assign(shape_count, nullptr);
 			m_planned.assign(shape_count, false);
@@ -278,7 +347,7 @@ namespace pr::physics
 		}
 
 		// Append primitive plans in packed leaf order, descending through compound arrays.
-		auto append = [&](auto&& self, Shape const& shape, int& index, float spacing) -> void
+		auto append = [&](auto&& self, Shape const& shape, int& index, surface::SampleRequest const& request) -> void
 		{
 			switch (shape.m_type)
 			{
@@ -286,7 +355,7 @@ namespace pr::physics
 				{
 					auto const& array = shape_cast<collision::ShapeArray>(shape);
 					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
-						self(self, *child, index, spacing);
+						self(self, *child, index, request);
 					return;
 				}
 				case collision::EShape::NoShape: { ++index; return; }
@@ -294,13 +363,15 @@ namespace pr::physics
 			}
 
 			// Append each physical leaf in the same order as the packed shape cache.
-			auto const& plan = PlanFor(shape, spacing);
-			if ((m_patches.size() + plan.m_patches.size()) * sizeof(surface::SurfacePatch) > INT_MAX)
+			auto const& cached = PlanFor(shape, request);
+			auto const& plan = cached.m_plan;
+			if ((m_patches.size() + plan.m_patches.size()) * sizeof(surface::SurfacePatch) > INT_MAX || (m_block_bounds.size() + cached.m_blocks.size()) * sizeof(BlockBound) > INT_MAX)
 				throw std::runtime_error("World-contact patch stream exceeds addressable resource size");
 
-			// Publish the range only after its additional patch storage has passed the resource bound.
-			m_ranges[index++] = Range{s_cast<uint32_t>(m_patches.size()), s_cast<uint32_t>(plan.m_patches.size()), plan.m_count, 0};
+			// Publish the range only after its additional patch and block storage has passed the resource bound.
+			m_ranges[index++] = Range{s_cast<uint32_t>(m_patches.size()), s_cast<uint32_t>(plan.m_patches.size()), plan.m_count, s_cast<uint32_t>(m_block_bounds.size())};
 			m_patches.insert(m_patches.end(), plan.m_patches.begin(), plan.m_patches.end());
+			m_block_bounds.insert(m_block_bounds.end(), cached.m_blocks.begin(), cached.m_blocks.end());
 		};
 
 		// The immutable recipe needs only one upload for this terrain source.
@@ -316,9 +387,11 @@ namespace pr::physics
 		// Skip infinite-mass bodies and bodies whose collision filter rejects the world. Generate missing plans only when a shape first becomes dynamic.
 		m_instances.clear();
 		m_clamp_ranges.assign(bodies.size(), GpuDriftClampRange{});
-		m_batches.clear();
-		auto batch_candidates = uint32_t{0};
-		auto candidate_count = uint32_t{1};
+		m_batches[0].clear();
+		m_batches[1].clear();
+		uint32_t batch_candidates[2] = {0, 0};
+		bool const mode_active[2] = {m_surface.has_value(), m_boundary.has_value()};
+		auto candidate_count = uint32_t{64};
 		auto max_samples = uint32_t{0};
 		for (uint32_t i = 0; i != bodies.size(); ++i)
 		{
@@ -335,12 +408,15 @@ namespace pr::physics
 			auto const begin = root.child_count != 0 ? root.child_offset : body.shape_id;
 			if (!m_planned[body.shape_id])
 			{
+				// Every leaf of the body uses requests from the size of the whole body, so a large compound gets coarser plans.
+				auto const& source = *m_sources[body.shape_id];
+				auto const extent = surface::BodyExtent(source);
 				auto index = begin;
-				append(append, *m_sources[body.shape_id], index, m_spacing);
+				append(append, source, index, m_primary_policy.Request(extent));
 				if (m_boundary_plan_offset != 0)
 				{
 					index = begin + s_cast<int>(m_boundary_plan_offset);
-					append(append, *m_sources[body.shape_id], index, m_boundary->m_surface_spacing);
+					append(append, source, index, m_boundary->Policy().Request(extent));
 				}
 				m_planned[body.shape_id] = true;
 				upload_plans = true;
@@ -352,27 +428,51 @@ namespace pr::physics
 					if (m_instances.size() == 65535)
 						throw std::runtime_error("World contacts exceed 65535 convex instance groups");
 
-					// One dispatch group per sampled leaf in X, within the API's dimension limit; sample blocks use Y.
-					// Each leaf owns enough consecutive candidate slots for the larger of its two plans. Slots are claimed only within the current
-					// batch, and a leaf that would overflow the budget starts a new batch that reuses the same storage after the previous batch
-					// is dispatched. Storage therefore stays bounded however many large leaves are awake.
-					auto const terrain_samples = m_ranges[begin + child].m_sample_count;
-					auto const boundary_samples = m_ranges[begin + child + m_boundary_plan_offset].m_sample_count;
-					auto const leaf_candidates = std::max(terrain_samples, boundary_samples);
-					if (m_batches.empty() || uint64_t(batch_candidates) + leaf_candidates > m_candidate_budget)
+					// One selection group per sampled leaf in X, within the API's dimension limit.
+					// Each mode gives the leaf consecutive candidate slots for its own plan, rounded up to whole 64-sample blocks so each block has
+					// its own valid-mask words, and consecutive sample chunks. Slots and chunks are claimed only within the mode's current batch, and a
+					// leaf that would overflow the budget or the chunk limit starts a new batch that reuses the same storage after the previous batch
+					// is dispatched. Storage therefore stays bounded however many large leaves are awake, and a mode with small plans is not split
+					// into the batches of a mode with large ones.
+					auto instance = Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), {0, 0}, {0, 0}, 0};
+					for (int mode = 0; mode != 2; ++mode)
 					{
-						m_batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, {0, 0}});
-						batch_candidates = 0;
-					}
+						// A mode without its surface is never dispatched, so its batches and dispatch limits do not apply.
+						if (!mode_active[mode])
+							continue;
 
-					auto& batch = m_batches.back();
-					m_instances.push_back(Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), batch_candidates});
-					batch.m_count += 1;
-					batch.m_max_samples[0] = std::max(batch.m_max_samples[0], terrain_samples);
-					batch.m_max_samples[1] = std::max(batch.m_max_samples[1], boundary_samples);
-					batch_candidates += leaf_candidates;
-					candidate_count = std::max(candidate_count, batch_candidates);
-					max_samples = std::max(max_samples, leaf_candidates);
+						auto const samples = m_ranges[begin + child + (mode == 0 ? 0 : m_boundary_plan_offset)].m_sample_count;
+						auto const leaf_candidates = (samples + 63) & ~63u;
+						auto const chunk_samples = ChunkBlocks[mode] * 64;
+						auto const leaf_chunks = (samples + chunk_samples - 1) / chunk_samples;
+
+						// Culled terrain launches two survivor groups per chunk. Exhaustive sampling and the boundary launch one group per chunk.
+						// A terrain leaf too large for one survivor dispatch is sampled exhaustively, so culling never lowers the per-leaf limit.
+						if (leaf_chunks > MaxGroups)
+							throw std::runtime_error("A world-contact leaf has more sample chunks than one dispatch can launch");
+
+						auto const culled = mode == 0 && m_cull_terrain && leaf_chunks <= MaxGroups / 2;
+						auto const max_chunks = culled ? MaxGroups / 2 : MaxGroups;
+
+						// Start a new batch when the leaf does not fit the current one, or needs the other sampling path.
+						auto& batches = m_batches[mode];
+						if (batches.empty() || batches.back().m_culled != culled || uint64_t(batch_candidates[mode]) + leaf_candidates > m_candidate_budget || batches.back().m_chunks + leaf_chunks > max_chunks)
+						{
+							batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, 0, culled});
+							batch_candidates[mode] = 0;
+						}
+
+						// Claim this mode's slots and chunks and widen its batch to include the leaf.
+						auto& batch = batches.back();
+						instance.m_candidate_offset[mode] = batch_candidates[mode];
+						instance.m_chunk_first[mode] = batch.m_chunks;
+						batch.m_count = s_cast<uint32_t>(m_instances.size()) + 1 - batch.m_first;
+						batch.m_chunks += leaf_chunks;
+						batch_candidates[mode] += leaf_candidates;
+						candidate_count = std::max(candidate_count, batch_candidates[mode]);
+						max_samples = std::max(max_samples, samples);
+					}
+					m_instances.push_back(instance);
 				}
 			}
 			m_clamp_ranges[i].count = s_cast<uint32_t>(m_instances.size()) - m_clamp_ranges[i].first;
@@ -398,13 +498,25 @@ namespace pr::physics
 			job.m_barriers.Commit();
 		}
 
+		// Reserve two valid-mask words for every 64 candidate slots. 'candidate_count' is a multiple of 64.
+		auto const mask_count = candidate_count / 32;
+		if (!m_candidate_masks || m_candidate_masks->GetDesc().Width < uint64_t(mask_count) * sizeof(uint32_t))
+		{
+			auto const capacity = m_candidate_masks ? s_cast<int>(m_candidate_masks->GetDesc().Width / sizeof(uint32_t)) : 0;
+			m_candidate_masks = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(GrowCapacity(s_cast<int>(mask_count), capacity), {}).usage(EUsage::UnorderedAccess), job, "WorldContacts:CandidateMasks");
+			job.m_barriers.Transition(m_candidate_masks.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			job.m_barriers.Commit();
+		}
+
 		// Refresh plan streams only when packed indices or prepared plans have changed. Plans are only ever appended to the patch stream between full
 		// replans, so only its new tail needs copying. The range table is small and newly planned slots can be anywhere in it, so it is copied whole.
 		if (upload_plans)
 		{
 			UploadStream(m_gpu, job, m_plans, std::span<Range const>(m_ranges), "WorldContacts:Plans");
 			UploadStream(m_gpu, job, m_patch_buffer, std::span<surface::SurfacePatch const>(m_patches), "WorldContacts:Patches", m_uploaded_patch_count);
+			UploadStream(m_gpu, job, m_block_buffer, std::span<BlockBound const>(m_block_bounds), "WorldContacts:BlockBounds", m_uploaded_block_count);
 			m_uploaded_patch_count = m_patches.size();
+			m_uploaded_block_count = m_block_bounds.size();
 		}
 
 		// Upload the current instance list and reserve a status word shared by all internal substeps.
@@ -427,6 +539,118 @@ namespace pr::physics
 		auto zero = job.m_upload.Alloc<uint32_t>(StatusWordCount);
 		std::fill_n(zero.ptr<uint32_t>(), StatusWordCount, 0u);
 		job.m_cmd_list.CopyBufferRegion(m_status.get(), 0, zero);
+
+		// Build the terrain slope pages around the current leaves; the cull stage only rejects blocks whose pages are built.
+		UpdatePages(job, shapes, bodies);
+
+		// Reserve one set of indirect dispatch arguments per terrain batch and a survivor slot for every cull unit (two per block) of the largest culled
+		// terrain batch. Both stay bindable when there is no terrain, because every stage shares one root layout.
+		auto survivor_count = uint32_t{1};
+		for (auto const& batch : m_batches[0])
+		{
+			// Exhaustive batches have no survivors.
+			if (batch.m_culled)
+				survivor_count = std::max(survivor_count, batch.m_chunks * 2);
+		}
+
+		auto const args_count = std::max<size_t>(1, m_batches[0].size()) * 3;
+		if (!m_cull_args || m_cull_args->GetDesc().Width < args_count * sizeof(uint32_t))
+		{
+			auto const capacity = m_cull_args ? s_cast<int>(m_cull_args->GetDesc().Width / sizeof(uint32_t)) : 0;
+			m_cull_args = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(GrowCapacity(s_cast<int>(args_count), capacity), {}).usage(EUsage::UnorderedAccess), job, "WorldContacts:CullArgs");
+		}
+		if (!m_survivors || m_survivors->GetDesc().Width < survivor_count * sizeof(uint32_t))
+		{
+			auto const capacity = m_survivors ? s_cast<int>(m_survivors->GetDesc().Width / sizeof(uint32_t)) : 0;
+			m_survivors = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(GrowCapacity(s_cast<int>(survivor_count), capacity), {}).usage(EUsage::UnorderedAccess), job, "WorldContacts:Survivors");
+		}
+	}
+
+	// Build the slope pages near every current leaf, at most 'MaxNewPagesPerUpload' per call, and upload the page blob when it changes.
+	void GpuWorldContacts::UpdatePages(GpuJob& job, ShapeCache const& shapes, std::span<GpuRigidBody const> bodies)
+	{
+		// Pages describe the terrain only. A source without terrain still binds a valid empty blob.
+		auto changed = m_page_blob.empty();
+		if (m_surface)
+		{
+			// Pages are only built inside the supported range. Integer limits also leave room for the inclusive loops' final increment.
+			auto const page_size = PageCells * CellSize;
+			auto const limit = m_surface->Config().m_supported_coordinate_abs_m;
+			auto const page_min = std::max(std::floor(-limit / page_size), double(INT_MIN));
+			auto const page_max = std::min(std::floor(limit / page_size), double(INT_MAX - 1));
+
+			// Cover each leaf's current world bounds with a margin, so a leaf moving within a frame or two still finds its pages.
+			constexpr double Margin = 4.0;
+			auto built = 0;
+			for (auto const& instance : m_instances)
+			{
+				// Skip leaves whose bounds are not finite; the shader reports those itself.
+				auto const& body = bodies[instance.m_body];
+				auto const bounds = body.o2w * shapes.m_shapes[instance.m_shape].rb_bbox;
+				auto const lower = bounds.Lower();
+				auto const upper = bounds.Upper();
+				if (!std::isfinite(lower.x) || !std::isfinite(lower.y) || !std::isfinite(upper.x) || !std::isfinite(upper.y))
+					continue;
+
+				// Clamp in floating point before conversion so distant finite bodies cannot overflow the page indices.
+				auto const px0 = static_cast<int>(std::clamp(std::floor((lower.x - Margin) / page_size), page_min, page_max));
+				auto const py0 = static_cast<int>(std::clamp(std::floor((lower.y - Margin) / page_size), page_min, page_max));
+				auto const px1 = static_cast<int>(std::clamp(std::floor((upper.x + Margin) / page_size), page_min, page_max));
+				auto const py1 = static_cast<int>(std::clamp(std::floor((upper.y + Margin) / page_size), page_min, page_max));
+				for (auto py = py0; py <= py1 && built != MaxNewPagesPerUpload; ++py)
+				{
+					for (auto px = px0; px <= px1 && built != MaxNewPagesPerUpload; ++px)
+					{
+						// Build each missing page once. Built pages are kept, because the terrain does not change.
+						auto const key = (uint64_t(uint32_t(px)) << 32) | uint32_t(py);
+						if (m_pages.contains(key))
+							continue;
+
+						// Store each cell's slope bound rounded up to float. An unbounded cell stores infinity, which the shader never culls against.
+						auto const grid = terrain::landscape::SurfaceBounds(*m_surface, {px * page_size, py * page_size}, CellSize, PageCells);
+						m_pages.emplace(key, s_cast<uint32_t>(m_pages.size()));
+						for (auto const& cell : grid.Cells())
+						{
+							auto const slope = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();
+							m_page_pool.push_back(slope);
+						}
+						changed = true;
+						++built;
+					}
+				}
+			}
+		}
+		if (!changed)
+			return;
+
+		// Lay out the blob as gpu_world_contacts.hlsl reads it: the table capacity, an open-addressed table of {page x, page y, pool index} entries
+		// whose capacity is a power of two at least twice the page count, then the pool of cell slope bounds. The spare capacity keeps probe runs short.
+		auto capacity = uint32_t{1};
+		while (capacity < 2 * m_pages.size())
+			capacity <<= 1;
+
+		constexpr uint32_t Empty = 0xFFFFFFFFu;
+		auto const table_words = 1 + 3 * size_t{capacity};
+		if ((table_words + m_page_pool.size()) * sizeof(uint32_t) > INT_MAX)
+			throw std::runtime_error("World-contact terrain pages exceed addressable resource size");
+
+		m_page_blob.assign(table_words + m_page_pool.size(), Empty);
+		m_page_blob[0] = capacity;
+		for (auto const& [key, index] : m_pages)
+		{
+			// Probe linearly from the hashed slot. The hash must match CellSlopeBound in the shader.
+			auto const px = static_cast<uint32_t>(key >> 32);
+			auto const py = static_cast<uint32_t>(key);
+			auto slot = ((px * 73856093u) ^ (py * 19349663u)) & (capacity - 1);
+			while (m_page_blob[1 + 3 * slot + 2] != Empty)
+				slot = (slot + 1) & (capacity - 1);
+
+			m_page_blob[1 + 3 * slot + 0] = px;
+			m_page_blob[1 + 3 * slot + 1] = py;
+			m_page_blob[1 + 3 * slot + 2] = index;
+		}
+		memcpy(m_page_blob.data() + table_words, m_page_pool.data(), m_page_pool.size() * sizeof(float));
+		UploadStream(m_gpu, job, m_page_buffer, std::span<uint32_t const>(m_page_blob), "WorldContacts:TerrainPages");
 	}
 
 	// Append active world contacts and refresh the shared solver dispatch for one substep.
@@ -499,43 +723,93 @@ namespace pr::physics
 		job.m_barriers.Transition(m_status.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		job.m_barriers.Transition(m_clamps.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		job.m_barriers.Commit();
-		// Launch enough sample groups to fill the GPU, but no more. Each group strides over the leaf's 64-sample blocks, so a large population
-		// whose leaves mostly fail the eligibility test does not pay launch and eligibility costs once per block.
-		auto const boundary = m_boundary.value_or(CylindricalBoundaryConfig{});
-		for (auto const& batch : m_batches)
+
+		// Name each surface mode and pass separately so GPU timestamps attribute the terrain, cylinder and clamp-only work.
+		static char const* const RegionNames[2][2] = {{"WorldContacts::Terrain", "WorldContacts::TerrainClamps"}, {"WorldContacts::Boundary", "WorldContacts::BoundaryClamps"}};
+		auto const region_name = RegionNames[mode][dispatch == nullptr ? 1 : 0];
+		auto pix_mode = pix::EventScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), 0xFF5FD38A, "%s", region_name);
+
+		// Reset every terrain batch's indirect arguments to an empty X dimension, which the cull stage then counts up, one group per surviving cull unit.
+		auto const& batches = m_batches[mode];
+		if (mode == 0 && !batches.empty())
 		{
-			// Size the sample groups per batch because batches differ in leaf count and plan size.
-			auto const block_count = std::max<uint32_t>(1, (batch.m_max_samples[mode] + 63) / 64);
-			auto const block_groups = std::clamp<uint32_t>((TargetSampleGroups + batch.m_count - 1) / batch.m_count, 1, block_count);
+			// Copy the initial arguments in one region, then return the arguments to UAV access for the cull stage.
+			job.m_barriers.Transition(m_cull_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+			job.m_barriers.Commit();
+			auto args = job.m_upload.Alloc<D3D12_DISPATCH_ARGUMENTS>(s_cast<int>(batches.size()));
+			std::fill_n(args.ptr<D3D12_DISPATCH_ARGUMENTS>(), batches.size(), D3D12_DISPATCH_ARGUMENTS{0, 1, 1});
+			job.m_cmd_list.CopyBufferRegion(m_cull_args.get(), 0, args);
+		}
+		job.m_barriers.Transition(m_cull_args.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		job.m_barriers.Transition(m_survivors.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		job.m_barriers.Transition(m_block_buffer.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		job.m_barriers.Transition(m_page_buffer.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		job.m_barriers.Commit();
+
+		// The sample stage launches one group per chunk of a leaf's 64-sample blocks, so every group has the same bounded work however unequal the leaves
+		// are. A large population whose leaves mostly fail the eligibility test pays launch and eligibility costs once per chunk, not once per block.
+		auto const boundary = m_boundary.value_or(CylindricalBoundaryConfig{});
+		for (uint32_t batch_index = 0; batch_index != batches.size(); ++batch_index)
+		{
+			// Each batch names its own instance range; groups find their leaf within it.
+			auto const& batch = batches[batch_index];
 			auto const constants = Constants{
 				.m_endpoint = s_cast<uint32_t>(endpoint), .m_max_contacts = s_cast<uint32_t>(max_contacts), .m_plan_offset = mode == 0 ? 0 : m_boundary_plan_offset,
 				.m_height_upper = m_height_upper, .m_sleeping_enabled = sleeping_enabled ? 1 : 0, .m_island_count = island_count,
 				.m_mode = s_cast<uint32_t>(mode), .m_material = s_cast<uint32_t>(boundary.m_material_id),
 				.m_centre_x = boundary.m_centre_x, .m_centre_y = boundary.m_centre_y, .m_radius = boundary.m_radius,
-				.m_spacing = boundary.m_surface_spacing, .m_block_groups = block_groups, .m_dt = dt,
-				.m_speculative_only = dispatch == nullptr ? 1u : 0u, .m_instance_base = batch.m_first};
+				.m_wall_max_spacing = boundary.m_max_spacing, .m_chunk_blocks = ChunkBlocks[mode], .m_dt = dt,
+				.m_speculative_only = dispatch == nullptr ? 1u : 0u, .m_instance_base = batch.m_first, .m_instance_count = batch.m_count,
+				.m_batch_index = batch_index};
 
-			// Both stages bind the same constants and resources. The sample stage evaluates every sample in parallel; selection then
-			// reads the stored candidates after a UAV barrier, so results match a serial walk of each plan. The barrier after selection
-			// also lets the next batch overwrite the shared candidate storage.
-			for (auto* step : {&m_pipeline.m_samples, &m_pipeline.m_step})
+			// Every stage binds the same constants and resources. The terrain first culls the cull units that cannot touch the surface, appending the
+			// survivors and counting them into the batch's indirect arguments, then samples only the survivors. The cylinder, and terrain batches that
+			// are not culled, sample every chunk.
+			// Selection then reads the stored candidates and their block masks after a UAV barrier, so results match a serial walk of each plan.
+			// The barrier after selection also lets the next batch overwrite the shared candidate storage.
+			ComputeStep* terrain_stages[] = {&m_pipeline.m_cull, &m_pipeline.m_survivors, &m_pipeline.m_step};
+			ComputeStep* exhaustive_stages[] = {&m_pipeline.m_samples, &m_pipeline.m_step};
+			auto const stages = batch.m_culled ? std::span<ComputeStep* const>(terrain_stages) : std::span<ComputeStep* const>(exhaustive_stages);
+			for (auto* step : stages)
 			{
+				// Time each stage separately.
+				auto const stage_name = step == &m_pipeline.m_cull ? "Cull" : step == &m_pipeline.m_step ? "Select" : "Samples";
+				auto pix_step = pix::EventScope<ID3D12GraphicsCommandList>(job.m_cmd_list.get(), 0xFF5FD38A, "%s::%s", region_name, stage_name);
+
+				// The survivor stage reads the cull stage's arguments as an indirect dispatch.
+				if (step == &m_pipeline.m_survivors)
+				{
+					job.m_barriers.Transition(m_cull_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+					job.m_barriers.Commit();
+				}
+
+				// Bind the read-only streams, then append destinations and candidate storage, in root-signature order.
 				job.m_cmd_list.SetPipelineState(step->m_pso.get());
 				job.m_cmd_list.SetComputeRootSignature(step->m_sig.get());
 				job.m_cmd_list.AddComputeRoot32BitConstants(constants);
-				for (auto resource : {bodies, shapes, m_recipe.get(), m_plans.get(), m_patch_buffer.get(), m_instance_buffer.get(), sleep_islands, m_local_recipe.get(), m_local_decals.get(), m_local_exclusions.get()})
+				for (auto resource : {bodies, shapes, m_recipe.get(), m_plans.get(), m_patch_buffer.get(), m_instance_buffer.get(), sleep_islands, m_local_recipe.get(), m_local_decals.get(), m_local_exclusions.get(), m_block_buffer.get(), m_page_buffer.get()})
 					job.m_cmd_list.AddComputeRootShaderResourceView(resource);
-
-				// Bind append destinations and candidate storage after the read-only streams in root-signature order.
-				for (auto resource : {counters, contacts, m_status.get(), m_candidates.get(), m_clamps.get()})
+				for (auto resource : {counters, contacts, m_status.get(), m_candidates.get(), m_clamps.get(), m_candidate_masks.get(), m_cull_args.get(), m_survivors.get()})
 					job.m_cmd_list.AddComputeRootUnorderedAccessView(resource);
 
-				// One group per leaf for selection; the sample stage adds 'block_groups' Y groups that share the leaf's 64-sample blocks.
-				auto const blocks = step == &m_pipeline.m_samples ? s_cast<int>(block_groups) : 1;
-				job.m_cmd_list.Dispatch(s_cast<int>(batch.m_count), blocks, 1);
+				// Cull one thread per terrain cull unit (two per block), sample one group per chunk or surviving cull unit, and select one group per leaf.
+				if (step == &m_pipeline.m_survivors)
+					job.m_cmd_list.ExecuteIndirect(m_pipeline.m_indirect.get(), 1, m_cull_args.get(), static_cast<UINT64>(batch_index) * sizeof(D3D12_DISPATCH_ARGUMENTS));
+				else if (step == &m_pipeline.m_cull)
+					job.m_cmd_list.Dispatch(s_cast<int>((batch.m_chunks * 2 + 63) / 64), 1, 1);
+				else
+					job.m_cmd_list.Dispatch(s_cast<int>(step == &m_pipeline.m_samples ? batch.m_chunks : batch.m_count), 1, 1);
+
+				// Make this stage's writes visible to the next, and return the indirect arguments to UAV access for the next batch.
+				if (step == &m_pipeline.m_survivors)
+					job.m_barriers.Transition(m_cull_args.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
 				job.m_barriers.UAV(m_candidates.get());
+				job.m_barriers.UAV(m_candidate_masks.get());
 				job.m_barriers.UAV(m_status.get());
 				job.m_barriers.UAV(m_clamps.get());
+				job.m_barriers.UAV(m_cull_args.get());
+				job.m_barriers.UAV(m_survivors.get());
 				job.m_barriers.Commit();
 			}
 		}

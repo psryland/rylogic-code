@@ -75,7 +75,9 @@ namespace pr::physics::buoyancy
 		float m_tangential_drag_coefficient = 0.0f; // surface-shear Ct; <= 0 disables tangential drag
 		float m_air_density = 0.0f;                 // kg/m^3; form drag on the dry part of each cell; <= 0 disables air drag
 		float m_added_mass_coefficient = 0.0f;      // Ca; the wave force becomes the Morison inertia force (1 + Ca)*rho*dV*a_fluid
-		float m_surface_spacing = DefaultSurfaceSpacing; // maximum surface cell diameter in shape-local units (see BuildHullSurfacePlans)
+
+		// How the hull's surface is covered with cells, in shape-local units (see BuildHullSurfacePlans).
+		surface::SamplePolicy m_surface = surface::SamplePolicy::Fixed(DefaultSurfaceSpacing);
 	};
 
 	// Rigid-body kinematics needed to place samples in world space and evaluate point velocities.
@@ -301,14 +303,14 @@ namespace pr::physics::buoyancy
 
 	namespace impl
 	{
-		// Build the plans of 'prims' at one spacing and classify every sample with the sibling cull (see BuildHullSurfacePlans).
-		inline std::vector<HullPrimitivePlan> ClassifyHullSurfacePlans(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, float eps, float spacing)
+		// Build the plans of 'prims' from one request and classify every sample with the sibling cull (see BuildHullSurfacePlans).
+		inline std::vector<HullPrimitivePlan> ClassifyHullSurfacePlans(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, float eps, surface::SampleRequest const& request)
 		{
 			auto plans = std::vector<HullPrimitivePlan>(prims.size());
 			for (size_t k = 0; k != prims.size(); ++k)
 			{
 				// Classify every sample with the sibling cull. A single primitive has no siblings, so all of its samples are visible.
-				auto const full = surface::BuildPlan(*prims[k], spacing);
+				auto const full = surface::BuildPlan(*prims[k], request);
 				auto& out = plans[k];
 				auto visible = std::vector<bool>{};
 				auto begin = 0u;
@@ -346,12 +348,13 @@ namespace pr::physics::buoyancy
 		}
 	}
 
-	// Build the surface plans of every primitive of a hull, classified by the sibling cull (see HullPrimitivePlan). Cells are at most 'spacing'
-	// across. The spacing of the whole hull is reduced until the hull has at least MinSurfaceSamplesPerHull visible samples, so a hull that
-	// reaches the minimum at 'spacing' gets exactly surface::BuildPlan(prim, spacing) for each primitive. Samples are fixed in the hull's own
-	// frame, so the cull depends only on the shape. Callers that cache shapes run it once rather than for every sample on every step.
-	// The GPU pass and the CPU oracle both use these plans.
-	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, float spacing)
+	// Build the surface plans of every primitive of a hull, classified by the sibling cull (see HullPrimitivePlan). Every primitive uses the request
+	// 'policy.Request(surface::BodyExtent(hull))', so all primitives of a compound share one request scaled to the whole hull. When the hull has fewer
+	// than MinSurfaceSamplesPerHull visible samples, every spacing of the request, including its limits, is reduced until it has enough; this
+	// refinement may go below the policy's minimum spacing. A hull that reaches the minimum without refinement gets exactly
+	// surface::BuildPlan(prim, request) for each primitive. Samples are fixed in the hull's own frame, so the cull depends only on the shape.
+	// Callers that cache shapes run it once rather than for every sample on every step. The GPU pass and the CPU oracle both use these plans.
+	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy)
 	{
 		// Shape-space transforms and the inside-test slack for the sibling cull.
 		auto const prims = CollectPrimitives(hull);
@@ -361,7 +364,8 @@ namespace pr::physics::buoyancy
 			r2s[k] = InvertOrthonormal(prims[k]->m_s2r);
 
 		// Most hulls already have enough samples at the requested spacing.
-		auto plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, spacing);
+		auto request = policy.Request(surface::BodyExtent(hull));
+		auto plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, request);
 		auto const visible_count = [&]
 		{
 			// Count the set mask bits of every primitive.
@@ -374,8 +378,9 @@ namespace pr::physics::buoyancy
 			return count;
 		};
 
-		// The sample count grows about as 1/spacing^2, so scale the spacing by sqrt(count / minimum) and rebuild. Grid boundary nodes make
+		// The sample count grows about as 1/spacing^2, so scale every spacing by sqrt(count / minimum) and rebuild. Grid boundary nodes make
 		// the count grow more slowly than that for coarse grids, so repeat until the minimum is met; this takes a few iterations at most.
+		// The limits are scaled too, so the refinement is not stopped by the policy's minimum spacing.
 		// A hull without visible area (zero-size primitives) has no pressure to resolve and cannot be refined.
 		auto const has_area = std::ranges::any_of(plans, [](HullPrimitivePlan const& plan)
 		{
@@ -385,8 +390,8 @@ namespace pr::physics::buoyancy
 		for (auto count = visible_count(); has_area && count < MinSurfaceSamplesPerHull; count = visible_count())
 		{
 			// Refine the spacing in proportion to the shortfall.
-			spacing *= static_cast<float>(std::sqrt(static_cast<double>(std::max(count, 1u)) / MinSurfaceSamplesPerHull));
-			plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, spacing);
+			request = request.Scaled(static_cast<float>(std::sqrt(static_cast<double>(std::max(count, 1u)) / MinSurfaceSamplesPerHull)));
+			plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, request);
 		}
 		return plans;
 	}
@@ -411,7 +416,7 @@ namespace pr::physics::buoyancy
 		using namespace collision;
 
 		// Validate the resolution and the water's gravity before doing any work.
-		surface::ValidateSpacing(cfg.m_surface_spacing);
+		cfg.m_surface.Validate();
 		if (!std::isfinite(cfg.m_gravity) || cfg.m_gravity <= 0.0f)
 			throw std::invalid_argument("Water gravity must be finite and positive");
 
@@ -431,7 +436,7 @@ namespace pr::physics::buoyancy
 		for (size_t k = 0; k != prims.size(); ++k)
 			s2r[k] = prims[k]->m_s2r;
 
-		auto const surface_plans = BuildHullSurfacePlans(hull, cfg.m_surface_spacing);
+		auto const surface_plans = BuildHullSurfacePlans(hull, cfg.m_surface);
 
 		// Record the samples of fully hidden patches for visualisation; they never contribute.
 		if (debug)

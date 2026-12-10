@@ -10,8 +10,8 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000C0000U;
-	internal const uint StructVersion = 4U;
+	internal const uint ApiVersion = 0x000D0000U;
+	internal const uint StructVersion = 5U;
 	private static IntPtr m_module;
 
 	/// <summary>Load the configuration-appropriate native runtime before the first P/Invoke.</summary>
@@ -259,7 +259,7 @@ internal static unsafe partial class Native
 		internal float m_added_mass_coefficient;
 		internal float m_radiation_damping;
 		internal float m_wave_resistance;
-		internal float m_surface_spacing;
+		internal SurfaceSampling m_surface;
 		internal float m_air_density;
 		internal float m_breaking_ratio;
 		internal float m_shore_sharpness;
