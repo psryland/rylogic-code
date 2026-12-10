@@ -64,6 +64,17 @@ jobs:
           vs-version: '[18.0,19.0)'
           msbuild-architecture: x64
 
+      # Cache downloads only; restore still resolves and validates the current package requirements.
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.nuget\packages
+            packages
+          key: ${{ runner.os }}-${{ runner.arch }}-native-nuget-v1-${{ hashFiles('**/packages.config', 'nuget.config', '.github/workflows/build-native-projects.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-native-nuget-v1-
+
       # Use the approved public-package proxy for NuGet dependencies.
       - name: Configure NuGet for CI
         shell: pwsh
@@ -88,17 +99,52 @@ jobs:
       - name: Install dotnet-script
         run: dotnet tool install -g dotnet-script --version 2.0.0 --configfile nuget.config
 
-      # Fetch external SDK dependencies that are git-ignored in the repo.
-      # Each _get.csx script clones/downloads its SDK if not already present.
+      # These SDKs have pinned releases. Invalidate the cache whenever a bootstrap script changes.
+      # cgltf follows upstream HEAD, so fetch it afresh rather than freezing it in this cache.
+      - name: Cache pinned SDK sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            sdk\imgui\imgui
+            sdk\openxr\openxr
+            sdk\ufbx\ufbx
+          key: ${{ runner.os }}-native-sdk-sources-v1-${{ hashFiles('sdk/imgui/_get.csx', 'sdk/openxr/_get.csx', 'sdk/ufbx/_get.csx') }}
+
+      # The hosted image version identifies the compiler, Windows SDK, and CMake used for compiled SDK outputs.
+      - name: Identify runner image
+        id: runner-image
+        shell: pwsh
+        run: |
+          if (!$env:ImageVersion) { throw 'The hosted runner image version is required for the compiled SDK cache.' }
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      # Keep only the pinned source and the Release library consumed by p3d, not build intermediates.
+      # No restore prefix: a different toolchain or SDK script must rebuild the library.
+      - name: Cache DirectXTex
+        id: directxtex-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            sdk\directxtex\upstream
+            sdk\directxtex\build\x64\lib\Release
+          key: ${{ runner.os }}-${{ runner.arch }}-directxtex-v1-${{ steps.runner-image.outputs.version }}-${{ hashFiles('sdk/directxtex/_get.csx') }}
+
+      # Only bootstrap dependencies of projects built below. Local inference (llama/Vulkan),
+      # Android FluidSynth, Eigen, and the managed ffmpeg authoring tool are not needed.
       - name: Fetch SDK dependencies
         shell: pwsh
         run: |
-          $scripts = Get-ChildItem -Path sdk -Filter _get.csx -Recurse
+          $scripts = @('sdk\cgltf\_get.csx', 'sdk\imgui\_get.csx', 'sdk\openxr\_get.csx', 'sdk\ufbx\_get.csx')
           foreach ($script in $scripts) {
-            Write-Host "Running $($script.FullName)..."
-            dotnet-script $script.FullName
+            Write-Host "Running $script..."
+            dotnet-script $script
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+      - name: Build DirectXTex SDK
+        if: steps.directxtex-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: dotnet-script sdk\directxtex\_get.csx -- x64
 
       # Remove C# and VSIX projects, keeping only native (.vcxproj) projects.
       # Also remove test/sandbox vcxprojs - this workflow is a "does it compile"

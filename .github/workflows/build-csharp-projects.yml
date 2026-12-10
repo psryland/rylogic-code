@@ -38,6 +38,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # Reuse downloaded packages, but always restore so changed dependencies are still resolved.
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~\.nuget\packages
+          key: ${{ runner.os }}-${{ runner.arch }}-managed-nuget-v1-${{ hashFiles('**/*.csproj', '**/packages.lock.json', 'Directory.Packages.props', 'Directory.Build.props', 'nuget.config', '.github/workflows/build-csharp-projects.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-managed-nuget-v1-
+
       - name: Install dotnet-script
         run: dotnet tool install -g dotnet-script --version 2.0.0
 
