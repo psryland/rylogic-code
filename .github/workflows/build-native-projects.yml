@@ -3,6 +3,11 @@ name: Build Native Projects
 permissions:
   contents: read
 
+# Only runs for the same PR share a group; every main-branch run remains independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
@@ -16,6 +21,7 @@ on:
       - '**/*.rc'
       - '**/*.vcxproj'
       - '**/*.vcxproj.filters'
+      - '**/*.sln'
       - '**/packages.config'
       - 'projects/tools/p3d/tests/**'
       - '**/*.props'
@@ -23,7 +29,11 @@ on:
       - 'include/**'
       - 'sdk/**'
       - 'Directory.Build.props'
+      - 'build/**'
+      - 'nuget.config'
       - '.github/workflows/build-native-projects.yml'
+      - 'script/Select-CIProjects.ps1'
+      - 'script/tests/Select-CIProjects.Tests.ps1'
   pull_request:
     branches: [main]
     paths:
@@ -36,6 +46,7 @@ on:
       - '**/*.rc'
       - '**/*.vcxproj'
       - '**/*.vcxproj.filters'
+      - '**/*.sln'
       - '**/packages.config'
       - 'projects/tools/p3d/tests/**'
       - '**/*.props'
@@ -43,7 +54,11 @@ on:
       - 'include/**'
       - 'sdk/**'
       - 'Directory.Build.props'
+      - 'build/**'
+      - 'nuget.config'
       - '.github/workflows/build-native-projects.yml'
+      - 'script/Select-CIProjects.ps1'
+      - 'script/tests/Select-CIProjects.Tests.ps1'
 
 jobs:
   build:
@@ -163,6 +178,23 @@ jobs:
             dotnet sln Rylogic.sln remove @testprojs
           }
 
+      - name: Check affected-project selection
+        shell: pwsh
+        run: .\script\tests\Select-CIProjects.Tests.ps1
+
+      # Use the complete immutable PR comparison; main and uncertain changes retain the full solution.
+      - name: Select affected projects
+        id: selection
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\script\Select-CIProjects.ps1
+
+      # The packaging aggregate must not expand an affected build to every library, but its reference check still runs.
+      - name: Validate native package references
+        if: steps.selection.outputs.selection == 'Affected' && steps.selection.outputs.should-build == 'true'
+        run: msbuild build\nuget\Rylogic.Native.Dev.vcxproj /t:ValidateRylogicNativeDevReferences /p:Configuration=Release /p:Platform=x64 /nologo /verbosity:minimal
+
       # Restore NuGet packages for native projects.
       # All native vcxproj's use packages.config (PackageReference is broken for C++
       # projects - see build/targets/WinPixEventRuntime.targets). Running
@@ -171,16 +203,29 @@ jobs:
       # when MSBuild tries to consume it during the build. `nuget restore` alone is
       # the correct path for packages.config-based vcxproj's.
       - name: Restore NuGet packages
+        if: steps.selection.outputs.should-build == 'true'
         shell: pwsh
         run: nuget restore Rylogic.sln
 
       # Directory.Build.props selects the VS 2026 v145 toolset.
+      # Keep task timings in the console and a binlog without embedded project imports for deeper analysis.
       - name: Build
-        run: msbuild Rylogic.sln /p:Configuration=Release /p:Platform=x64 /m
+        id: native-build
+        if: steps.selection.outputs.should-build == 'true'
+        run: msbuild "${{ steps.selection.outputs.solution }}" /p:Configuration=Release /p:Platform=x64 /m /clp:PerformanceSummary "/bl:$env:RUNNER_TEMP\native-build.binlog;ProjectImports=None"
 
       - name: Check offline texture cooking
+        if: steps.selection.outputs.texture-tests == 'true'
         shell: pwsh
         run: |
           $env:TEST_P3D_EXE = (Resolve-Path 'projects\tools\p3d\obj\x64\Release\p3d.exe').Path
           $env:PATH = "$(Resolve-Path 'lib\x64\Release');$env:PATH"
           python projects\tools\p3d\tests\test_texture_cook.py -v
+
+      # Preserve diagnostics after successful or failed builds, but do not prolong superseded runs.
+      - name: Upload native build diagnostics
+        if: ${{ !cancelled() && (steps.native-build.outcome == 'success' || steps.native-build.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-build-diagnostics
+          path: ${{ runner.temp }}\native-build.binlog
