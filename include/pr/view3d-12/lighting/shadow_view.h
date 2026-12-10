@@ -95,6 +95,7 @@ namespace pr::rdr12
 		int   m_face;        // Cube face index for point lights (+X,-X,+Y,-Y,+Z,-Z), cascade index for directional lights, otherwise 0
 		bool  m_clamp_depth; // True if casters in front of the near plane are rendered at depth 0 instead of being clipped (directional views)
 		bool  m_conservative_raster; // True if solid caster triangles must cover all texels they overlap (warped point light faces)
+		bool  m_warped_directional; // True if clip W varies across parallel light rays
 	};
 
 	// The shadow views for a frame
@@ -116,7 +117,8 @@ namespace pr::rdr12
 	// Choose the shadow views for 'lights' and pack them into the atlas. 'caster_bounds' is the world space bounds of all shadow casters.
 	// Lights are considered in order. At most 'settings.m_max_shadow_lights' lights and 'MaxShadowViews' views are used.
 	// Directional cascades cover the camera depth range containing casters. Standard cascades snap to whole texels; LiSPSM instead
-	// allocates more texels near the camera. Point and spot light views are sized by how much of the screen the light covers.
+	// allocates more texels near the camera and leaves filter-safe overlap between adjacent cascades.
+	// Point and spot light views are sized by how much of the screen the light covers.
 	// Point views use the standard projection unless the draw pass supports conservative rasterization.
 	void BuildShadowViews(std::span<Light const> lights, BBox const& caster_bounds, ShadowCamera const& camera, ShadowSettings const& settings, ShadowViewSet& out, bool conservative_raster_supported = false);
 

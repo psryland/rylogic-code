@@ -34,9 +34,9 @@ static const uint DiagLiveCount = 2; // Blocks whose live count exceeded their c
 struct CullConstants
 {
 	float4 planes[4];     // World-space side planes of the view frustum. Inside means 'dot(plane.xyz, p) + plane.w >= 0'.
-	float4 eye;           // xyz = world-space projection origin, w = 1 for orthographic projections.
+	float4 eye;           // xyz = finite perspective eye, w = EPopulationProjection (0 perspective, 1 orthographic, 2 warped parallel).
 	float4 range_origin;  // xyz = origin for draw distance and relative size, w = minimum radius/distance ratio (zero keeps all sizes).
-	float size_scale;     // Projected radius in pixels = radius * size_scale / distance (no division for orthographic).
+	float size_scale;     // Half the viewport height; includes the projection's Y scale for perspective and orthographic views.
 	uint arg_count;       // The number of indirect argument records.
 	uint list_base;       // Byte offset of the first list entry.
 	uint list_count;      // The number of visible lists: a steady and a dithered list per (prototype, LOD).
@@ -44,6 +44,9 @@ struct CullConstants
 	uint header_size;     // The size of the list header in bytes.
 	float coverage;       // The fraction of each entry's pixels that are drawn, in [0,1]. See ApplyCoverage.
 	uint min_lod;         // The finest LOD drawn. Prototypes with fewer LODs use their last LOD.
+	float4 projection_x;  // Rows of the world-to-clip transform used by warped parallel views.
+	float4 projection_y;
+	float4 projection_w;
 };
 
 // The classification constants of one prototype. Mirrors 'PrototypeConstants' in 'population.cpp'.
@@ -144,6 +147,30 @@ uint ListOf(PrototypeConstants proto, uint lod, uint dither)
 	return proto.list_first + lod * 2 + (dither != 0 ? 1 : 0);
 }
 
+// Estimate the sphere's radius in pixels for LOD selection.
+float ProjectedRadius(float3 centre, float radius)
+{
+	// Parallel rays with varying W have no finite eye. Bound the displacement from the projected sphere centre on both map axes.
+	if (g_cull.eye.w == 2.0f)
+	{
+		// The smallest W on the sphere bounds the denominator. A sphere crossing W = 0 has no finite bound.
+		float4 pos = float4(centre, 1.0f);
+		float w = dot(g_cull.projection_w, pos);
+		float min_w = w - radius * length(g_cull.projection_w.xyz);
+		if (min_w <= 0.0f)
+			return asfloat(0x7F800000u);
+
+		// Subtract the centre's projected coordinate times W before bounding each numerator over the sphere.
+		float3 x = g_cull.projection_x.xyz - (dot(g_cull.projection_x, pos) / w) * g_cull.projection_w.xyz;
+		float3 y = g_cull.projection_y.xyz - (dot(g_cull.projection_y, pos) / w) * g_cull.projection_w.xyz;
+		return radius * g_cull.size_scale * max(length(x), length(y)) / min_w;
+	}
+
+	// Preserve the existing projected-size estimates for ordinary perspective and orthographic views.
+	float dist = length(centre - g_cull.eye.xyz);
+	return g_cull.eye.w != 0.0f ? radius * g_cull.size_scale : radius * g_cull.size_scale / max(dist, 1e-6f);
+}
+
 // Decide which lists 'source' appears in for this view.
 Classification Classify(uint source)
 {
@@ -214,9 +241,8 @@ Classification Classify(uint source)
 		fade_word = VIEW3D_POPULATION_DITHER_ACTIVE | (seed << VIEW3D_POPULATION_DITHER_SEED_SHIFT) | coverage | (complement ? VIEW3D_POPULATION_DITHER_COMPLEMENT : 0u);
 	}
 
-	// The projected radius in pixels. Orthographic projections do not depend on distance.
-	float dist = length(centre - g_cull.eye.xyz);
-	float size = g_cull.eye.w != 0 ? radius * g_cull.size_scale : radius * g_cull.size_scale / max(dist, 1e-6f);
+	// Choose detail by the footprint in this view, not by the camera's draw-distance threshold.
+	float size = ProjectedRadius(centre, radius);
 
 	// Select the most detailed LOD, no finer than the view's minimum, whose minimum size the instance reaches. Below the last LOD's minimum size,
 	// the instance is not drawn.

@@ -602,6 +602,50 @@ namespace render_tests
 		std::cout << "PASS population shadows, off-screen casters, and cached shadow views: MSAA " << samples << '\n';
 	}
 
+	// Verify that warped directional shadows classify a population by its size in the shadow tile.
+	void PopulationLispsmLodTest()
+	{
+		// Looking down -Z, the oblique directional light casts a shadow around x = -20 on the receiver at depth 60.
+		Fixture fixture(1);
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraViewRectAtDistanceSet(fixture.m_window, {2, 2}, 1.0f);
+		View3D_CameraClipPlanesSet(fixture.m_window, 1, 100, api::EClipPlanes::Both);
+		fixture.Quad(60, 0xFFFFFFFF, 45, nullptr, 0, 0xFFFFFFFF, false, true);
+		auto light_index = PopulationShadowLightAdd(fixture, {30, 0, -20, 1});
+		auto light = View3D_LightGet(fixture.m_window, light_index);
+		light.m_type = api::ELight::Directional;
+		light.m_direction = {-0.70710678f, 0, -0.70710678f, 0};
+		View3D_LightSet(fixture.m_window, light_index, light);
+
+		// The same caster should pass the pixel threshold in a fine tile and fail it in a coarse tile.
+		auto quad = PopulationQuad(fixture);
+		auto lod = api::PopulationLod{ .m_object = quad, .m_min_size = 24 };
+		auto prototype = api::PopulationPrototypePtr(View3D_PopulationPrototypeCreate(&lod, 1, 0, {}, {}));
+		auto pop = api::PopulationPtr(PopulationCreate(prototype.get(), 1, 1, 0));
+		Require(pop != nullptr, "Population creation failed");
+		auto instance = PopulationInstanceAt(0, 0, -40, 0xFFFFFFFF);
+		View3D_PopulationInstancesUpdate(pop.get(), 0, &instance, 1);
+		View3D_PopulationBlockSet(pop.get(), 0, api::BBox{ .centre = {0, 0, -40, 1}, .radius = {10, 10, 10, 0} }, 0, 1, 1);
+		auto settings = View3D_ShadowSettingsGet(fixture.m_window);
+		settings.m_cascade_count = 1;
+		settings.m_use_lispsm = TRUE;
+		auto contrast = [&](int resolution)
+		{
+			// Compare the off-centre receiver with and without the caster at this tile resolution.
+			settings.m_directional_resolution = resolution;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			auto unshadowed = RegionRed(fixture.Image(), 39, 46, 60, 68);
+			View3D_WindowAddPopulation(fixture.m_window, pop.get());
+			auto shadowed = RegionRed(fixture.Image(), 39, 46, 60, 68);
+			View3D_WindowRemovePopulation(fixture.m_window, pop.get());
+			return unshadowed - shadowed;
+		};
+		Require(contrast(1024) > 0.2f, "Warped directional population shadow missing above the LOD threshold");
+		Require(std::abs(contrast(64)) < 0.02f, "Warped directional population shadow survived below the LOD threshold");
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
 	// Size-based shadow selection must agree for a model drawn on its own or as a population instance.
 	void ShadowCasterSizeTest()
 	{
@@ -1150,6 +1194,11 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::PopulationShadowTests(1);
 		render_tests::PopulationShadowTests(4);
+	}
+	PRUnitTest(View3d12_PopulationLispsmLod, Extended | Serial)
+	{
+		// Check GPU LOD selection through the shadow it emits.
+		render_tests::PopulationLispsmLodTest();
 	}
 	PRUnitTest(View3d12_PopulationProducer, Extended | Serial)
 	{

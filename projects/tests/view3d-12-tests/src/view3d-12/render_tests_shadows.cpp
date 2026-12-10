@@ -588,6 +588,69 @@ namespace render_tests
 		}
 	}
 
+	// Check that perpendicular directional cascades can blend even when packing shrinks the finer view.
+	void LispsmCascadeOverlapTest()
+	{
+		// Along -Z the unpadded cascade edges would meet exactly at depth 32, with their filter-safe regions separated.
+		using namespace pr;
+		using namespace pr::rdr12;
+		auto camera = ShadowCamera{m4x4::Identity(), 1, 64, v2(2, 2), 1000, false};
+		auto bounds = BBox(v4(0, 0, -32, 1), v4(60, 60, 32, 0));
+		Light light;
+		light.m_direction = v4::XAxis();
+		light.m_cast_shadow = 1;
+		ShadowSettings settings;
+		settings.m_cascade_count = 2;
+		settings.m_first_cascade_distance = 32;
+		settings.m_atlas_size = 256;
+		settings.m_directional_resolution = 1024;
+		settings.m_far_cascade_resolution = 64;
+		settings.m_filter_size = 7;
+		ShadowViewSet views;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, views);
+		Require(views.m_views.size() == 2 && views.m_views[0].m_atlas_rect.SizeX() == 128 && views.m_views[1].m_atlas_rect.SizeX() == 64, "Expected differently sized packed cascades");
+
+		// Measure the same normalized filter-safe edge distance used by ShadowVisibility.
+		auto edge = [&](ShadowView const& view, v4 point)
+		{
+			// Project into the atlas tile, where the shader blends over the outer tenth of the safe region.
+			auto clip = view.m_w2s * point;
+			Require(clip.w > 0, "Split receiver is behind the warp plane");
+			auto safe = 1.0f - (settings.m_filter_size + 2.0f) / view.m_atlas_rect.SizeX();
+			return 0.5f * (1.0f - std::max(std::abs(clip.x), std::abs(clip.y)) / (clip.w * safe));
+		};
+		for (auto y : {-32.0f, 0.0f, 32.0f})
+		{
+			// Include the slice corners, not just the centre ray where footprint overlap is easiest to obtain.
+			auto point = v4(0, y, -32, 1);
+			Require(edge(views.m_views[0], point) >= 0.09999f && edge(views.m_views[1], point) >= 0.09999f, "Split is not inside the full-weight region of both cascades");
+		}
+
+		// Beyond the split there must be a region where the fine view blends into the coarse view.
+		auto blends = false;
+		for (auto dist = 32.25f; dist < 48.0f; dist += 0.25f)
+		{
+			// Require useful weight from both views rather than contact at a single plane.
+			auto point = v4(0, 0, -dist, 1);
+			auto fine = edge(views.m_views[0], point);
+			blends |= fine > 0.025f && fine < 0.075f && edge(views.m_views[1], point) >= 0.1f;
+		}
+		Require(blends, "No interior region blends fine and coarse shadows");
+
+		// An atlas with no filter-safe tile interior must not reverse the projection or receiver normal bias.
+		settings.m_atlas_size = 16;
+		settings.m_directional_resolution = 16;
+		settings.m_far_cascade_resolution = 16;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, views);
+		Require(views.m_views.size() == 2, "Expected two tiny packed cascades");
+		for (auto const& view : views.m_views)
+		{
+			// The packer halves both requests to 8 pixels, smaller than the 9-pixel filter border.
+			Require(view.m_atlas_rect.SizeX() == 8, "Expected an 8-pixel cascade tile");
+			Require(std::isfinite(view.m_normal_bias) && view.m_normal_bias > 0, "Tiny cascade tile reversed or invalidated the normal bias");
+		}
+	}
+
 	// Check full cube coverage and texel density with the warped projections, including after atlas packing shrinks the tiles.
 	void PointLispsmProjectionTests()
 	{
@@ -748,6 +811,11 @@ namespace pr::unittests::view3d12
 	{
 		// Measure the projection independently of rasterisation and shadow filtering.
 		render_tests::LispsmProjectionTests();
+	}
+	PRUnitTest(View3d12_LispsmCascadeOverlap, Quick)
+	{
+		// Check the projected blend region independently of rasterisation.
+		render_tests::LispsmCascadeOverlapTest();
 	}
 	PRUnitTest(View3d12_PointLispsmShadows, Extended | Serial)
 	{
