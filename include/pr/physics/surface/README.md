@@ -131,9 +131,14 @@ sample count and there is no alternate Halton surface path.
 
 GPU surface threads stream all ordinals using grid-stride loops. At most 128 groups per hull produce
 reduction partials, regardless of sample count; the limit is on **partial storage, not emission**.
-Surface dispatch uses group X for the hull-local group and Y for the hull, avoiding a large flattened
-X dimension. Hull-count, cumulative count, and patch-upload bounds are checked before allocation or
-dispatch. Per-sample primitive selection and sibling containment retain the existing primitive walk.
+Each group has 256 threads; a hull receives `clamp(ceil(sample_count/256), 1, 128)` groups. Flattened
+groups map to their owning hull through an uploaded index array, tiled across dispatch X/Y when
+needed. Each group writes one 220-byte partial, and one 128-thread group per hull reduces them.
+Hull-count, cumulative count, and patch-upload bounds are checked before allocation or dispatch.
+Per-primitive exclusive sample ends allow binary primitive lookup without changing primitive-local
+ordinals; equal ends skip fully hidden primitives. Union classification is cached with the shape:
+wholly hidden patches are removed, and remaining ordinals use a visibility bit mask rather than
+repeating sibling containment for every frame.
 
 Buoyancy is applied with a linearly implicit step. Each sample adds its damping rates and waterline stiffness to per-hull
 moment sums, from which the reduce builds a coupled 6 x 6 (linear and angular) Jacobian. The body's force and torque are
@@ -162,6 +167,48 @@ Sibling-cull tests approximate discontinuous boundaries. An overlapping/abutting
 spacing-dependent quadrature error, and the linear wet-fraction model is an approximation for curved or tilted cells; exact
 clipped CSG reconstruction is not promised. Refining spacing reduces this error. Per-face area conservation alone is not a proof
 of integrated force or torque accuracy.
+
+### Buoyancy lookup investigation (2026-12-10)
+
+The existing sandbox fixtures were measured unchanged on an RTX 3080 Ti using the x64 Debug host
+and optimised runtime HLSL. Run `physics-sandbox.exe -scenediag -scene <scene.json> -steps 360
+-report 60 -engine_profile -quiet` from the repository root; the scenes below are in
+`projects/tests/physics-sandbox/scenes`. Means below use reports at steps 180, 240, 300 and 360.
+Captures held an exclusive load-coordination lease; GPU clocks were 1365 MHz around the runs.
+These are short deterministic simulation runs, not sustained real-time throughput measurements.
+
+| Scene | Maximum samples/hull | Maximum primitives/hull | Linear lookup GPU ms | Binary lookup GPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| `floater.json` | 13,372 | 4 | 0.04431 | 0.04426 |
+| `buoyancy_boats.json` | 28,799 | 24 | 0.24321 | 0.23298 |
+| `buoyancy_stress_1000.json` | 8,254 | 1 | 1.11904 | 1.11645 |
+
+The timing columns average two runs per implementation in an A-B-B-A sequence with identical
+temporary sampling/reduction timestamp instrumentation. Compound boats improved about **4.2%**
+(0.0102 ms of total buoyancy GPU time); sampling fell from about 0.2233 to 0.2131 ms while reduction
+stayed near 0.0199 ms. The controls show no material change. Two final runs without the temporary
+instrumentation measured boats at 0.23318 and 0.23390 ms, versus the earlier uninstrumented baseline
+of 0.24358 and 0.24353 ms; these final runs were not interleaved with a rebuilt baseline.
+Whole-physics Debug timings were noisy, so no whole-step or frame-rate improvement is established.
+The change adds no buffers or partials and leaves the 20-byte primitive record size unchanged.
+
+No measured fixture exceeded 32,768 samples per hull, so replacing the capped grid-stride schedule
+with fixed chunks and a larger reduction was not justified. This does not establish the workload
+distribution of runtime-generated compound trees: the cap is per whole body, not per leaf.
+The focused `BuoyancyCompositeHostTests.GpuSurfaceStreamingAndCompoundParity` check passed against
+the CPU oracle above the streaming threshold, including fully and partly submerged compounds with
+leading, middle and trailing zero-count primitives. Its volume tolerance is 0.002 m3; force and torque
+use relative tolerances of 0.1% and 0.3%, with absolute floors of 0.1 N and 0.2 N m.
+All six reported rigid-state hashes matched across all baseline/prototype/final runs for each scene.
+That is evidence for these fixtures, not a guarantee of bitwise identity on other devices or inputs.
+Sample positions, weights, spacing, masks, integration equations and reduction order are unchanged.
+
+Sample-count reduction remains a separate accuracy problem. Shared geometry bounds or patch
+traversal can serve both terrain and buoyancy, but buoyancy must own its force/torque error acceptance,
+waterline and exclusion discontinuities, and union-surface weights. A dry patch is not necessarily
+zero-force because its air drag can still matter. The current whole-hull minimum refinement is
+geometry-based, not adaptive water-field quadrature; no new hierarchy, sample order or shared API
+was introduced by this lookup change.
 
 ## Sampled cylindrical world boundary
 
