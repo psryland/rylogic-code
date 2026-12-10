@@ -223,9 +223,55 @@ namespace pr::rdr12
 		return proj * InvertOrthonormal(l2w);
 	}
 
-	// Choose the shadow views for 'lights' and pack them into the atlas
-	void BuildShadowViews(std::span<Light const> lights, BBox const& caster_bounds, ShadowCamera const& camera, ShadowSettings const& settings, ShadowViewSet& out)
+	// Redistribute texels within a point light's existing cube face without changing which world rays it covers.
+	// Return no transform when the camera direction or tile size does not allow a warp.
+	static std::optional<m4x4> WarpPointView(ShadowViewRequest const& req, ShadowCamera const& camera, v4 light_position, int size, int filter_size)
 	{
+		// The camera's direction as seen from the light identifies the side of this face that needs more texels.
+		// Limit the W variation to [0.5,1.5] across the face, and let it vanish as the camera reaches the light.
+		auto to_camera = req.m_w2s * (camera.m_c2w.pos - light_position);
+		auto angular_xy = 0.5f * req.m_bias_scale * to_camera.xy;
+		auto skew = -0.5f * angular_xy / (std::abs(angular_xy.x) + std::abs(angular_xy.y) + std::abs(to_camera.w) + camera.m_near);
+
+		// Allow the same filter margin as the atlas sampler, even if the packer shrank this face.
+		auto inset = 1.0f - (filter_size + 2.0f) / size;
+		if (inset <= 0 || All(skew == v2::Zero()))
+			return std::nullopt;
+
+		// Fit the whole face after perspective division. Side and corner rays still land inside the filter-safe region.
+		auto lo = v2(std::numeric_limits<float>::max());
+		auto hi = -lo;
+		for (auto y : {-1.0f, 1.0f})
+		{
+			// With W positive across the square, the warped bounds are attained at the corners.
+			for (auto x : {-1.0f, 1.0f})
+			{
+				// The divide is constant along each ray from the light.
+				auto xy = v2(x, y);
+				auto warped = xy / (1 + Dot(xy, skew));
+				lo = Min(lo, warped);
+				hi = Max(hi, warped);
+			}
+		}
+
+		// Preserve the near plane and depth order by scaling the old depth numerator by the minimum W multiplier.
+		// This can extend the far plane off-axis, but never drops casters at the original far distance.
+		auto scale = (2 * inset) / (hi - lo);
+		auto offset = -0.5f * (hi + lo) * scale;
+		auto min_w = 1 - std::abs(skew.x) - std::abs(skew.y);
+		auto warp = m4x4{
+			v4(scale.x + offset.x * skew.x, offset.y * skew.x, 0, skew.x),
+			v4(offset.x * skew.y, scale.y + offset.y * skew.y, 0, skew.y),
+			v4(0, 0, min_w, 0),
+			v4(offset.x, offset.y, 0, 1),
+		};
+		return warp * req.m_w2s;
+	}
+
+	// Choose the shadow views for 'lights' and pack them into the atlas
+	void BuildShadowViews(std::span<Light const> lights, BBox const& caster_bounds, ShadowCamera const& camera, ShadowSettings const& settings, ShadowViewSet& out, bool conservative_raster_supported)
+	{
+		// Start with no atlas allocations; there is nothing to fit without eligible casters or lights.
 		pr::vector<ShadowViewRequest, MaxShadowViews, true> requests;
 		out.reset(isize(lights));
 		if (settings.m_max_shadow_lights <= 0 || !caster_bounds.valid())
@@ -314,22 +360,31 @@ namespace pr::rdr12
 
 		PackShadowAtlas({ &sizes[0], requests.size() }, settings.m_atlas_size, { &rects[0], requests.size() });
 
-		// Create the views. Orthographic views are snapped to texels of their final region size. The normal bias is a number of texels of that size.
+		// Finish each projection using its actual atlas region size, which also determines the normal bias.
 		for (int i = 0; i != isize(lights); ++i)
 		{
 			auto first = out.m_light_views[i].x;
 			auto count = out.m_light_views[i].y;
 			for (int v = first; v != first + count; ++v)
 			{
+				// Only warp a point face if its rasterizer can cover triangles that fall between texel centres.
 				auto const& req = requests[v];
+				auto size = rects[v].SizeX();
+				auto w2s = req.m_snap_to_texels ? OrthographicViewTransform(req, size) : req.m_w2s;
+				auto warped = std::optional<m4x4>{};
+				if (conservative_raster_supported && settings.m_use_lispsm && !camera.m_orthographic && lights[i].m_type == ELight::Point)
+					warped = WarpPointView(req, camera, lights[i].m_position, size, settings.m_filter_size);
+
+				// Preserve cube face selection and depth clipping, regardless of the raster coverage rule.
 				out.m_views.push_back(ShadowView{
-					.m_w2s = req.m_snap_to_texels ? OrthographicViewTransform(req, rects[v].SizeX()) : req.m_w2s,
+					.m_w2s = warped.value_or(w2s),
 					.m_atlas_rect = rects[v],
-					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / rects[v].SizeX(),
+					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / size,
 					.m_fade_depth = req.m_fade_depth,
 					.m_light_index = i,
 					.m_face = v - first,
 					.m_clamp_depth = lights[i].m_type == ELight::Directional,
+					.m_conservative_raster = warped.has_value(),
 				});
 			}
 		}
