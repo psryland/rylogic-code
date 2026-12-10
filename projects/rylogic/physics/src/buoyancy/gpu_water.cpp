@@ -770,13 +770,15 @@ namespace pr::physics
 		// the patch and mask offsets need rebasing into the shared arrays.
 		data->m_prim_base = isize(m_prims.m_cpu);
 		data->m_prim_count = isize(hull.m_primitives);
+		auto sample_end = 0;
 		for (int k = 0; k != data->m_prim_count; ++k)
 		{
 			m_prims.m_cpu.push_back(hull.m_primitives[k]);
 
 			auto const& plan = plans[k].m_plan;
+			sample_end += static_cast<int>(plan.m_count);
 			m_records.m_cpu.push_back(PrimRecord{
-				.m_count = static_cast<int>(plan.m_count),
+				.m_sample_end = sample_end,
 				.m_patch_begin = isize(m_patches.m_cpu),
 				.m_patch_count = isize(plan.m_patches),
 				.m_half_cell_height = half_cell_heights[k],

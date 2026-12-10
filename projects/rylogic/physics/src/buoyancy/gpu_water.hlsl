@@ -139,12 +139,12 @@ struct BuoySurfHeader
 	float4 bbox_radius_os;      // half extents of the hull's object-space bounding box (xyz)
 };
 
-// Per-primitive counts and compact patch ranges, parallel to g_prims. 'half_cell_height' is half the largest surface cell
+// Per-primitive cumulative counts and compact patch ranges, parallel to g_prims. 'half_cell_height' is half the largest surface cell
 // height of the primitive; a cell can be partly wet while its sample is up to this far above the water. 'visible_base' is the
 // first word of the primitive's sample visibility mask in g_surf_visible.
 struct BuoySurfPrimRecord
 {
-	int count;
+	int sample_end;
 	int patch_begin;
 	int patch_count;
 	float half_cell_height;
@@ -431,7 +431,7 @@ BuoyancySums ReduceGroup(BuoyancySums sums, uint thread_index, uint thread_count
 // Sample indexing: each hull owns a contiguous range of 'header.group_count' groups starting at 'header.group_base', sized for its own
 // sample count. The flat group index is tiled over the dispatch's x and y because one dimension is limited to 65535 groups, and
 // g_group_hulls maps it to the owning hull. Each thread streams flat sample indices with a stride of the hull's thread population, so
-// hulls with more samples than threads are fully covered. The flat sample index within a hull selects a primitive by walking the
+// hulls with more samples than threads are fully covered. The flat sample index within a hull selects a primitive by searching the
 // per-primitive cumulative counts.
 numthreads(CSBuoyancySurfaceSamples, BUOYANCY_SAMPLE_THREAD_COUNT, 1, 1)
 void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
@@ -492,34 +492,29 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 			bool dynamic = (body.state_flags & ERigidBodyStateFlags_Static) == 0 && body.os_com_and_invmass.w > 0.0f;
 			if (dynamic)
 			{
-				// Map the flat sample index to its owning primitive k and primitive-local ordinal by
-				// walking the per-primitive cumulative counts (parallel to g_prims).
-				int k = 0;
-				int local_i = sample_index;
-				int patch_begin = 0;
-				int patch_count = 0;
-				float half_cell_height = 0.0f;
-				int visible_base = 0;
-				bool found = false;
-				for (int pp = 0; pp != header.prim_count; ++pp)
+				// Find the first primitive whose exclusive sample end exceeds the ordinal. Equal ends belong to
+				// fully hidden primitives and are skipped; a single-primitive hull needs no search.
+				int lo_prim = 0;
+				int hi_prim = header.prim_count - 1;
+				while (lo_prim < hi_prim)
 				{
-					BuoySurfPrimRecord rec = g_surf_prim_records[header.prim_base + pp];
-					if (local_i < rec.count)
-					{
-						k = pp;
-						patch_begin = rec.patch_begin;
-						patch_count = rec.patch_count;
-						half_cell_height = rec.half_cell_height;
-						visible_base = rec.visible_base;
-						found = true;
-						break;
-					}
-					local_i -= rec.count;
+					int mid = lo_prim + (hi_prim - lo_prim) / 2;
+					if (sample_index < g_surf_prim_records[header.prim_base + mid].sample_end)
+						hi_prim = mid;
+					else
+						lo_prim = mid + 1;
 				}
+				int k = lo_prim;
+				BuoySurfPrimRecord rec = g_surf_prim_records[header.prim_base + k];
+				int local_i = sample_index - (k == 0 ? 0 : g_surf_prim_records[header.prim_base + k - 1].sample_end);
+				int patch_begin = rec.patch_begin;
+				int patch_count = rec.patch_count;
+				float half_cell_height = rec.half_cell_height;
+				int visible_base = rec.visible_base;
 
 				// Only samples on the hull's union boundary contribute; samples that a sibling primitive hides are interior and never wetted.
 				// The classification depends only on the shape, so it was made once when the shape was cached (see buoyancy::HullPrimitivePlan).
-				if (found && ((g_surf_visible[visible_base + (local_i >> 5)] >> (local_i & 31)) & 1) != 0)
+				if (((g_surf_visible[visible_base + (local_i >> 5)] >> (local_i & 31)) & 1) != 0)
 				{
 					BuoyPrimitive prim = g_prims[header.prim_base + k];
 
