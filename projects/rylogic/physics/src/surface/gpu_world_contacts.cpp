@@ -219,12 +219,13 @@ namespace pr::physics
 	{
 		// A plan depends only on the leaf type, the request, and the type-specific data after the shape header. It does not depend on the
 		// shape's address, transform, bounds or material, so keying on content stays valid when shapes are repacked, reset or reallocated.
-		// Leaves of bodies with different sizes get different requests, so the same leaf can have several plans.
+		// Adaptive requests can vary with body size. Fixed requests have identical plans regardless of tolerance or counterpart curvature.
+		auto const plan_request = request.m_min_spacing == request.m_max_spacing ? surface::SampleRequest::Fixed(request.m_min_spacing) : request;
 		auto const data_size = static_cast<size_t>(shape.m_size) - sizeof(Shape);
-		auto key = std::string(sizeof(shape.m_type) + sizeof(request) + data_size, '\0');
+		auto key = std::string(sizeof(shape.m_type) + sizeof(plan_request) + data_size, '\0');
 		memcpy(key.data(), &shape.m_type, sizeof(shape.m_type));
-		memcpy(key.data() + sizeof(shape.m_type), &request, sizeof(request));
-		memcpy(key.data() + sizeof(shape.m_type) + sizeof(request), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
+		memcpy(key.data() + sizeof(shape.m_type), &plan_request, sizeof(plan_request));
+		memcpy(key.data() + sizeof(shape.m_type) + sizeof(plan_request), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
 
 		// Build missing plans once, inserting only after a successful build, and mark every lookup as used by the current replan generation.
 		auto it = m_plan_cache.find(key);
@@ -232,7 +233,7 @@ namespace pr::physics
 		{
 			// Bound the shape-local positions of each run of 'CullSamples' sample ordinals, which is the unit the GPU culls as one. The positions come
 			// from the same emitter the shader uses, so the bound holds for the GPU samples up to rounding, which the slack covers.
-			auto plan = surface::BuildPlan(shape, request);
+			auto plan = surface::BuildPlan(shape, plan_request);
 			auto blocks = std::vector<BlockBound>((plan.m_count + CullSamples - 1) / CullSamples);
 			auto lower = v4{}, upper = v4{};
 			auto ordinal = uint32_t{0};
@@ -445,8 +446,8 @@ namespace pr::physics
 						auto const chunk_samples = ChunkBlocks[mode] * 64;
 						auto const leaf_chunks = (samples + chunk_samples - 1) / chunk_samples;
 
-						// The terrain's survivor stage launches one group per cull unit, two per chunk, so its batches hold half as many chunks.
-						auto const max_chunks = mode == 0 ? MaxGroups / 2 : MaxGroups;
+						// Culled terrain launches two survivor groups per chunk. Exhaustive sampling and the boundary launch one group per chunk.
+						auto const max_chunks = mode == 0 && m_cull_terrain ? MaxGroups / 2 : MaxGroups;
 						if (leaf_chunks > max_chunks)
 							throw std::runtime_error("A world-contact leaf has more sample chunks than one dispatch can launch");
 
@@ -564,11 +565,11 @@ namespace pr::physics
 		auto changed = m_page_blob.empty();
 		if (m_surface)
 		{
-			// Pages are only built inside the supported range, where the evaluator is defined.
+			// Pages are only built inside the supported range. Integer limits also leave room for the inclusive loops' final increment.
 			auto const page_size = PageCells * CellSize;
 			auto const limit = m_surface->Config().m_supported_coordinate_abs_m;
-			auto const page_min = static_cast<int>(std::floor(-limit / page_size));
-			auto const page_max = static_cast<int>(std::floor(limit / page_size));
+			auto const page_min = std::max(std::floor(-limit / page_size), double(INT_MIN));
+			auto const page_max = std::min(std::floor(limit / page_size), double(INT_MAX - 1));
 
 			// Cover each leaf's current world bounds with a margin, so a leaf moving within a frame or two still finds its pages.
 			constexpr double Margin = 4.0;
@@ -583,11 +584,11 @@ namespace pr::physics
 				if (!std::isfinite(lower.x) || !std::isfinite(lower.y) || !std::isfinite(upper.x) || !std::isfinite(upper.y))
 					continue;
 
-				// Find the pages that the margin-widened bounds overlap, clamped to the supported range.
-				auto const px0 = std::clamp(static_cast<int>(std::floor((lower.x - Margin) / page_size)), page_min, page_max);
-				auto const py0 = std::clamp(static_cast<int>(std::floor((lower.y - Margin) / page_size)), page_min, page_max);
-				auto const px1 = std::clamp(static_cast<int>(std::floor((upper.x + Margin) / page_size)), page_min, page_max);
-				auto const py1 = std::clamp(static_cast<int>(std::floor((upper.y + Margin) / page_size)), page_min, page_max);
+				// Clamp in floating point before conversion so distant finite bodies cannot overflow the page indices.
+				auto const px0 = static_cast<int>(std::clamp(std::floor((lower.x - Margin) / page_size), page_min, page_max));
+				auto const py0 = static_cast<int>(std::clamp(std::floor((lower.y - Margin) / page_size), page_min, page_max));
+				auto const px1 = static_cast<int>(std::clamp(std::floor((upper.x + Margin) / page_size), page_min, page_max));
+				auto const py1 = static_cast<int>(std::clamp(std::floor((upper.y + Margin) / page_size), page_min, page_max));
 				for (auto py = py0; py <= py1 && built != MaxNewPagesPerUpload; ++py)
 				{
 					for (auto px = px0; px <= px1 && built != MaxNewPagesPerUpload; ++px)

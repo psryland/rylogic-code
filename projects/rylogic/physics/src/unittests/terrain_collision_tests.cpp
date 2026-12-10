@@ -1546,6 +1546,80 @@ namespace pr::physics::tests
 		}
 	};
 
+	// Review regressions for primitive-plan reuse, page indices, and the exhaustive dispatch domain.
+	PRUnitTestClass(WorldContactReviewTests)
+	{
+		// Fixed requests share a cached plan even when body extent and counterpart curvature differ.
+		PRUnitTestMethod(FixedRequestsSharePlans, Extended)
+		{
+			// Use a single leaf with requests derived from differently sized bodies.
+			auto& gpu = SharedTestGpu();
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
+			auto shape = collision::ShapeSphere(0.5f);
+			auto policy = surface::SamplePolicy{};
+			auto const& small_plan = world.PlanFor(shape, policy.Request(1));
+			policy.m_finest_detail = 0.1f;
+			auto const& large_plan = world.PlanFor(shape, policy.Request(100));
+			PR_EXPECT(&small_plan == &large_plan && world.m_plan_cache.size() == 1);
+			PR_EXPECT(small_plan.m_plan.m_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(policy.m_min_spacing)).m_count);
+
+			// Adaptive tolerances still identify distinct plans.
+			policy.m_max_spacing = 1.0f;
+			auto const& adaptive_small = world.PlanFor(shape, policy.Request(1));
+			auto const& adaptive_large = world.PlanFor(shape, policy.Request(100));
+			PR_EXPECT(&adaptive_small != &adaptive_large && world.m_plan_cache.size() == 3);
+		}
+
+		// Exhaustive terrain sampling retains the full dispatch group limit when survivor dispatch is disabled.
+		PRUnitTestMethod(ExhaustiveIgnoresSurvivorLimit, Extended)
+		{
+			// The 90 m cube fits the exhaustive path but exceeds the culled path's half-sized chunk budget.
+			auto& gpu = SharedTestGpu();
+			auto shape = collision::ShapeBox(v4{90, 90, 90, 0});
+			auto cache = ShapeCache{};
+			auto index = cache.GetOrAdd(shape);
+			auto body = RigidBody(&shape, m4x4::Translation(0, 0, 100), Inertia::Sphere(45, 1));
+			auto bodies = std::array{PackDynamics(body, index)};
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
+			world.m_cull_terrain = false;
+			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			PR_EXPECT(world.m_batches[0].size() == 1);
+			PR_EXPECT(world.m_batches[0][0].m_chunks > 32767 && world.m_batches[0][0].m_chunks <= 65535);
+		}
+
+		// Finite out-of-domain bodies and very large configured domains cannot overflow CPU page coordinates.
+		PRUnitTestMethod(PageCoordinatesClampBeforeConversion, Extended)
+		{
+			// Long wavelengths keep the terrain evaluator's lattice representable across this large accepted domain.
+			auto config = FlatTerrain().Config();
+			config.m_supported_coordinate_abs_m = 1e15;
+			config.m_regional_base.m_wavelength_m = config.m_region_selector.m_wavelength_m = config.m_region_uplift.m_wavelength_m = 1e12;
+			config.m_plains.m_wavelength_m = config.m_hills.m_wavelength_m = config.m_mountains.m_wavelength_m = 1e12;
+			config.m_domain_warp.m_wavelength_m = config.m_basin_selector.m_wavelength_m = 1e12;
+			auto& gpu = SharedTestGpu();
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, terrain::landscape::BaselineSurface(config), surface::SamplePolicy{});
+			auto shape = collision::ShapeSphere(0.5f);
+			auto cache = ShapeCache{};
+			auto index = cache.GetOrAdd(shape);
+			for (auto position : {-1e20f, 1e20f})
+			{
+				// Both signs must produce one representable edge page, not an overflowing conversion or loop increment.
+				auto body = RigidBody(&shape, m4x4::Translation(position, position, 20), Inertia::Sphere(0.5f, 1));
+				auto bodies = std::array{PackDynamics(body, index)};
+				world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
+				gpu.m_job.Run();
+				auto const page = position < 0 ? uint32_t(INT_MIN) : uint32_t(INT_MAX - 1);
+				auto const key = (uint64_t(page) << 32) | page;
+				PR_EXPECT(world.m_pages.contains(key));
+			}
+			PR_EXPECT(world.m_pages.size() == 2);
+		}
+	};
+
 	// Terrain block culling only skips sample blocks that provably cannot reach the terrain. Culled units publish the same empty masks that
 	// sampling would, so an engine with culling must produce bitwise the same frames as one that samples every block.
 	PRUnitTestClass(TerrainBlockCullingTests)
