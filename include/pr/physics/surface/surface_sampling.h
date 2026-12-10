@@ -70,11 +70,11 @@ namespace pr::physics::surface
 		{
 			// Infinite detail (a flat counterpart) is allowed; the limits must be finite.
 			if (!std::isfinite(m_tolerance) || m_tolerance <= 0.0f)
-				throw std::runtime_error("Surface sample tolerance must be finite and positive");
+				throw std::invalid_argument("Surface sample tolerance must be finite and positive");
 			if (!(m_finest_detail > 0.0f))
-				throw std::runtime_error("Surface sample finest detail must be positive");
+				throw std::invalid_argument("Surface sample finest detail must be positive");
 			if (!std::isfinite(m_min_spacing) || !std::isfinite(m_max_spacing) || m_min_spacing <= 0.0f || m_min_spacing > m_max_spacing)
-				throw std::runtime_error("Surface sample spacing limits must be finite, positive and ordered");
+				throw std::invalid_argument("Surface sample spacing limits must be finite, positive and ordered");
 		}
 
 		// The spacing for a patch direction in which the primitive's own surface has radius of curvature 'own_radius' (infinity for flat).

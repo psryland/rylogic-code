@@ -48,8 +48,8 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000C0000U;
-	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 4U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000D0000U;
+	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 5U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
 
 	// Reported in place of a compound child index when the shape involved has no child identity.

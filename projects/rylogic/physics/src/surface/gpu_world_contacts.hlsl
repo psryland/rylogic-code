@@ -361,10 +361,14 @@ bool TerrainAbsent(WorldBlockBound bound, float4x4 s2w, float reach)
 		return false;
 
 	// Find the 4 m cells under the box. Blocks are small, so a box over many cells is unusual and is simply sampled.
-	int ix0 = (int)floor((c.x - ext.x) * 0.25f), ix1 = (int)floor((c.x + ext.x) * 0.25f);
-	int iy0 = (int)floor((c.y - ext.y) * 0.25f), iy1 = (int)floor((c.y + ext.y) * 0.25f);
-	if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 16)
+	// The cell range is checked in float before conversion, so a huge or distant box cannot overflow the integer cell indices or their count.
+	float fx0 = floor((c.x - ext.x) * 0.25f), fx1 = floor((c.x + ext.x) * 0.25f);
+	float fy0 = floor((c.y - ext.y) * 0.25f), fy1 = floor((c.y + ext.y) * 0.25f);
+	if ((fx1 - fx0 + 1) * (fy1 - fy0 + 1) > 16 || max(max(abs(fx0), abs(fx1)), max(abs(fy0), abs(fy1))) > 1e9f)
 		return false;
+
+	int ix0 = (int)fx0, ix1 = (int)fx1;
+	int iy0 = (int)fy0, iy1 = (int)fy1;
 
 	// Take the largest slope bound over those cells. Every segment from the box centre to a sample lies in them.
 	float slope = 0;

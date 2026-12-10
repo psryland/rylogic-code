@@ -389,6 +389,7 @@ namespace pr::physics
 		m_batches[0].clear();
 		m_batches[1].clear();
 		uint32_t batch_candidates[2] = {0, 0};
+		bool const mode_active[2] = {m_surface.has_value(), m_boundary.has_value()};
 		auto candidate_count = uint32_t{64};
 		auto max_samples = uint32_t{0};
 		for (uint32_t i = 0; i != bodies.size(); ++i)
@@ -435,6 +436,10 @@ namespace pr::physics
 					auto instance = Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), {0, 0}, {0, 0}, 0};
 					for (int mode = 0; mode != 2; ++mode)
 					{
+						// A mode without its surface is never dispatched, so its batches and dispatch limits do not apply.
+						if (!mode_active[mode])
+							continue;
+
 						auto const samples = m_ranges[begin + child + (mode == 0 ? 0 : m_boundary_plan_offset)].m_sample_count;
 						auto const leaf_candidates = (samples + 63) & ~63u;
 						auto const chunk_samples = ChunkBlocks[mode] * 64;

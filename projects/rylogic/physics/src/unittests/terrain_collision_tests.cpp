@@ -174,6 +174,27 @@ namespace pr::physics::tests
 			log_stream() << std::format("Cylinder density 1m sphere: terrain_spacing=0.16 samples={} wall_spacing=0.05 samples={}; cache reused\n", terrain_count, wall_count);
 		}
 
+		// A boundary-only world must not apply the terrain mode's batching or dispatch limits, because the terrain mode is never dispatched.
+		PRUnitTestMethod(BoundaryOnlyIgnoresTerrainLimits, Extended)
+		{
+			// A 25 m cube at the wall's 0.05 m spacing has more sample chunks than one terrain dispatch can launch, but fits the cylinder mode.
+			auto& gpu = SharedTestGpu();
+			auto shape = collision::ShapeBox(v4{25, 25, 25, 0});
+			auto cache = ShapeCache{};
+			auto index = cache.GetOrAdd(shape);
+			auto body = RigidBody(&shape, m4x4::Translation(0, 0, 20), Inertia::Sphere(12.5f, 1));
+			auto bodies = std::array{PackDynamics(body, index)};
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, std::nullopt, surface::SamplePolicy{}, CylindricalBoundaryConfig{});
+			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			auto const samples = world.m_ranges[index].m_sample_count;
+			log_stream() << std::format("Boundary-only 25m cube: wall samples={}\n", samples);
+			PR_EXPECT(samples > 32767u * 64u && samples <= 65535u * 64u);
+			PR_EXPECT(world.m_batches[0].empty());
+			PR_EXPECT(world.m_batches[1].size() == 1);
+		}
+
 		// Contacts at several azimuths retain the exact radial normal and tangent-plane depth at large coordinates.
 		PRUnitTestMethod(AzimuthNormalsDepthAndHeight, Extended)
 		{
@@ -1464,7 +1485,7 @@ namespace pr::physics::tests
 			engine.BeginStep(0.001f, bodies);
 			PR_THROWS(engine.Terrain(std::nullopt), std::runtime_error);
 			engine.CompleteStep();
-			PR_THROWS(engine.Terrain(FlatTerrain(), surface::SamplePolicy{.m_min_spacing = 0}), std::runtime_error);
+			PR_THROWS(engine.Terrain(FlatTerrain(), surface::SamplePolicy{.m_min_spacing = 0}), std::invalid_argument);
 
 			// Removing resting support wakes the body on the next submitted frame.
 			body.Sleeping(true);

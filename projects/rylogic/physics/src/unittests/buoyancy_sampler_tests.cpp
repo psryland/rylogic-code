@@ -270,10 +270,10 @@ namespace pr::physics::tests
 		PRUnitTestMethod(SurfacePlanValidation, Extended)
 		{
 			auto box = ShapeBox(v4{2, 2, 2, 0});
-			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(0.0f)), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(-1.0f)), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::infinity())), std::runtime_error);
-			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::quiet_NaN())), std::runtime_error);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(0.0f)), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(-1.0f)), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::infinity())), std::invalid_argument);
+			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(std::numeric_limits<float>::quiet_NaN())), std::invalid_argument);
 			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(1e-12f)), std::runtime_error);
 			PR_THROWS(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(1e-4f)), std::runtime_error);
 			auto const plan = surface::BuildPlan(box.m_base);
@@ -326,7 +326,7 @@ namespace pr::physics::tests
 				// Apply one change to a valid request.
 				auto r = request;
 				change(r);
-				PR_THROWS(r.Validate(), std::runtime_error);
+				PR_THROWS(r.Validate(), std::invalid_argument);
 			};
 			request.Validate();
 			invalid([&](surface::SampleRequest& r) { r.m_tolerance = 0.0f; });
@@ -337,7 +337,7 @@ namespace pr::physics::tests
 			invalid([&](surface::SampleRequest& r) { r.m_min_spacing = 0.0f; });
 			invalid([&](surface::SampleRequest& r) { r.m_min_spacing = 5.0f; });
 			invalid([&](surface::SampleRequest& r) { r.m_max_spacing = inf; });
-			PR_THROWS(surface::BuildPlan(ShapeBox(v4{1, 1, 1, 0}).m_base, surface::SampleRequest{.m_tolerance = -1.0f, .m_min_spacing = 0.1f, .m_max_spacing = 0.1f}), std::runtime_error);
+			PR_THROWS(surface::BuildPlan(ShapeBox(v4{1, 1, 1, 0}).m_base, surface::SampleRequest{.m_tolerance = -1.0f, .m_min_spacing = 0.1f, .m_max_spacing = 0.1f}), std::invalid_argument);
 
 			// Policies give each body the tolerance of its size, with an absolute floor for small bodies.
 			auto const policy = surface::SamplePolicy{.m_finest_detail = 5.0f, .m_min_spacing = 0.1f, .m_max_spacing = 4.0f};
@@ -346,7 +346,7 @@ namespace pr::physics::tests
 			PR_EXPECT(policy.Request(100.0f).m_tolerance == surface::BodyTolerance(100.0f));
 			PR_EXPECT(policy.Request(100.0f).m_finest_detail == 5.0f && policy.Request(100.0f).m_max_spacing == 4.0f);
 			policy.Validate();
-			PR_THROWS((surface::SamplePolicy{.m_min_spacing = 1.0f, .m_max_spacing = 0.5f}.Validate()), std::runtime_error);
+			PR_THROWS((surface::SamplePolicy{.m_min_spacing = 1.0f, .m_max_spacing = 0.5f}.Validate()), std::invalid_argument);
 		}
 
 		// Adaptive policies sample large bodies and flat faces more coarsely, fixed policies keep today's plans, and every primitive of a
