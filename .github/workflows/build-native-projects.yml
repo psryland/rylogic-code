@@ -3,6 +3,11 @@ name: Build Native Projects
 permissions:
   contents: read
 
+# Only runs for the same PR share a group; every main-branch run remains independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
@@ -175,8 +180,10 @@ jobs:
         run: nuget restore Rylogic.sln
 
       # Directory.Build.props selects the VS 2026 v145 toolset.
+      # Keep task timings in the console and a binlog without embedded project imports for deeper analysis.
       - name: Build
-        run: msbuild Rylogic.sln /p:Configuration=Release /p:Platform=x64 /m
+        id: native-build
+        run: msbuild Rylogic.sln /p:Configuration=Release /p:Platform=x64 /m /clp:PerformanceSummary "/bl:$env:RUNNER_TEMP\native-build.binlog;ProjectImports=None"
 
       - name: Check offline texture cooking
         shell: pwsh
@@ -184,3 +191,11 @@ jobs:
           $env:TEST_P3D_EXE = (Resolve-Path 'projects\tools\p3d\obj\x64\Release\p3d.exe').Path
           $env:PATH = "$(Resolve-Path 'lib\x64\Release');$env:PATH"
           python projects\tools\p3d\tests\test_texture_cook.py -v
+
+      # Preserve diagnostics after successful or failed builds, but do not prolong superseded runs.
+      - name: Upload native build diagnostics
+        if: ${{ !cancelled() && (steps.native-build.outcome == 'success' || steps.native-build.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-build-diagnostics
+          path: ${{ runner.temp }}\native-build.binlog
