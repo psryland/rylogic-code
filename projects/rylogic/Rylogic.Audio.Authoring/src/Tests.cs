@@ -931,20 +931,23 @@ public sealed class TestAuthoring
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "accepted" });
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v2", ["status"] = "rejected" });
 
-		// Run the search to completion
-		workspace.Apply(new JsonObject { ["action"] = "find_candidates", ["id"] = "wind.test" });
+		// Run the search to completion, with search terms that repeat one of the assistant's queries
+		workspace.Apply(new JsonObject { ["action"] = "find_candidates", ["id"] = "wind.test", ["terms"] = " LEAVES " });
 		Assert.True(WaitFor(() => workspace.Snapshot()["finds"]!["wind.test"]?["pending"]?.GetValue<bool>() == false, 30));
 		var find = workspace.Snapshot()["finds"]!["wind.test"]!;
 		Assert.Null((string?)find["error"]);
 		Assert.Equal("Added 2 candidates for wind.test: Sound 4, Sound 3.", (string?)find["notice"]);
 
-		// The catalog entry and the review history were given to the assistant, and only new CC0 or CC-BY sounds were offered to it
+		// The catalog entry, the review history and the search terms were given to the assistant, and only new CC0 or CC-BY sounds were offered to it
 		Assert.True(assistant.Prompts[0].Contains("\"wind.test\"") && assistant.Prompts[0].Contains("Liked wind") && assistant.Prompts[0].Contains("too hissy"));
+		Assert.True(assistant.Prompts[0].Contains("\"LEAVES\"") && assistant.Prompts[1].Contains("\"LEAVES\""));
 		Assert.True(assistant.Prompts[1].Contains("\"number\":\"3\"") && assistant.Prompts[1].Contains("\"number\":\"4\""));
 		Assert.True(!assistant.Prompts[1].Contains("\"number\":\"1\"") && !assistant.Prompts[1].Contains("\"number\":\"5\""));
 
-		// Each distinct query was searched once with the API key and a CC0 or CC-BY filter
+		// The search terms were searched first as given, then each other distinct query once, with the API key and a CC0 or CC-BY filter
 		Assert.Equal(2, freesound.Searches.Count);
+		Assert.True(Uri.UnescapeDataString(freesound.Searches[0].RequestUri!.Query).Contains("LEAVES"));
+		Assert.True(Uri.UnescapeDataString(freesound.Searches[1].RequestUri!.Query).Contains("forest wind"));
 		Assert.Equal("Token secret", freesound.Searches[0].Headers.Authorization!.ToString());
 		Assert.True(Uri.UnescapeDataString(freesound.Searches[0].RequestUri!.Query).Contains("license:(\"Creative Commons 0\" OR \"Attribution\")"));
 

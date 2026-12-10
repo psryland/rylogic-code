@@ -173,6 +173,7 @@
 	#sources .src { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	#sources .src > .lbl { width: 120px; color: var(--muted); font-size: 12.5px; }
 	#findrow[hidden] { display: none; }
+	#findterms { flex: 1 1 200px; width: auto; min-width: 160px; }
 	#importform { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
 	#importform .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 3px 0; }
 	#importform label.wide { flex: 1; display: flex; gap: 6px; align-items: center; color: var(--muted); }
@@ -303,6 +304,7 @@
 			</div>
 			<div class="src" id="findrow" hidden>
 				<span class="lbl">Search with AI</span>
+				<input type="text" id="findterms" class="note" placeholder="Search terms (optional), e.g. gecko chirp" title="Optional Freesound search terms. They are searched as given, and they guide the AI's own searches and its choice. Press Enter to search.">
 				<button id="find">Find more candidates</button>
 				<span id="findinfo"></span>
 			</div>
@@ -1787,10 +1789,17 @@ document.getElementById("add").onclick = async () =>
 	await post({ action: "add_freesound", id: sel_id && sel_id !== POOL ? sel_id : null, number });
 };
 
-// Search for new candidates for the selected sound in the background; the state is polled until it finishes
+// Search for new candidates for the selected sound in the background, guided by the optional search terms; the state is polled until it finishes
 document.getElementById("find").onclick = async () =>
 {
-	await post({ action: "find_candidates", id: sel_id });
+	await post({ action: "find_candidates", id: sel_id, terms: document.getElementById("findterms").value.trim() });
+};
+
+// Enter in the search terms starts the search, when it is available
+document.getElementById("findterms").onkeydown = (e) =>
+{
+	if (e.key === "Enter" && !document.getElementById("find").disabled)
+		document.getElementById("find").click();
 };
 
 // The file chosen or dropped for adding, waiting for its credit to be confirmed

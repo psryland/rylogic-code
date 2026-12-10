@@ -301,7 +301,7 @@ public sealed partial class Workspace : IDisposable
 				}
 				case "find_candidates":
 				{
-					return FindCandidates(Text(action, "id"));
+					return FindCandidates(Text(action, "id"), action["terms"]?.GetValue<string>().Trim() ?? string.Empty);
 				}
 				case "open_editor":
 				{
@@ -576,9 +576,9 @@ public sealed partial class Workspace : IDisposable
 	/// <summary>
 	/// Start a background search for up to <see cref="CandidateFinder.MaxPicks"/> new Freesound candidates for 'sound_id'. The assistant writes the
 	/// queries and chooses among the results; each choice is added as an unheard variant. Only CC0 and CC-BY sounds new to the project are considered.
-	/// Caller holds the lock.
+	/// Optional 'terms' from the author are searched as given, and they guide the assistant's own queries and its choice. Caller holds the lock.
 	/// </summary>
-	private string FindCandidates(string sound_id)
+	private string FindCandidates(string sound_id, string terms)
 	{
 		// Both the assistant and the Freesound credentials are needed before anything starts
 		if (Assistant?.Status is not { Available: true })
@@ -608,8 +608,8 @@ public sealed partial class Workspace : IDisposable
 		m_finds.Remove(sound_id);
 		QueueJob(FindSlot(sound_id), $"Find candidates for {sound_id}", async cancel =>
 		{
-			// Ask for queries, then search for each, keeping only sounds new to the project
-			var queries = CandidateFinder.QueriesOf(await assistant.AskAsync(CandidateFinder.QueryPrompt(sound_json, liked, disliked), cancel));
+			// Ask for queries, then search for each, keeping only sounds new to the project. The author's terms are searched first, exactly as given.
+			var queries = CandidateFinder.QueriesOf(await assistant.AskAsync(CandidateFinder.QueryPrompt(sound_json, liked, disliked, terms), cancel), terms);
 			var results = new List<FreesoundSearchResult>();
 			foreach (var query in queries)
 				results.AddRange(await Freesound.SearchAsync(query, CandidateFinder.ResultsPerQuery, cancel));
@@ -619,7 +619,7 @@ public sealed partial class Workspace : IDisposable
 				return $"No new CC0 or CC-BY sounds were found for {sound_id} (searched: {string.Join(", ", queries)}).";
 
 			// Let the assistant choose, then add each choice as an unheard variant
-			var picks = CandidateFinder.PicksOf(await assistant.AskAsync(CandidateFinder.PickPrompt(sound_json, liked, disliked, choices), cancel), choices);
+			var picks = CandidateFinder.PicksOf(await assistant.AskAsync(CandidateFinder.PickPrompt(sound_json, liked, disliked, terms, choices), cancel), choices);
 			if (picks.Count == 0)
 				return $"None of the {choices.Count} new sounds found suit {sound_id} (searched: {string.Join(", ", queries)}).";
 
