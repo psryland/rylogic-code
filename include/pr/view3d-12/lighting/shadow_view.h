@@ -19,6 +19,7 @@ namespace pr::rdr12
 
 	// Scene-wide shadow rendering settings. Directional cascade visibility blends automatically across the outer 10% of each
 	// filter-safe map region, including when cascade resolutions differ. The split distribution controls spacing, not border blending.
+	// LiSPSM redistributes texels within each existing tile instead of snapping the tile to a fixed world-space texel grid.
 	struct ShadowSettings
 	{
 		int   m_atlas_size;                   // Width and height of the square shadow atlas (in pixels)
@@ -39,6 +40,7 @@ namespace pr::rdr12
 		int   m_far_cascade_refresh_interval; // Frames between refreshes of each directional cascade after the full rate cascades. View and content changes wait for the cascade's turn, and the cascades take turns on different frames. Until then the cascade shows its last rendered view, or no shadow if it has none. Zero or one means every frame
 		int   m_full_rate_cascade_count;      // The number of directional cascades, counting from the nearest, that refresh every frame. At least one. Cascades after these refresh every 'm_far_cascade_refresh_interval' frames
 		float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
+		bool  m_use_lispsm;                   // Warp directional cascades and, with conservative rasterization support, point light cube faces for perspective cameras.
 
 		ShadowSettings()
 			:m_atlas_size(4096)
@@ -59,6 +61,7 @@ namespace pr::rdr12
 			,m_far_cascade_refresh_interval(0)
 			,m_full_rate_cascade_count(1)
 			,m_min_caster_radius_ratio(0)
+			,m_use_lispsm(true)
 		{}
 
 		friend bool operator == (ShadowSettings const&, ShadowSettings const&) = default;
@@ -86,11 +89,12 @@ namespace pr::rdr12
 	{
 		m4x4  m_w2s;         // World space to clip space transform (D3D clip space, depth in [0,1])
 		IRect m_atlas_rect;  // The region of the atlas that holds this view (in pixels)
-		float m_normal_bias; // Receiver normal offset. World units for orthographic views, world units per unit distance from the light for perspective views
+		float m_normal_bias; // Receiver normal offset at clip W = 1 for directional views, or per world unit from the light for spot and point views
 		v2    m_fade_depth;  // Distances from the camera (start, end) over which the shadow fades to fully lit. An end of zero means no fade
 		int   m_light_index; // Index of the light (in the resolved light list) that this view belongs to
 		int   m_face;        // Cube face index for point lights (+X,-X,+Y,-Y,+Z,-Z), cascade index for directional lights, otherwise 0
-		bool  m_clamp_depth; // True if casters in front of the near plane are rendered at depth 0 instead of being clipped (orthographic views)
+		bool  m_clamp_depth; // True if casters in front of the near plane are rendered at depth 0 instead of being clipped (directional views)
+		bool  m_conservative_raster; // True if solid caster triangles must cover all texels they overlap (warped point light faces)
 	};
 
 	// The shadow views for a frame
@@ -111,9 +115,10 @@ namespace pr::rdr12
 
 	// Choose the shadow views for 'lights' and pack them into the atlas. 'caster_bounds' is the world space bounds of all shadow casters.
 	// Lights are considered in order. At most 'settings.m_max_shadow_lights' lights and 'MaxShadowViews' views are used.
-	// Directional lights get cascades that cover the part of the camera view containing casters. Each cascade is snapped to whole shadow
-	// texels so shadows do not shimmer when the camera moves. Point and spot light views are sized by how much of the screen the light covers.
-	void BuildShadowViews(std::span<Light const> lights, BBox const& caster_bounds, ShadowCamera const& camera, ShadowSettings const& settings, ShadowViewSet& out);
+	// Directional cascades cover the camera depth range containing casters. Standard cascades snap to whole texels; LiSPSM instead
+	// allocates more texels near the camera. Point and spot light views are sized by how much of the screen the light covers.
+	// Point views use the standard projection unless the draw pass supports conservative rasterization.
+	void BuildShadowViews(std::span<Light const> lights, BBox const& caster_bounds, ShadowCamera const& camera, ShadowSettings const& settings, ShadowViewSet& out, bool conservative_raster_supported = false);
 
 	// Return the distances from the camera to the cascade boundaries for at most 'count' cascades over [zn, zf], and return the number of cascades used.
 	// 'out' receives one more value than the returned count. 'blend' mixes even spacing (0) with logarithmic spacing (1). When 'first' is greater
@@ -336,6 +341,7 @@ namespace pr::rdr12::tests
 			auto camera = TestCamera(v4(0, -10, 5, 1), 0.1f);
 
 			ShadowSettings settings;
+			settings.m_use_lispsm = false;
 			ShadowViewSet set;
 			BuildShadowViews({ &sun, 1 }, bounds, camera, settings, set);
 			PR_EXPECT(All(set.m_light_views[0] == iv2(0, 3)));
@@ -366,6 +372,7 @@ namespace pr::rdr12::tests
 
 			// Cascades after the first use the far cascade resolution
 			settings = ShadowSettings{};
+			settings.m_use_lispsm = false;
 			settings.m_directional_resolution = 2048;
 			settings.m_far_cascade_resolution = 512;
 			BuildShadowViews({ &sun, 1 }, bounds, camera, settings, set);
@@ -401,6 +408,7 @@ namespace pr::rdr12::tests
 			sun.m_cast_shadow = 1.0f;
 			auto bounds = BBox(v4::Origin(), v4(500, 500, 5, 0));
 			ShadowSettings settings;
+			settings.m_use_lispsm = false;
 
 			// Texel position of a world point in view 'v'
 			auto texel_of = [](ShadowView const& v, v4 ws)
