@@ -128,13 +128,13 @@ namespace pr::physics::tests
 			auto body = RigidBody(&shape, m4x4::Translation(0, 0, 20), Inertia::Sphere(0.5f, 1));
 			auto bodies = std::array{PackDynamics(body, index)};
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
-			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing, CylindricalBoundaryConfig{});
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, CylindricalBoundaryConfig{});
 			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
 			auto terrain_count = world.m_ranges[index].m_sample_count;
 			auto wall_count = world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count;
-			PR_EXPECT(terrain_count == surface::BuildPlan(shape, 0.16f).m_count);
-			PR_EXPECT(wall_count == surface::BuildPlan(shape, 0.05f).m_count);
+			PR_EXPECT(terrain_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(0.16f)).m_count);
+			PR_EXPECT(wall_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(0.05f)).m_count);
 			PR_EXPECT(terrain_count < wall_count);
 			auto plans = world.m_plans.get();
 			auto patches = world.m_patch_buffer.get();
@@ -163,11 +163,11 @@ namespace pr::physics::tests
 			PR_EXPECT(world.m_plan_generation == generation && world.m_boundary_plan_offset == offset);
 			PR_EXPECT(world.m_ranges[index].m_sample_count == terrain_count && world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count == wall_count);
 			PR_EXPECT(world.m_ranges[other_index].m_begin >= patch_count);
-			PR_EXPECT(world.m_ranges[other_index].m_sample_count == surface::BuildPlan(other_shape, 0.16f).m_count);
-			PR_EXPECT(world.m_ranges[other_index + world.m_boundary_plan_offset].m_sample_count == surface::BuildPlan(other_shape, 0.05f).m_count);
+			PR_EXPECT(world.m_ranges[other_index].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.16f)).m_count);
+			PR_EXPECT(world.m_ranges[other_index + world.m_boundary_plan_offset].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.05f)).m_count);
 
 			// A terrain-only source replans against the same cache from scratch.
-			auto terrain_only = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing);
+			auto terrain_only = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
 			terrain_only.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
 			PR_EXPECT(terrain_only.m_ranges[index].m_sample_count == terrain_count);
@@ -233,7 +233,7 @@ namespace pr::physics::tests
 			{
 				// Place a rotated surface slightly across the wall without relying on its loose world bounding box.
 				auto transform = m4x4::Transform(v4(0.4f, 0.3f, 0.2f, 0), v4(0, 0, 80, 1));
-				auto plan = surface::BuildPlan(*shape, 0.05f);
+				auto plan = surface::BuildPlan(*shape, surface::SampleRequest::Fixed(0.05f));
 				auto furthest = -std::numeric_limits<float>::max();
 				for (uint32_t ordinal = 0; ordinal != plan.m_count; ++ordinal)
 					furthest = std::max(furthest, (transform * shape->m_s2r * surface::EmitSurfaceSample(plan, ordinal).m_pos_local).x);
@@ -475,7 +475,7 @@ namespace pr::physics::tests
 			invalid.m_radius = std::numeric_limits<double>::infinity();
 			PR_THROWS(engine.CylindricalBoundary(invalid), std::runtime_error);
 			invalid = {};
-			invalid.m_surface_spacing = 0;
+			invalid.m_min_spacing = 0;
 			PR_THROWS(engine.CylindricalBoundary(invalid), std::runtime_error);
 			auto shape = collision::ShapeSphere(0.3f);
 			auto body = RigidBody(&shape, m4x4::Translation(3999.6f, 0, 1000), Inertia::Sphere(0.3f, 1));
@@ -625,7 +625,7 @@ namespace pr::physics::tests
 				auto body = RigidBody(&shape, m4x4::Translation(v4(0, 0, 10000, 1) + 3998.5f * radial), Inertia::Sphere(0.5f, 1));
 				body.VelocityWS(v4::Zero(), 20 * radial + 3 * tangent + v4(0, 0, -100, 0));
 				auto engine = Engine({}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
-				engine.Terrain(terrain::landscape::BaselineSurface(terrain::landscape::BaselineSurfaceConfig{.m_seed = 42}), 0.16f);
+				engine.Terrain(terrain::landscape::BaselineSurface(terrain::landscape::BaselineSurfaceConfig{.m_seed = 42}), surface::SamplePolicy::Fixed(0.16f));
 				engine.CylindricalBoundary(CylindricalBoundaryConfig{});
 				engine.Material(Material{.m_friction_static = 0.3f, .m_elasticity_norm = 0.05f, .m_elasticity_tang = 0, .m_elasticity_tors = 0, .m_density = 1});
 				auto bodies = std::array{&body};
@@ -1089,7 +1089,7 @@ namespace pr::physics::tests
 		PRUnitTestMethod(CoarseCapsuleSurfaceIsBalanced, Extended)
 		{
 			auto line = collision::ShapeLine(0.25f, 0.02f);
-			auto plan = surface::BuildPlan(line, 1.0f);
+			auto plan = surface::BuildPlan(line, surface::SampleRequest::Fixed(1.0f));
 			auto normal_sum = v4::Zero();
 			auto xx = 0.0f;
 			auto yy = 0.0f;
@@ -1308,7 +1308,7 @@ namespace pr::physics::tests
 				packed.push_back(PackDynamics(box, index));
 
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
-			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing);
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
 			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
 			log_stream() << std::format("Candidate batches: samples_per_box={} batches={}\n", world.m_ranges[index].m_sample_count, world.m_batches[0].size());
@@ -1350,7 +1350,7 @@ namespace pr::physics::tests
 			}
 
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
-			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::DefaultSpacing, CylindricalBoundaryConfig{.m_surface_spacing = 4 * surface::DefaultSpacing});
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, CylindricalBoundaryConfig{.m_min_spacing = 4 * surface::DefaultSpacing, .m_max_spacing = 4 * surface::DefaultSpacing});
 			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
 
@@ -1464,7 +1464,7 @@ namespace pr::physics::tests
 			engine.BeginStep(0.001f, bodies);
 			PR_THROWS(engine.Terrain(std::nullopt), std::runtime_error);
 			engine.CompleteStep();
-			PR_THROWS(engine.Terrain(FlatTerrain(), 0), std::runtime_error);
+			PR_THROWS(engine.Terrain(FlatTerrain(), surface::SamplePolicy{.m_min_spacing = 0}), std::runtime_error);
 
 			// Removing resting support wakes the body on the next submitted frame.
 			body.Sleeping(true);
@@ -1525,7 +1525,7 @@ namespace pr::physics::tests
 		}
 	};
 
-	// Terrain block culling only skips sample blocks that provably cannot reach the terrain. Culled blocks publish the same empty masks that
+	// Terrain block culling only skips sample blocks that provably cannot reach the terrain. Culled units publish the same empty masks that
 	// sampling would, so an engine with culling must produce bitwise the same frames as one that samples every block.
 	PRUnitTestClass(TerrainBlockCullingTests)
 	{
@@ -1597,9 +1597,9 @@ namespace pr::physics::tests
 			};
 			auto make_run = [&](bool culled)
 			{
-				// Each body exercises a different cull case. Only the slab hovers, so all of its blocks should be culled until it changes shape.
+				// Each body exercises a different cull case. Only the slab hovers, so all of its cull units should be culled until it changes shape.
 				auto run = std::make_unique<Run>(culled);
-				run->m_engine.Terrain(terrain, 0.16f);
+				run->m_engine.Terrain(terrain, surface::SamplePolicy::Fixed(0.16f));
 				run->m_engine.Material(Material{.m_friction_static = 0.4f, .m_elasticity_norm = 0.1f});
 				run->m_bodies.reserve(7);
 				run->m_bodies.emplace_back(&log, m4x4::Transform(v4(0, 0.3f, 0.7f, 0), v4(0, 0, height(0, 0) + 1.2f, 1)), Inertia::Box(v4(4, 0.3f, 0.3f, 0), 1));
@@ -1641,7 +1641,7 @@ namespace pr::physics::tests
 						}
 						case 120:
 						{
-							// Replace the hovering slab with a large sphere that reaches the ground, so its blocks must start surviving.
+							// Replace the hovering slab with a large sphere that reaches the ground, so its cull units must start surviving.
 							auto& slab_body = run->m_bodies[4];
 							slab_body.Shape(&boulder.m_base, Inertia::Sphere(1.5f, 1));
 							slab_body.O2W(m4x4::Translation(0, 20, height(0, 20) + 1.6f));
@@ -1662,8 +1662,8 @@ namespace pr::physics::tests
 						run->m_bodies[i].GravityWS(i == 4 && frame < 120 ? v4::Zero() : v4(0, 0, -9.81f, 0));
 
 					run->m_engine.Step(Engine::StepInput{.m_bodies = run->m_pointers, .m_elapsed_seconds = 1.0f / 60, .m_substep_count = 4});
-					run->m_tested += run->m_engine.LastStepProfile().m_terrain_blocks_tested;
-					run->m_culled += run->m_engine.LastStepProfile().m_terrain_blocks_culled;
+					run->m_tested += run->m_engine.LastStepProfile().m_terrain_cull_units_tested;
+					run->m_culled += run->m_engine.LastStepProfile().m_terrain_cull_units_culled;
 					for (auto& body : run->m_bodies)
 						run->m_sleeping += body.Sleeping();
 				}

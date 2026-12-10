@@ -1317,7 +1317,7 @@ namespace physics_sandbox::diag
 					// Reuse the fixed reference grid without rebuilding its geometry for every report.
 					auto found = m_plans.find(&shape);
 					if (found == m_plans.end())
-						found = m_plans.emplace(&shape, physics::surface::BuildPlan(shape, 0.05f)).first;
+						found = m_plans.emplace(&shape, physics::surface::BuildPlan(shape, physics::surface::SampleRequest::Fixed(0.05f))).first;
 
 					// Convert vertical gaps to local tangent-plane depths, matching the collision depth convention.
 					auto const& plan = found->second;

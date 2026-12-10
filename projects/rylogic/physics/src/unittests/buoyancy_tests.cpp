@@ -251,8 +251,8 @@ namespace pr::physics::tests
 		// Keep the GPU pass and CPU oracle on the shared buoyancy sample density.
 		PRUnitTestMethod(SharedSampleDensityDefaults, Extended)
 		{
-			PR_EXPECT(WaterConfig{}.m_surface_spacing == buoyancy::DefaultSurfaceSpacing);
-			PR_EXPECT(buoyancy::SamplerConfig{}.m_surface_spacing == buoyancy::DefaultSurfaceSpacing);
+			PR_EXPECT(WaterConfig{}.m_surface == surface::SamplePolicy::Fixed(buoyancy::DefaultSurfaceSpacing));
+			PR_EXPECT(buoyancy::SamplerConfig{}.m_surface == WaterConfig{}.m_surface);
 		}
 
 		// A single box flattens to one analytic Box primitive carrying its half-extents and no geometry.
@@ -675,7 +675,7 @@ namespace pr::physics::tests
 				.m_tangential_drag_coefficient = config.m_tangential_drag_coefficient,
 				.m_air_density = h.GetConfig().m_air.m_density,
 				.m_added_mass_coefficient = config.m_added_mass_coefficient,
-				.m_surface_spacing = config.m_surface_spacing,
+				.m_surface = config.m_surface,
 			};
 			auto const oracle = buoyancy::SampleHull(
 				collision::shape_cast(poly),
@@ -779,7 +779,7 @@ namespace pr::physics::tests
 
 			Harness h;
 			h.SetConfig(WaterConfig{
-				.m_surface_spacing = 0.1f,
+				.m_surface = surface::SamplePolicy::Fixed(0.1f),
 				.m_enable_diagnostics = true,
 			});
 			h.m_bodies.emplace_back();
@@ -826,7 +826,7 @@ namespace pr::physics::tests
 
 			Harness h;
 			h.SetConfig(WaterConfig{
-				.m_surface_spacing = 0.1f,
+				.m_surface = surface::SamplePolicy::Fixed(0.1f),
 				.m_enable_diagnostics = true,
 			});
 			h.m_bodies.emplace_back();
@@ -908,7 +908,7 @@ namespace pr::physics::tests
 				.m_tangential_drag_coefficient = config.m_tangential_drag_coefficient,
 				.m_air_density = h.GetConfig().m_air.m_density,
 				.m_added_mass_coefficient = config.m_added_mass_coefficient,
-				.m_surface_spacing = config.m_surface_spacing,
+				.m_surface = config.m_surface,
 			};
 			auto const frame = buoyancy::WaterFrame{};
 			auto const field = FlatField{};
@@ -944,7 +944,7 @@ namespace pr::physics::tests
 			auto model_to_com = v4::Zero();
 			auto const* compound = builder.BuildShape(compound_data, mass_properties, model_to_com);
 			collision::Shape const* shapes[] = {&box.m_base, &sphere.m_base, &poly.m_base, compound};
-			PR_EXPECT(surface::BuildPlan(box.m_base, 0.035f).m_count > 32768);
+			PR_EXPECT(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(0.035f)).m_count > 32768);
 
 			// Run one dynamic target at a time so contact forces cannot contaminate surface diagnostics.
 			for (auto const* shape : shapes)
@@ -955,7 +955,7 @@ namespace pr::physics::tests
 					// Match the CPU oracle's initial pose and velocity before the engine advances.
 					Harness h;
 					auto config = h.GetConfig();
-					config.m_surface_spacing = 0.035f;
+					config.m_surface = surface::SamplePolicy::Fixed(0.035f);
 					h.SetConfig(config);
 					auto const o2w = m4x4::Transform(v4::YAxis(), 0.23f, v4{0.3f, -0.2f, level_offset, 1});
 					auto const velocity = v4{1.1f, -0.4f, 0.3f, 0};
@@ -981,7 +981,7 @@ namespace pr::physics::tests
 						.m_tangential_drag_coefficient = config.m_tangential_drag_coefficient,
 						.m_air_density = h.GetConfig().m_air.m_density,
 						.m_added_mass_coefficient = config.m_added_mass_coefficient,
-						.m_surface_spacing = config.m_surface_spacing,
+						.m_surface = config.m_surface,
 					};
 					auto const oracle = buoyancy::SampleHull(*shape, oracle_body, buoyancy::WaterFrame{}, FlatField{}, oracle_cfg);
 					h.m_engine.Step(0.0001f, std::span{h.m_bodies});
@@ -1057,7 +1057,7 @@ namespace pr::physics::tests
 				.m_fluid_density = 1000.0f,
 				.m_linear_drag_time_constant_s = 2.0f,
 				.m_quadratic_drag_coefficient = 0.0f,
-				.m_surface_spacing = 0.0625f, // exact in binary, so each box face gets an exactly representable cell area
+				.m_surface = surface::SamplePolicy::Fixed(0.0625f), // exact in binary, so each box face gets an exactly representable cell area
 			};
 
 			auto const drag_per_volume = [&](float scale)
@@ -1065,7 +1065,7 @@ namespace pr::physics::tests
 				// Scale the sample spacing and depth with the body so every size sees the same, geometrically similar water columns.
 				// The scales are powers of two, so the scaled sums are exact and the per-volume results match bit for bit.
 				auto scaled = config;
-				scaled.m_surface_spacing *= scale;
+				scaled.m_surface = surface::SamplePolicy::Fixed(config.m_surface.m_min_spacing * scale);
 				auto const body = buoyancy::BodyState{
 					.m_o2w = m4x4::Translation(0.0f, 0.0f, -2.0f * scale),
 					.m_vel_lin_ws = v4{3.0f, -1.0f, 0.5f, 0.0f},
@@ -1101,7 +1101,7 @@ namespace pr::physics::tests
 				.m_fluid_density = 1000.0f,
 				.m_linear_drag_time_constant_s = 0.0f,
 				.m_angular_drag_time_constant_s = 1.0f,
-				.m_surface_spacing = 0.08f,
+				.m_surface = surface::SamplePolicy::Fixed(0.08f),
 			};
 
 			auto const result = buoyancy::SampleHull(collision::shape_cast(box), body, frame, field, config);
@@ -1859,7 +1859,7 @@ namespace pr::physics::tests
 				auto metrics = std::vector<Metric>{};
 				auto traj = std::vector<std::vector<Sample>>{};
 				auto const config = WaterConfig{
-					.m_surface_spacing = spacing,
+					.m_surface = surface::SamplePolicy::Fixed(spacing),
 				};
 
 				// Flat water: drop, tilt and push scenarios for every shape in one engine.
@@ -1911,7 +1911,7 @@ namespace pr::physics::tests
 				auto total = 0.0;
 				for (auto const* shape : shapes)
 				{
-					for (auto const& plan : buoyancy::BuildHullSurfacePlans(*shape, spacing))
+					for (auto const& plan : buoyancy::BuildHullSurfacePlans(*shape, surface::SamplePolicy::Fixed(spacing)))
 						total += plan.m_plan.m_count;
 				}
 				return total / shape_count;

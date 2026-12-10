@@ -183,7 +183,7 @@ public sealed class Engine :IDisposable
 				m_added_mass_coefficient = c.m_added_mass_coefficient,
 				m_radiation_damping = c.m_radiation_damping,
 				m_wave_resistance = c.m_wave_resistance,
-				m_surface_spacing = c.m_surface_spacing,
+				m_surface = c.m_surface,
 				m_air_density = c.m_air_density,
 				m_breaking_ratio = c.m_breaking_ratio,
 				m_shore_sharpness = c.m_shore_sharpness,

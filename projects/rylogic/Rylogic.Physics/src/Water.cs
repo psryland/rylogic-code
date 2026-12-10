@@ -20,9 +20,6 @@ public readonly struct WaterConfiguration
 	/// <summary>Default crest sharpness of waves at the breaking height. Zero leaves crests unchanged.</summary>
 	public const float DefaultShoreSharpness = 0.0f;
 
-	/// <summary>Default maximum surface-cell diameter (m).</summary>
-	public const float DefaultSurfaceSpacing = 0.25f;
-
 	public readonly double m_level;
 	public readonly float m_density;
 	public readonly float m_gravity;
@@ -33,7 +30,7 @@ public readonly struct WaterConfiguration
 	public readonly float m_added_mass_coefficient;
 	public readonly float m_radiation_damping;
 	public readonly float m_wave_resistance;
-	public readonly float m_surface_spacing;
+	public readonly SurfaceSampling m_surface;
 	public readonly float m_air_density;
 	public readonly float m_breaking_ratio;
 	public readonly float m_shore_sharpness;
@@ -44,15 +41,15 @@ public readonly struct WaterConfiguration
 	/// 'linear_drag_time_constant' and 'angular_drag_time_constant' (s) are the e-folding times of the viscous volume drag for a fully submerged
 	/// body with the water's density; zero or less disables them. 'quadratic_drag_coefficient' is the normal form-drag coefficient and
 	/// 'tangential_drag_coefficient' the skin-friction coefficient. 'added_mass_coefficient' is the fraction of displaced water that moves with a body.
-	/// 'radiation_damping' and 'wave_resistance' scale the wave-making damping (1 is the physical estimate, 0 disables it). 'surface_spacing' (m) is the
-	/// largest surface-cell diameter; smaller values are more accurate and cost more. 'air_density' (kg/m³) is the air acting on the dry part of bodies
+	/// 'radiation_damping' and 'wave_resistance' scale the wave-making damping (1 is the physical estimate, 0 disables it). 'surface' is how each body's surface is sampled, with
+	/// 'finest_detail' the smallest radius of curvature of the water surface; finer sampling is more accurate and costs more. The default is a fixed 0.25 m. 'air_density' (kg/m³) is the air acting on the dry part of bodies
 	/// touching the water. 'breaking_ratio' limits the total wave amplitude to half this fraction of the depth where terrain heights are known
 	/// (see <see cref="Engine.SetWaterBathymetry"/>). 'shore_sharpness', in [0, 0.9], is the crest sharpness that waves reach at the breaking height.
 	/// 'repeat_period' (s) is the period after which every wave element repeats, so the engine can wrap long clocks without losing precision; zero
 	/// means the elements are not periodic. 'gravity' (m/s², positive) is the gravity of the water itself, acting along world -Z. It sets the
 	/// water pressure and wave speeds; the gravity of each body does not change the water forces.
 	/// </summary>
-	public WaterConfiguration(double level, float density = 1000.0f, float linear_drag_time_constant = 5.0f, float angular_drag_time_constant = 0.75f, float quadratic_drag_coefficient = 1.05f, float tangential_drag_coefficient = 0.01f, float added_mass_coefficient = 0.5f, float radiation_damping = 1.0f, float wave_resistance = 1.0f, float surface_spacing = DefaultSurfaceSpacing, float air_density = 1.2f, float breaking_ratio = DefaultBreakingRatio, float shore_sharpness = DefaultShoreSharpness, float repeat_period = 0.0f, float gravity = 9.81f)
+	public WaterConfiguration(double level, float density = 1000.0f, float linear_drag_time_constant = 5.0f, float angular_drag_time_constant = 0.75f, float quadratic_drag_coefficient = 1.05f, float tangential_drag_coefficient = 0.01f, float added_mass_coefficient = 0.5f, float radiation_damping = 1.0f, float wave_resistance = 1.0f, SurfaceSampling surface = default, float air_density = 1.2f, float breaking_ratio = DefaultBreakingRatio, float shore_sharpness = DefaultShoreSharpness, float repeat_period = 0.0f, float gravity = 9.81f)
 	{
 		m_level = level;
 		m_density = density;
@@ -64,7 +61,7 @@ public readonly struct WaterConfiguration
 		m_added_mass_coefficient = added_mass_coefficient;
 		m_radiation_damping = radiation_damping;
 		m_wave_resistance = wave_resistance;
-		m_surface_spacing = surface_spacing;
+		m_surface = surface;
 		m_air_density = air_density;
 		m_breaking_ratio = breaking_ratio;
 		m_shore_sharpness = shore_sharpness;

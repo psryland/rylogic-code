@@ -21,7 +21,7 @@ namespace pr::physics
 		ComputeStep m_survivors;
 		ComputeStep m_step;
 		ComputeStep m_dispatch;
-		D3DPtr<ID3D12CommandSignature> m_indirect; // Indirect dispatch of the surviving terrain sample blocks.
+		D3DPtr<ID3D12CommandSignature> m_indirect; // Indirect dispatch of the surviving terrain cull units.
 
 		// Compile the kernels and create their pipelines. 'shader_cache' is optional; when given, compiled kernels are reused across runs.
 		// Throws if the device lacks the FP64 and Int64 shader operations the kernels need.
@@ -31,7 +31,7 @@ namespace pr::physics
 	// Sampled world surfaces share primitive plans and one owned static solver endpoint.
 	struct GpuWorldContacts
 	{
-		// Failure flags, first cause, body/leaf indices, sample ordinal, source-specific detail, then the tested and culled terrain block counts.
+		// Failure flags, first cause, body/leaf indices, sample ordinal, source-specific detail, then the tested and culled terrain cull-unit counts.
 		static constexpr int StatusWordCount = 8;
 
 		// Patch span and total sample count for one packed primitive shape. 'm_block_first' is the index of the shape's first BlockBound.
@@ -40,7 +40,10 @@ namespace pr::physics
 			uint32_t m_begin, m_patch_count, m_sample_count, m_block_first;
 		};
 
-		// Shape-local box that contains every sample position of one 64-sample block of a plan; matches WorldBlockBound in gpu_world_contacts.hlsl.
+		// Shape-local box that contains every sample position of one cull unit of a plan; matches WorldBlockBound in gpu_world_contacts.hlsl.
+		// A cull unit is 'CullSamples' consecutive sample ordinals, half of a 64-sample mask block, so each unit owns one valid-mask word.
+		// Smaller units bound fewer, closer samples, so more of them can be proven clear of the terrain.
+		static constexpr uint32_t CullSamples = 32;
 		struct BlockBound
 		{
 			float m_centre[4];
@@ -85,7 +88,7 @@ namespace pr::physics
 			uint32_t m_valid;
 		};
 
-		// A cached primitive plan, the bounds of its 64-sample blocks, and the last full replan that used it.
+		// A cached primitive plan, the bounds of its cull units, and the last full replan that used it.
 		struct CachedPlan
 		{
 			surface::Plan m_plan;
@@ -97,13 +100,13 @@ namespace pr::physics
 		GpuWorldContactPipeline& m_pipeline;
 		std::optional<terrain::landscape::BaselineSurface> m_surface;
 		std::optional<CylindricalBoundaryConfig> m_boundary;
-		float m_terrain_spacing;
-		float m_spacing;
+		surface::SamplePolicy m_terrain_policy;           // How bodies are sampled against the terrain; see surface::SamplePolicy.
+		surface::SamplePolicy m_primary_policy;           // The policy of the plans at offset zero: the terrain's, or the wall's when there is no terrain.
 		uint32_t m_boundary_plan_offset = 0;
 		float m_height_upper;
 		RigidBody m_endpoint;
 		std::vector<surface::SurfacePatch> m_patches;
-		std::vector<BlockBound> m_block_bounds;           // Block bounds of every planned shape, in the same order as 'm_patches'.
+		std::vector<BlockBound> m_block_bounds;           // Cull-unit bounds of every planned shape, in the same order as 'm_patches'.
 		size_t m_uploaded_block_count = 0;                // Leading elements of 'm_block_bounds' that the GPU block buffer already holds.
 		std::unordered_map<uint64_t, uint32_t> m_pages;   // Built terrain slope pages, keyed by packed page coordinates, giving the page's pool index.
 		std::vector<float> m_page_pool;                   // Cell slope bounds of every built page, 'PageCells' squared per page, rows along +Y.
@@ -113,14 +116,14 @@ namespace pr::physics
 		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Instances are pushed in body order.
 		std::vector<Shape const*> m_sources;
 		std::vector<bool> m_planned;
-		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and spacing (see PlanFor).
+		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and sample request (see PlanFor).
 		uint64_t m_plan_generation = 0;                            // Incremented on every full replan; entries not used by the latest one are dropped.
 		uint64_t m_layout = 0;                                     // ShapeCache layout that the packed-index plan state matches, or zero for none.
 		size_t m_shape_count = 0;                                  // Packed shape slots that the plan state covers within 'm_layout'.
 		size_t m_uploaded_patch_count = 0;                         // Leading elements of 'm_patches' that the GPU patch buffer already holds.
 		std::vector<Batch> m_batches[2];                           // This frame's instance batches for terrain (0) and cylinder (1), each in instance order.
 		uint32_t m_candidate_budget = DefaultCandidateBudget;      // Candidate slots a batch may claim before the next batch starts.
-		bool m_cull_terrain = true;                                // Cull terrain blocks before sampling; false samples every block (see EngineConfig::terrain_block_culling).
+		bool m_cull_terrain = true;                                // Cull terrain cull units before sampling; false samples every block (see EngineConfig::terrain_block_culling).
 		terrain::landscape::shared::BaselineLocalRecipe m_local_recipe_host; // Single-precision terrain recipe, prepared at construction and uploaded on first use.
 		std::vector<uint32_t> m_local_decals_host; // Single-precision terrain decal blob in the same frame as 'm_local_recipe_host', uploaded with it.
 		std::vector<uint32_t> m_local_exclusions_host; // Single-precision terrain exclusion blob in the same frame, uploaded with it.
@@ -128,8 +131,8 @@ namespace pr::physics
 		D3DPtr<ID3D12Resource> m_candidate_masks;    // RWStructuredBuffer<uint>, two valid-mask words per 64 candidate slots.
 		D3DPtr<ID3D12Resource> m_block_buffer;       // StructuredBuffer<WorldBlockBound>, the GPU copy of 'm_block_bounds'.
 		D3DPtr<ID3D12Resource> m_page_buffer;        // ByteAddressBuffer, the GPU copy of 'm_page_blob'.
-		D3DPtr<ID3D12Resource> m_cull_args;          // Indirect dispatch arguments, one set per terrain batch, counting that batch's surviving blocks.
-		D3DPtr<ID3D12Resource> m_survivors;          // Surviving terrain blocks of the current batch, as chunk indices within the batch.
+		D3DPtr<ID3D12Resource> m_cull_args;          // Indirect dispatch arguments, one set per terrain batch, counting that batch's surviving cull units.
+		D3DPtr<ID3D12Resource> m_survivors;          // Surviving terrain cull units of the current batch, as 'chunk * 2 + half' within the batch.
 		D3DPtr<ID3D12Resource> m_clamp_range_buffer; // StructuredBuffer<GpuDriftClampRange>, one per uploaded body.
 		D3DPtr<ID3D12Resource> m_clamps;             // RWStructuredBuffer<GpuDriftClampPlane>, 'DriftClampSlotsPerInstance' per instance.
 		D3DPtr<ID3D12QueryHeap> m_queries;
@@ -137,10 +140,11 @@ namespace pr::physics
 		uint32_t m_query_capacity = 0, m_query_count = 0;
 		uint64_t m_frequency = 0;
 
-		// Validate and own independent world sources. 'pipeline' must outlive this object.
+		// Validate and own independent world sources. 'pipeline' must outlive this object. Each body is sampled against the terrain with a request
+		// from 'terrain' and against the boundary with a request from its own policy, both scaled by the size of the body's whole shape.
 		// Terrain is sampled in single precision over the surface's whole supported range, so construction throws out_of_range when a terrain octave's
 		// lattice cells over that range do not fit in 30 bits (see BaselineSurface::LocalRecipe). Reduce the supported range or lengthen the shortest wavelength.
-		GpuWorldContacts(Gpu& gpu, GpuWorldContactPipeline& pipeline, std::optional<terrain::landscape::BaselineSurface> surface, float spacing, std::optional<CylindricalBoundaryConfig> boundary = {});
+		GpuWorldContacts(Gpu& gpu, GpuWorldContactPipeline& pipeline, std::optional<terrain::landscape::BaselineSurface> surface, surface::SamplePolicy const& terrain, std::optional<CylindricalBoundaryConfig> boundary = {});
 
 		// Invalidate shape-indexed plans after the engine has retired their GPU work.
 		void Reset();
@@ -175,8 +179,8 @@ namespace pr::physics
 		// Return terrain queue time only after this frame's submitted work has completed.
 		double GpuTimeMs() const;
 
-		// Return the plan and block bounds for a primitive leaf at 'spacing', building them only when no leaf with the same geometry has them.
-		CachedPlan const& PlanFor(Shape const& shape, float spacing);
+		// Return the plan and block bounds for a primitive leaf built from 'request', building them only when no leaf with the same geometry has them.
+		CachedPlan const& PlanFor(Shape const& shape, surface::SampleRequest const& request);
 
 		// Build the terrain slope pages near this frame's terrain leaves that are not built yet, and upload the page blob when it changes.
 		void UpdatePages(GpuJob& job, ShapeCache const& shapes, std::span<GpuRigidBody const> bodies);

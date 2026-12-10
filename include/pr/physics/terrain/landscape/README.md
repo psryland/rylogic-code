@@ -67,18 +67,21 @@ chunk of 64-sample blocks of one leaf (one block per chunk for the terrain), and
 publishes a mask of its valid samples so the selection stage reads only stored candidates. Work is
 linear in evaluated samples times evaluator cost and the bounded slope search.
 
-Before terrain sampling, a cull pass tests one block per thread. Each plan block has a shape-local
-box around its sample positions. The pass places the box in world space and compares its lowest
+Before terrain sampling, a cull pass tests one 32-sample cull unit (half a block, owning one mask
+word) per thread. Each run of 32 plan ordinals has a shape-local box around its sample positions;
+units smaller than blocks keep these boxes tight on thin, spread-out shapes such as branches. The
+pass places the box in world space and compares its lowest
 point with the terrain height at the box centre plus a proven slope bound times the box's horizontal
 half size. Slope bounds come from `SurfaceBounds`, built on 4 m cells in 16 x 16 cell pages near
 the current leaves (at most 16 new pages per upload). The comparison adds the leaf's speed bound
-times the substep time and margins for single-precision evaluation. A block that provably cannot
-reach the terrain publishes an empty mask, and only the surviving blocks are sampled through an
-indirect dispatch. A block over unbuilt pages, or whose bounds are not finite, is sampled. Results
+times the substep time and margins for single-precision evaluation. A unit that provably cannot
+reach the terrain publishes an empty mask word, and only the surviving units are sampled, one
+32-lane group each, through an indirect dispatch. A unit over unbuilt pages, or whose bounds are
+not finite, is sampled. Results
 are bitwise identical to sampling every block (`TerrainBlockCullingTests` compares both over
 hundreds of steps, including a fast-falling body). `EngineConfig::terrain_block_culling` (default
-on) disables the cull. `Engine::StepProfile::m_terrain_blocks_tested` and `m_terrain_blocks_culled`
-count the blocks tested and culled, summed over the step's substeps; both are 0 with culling off.
+on) disables the cull. `Engine::StepProfile::m_terrain_cull_units_tested` and `m_terrain_cull_units_culled`
+count the units tested and culled, summed over the step's substeps; both are 0 with culling off.
 
 Resources and the endpoint outlive submitted jobs; pending-frame source mutation is rejected. Static endpoint contacts reuse ordinary solver colouring, overflow handling,
 sleep islands and articulation contact paths.

@@ -259,7 +259,7 @@ internal static unsafe partial class Native
 		internal float m_added_mass_coefficient;
 		internal float m_radiation_damping;
 		internal float m_wave_resistance;
-		internal float m_surface_spacing;
+		internal SurfaceSampling m_surface;
 		internal float m_air_density;
 		internal float m_breaking_ratio;
 		internal float m_shore_sharpness;

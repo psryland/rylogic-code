@@ -385,7 +385,7 @@ namespace pr::physics::tests
 		{
 			// The surface samples cover the two caps and the side exactly, with outward normals on each patch
 			auto cyl = collision::ShapeCylinder(2.0f, 0.5f);
-			auto plan = surface::BuildPlan(cyl.m_base, 0.1f);
+			auto plan = surface::BuildPlan(cyl.m_base, surface::SampleRequest::Fixed(0.1f));
 			auto area = 0.0;
 			auto normal_sum = v4::Zero();
 			for (uint32_t i = 0; i != plan.m_count; ++i)

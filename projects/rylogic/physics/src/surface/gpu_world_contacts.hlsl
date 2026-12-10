@@ -25,10 +25,11 @@
 // leaf, skips the blocks whose mask is empty, and selects contacts from the stored candidates in ordinal order. Its cost therefore follows the number
 // of candidates, not the number of samples. A contact-producing leaf retains at most eight normal directions and four representative points per direction.
 //
-// The terrain adds a cull pass first. CSWorldCull tests one 64-sample block per thread against proven bounds of the terrain's slope near the block
-// (see TerrainAbsent). A block that cannot reach the surface within 'dt' gets empty masks and is not sampled. The surviving blocks are appended to a
-// list, and their count becomes the X dimension of an indirect dispatch of CSWorldSurvivors, which samples them exactly as CSWorldSamples would.
-// The cull only removes blocks that would store no candidate, so the contacts and drift clamps are the same as sampling every block.
+// The terrain adds a cull pass first. CSWorldCull tests one 32-sample cull unit (half a block, owning one mask word) per thread against proven bounds
+// of the terrain's slope near the unit (see TerrainAbsent). A unit that cannot reach the surface within 'dt' gets an empty mask word and is not sampled.
+// The surviving units are appended to a list, and their count becomes the X dimension of an indirect dispatch of CSWorldSurvivors, which samples each
+// with one 32-lane group exactly as CSWorldSamples would. Units smaller than blocks keep the bounds tight on thin, spread-out shapes.
+// The cull only removes units that would store no candidate, so the contacts and drift clamps are the same as sampling every block.
 //
 // Invariant: valid finite shape geometry and a rigid current pose determine touching contact geometry, independently of speed or step size.
 // Positive depth means a sample is on the forbidden side. Any representable depth is submitted to the ordinary solver.
@@ -46,16 +47,16 @@
 //
 // status[0] accumulates failure flags; status[1..5] identifies the first failing source and its body, shape, sample and detail.
 // These are invariant/domain/resource diagnostics, never a normal response to fast motion or a large overlap.
-// status[6] and status[7] count the terrain blocks that the cull stage tested and culled across the frame's dispatches.
+// status[6] and status[7] count the terrain cull units that the cull stage tested and culled across the frame's dispatches.
 // Engine::CompleteStep checks this after GPU completion and rejects the frame before publishing caller-visible body state.
 
-// Patch span, total sample count and first block bound for one packed primitive; matches GpuWorldContacts::Range.
+// Patch span, total sample count and first cull-unit bound for one packed primitive; matches GpuWorldContacts::Range.
 struct WorldRange
 {
 	uint begin, patch_count, sample_count, block_first;
 };
 
-// Shape-local box containing every sample position of one 64-sample block of a plan; matches GpuWorldContacts::BlockBound.
+// Shape-local box containing every sample position of one 32-sample cull unit of a plan; matches GpuWorldContacts::BlockBound.
 struct WorldBlockBound
 {
 	float4 centre;
@@ -84,8 +85,8 @@ struct WorldCandidate
 };
 
 // Dispatch constants; layout must match GpuWorldContacts::Constants.
-// height_upper bounds the entire terrain recipe, not just the current patch. spacing is the cylinder's sample coverage margin;
-// terrain and cylinder can select different cached plans through plan_offset.
+// height_upper bounds the entire terrain recipe, not just the current patch. wall_max_spacing is the largest spacing of any cylinder plan, and so
+// the cylinder's sample coverage margin; terrain and cylinder can select different cached plans through plan_offset.
 // dt is the time (seconds) until the next integration drift that the drift clamps must cover; zero writes empty clamps.
 // speculative_only is nonzero when only the drift clamps are refreshed and no contacts are appended.
 // instance_base and instance_count give the instances of the batch being dispatched. Selection indexes them with group.x; the sample stage
@@ -97,7 +98,7 @@ cbuffer Params : register(b0)
 	int sleeping_enabled, island_count;
 	uint mode, boundary_material;
 	double centre_x, centre_y, radius;
-	float spacing;
+	float wall_max_spacing;
 	uint chunk_blocks;
 	float dt;
 	uint speculative_only;
@@ -124,7 +125,7 @@ RWStructuredBuffer<WorldCandidate> candidates : register(u3);
 RWStructuredBuffer<GpuDriftClampPlane> clamps : register(u4);
 RWStructuredBuffer<uint> masks : register(u5);
 RWStructuredBuffer<uint> cull_args : register(u6); // Indirect dispatch arguments, three words per terrain batch.
-RWStructuredBuffer<uint> survivors : register(u7); // Chunk indices of the current batch's surviving terrain blocks.
+RWStructuredBuffer<uint> survivors : register(u7); // Cull unit indices ('chunk * 2 + half') of the current batch's surviving terrain units.
 
 groupshared WorldCandidate batch[64];
 groupshared uint block_mask[2][2];
@@ -204,7 +205,7 @@ bool LeafParticipates(WorldInstance instance, GpuRigidBody body, BBox bounds, Ba
 	if (mode != 0)
 	{
 		double2 furthest = abs((double2)bounds.centre.xy - double2(centre_x, centre_y)) + (double2)bounds.radius.xy;
-		double inner_radius = radius - spacing - 0.001 - reach;
+		double inner_radius = radius - wall_max_spacing - 0.001 - reach;
 		if (inner_radius > 0 && furthest.x * furthest.x + furthest.y * furthest.y < inner_radius * inner_radius)
 			return false;
 	}
@@ -453,42 +454,46 @@ void CSWorldSamples(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	SampleChunk(group.x, lane);
 }
 
-// Decide, one thread per terrain chunk of the batch, whether the chunk's block can store a candidate. Culled blocks get empty masks; the others
-// are appended to 'survivors', and their count is added to the X dimension of the batch's indirect arguments. A terrain chunk is one block.
+// Decide, one thread per terrain cull unit of the batch, whether the unit can store a candidate. A terrain chunk is one 64-sample block, and a cull
+// unit is either half of it, so it owns one valid-mask word. Culled units get an empty mask word; the others are appended to 'survivors' as
+// 'chunk * 2 + half', and their count is added to the X dimension of the batch's indirect arguments.
 numthreads(CSWorldCull, 64, 1, 1)
 void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
-	// Find this thread's chunk and leaf. Threads past the batch's chunks map to the last leaf beyond its own blocks, so the block test excludes them.
-	uint chunk_index = group.x * 64 + lane;
+	// Find this thread's unit, chunk and leaf. Threads past the batch's units map to the last leaf beyond its own blocks, so the block test excludes them.
+	uint unit_index = group.x * 64 + lane;
+	uint chunk_index = unit_index >> 1;
 	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
 	WorldInstance instance = instances[instance_index];
 	WorldRange plan = plans[instance.shape + plan_offset];
 	uint block = chunk_index - instance.chunk_first[mode];
+	uint unit = block * 2 + (unit_index & 1);
 	uint block_count = (plan.sample_count + 63) / 64;
+	uint unit_count = (plan.sample_count + 31) / 32;
 	bool valid = block < block_count;
 
-	// A non-participating leaf is skipped by sampling and selection anyway. Report invalid queries from the leaf's first block only, as sampling would.
+	// A non-participating leaf is skipped by sampling and selection anyway. Report invalid queries from the leaf's first unit only, as sampling would.
 	bool survive = false, tested = false;
 	if (valid)
 	{
-		// Keep the block unless the terrain is provably out of reach of all its samples.
+		// Keep the unit unless the terrain is provably out of reach of all its samples. The second half of a leaf's last block can hold no samples;
+		// it is not tested, but still publishes the empty mask word that sampling the block would have written.
 		GpuRigidBody body = bodies[instance.body];
 		GpuShape shape = shapes[instance.shape];
 		BBox bounds = shape.rb_bbox.Transform(body.o2w);
 		BaselineRecipe recipe = recipes[0];
-		if (LeafParticipates(instance, body, bounds, recipe, block == 0))
+		if (LeafParticipates(instance, body, bounds, recipe, unit == 0))
 		{
-			// A culled block publishes the empty masks that sampling would have written.
-			float4x4 s2w = mul(shape.s2rb, body.o2w);
-			float reach = dt > 0 ? LeafSpeedBound(body, bounds) * dt : 0;
-			tested = true;
-			survive = !TerrainAbsent(block_bounds[plan.block_first + block], s2w, reach);
-			if (!survive)
+			// A culled unit publishes the empty mask word that sampling would have written.
+			if (unit < unit_count)
 			{
-				uint offset = instance.candidate_offset[mode];
-				masks[offset / 32 + block * 2 + 0] = 0;
-				masks[offset / 32 + block * 2 + 1] = 0;
+				float4x4 s2w = mul(shape.s2rb, body.o2w);
+				float reach = dt > 0 ? LeafSpeedBound(body, bounds) * dt : 0;
+				tested = true;
+				survive = !TerrainAbsent(block_bounds[plan.block_first + unit], s2w, reach);
 			}
+			if (!survive)
+				masks[instance.candidate_offset[mode] / 32 + unit] = 0;
 		}
 	}
 
@@ -501,7 +506,7 @@ void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	if (WaveIsFirstLane() && count != 0)
 		InterlockedAdd(cull_args[batch_index * 3], count, base);
 
-	// Count the tested and culled blocks for diagnostics.
+	// Count the tested and culled units for diagnostics.
 	if (WaveIsFirstLane() && tested_count != 0)
 	{
 		InterlockedAdd(status[6], tested_count);
@@ -510,15 +515,57 @@ void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 
 	base = WaveReadLaneFirst(base);
 	if (survive)
-		survivors[base + prefix] = chunk_index;
+		survivors[base + prefix] = unit_index;
 }
 
-// Evaluate the samples of the surviving terrain chunks, one group per survivor.
-numthreads(CSWorldSurvivors, 64, 1, 1)
+// Evaluate one sample per lane of cull unit 'unit_index' ('chunk * 2 + half') of the current batch, and publish the unit's mask word. Every lane of the
+// group must call this with the same unit, because it holds group barriers. Only the terrain samples by cull unit, and its chunk is one block.
+void SampleUnit(uint unit_index, uint lane)
+{
+	// Find the unit's leaf and its place in the leaf's plan. Survivors come from the cull, so the unit lies within the leaf's samples.
+	uint chunk_index = unit_index >> 1;
+	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
+	WorldInstance instance = instances[instance_index];
+	uint unit = (chunk_index - instance.chunk_first[mode]) * 2 + (unit_index & 1);
+	GpuRigidBody body = bodies[instance.body];
+	GpuShape shape = shapes[instance.shape];
+	float4x4 s2w = mul(shape.s2rb, body.o2w);
+	BBox bounds = shape.rb_bbox.Transform(body.o2w);
+	BaselineRecipe recipe = recipes[0];
+	if (!LeafParticipates(instance, body, bounds, recipe, false))
+		return;
+
+	// Start with an empty mask word.
+	if (lane == 0) block_mask[0][0] = 0;
+	GroupMemoryBarrierWithGroupSync();
+
+	// Evaluate this lane's sample and store it at its ordinal only when selection may use it, exactly as SampleChunk would.
+	WorldRange plan = plans[instance.shape + plan_offset];
+	BodyTwist twist = BodyTwistWS(body);
+	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
+	uint offset = instance.candidate_offset[mode];
+	uint ordinal = unit * 32 + lane;
+	WorldCandidate candidate = (WorldCandidate)0;
+	if (ordinal < plan.sample_count)
+		candidate = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+	if (candidate.valid)
+	{
+		candidates[offset + ordinal] = candidate;
+		InterlockedOr(block_mask[0][0], 1u << lane);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// Publish the unit's mask word, including an empty one.
+	if (lane == 0)
+		masks[offset / 32 + unit] = block_mask[0][0];
+}
+
+// Evaluate the samples of the surviving terrain cull units, one 32-lane group per survivor.
+numthreads(CSWorldSurvivors, 32, 1, 1)
 void CSWorldSurvivors(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
-	// The survivor list holds chunk indices within the batch.
-	SampleChunk(survivors[group.x], lane);
+	// The survivor list holds cull unit indices within the batch.
+	SampleUnit(survivors[group.x], lane);
 }
 
 // Return the 2D coordinates that place a candidate in one of four spatial quadrants around the leaf's bounds centre.

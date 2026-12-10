@@ -1039,14 +1039,38 @@ namespace pr::physics
 				throw ApiException(PhysicsStatus::InvalidArgument, "Material ID is out of range");
 		}
 
+		// Convert an ABI surface sampling description to a sample policy, replacing zero fields with their defaults (see SurfaceSamplingDesc).
+		// 'default_spacing' is the owner's default spacing. Invalid values are reported as InvalidArgument.
+		surface::SamplePolicy ToSamplePolicy(SurfaceSamplingDesc const& desc, float default_spacing)
+		{
+			// Reject reserved fields so they remain available for future use.
+			if (desc.reserved != 0)
+				throw ApiException(PhysicsStatus::InvalidArgument, "Invalid surface sampling reserved field");
+
+			// Apply the zero defaults, then let the policy check its own invariants.
+			auto const min_spacing = desc.min_spacing == 0 ? default_spacing : desc.min_spacing;
+			auto const policy = surface::SamplePolicy{
+				.m_finest_detail = desc.finest_detail == 0 ? std::numeric_limits<float>::infinity() : desc.finest_detail,
+				.m_min_spacing = min_spacing,
+				.m_max_spacing = desc.max_spacing == 0 ? min_spacing : desc.max_spacing,
+			};
+			try
+			{
+				policy.Validate();
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+			return policy;
+		}
+
 		// Convert the ABI terrain description to the landscape configuration. Every field is transferred so library defaults cannot alter a caller's recipe.
 		// Only the ABI-owned fields are checked here; the landscape validates the values when it is constructed.
 		terrain::landscape::BaselineSurfaceConfig ToBaselineSurfaceConfig(TerrainDesc const& desc)
 		{
-			// Reject reserved fields so they remain available for future use.
+			// The material must index the material arrays.
 			RequireMaterialId(desc.material_id);
-			if (desc.reserved != 0)
-				throw ApiException(PhysicsStatus::InvalidArgument, "Invalid terrain reserved field");
 
 			auto band = [](TerrainBand const& b)
 			{
@@ -2735,11 +2759,10 @@ extern "C"
 
 			// Preserve explicit saved settings; the native evaluator validates the resulting configuration.
 			auto const& c = pr::physics::RequireStruct(terrain);
-			if (!std::isfinite(c.surface_spacing) || c.surface_spacing < 0)
-				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid terrain surface spacing");
+			auto const policy = pr::physics::ToSamplePolicy(c.surface, pr::physics::surface::DefaultSpacing);
 
 			// Commit the presence flag only after source creation succeeds.
-			record.m_engine->Terrain(pr::physics::MakeBaselineSurface(c), c.surface_spacing == 0 ? pr::physics::surface::DefaultSpacing : c.surface_spacing);
+			record.m_engine->Terrain(pr::physics::MakeBaselineSurface(c), policy);
 			record.m_has_terrain = true;
 		});
 	}
@@ -2808,9 +2831,13 @@ extern "C"
 			{
 				auto const& c = pr::physics::RequireStruct(boundary);
 				pr::physics::RequireMaterialId(c.material_id);
+				if (c.surface.finest_detail != 0)
+					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "A cylindrical boundary's finest detail is its radius");
+
+				auto const policy = pr::physics::ToSamplePolicy(c.surface, pr::physics::CylindricalBoundaryConfig{}.m_min_spacing);
 				config = pr::physics::CylindricalBoundaryConfig{
 					.m_centre_x = c.centre.x, .m_centre_y = c.centre.y, .m_radius = c.radius, .m_material_id = c.material_id,
-					.m_surface_spacing = c.surface_spacing,
+					.m_min_spacing = policy.m_min_spacing, .m_max_spacing = policy.m_max_spacing,
 				};
 				try
 				{
@@ -2845,6 +2872,7 @@ extern "C"
 				if (c.element_count < 0 || (c.element_count != 0 && c.elements == nullptr))
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid water element array");
 
+				auto const policy = pr::physics::ToSamplePolicy(c.surface, pr::physics::buoyancy::DefaultSurfaceSpacing);
 				try
 				{
 					// The ABI element has the same layout but weaker alignment than the shared element, so copy rather than reinterpret.
@@ -2869,7 +2897,7 @@ extern "C"
 						.m_added_mass_coefficient = c.added_mass_coefficient,
 						.m_radiation_damping = c.radiation_damping,
 						.m_wave_resistance = c.wave_resistance,
-						.m_surface_spacing = c.surface_spacing,
+						.m_surface = policy,
 						.m_air = pr::physics::Air{ .m_density = c.air_density },
 					};
 					config->Validate();

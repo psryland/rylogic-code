@@ -27,7 +27,7 @@ public readonly struct TerrainBand
 	}
 }
 
-/// <summary>Complete immutable baseline terrain settings copied into an engine; zero spacing selects its shared sampling default.</summary>
+/// <summary>Complete immutable baseline terrain settings copied into an engine; 'm_surface' is how each body is sampled against the terrain.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly struct TerrainConfiguration
 {
@@ -36,12 +36,11 @@ public readonly struct TerrainConfiguration
 	public readonly int m_material_id;
 	public readonly double m_supported_coordinate, m_sea_level_bias, m_uplift_height, m_mountain_base, m_basin_depth, m_basin_threshold;
 	public readonly TerrainBand m_regional_base, m_region_selector, m_region_uplift, m_domain_warp, m_plains, m_hills, m_mountains, m_basin_selector;
-	public readonly float m_surface_spacing;
-	private readonly uint m_reserved;
+	public readonly SurfaceSampling m_surface;
 
 	/// <summary>Specify every baseline field so replacing a package cannot silently change a saved landscape.</summary>
 	public TerrainConfiguration(uint seed, int material_id, double supported_coordinate, double sea_level_bias, double uplift_height, double mountain_base, double basin_depth, double basin_threshold,
-		TerrainBand regional_base, TerrainBand region_selector, TerrainBand region_uplift, TerrainBand domain_warp, TerrainBand plains, TerrainBand hills, TerrainBand mountains, TerrainBand basin_selector, float surface_spacing = 0)
+		TerrainBand regional_base, TerrainBand region_selector, TerrainBand region_uplift, TerrainBand domain_warp, TerrainBand plains, TerrainBand hills, TerrainBand mountains, TerrainBand basin_selector, SurfaceSampling surface = default)
 	{
 		m_header = NativeHeader.Create<TerrainConfiguration>();
 		m_seed = seed;
@@ -60,8 +59,7 @@ public readonly struct TerrainConfiguration
 		m_hills = hills;
 		m_mountains = mountains;
 		m_basin_selector = basin_selector;
-		m_surface_spacing = surface_spacing;
-		m_reserved = 0;
+		m_surface = surface;
 	}
 }
 
