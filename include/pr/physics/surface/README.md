@@ -233,6 +233,63 @@ zero-force because its air drag can still matter. The current whole-hull minimum
 geometry-based, not adaptive water-field quadrature; no new hierarchy, sample order or shared API
 was introduced by this lookup change.
 
+### Buoyancy spatial-block assessment (2026-12-10)
+
+The terrain's 32-ordinal sample boxes can classify buoyancy samples, but a terrain-rejected block and a dry buoyancy block do not mean the same thing.
+An offline probe grouped each primitive's existing plan into consecutive runs of 32 ordinals, bounded the emitted positions with terrain's
+coordinate-relative rounding slack, and added a vertical wetting margin of at least `0.5 * sqrt(maximum sample area)`.
+This bounds the shader's orientation-dependent half-cell height. A box above the water's maximum height is dry; a box below its minimum height
+is wet only when water exclusions cannot intersect it. Overlapping exclusions require the existing sample-centre tests.
+
+The probe used the unchanged authored shape templates in `floater`, `buoyancy_boats` and `buoyancy_stress_1000`, with the same raw shape-array
+construction as the sandbox. It compared fixed 0.25 m sampling with the body-scaled policy using limits 0.25 to 4 m. These fixtures have pure sine
+waves, so `R = 1 / sum(abs(amplitude) * (2*pi/wavelength)^2)` gives finest details of 2.00857 m for floater/boats and 15.7223 m for stress.
+The corresponding phase-independent height ranges are +/-0.7 m and +/-0.601 m about the zero water level.
+This is not Petri's sharper, spatially varying sea. The stress scene's runtime-generated random polytopes were included in GPU timings below,
+but not in this authored-template classification probe.
+
+For each template and policy, seven vertical translations (-6, -3, -0.5, 0, 0.5, 3 and 6 m) and two X tilts (0 and 15 degrees) gave 140 cases.
+Every visible sample in a classified block was checked against its individual, orientation-dependent cell margin.
+All -6 m controls classified entirely wet, and all +6 m controls entirely dry. At zero translation and tilt, coarse-policy results were:
+
+| Authored shape | Plan ordinals | Visible samples | Blocks | Visible samples in dry / wet / mixed blocks | Already height-dry individually |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Floater box | 506 | 506 | 16 | 0 / 0 / 100% | 0% |
+| Floater octahedron | 1,264 | 1,264 | 40 | 0 / 0 / 100% | 3.2% |
+| Floater compound | 6,799 | 5,200 | 214 | 30.3 / 10.4 / 59.2% | 46.6% |
+| Boat compound | 24,726 | 9,108 | 785 | 7.9 / 23.6 / 68.5% | 22.4% |
+| Stress box template | 130 | 130 | 5 | 0 / 0 / 100% | 0% |
+
+These are static-pose classification rates, not trajectory averages or percentages of removable GPU work.
+Every sample in a dry block already avoids water-flow and exclusion evaluation through the shader's individual height test.
+It can still contribute air drag, torque and damping. Wet blocks still need the water field, pressure, drag, added mass, stiffness and moment sums.
+The existing whole-primitive support test also rejects fully dry primitives before sample emission.
+Consequently these classifications alone do not prove any additional integration work is empty; a new compacted dispatch and reduction were not added.
+Coarse small templates also have very few, entirely mixed blocks, making extra per-block storage and dispatch overhead particularly difficult to justify.
+
+The existing pipeline was timed on revision `3cb57685727399174b733414397714895bb687b2`, using the same Debug host, optimised runtime HLSL,
+360 steps and warmed reports as the lookup experiment. A fixed/coarse/coarse/fixed sequence used identical colliders and force parameters,
+changing only the explicit sample policy in temporary scene copies:
+
+| Scene | Fixed-policy total buoyancy GPU ms | Coarse-policy total buoyancy GPU ms |
+| --- | ---: | ---: |
+| Floater | 0.04415 | 0.04413 |
+| Boats | 0.23365 | 0.20518 |
+| Stress 1000 | 1.18218 | 0.33613 |
+
+These are baselines for the already implemented body-scaled policy, not a spatial-block prototype or a new optimisation.
+Changed plans change trajectories; they were not checked against a dense accuracy reference in this assessment.
+The two repeated runs of each identical policy matched all six reported rigid-state hashes.
+The host external-force stage (not isolated buoyancy preparation) averaged fixed/coarse 0.046/0.063 ms, 0.089/0.085 ms and 3.307/3.155 ms respectively;
+these Debug CPU measurements do not establish a host-side gain.
+Captures held an exclusive lease after pausing unrelated Teams GPU work. GPU clocks were 1365 MHz; nonzero desktop background activity remained.
+No application frame-rate improvement is claimed.
+
+The remaining open case is a real large felled-tree compound: no primitive-geometry export was available for this assessment.
+Its terrain point dump is not a buoyancy fixture. Revisit block scheduling only with evidence of additional avoidable work on representative hulls;
+aggregate patch integration would separately require force/torque error acceptance, waterline/exclusion handling and union-area preservation.
+No sampling API, emitter, physics equation or production dispatch changed in this assessment.
+
 ## Sampled cylindrical world boundary
 
 `Engine::CylindricalBoundary(std::optional<CylindricalBoundaryConfig>)` installs an inward-facing cylinder centered at `m_centre_x,m_centre_y`, with
