@@ -120,6 +120,10 @@ namespace pr::physics
 		std::uint32_t world_collision_layer = 1U;
 		std::uint32_t world_collision_mask = 0xFFFFFFFFU;
 
+		// Skip the terrain samples of each 64-sample block that provably cannot touch the terrain within the step. Both settings give the same
+		// contacts and drift clamps; disabling it samples every block, which is slower and exists so the two forms can be compared.
+		bool terrain_block_culling = true;
+
 		// Enable the D3D12 debug layer on the device the engine creates. It has no effect when the engine borrows a device,
 		// whose diagnostics belong to its owner. The debug layer is process-wide and adds a large CPU cost to every GPU call.
 		bool device_debug = false;

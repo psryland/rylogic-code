@@ -174,7 +174,7 @@
     <ClCompile Include="src\rigid_body\rigid_body.cpp" />
     <ClCompile Include="src\shape\inertia.cpp" />
     <ClCompile Include="src\terrain\landscape\baseline_surface.cpp" />
-    <ClCompile Include="src\terrain\landscape\height_bounds.cpp" />
+    <ClCompile Include="src\terrain\landscape\surface_bounds.cpp" />
     <ClCompile Include="src\terrain\water\water_field.cpp" />
     <ClCompile Include="src\terrain\water\bathymetry.cpp" />
     <ClCompile Include="src\terrain\water\wave_spectrum.cpp" />
@@ -192,7 +192,7 @@
     <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\baseline_surface_local.hlsli" />
     <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\terrain_decals.hlsli" />
     <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\exclusion_masks.hlsli" />
-    <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\height_bounds.h" />
+    <ClInclude Include="$(RylogicRoot)include\pr\physics\terrain\landscape\surface_bounds.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\algorithm\perlin_noise_derivatives.hlsli" />
     <None Include="$(RylogicRoot)include\pr\physics\terrain\landscape\README.md" />
     <!-- TerrainBaselineGpuTests executes compute probes and compiles vertex probes with -Gis. -->

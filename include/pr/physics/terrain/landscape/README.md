@@ -62,10 +62,25 @@ features between samples are not guaranteed to be detected.
 Plans rebuild with the shape cache and are generated only on first dynamic use; irrelevant static
 geometry does not need a representable surface plan. Mass changes that make a shape dynamic prepare
 its plan before participation. Per-frame instance streams carry only body/shape/child indices.
-One 64-thread group streams each convex instance, using bounded shared candidate storage rather
-than persistent point clouds. Work is linear in emitted samples times evaluator cost and the
-bounded slope search. Resources and the endpoint outlive submitted jobs; pending-frame source
-mutation is rejected. Static endpoint contacts reuse ordinary solver colouring, overflow handling,
+Leaves are grouped into batches that fit a fixed candidate budget. Each 64-thread group evaluates a
+chunk of 64-sample blocks of one leaf (one block per chunk for the terrain), and each block
+publishes a mask of its valid samples so the selection stage reads only stored candidates. Work is
+linear in evaluated samples times evaluator cost and the bounded slope search.
+
+Before terrain sampling, a cull pass tests one block per thread. Each plan block has a shape-local
+box around its sample positions. The pass places the box in world space and compares its lowest
+point with the terrain height at the box centre plus a proven slope bound times the box's horizontal
+half size. Slope bounds come from `SurfaceBounds`, built on 4 m cells in 16 x 16 cell pages near
+the current leaves (at most 16 new pages per upload). The comparison adds the leaf's speed bound
+times the substep time and margins for single-precision evaluation. A block that provably cannot
+reach the terrain publishes an empty mask, and only the surviving blocks are sampled through an
+indirect dispatch. A block over unbuilt pages, or whose bounds are not finite, is sampled. Results
+are bitwise identical to sampling every block (`TerrainBlockCullingTests` compares both over
+hundreds of steps, including a fast-falling body). `EngineConfig::terrain_block_culling` (default
+on) disables the cull. `Engine::StepProfile::m_terrain_blocks_tested` and `m_terrain_blocks_culled`
+count the blocks tested and culled, summed over the step's substeps; both are 0 with culling off.
+
+Resources and the endpoint outlive submitted jobs; pending-frame source mutation is rejected. Static endpoint contacts reuse ordinary solver colouring, overflow handling,
 sleep islands and articulation contact paths.
 
 `Engine::StepProfile::m_terrain_gpu_ms` is the sum of GPU timestamp intervals around the terrain

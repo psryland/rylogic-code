@@ -1633,7 +1633,11 @@ namespace pr::physics
 
 		// Prepare world-surface plans and terrain timestamps against the packed shape indices.
 		if (m_gpu_world_contacts)
+		{
+			// The culling choice is read when this frame's dispatches are recorded.
+			m_gpu_world_contacts->m_cull_terrain = m_config.terrain_block_culling;
 			m_gpu_world_contacts->Upload(m_gpu->m_job, m_cache->m_shape_cache, m_cache->m_rb_dynamics, std::max(1, m_last_step_profile.m_substep_count), m_config.world_collision_layer, m_config.world_collision_mask);
+		}
 
 		// The broadphase reads shape data to expand compound bodies into their convex leaves, so shapes
 		// must be resident before the sweep rather than only before the narrowphase.
@@ -1997,6 +2001,8 @@ namespace pr::physics
 		{
 			auto const* status = buffers.rb_terrain.ptr<uint32_t>();
 			m_last_step_profile.m_terrain_gpu_ms = m_gpu_world_contacts->GpuTimeMs();
+			m_last_step_profile.m_terrain_blocks_tested = s_cast<int>(status[6]);
+			m_last_step_profile.m_terrain_blocks_culled = s_cast<int>(status[7]);
 			if (status[0] != 0)
 			{
 				// Name the producing geometry/query stage so an invariant failure is investigated at its source.

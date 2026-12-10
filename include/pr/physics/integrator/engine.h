@@ -42,6 +42,8 @@ namespace pr::physics
 			double m_broadphase_ms = 0;
 			double m_collide_ms = 0;
 			double m_terrain_gpu_ms = 0; // GPU timestamp sum across terrain substeps; other timings measure host work/waits.
+			int m_terrain_blocks_tested = 0; // Terrain sample blocks tested by the cull stage, summed across substeps.
+			int m_terrain_blocks_culled = 0; // Tested blocks proven out of reach of the terrain, whose samples were skipped.
 			double m_water_gpu_ms = 0; // GPU timestamp sum across water substeps.
 			double m_resolve_ms = 0;
 			double m_selective_ms = 0;
