@@ -379,10 +379,10 @@ namespace pr::rdr12
 				// Leave room for filtering and the outer-tenth blend in ShadowVisibility, using the packed tile size.
 				// Both views then have full weight at the nominal split, so the fine view can fade into the coarse view beyond it.
 				auto scale = 1.0f;
-				if (warped_directional && count > 1)
+				auto filter_safe = 1.0f - (settings.m_filter_size + 2.0f) / size;
+				if (warped_directional && count > 1 && filter_safe > 0)
 				{
-					// Expand the projected footprint on both axes without changing W or light depth.
-					auto filter_safe = 1.0f - (settings.m_filter_size + 2.0f) / size;
+					// Expand only a positive filter-safe interior, without changing W or light depth.
 					scale = 0.8f * filter_safe;
 					for (auto& col : w2s.arr)
 					{

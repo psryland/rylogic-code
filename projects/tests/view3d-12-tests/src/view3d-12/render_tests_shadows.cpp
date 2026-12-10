@@ -636,6 +636,19 @@ namespace render_tests
 			blends |= fine > 0.025f && fine < 0.075f && edge(views.m_views[1], point) >= 0.1f;
 		}
 		Require(blends, "No interior region blends fine and coarse shadows");
+
+		// An atlas with no filter-safe tile interior must not reverse the projection or receiver normal bias.
+		settings.m_atlas_size = 16;
+		settings.m_directional_resolution = 16;
+		settings.m_far_cascade_resolution = 16;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, views);
+		Require(views.m_views.size() == 2, "Expected two tiny packed cascades");
+		for (auto const& view : views.m_views)
+		{
+			// The packer halves both requests to 8 pixels, smaller than the 9-pixel filter border.
+			Require(view.m_atlas_rect.SizeX() == 8, "Expected an 8-pixel cascade tile");
+			Require(std::isfinite(view.m_normal_bias) && view.m_normal_bias > 0, "Tiny cascade tile reversed or invalidated the normal bias");
+		}
 	}
 
 	// Check full cube coverage and texel density with the warped projections, including after atlas packing shrinks the tiles.
