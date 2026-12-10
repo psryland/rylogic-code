@@ -392,6 +392,9 @@ bool TerrainAbsent(WorldBlockBound bound, float4x4 s2w, float reach)
 	// single-precision evaluator's height error at the centre and at the sample, up to 0.01 m each. A sample stores no candidate when its depth,
 	// the height gap times the normal's Z component, is below -(0.001 + reach). That component is at least 1 / sqrt(1 + slope^2), where 0.1 covers the
 	// single-precision gradient error; the test also keeps an extra millimetre of margin.
+	// These fixed allowances assume the recipe is evaluated within the local evaluator's validated accuracy (see landscape/README.md). An
+	// ill-conditioned recipe, whose large terms cancel, has no fixed float error bound; its per-sample evaluations are then equally unreliable,
+	// so culling it may differ from exhaustive sampling. Keeping recipes well conditioned is the recipe author's responsibility.
 	float height = field.m_height + slope * length(ext.xy) + 0.02f;
 	float nz = rsqrt(1 + (slope + 0.1f) * (slope + 0.1f)) * (1 - 1e-4f);
 	return (c.z - ext.z - height) * nz > 0.002f + reach;

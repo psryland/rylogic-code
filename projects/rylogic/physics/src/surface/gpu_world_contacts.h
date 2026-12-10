@@ -75,6 +75,7 @@ namespace pr::physics
 		{
 			uint32_t m_first, m_count; // Instance range.
 			uint32_t m_chunks;         // Sample chunks of this mode's plans in this batch; the sample stage launches one group per chunk.
+			bool m_culled;             // Terrain cull units are culled before sampling. False samples every chunk.
 		};
 
 		// Default candidate slots shared by every batch. A single leaf with more samples gets a batch of its own and grows the storage to fit.
@@ -123,7 +124,7 @@ namespace pr::physics
 		size_t m_uploaded_patch_count = 0;                         // Leading elements of 'm_patches' that the GPU patch buffer already holds.
 		std::vector<Batch> m_batches[2];                           // This frame's instance batches for terrain (0) and cylinder (1), each in instance order.
 		uint32_t m_candidate_budget = DefaultCandidateBudget;      // Candidate slots a batch may claim before the next batch starts.
-		bool m_cull_terrain = true;                                // Cull terrain cull units before sampling; false samples every block (see EngineConfig::terrain_block_culling).
+		bool m_cull_terrain = true;                                // Cull terrain cull units before sampling; false samples every block (see EngineConfig::terrain_block_culling). Leaves too large for one survivor dispatch are always sampled exhaustively.
 		terrain::landscape::shared::BaselineLocalRecipe m_local_recipe_host; // Single-precision terrain recipe, prepared at construction and uploaded on first use.
 		std::vector<uint32_t> m_local_decals_host; // Single-precision terrain decal blob in the same frame as 'm_local_recipe_host', uploaded with it.
 		std::vector<uint32_t> m_local_exclusions_host; // Single-precision terrain exclusion blob in the same frame, uploaded with it.

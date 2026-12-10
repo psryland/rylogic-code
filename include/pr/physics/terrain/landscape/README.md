@@ -77,7 +77,11 @@ the current leaves (at most 16 new pages per upload). The comparison adds the le
 times the substep time and margins for single-precision evaluation. A unit that provably cannot
 reach the terrain publishes an empty mask word, and only the surviving units are sampled, one
 32-lane group each, through an indirect dispatch. A unit over unbuilt pages, or whose bounds are
-not finite, is sampled. Results
+not finite, is sampled. A leaf with more than 32,767 chunks would need more survivor groups than one
+dispatch can launch, so it is sampled exhaustively in a batch of its own. The single-precision margins are fixed (0.02 m height, 0.1 gradient) and
+cover recipes that the local evaluator reproduces within its validated gates (see below). An
+ill-conditioned recipe has no fixed float error bound (see the precision contract), so culling may
+then differ from exhaustive sampling, which is equally unreliable for it. For well-conditioned recipes, results
 are bitwise identical to sampling every block (`TerrainBlockCullingTests` compares both over
 hundreds of steps, including a fast-falling body). `EngineConfig::terrain_block_culling` (default
 on) disables the cull. `Engine::StepProfile::m_terrain_cull_units_tested` and `m_terrain_cull_units_culled`

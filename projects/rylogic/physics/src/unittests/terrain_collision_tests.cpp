@@ -1574,20 +1574,26 @@ namespace pr::physics::tests
 		// Exhaustive terrain sampling retains the full dispatch group limit when survivor dispatch is disabled.
 		PRUnitTestMethod(ExhaustiveIgnoresSurvivorLimit, Extended)
 		{
-			// The 90 m cube fits the exhaustive path but exceeds the culled path's half-sized chunk budget.
+			// The 90 m cube exceeds the culled path's half-sized chunk budget but fits the exhaustive path, so with culling enabled it gets an exhaustive
+			// batch of its own. The small box that follows still gets a culled batch.
 			auto& gpu = SharedTestGpu();
-			auto shape = collision::ShapeBox(v4{90, 90, 90, 0});
+			auto big = collision::ShapeBox(v4{90, 90, 90, 0});
+			auto little = collision::ShapeBox(v4{2, 2, 2, 0});
 			auto cache = ShapeCache{};
-			auto index = cache.GetOrAdd(shape);
-			auto body = RigidBody(&shape, m4x4::Translation(0, 0, 100), Inertia::Sphere(45, 1));
-			auto bodies = std::array{PackDynamics(body, index)};
+			auto big_index = cache.GetOrAdd(big);
+			auto little_index = cache.GetOrAdd(little);
+			auto big_body = RigidBody(&big, m4x4::Translation(0, 0, 100), Inertia::Sphere(45, 1));
+			auto little_body = RigidBody(&little, m4x4::Translation(200, 0, 2), Inertia::Box(v4(1, 1, 1, 0), 1));
+			auto bodies = std::array{PackDynamics(big_body, big_index), PackDynamics(little_body, little_index)};
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
 			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
-			world.m_cull_terrain = false;
+			PR_EXPECT(world.m_cull_terrain);
 			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			PR_EXPECT(world.m_batches[0].size() == 1);
+			PR_EXPECT(world.m_batches[0].size() == 2);
+			PR_EXPECT(!world.m_batches[0][0].m_culled);
 			PR_EXPECT(world.m_batches[0][0].m_chunks > 32767 && world.m_batches[0][0].m_chunks <= 65535);
+			PR_EXPECT(world.m_batches[0][1].m_culled);
 		}
 
 		// Finite out-of-domain bodies and very large configured domains cannot overflow CPU page coordinates.

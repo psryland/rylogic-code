@@ -447,14 +447,18 @@ namespace pr::physics
 						auto const leaf_chunks = (samples + chunk_samples - 1) / chunk_samples;
 
 						// Culled terrain launches two survivor groups per chunk. Exhaustive sampling and the boundary launch one group per chunk.
-						auto const max_chunks = mode == 0 && m_cull_terrain ? MaxGroups / 2 : MaxGroups;
-						if (leaf_chunks > max_chunks)
+						// A terrain leaf too large for one survivor dispatch is sampled exhaustively, so culling never lowers the per-leaf limit.
+						if (leaf_chunks > MaxGroups)
 							throw std::runtime_error("A world-contact leaf has more sample chunks than one dispatch can launch");
 
+						auto const culled = mode == 0 && m_cull_terrain && leaf_chunks <= MaxGroups / 2;
+						auto const max_chunks = culled ? MaxGroups / 2 : MaxGroups;
+
+						// Start a new batch when the leaf does not fit the current one, or needs the other sampling path.
 						auto& batches = m_batches[mode];
-						if (batches.empty() || uint64_t(batch_candidates[mode]) + leaf_candidates > m_candidate_budget || batches.back().m_chunks + leaf_chunks > max_chunks)
+						if (batches.empty() || batches.back().m_culled != culled || uint64_t(batch_candidates[mode]) + leaf_candidates > m_candidate_budget || batches.back().m_chunks + leaf_chunks > max_chunks)
 						{
-							batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, 0});
+							batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, 0, culled});
 							batch_candidates[mode] = 0;
 						}
 
@@ -539,11 +543,15 @@ namespace pr::physics
 		// Build the terrain slope pages around the current leaves; the cull stage only rejects blocks whose pages are built.
 		UpdatePages(job, shapes, bodies);
 
-		// Reserve one set of indirect dispatch arguments per terrain batch and a survivor slot for every cull unit (two per block) of the largest terrain batch.
-		// Both stay bindable when there is no terrain, because every stage shares one root layout.
+		// Reserve one set of indirect dispatch arguments per terrain batch and a survivor slot for every cull unit (two per block) of the largest culled
+		// terrain batch. Both stay bindable when there is no terrain, because every stage shares one root layout.
 		auto survivor_count = uint32_t{1};
 		for (auto const& batch : m_batches[0])
-			survivor_count = std::max(survivor_count, batch.m_chunks * 2);
+		{
+			// Exhaustive batches have no survivors.
+			if (batch.m_culled)
+				survivor_count = std::max(survivor_count, batch.m_chunks * 2);
+		}
 
 		auto const args_count = std::max<size_t>(1, m_batches[0].size()) * 3;
 		if (!m_cull_args || m_cull_args->GetDesc().Width < args_count * sizeof(uint32_t))
@@ -755,13 +763,13 @@ namespace pr::physics
 				.m_batch_index = batch_index};
 
 			// Every stage binds the same constants and resources. The terrain first culls the cull units that cannot touch the surface, appending the
-			// survivors and counting them into the batch's indirect arguments, then samples only the survivors. The cylinder, and the terrain when
-			// culling is disabled, samples every chunk.
+			// survivors and counting them into the batch's indirect arguments, then samples only the survivors. The cylinder, and terrain batches that
+			// are not culled, sample every chunk.
 			// Selection then reads the stored candidates and their block masks after a UAV barrier, so results match a serial walk of each plan.
 			// The barrier after selection also lets the next batch overwrite the shared candidate storage.
 			ComputeStep* terrain_stages[] = {&m_pipeline.m_cull, &m_pipeline.m_survivors, &m_pipeline.m_step};
 			ComputeStep* exhaustive_stages[] = {&m_pipeline.m_samples, &m_pipeline.m_step};
-			auto const stages = mode == 0 && m_cull_terrain ? std::span<ComputeStep* const>(terrain_stages) : std::span<ComputeStep* const>(exhaustive_stages);
+			auto const stages = batch.m_culled ? std::span<ComputeStep* const>(terrain_stages) : std::span<ComputeStep* const>(exhaustive_stages);
 			for (auto* step : stages)
 			{
 				// Time each stage separately.
