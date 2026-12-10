@@ -89,7 +89,15 @@
 	#sidebar .side-head { display: flex; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
 	#sidebar .side-head input { flex: 1; }
 	#ids { flex: 1; overflow-y: auto; padding: 6px 8px 16px; }
-	#ids h3 { font-size: 11px; font-weight: 600; color: var(--muted); margin: 14px 8px 4px; text-transform: uppercase; letter-spacing: .6px; }
+	#ids h3
+	{
+		font-size: 11px; font-weight: 600; color: var(--muted); margin: 10px 0 2px; padding: 4px 8px; text-transform: uppercase; letter-spacing: .6px;
+		cursor: pointer; user-select: none; border-radius: 6px; display: flex; align-items: center; gap: 6px;
+	}
+	#ids h3:hover { background: var(--hover); color: var(--text); }
+	#ids h3::before { content: "\25B8"; transition: transform .15s; }
+	#ids h3.open::before { transform: rotate(90deg); }
+	#ids h3 .badges { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: normal; }
 	#ids div.id
 	{
 		padding: 5px 8px; cursor: pointer; border-radius: 6px; display: flex; align-items: center; gap: 8px; justify-content: space-between;
@@ -843,16 +851,26 @@ function render_ids()
 	const ordered = [...state.ids]
 		.filter(x => !filter || x.id.toLowerCase().includes(filter) || x.section.toLowerCase().includes(filter))
 		.sort((a, b) => section_order.indexOf(a.section) - section_order.indexOf(b.section) || a.id.localeCompare(b.id));
+	// A collapsed section shows only its heading, with the number of unheard variants inside so new finds are not hidden.
+	// A filter shows every section, so that no match is hidden.
 	let section = null;
 	for (const { id, section: sec } of ordered)
 	{
+		const shut = !filter && collapsed_sections.has(sec);
 		if (sec !== section)
 		{
 			section = sec;
 			const h = document.createElement("h3");
-			h.textContent = sec;
+			h.className = shut ? "" : "open";
+			const unheard_in = shut ? ordered.filter(x => x.section === sec).flatMap(x => variants_of(x.id)).filter(v => v.status === "unheard").length : 0;
+			h.innerHTML = `<span>${esc(sec)}</span><span class="badges">${unheard_in ? badge("new", unheard_in + " new", "Not listened to yet") : ""}</span>`;
+			h.title = shut ? "Expand this section" : "Collapse this section";
+			h.onclick = () => toggle_section(sec);
 			el.appendChild(h);
 		}
+		if (shut)
+			continue;
+
 		const mine = variants_of(id).filter(v => v.status !== "rejected");
 		const unheard = mine.filter(v => v.status === "unheard").length;
 		const accepted = mine.filter(v => v.status === "accepted").length;
@@ -868,6 +886,20 @@ function render_ids()
 	}
 	if (filter && ordered.length === 0)
 		el.insertAdjacentHTML("beforeend", `<div class="empty">No sound matches '${esc(filter)}'</div>`);
+}
+
+// The sound list sections the author has collapsed, kept in the browser between sessions
+const collapsed_sections = new Set(JSON.parse(localStorage.getItem("audio_authoring.collapsed_sections") ?? "[]"));
+
+// Collapse or expand a section of the sound list
+function toggle_section(section)
+{
+	// Flip the section, remember the choice, and redraw the list
+	if (!collapsed_sections.delete(section))
+		collapsed_sections.add(section);
+
+	localStorage.setItem("audio_authoring.collapsed_sections", JSON.stringify([...collapsed_sections]));
+	render_ids();
 }
 
 // Select an ID (or the unassigned pool) and clear the player and recipe editor
