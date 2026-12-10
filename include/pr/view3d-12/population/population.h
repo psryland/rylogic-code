@@ -453,6 +453,14 @@ namespace pr::rdr12
 		void CreateReadback(ViewScratch& view);
 	};
 
+	// How a population view estimates projected sizes. Values match population_cull.hlsl.
+	enum class EPopulationProjection
+	{
+		Perspective,
+		Orthographic,
+		WarpedParallel,
+	};
+
 	// The consuming view of a population classification.
 	struct PopulationViewDesc
 	{
@@ -463,17 +471,17 @@ namespace pr::rdr12
 		// World to screen (clip) transform. Supplies the frustum side planes.
 		m4x4 m_w2s;
 
-		// The world-space projection origin, used for projected sizes. Unused by orthographic projections.
+		// The world-space projection origin. Used only by finite perspective views.
 		v4 m_eye;
 
 		// The world-space point that the prototype draw distance is measured from.
 		v4 m_range_origin;
 
-		// Projected radius in pixels = radius * size_scale / distance (perspective), or radius * size_scale (orthographic).
+		// Pixel scale: pixels per projected coordinate for warped parallel views, otherwise includes the projection's Y scale.
 		float m_size_scale;
 
-		// True for orthographic projections.
-		bool m_orthographic;
+		// The projected size model for this view.
+		EPopulationProjection m_projection;
 
 		// The finest LOD that instances are drawn at. Each prototype uses this LOD or a coarser one, clamped to its last LOD.
 		int m_min_lod = 0;
@@ -596,7 +604,7 @@ namespace pr::rdr12
 	// Describe the view of 'cam' rendered into a viewport 'viewport_height' pixels high.
 	PopulationViewDesc PopulationCameraView(uint64_t key, Camera const& cam, float viewport_height);
 
-	// Describe a view with world to clip transform 'w2s' (a perspective or orthographic projection of an orthonormal view) rendered into a viewport
-	// 'viewport_height' pixels high. The draw distance is measured from 'range_origin'.
-	PopulationViewDesc PopulationProjectionView(uint64_t key, m4x4 const& w2s, float viewport_height, v4 range_origin);
+	// Describe a world-to-clip transform rendered into a viewport 'viewport_height' pixels high. Set 'warped_parallel' for parallel rays with
+	// varying clip W; otherwise the transform is an ordinary perspective or orthographic projection. Draw distance is measured from 'range_origin'.
+	PopulationViewDesc PopulationProjectionView(uint64_t key, m4x4 const& w2s, float viewport_height, v4 range_origin, bool warped_parallel = false);
 }

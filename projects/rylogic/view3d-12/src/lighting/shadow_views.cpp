@@ -370,21 +370,39 @@ namespace pr::rdr12
 				// Only warp a point face if its rasterizer can cover triangles that fall between texel centres.
 				auto const& req = requests[v];
 				auto size = rects[v].SizeX();
+				auto warped_directional = lights[i].m_type == ELight::Directional && !req.m_snap_to_texels;
 				auto w2s = req.m_snap_to_texels ? OrthographicViewTransform(req, size) : req.m_w2s;
 				auto warped = std::optional<m4x4>{};
 				if (conservative_raster_supported && settings.m_use_lispsm && !camera.m_orthographic && lights[i].m_type == ELight::Point)
 					warped = WarpPointView(req, camera, lights[i].m_position, size, settings.m_filter_size);
 
+				// Leave room for filtering and the outer-tenth blend in ShadowVisibility, using the packed tile size.
+				// Both views then have full weight at the nominal split, so the fine view can fade into the coarse view beyond it.
+				auto scale = 1.0f;
+				if (warped_directional && count > 1)
+				{
+					// Expand the projected footprint on both axes without changing W or light depth.
+					auto filter_safe = 1.0f - (settings.m_filter_size + 2.0f) / size;
+					scale = 0.8f * filter_safe;
+					for (auto& col : w2s.arr)
+					{
+						// Scale the homogeneous X and Y numerators, including their offsets.
+						col.x *= scale;
+						col.y *= scale;
+					}
+				}
+
 				// Preserve cube face selection and depth clipping, regardless of the raster coverage rule.
 				out.m_views.push_back(ShadowView{
 					.m_w2s = warped.value_or(w2s),
 					.m_atlas_rect = rects[v],
-					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / size,
+					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / (size * scale),
 					.m_fade_depth = req.m_fade_depth,
 					.m_light_index = i,
 					.m_face = v - first,
 					.m_clamp_depth = lights[i].m_type == ELight::Directional,
 					.m_conservative_raster = warped.has_value(),
+					.m_warped_directional = warped_directional,
 				});
 			}
 		}

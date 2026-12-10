@@ -32,8 +32,11 @@ namespace pr::rdr12
 			uint32_t header_size;
 			float coverage;
 			uint32_t min_lod;
+			v4 projection_x;
+			v4 projection_y;
+			v4 projection_w;
 		};
-		static_assert(sizeof(CullConstants) == 128, "Must match CullConstants in population_cull.hlsl");
+		static_assert(sizeof(CullConstants) == 176, "Must match CullConstants in population_cull.hlsl");
 
 		// The classification constants of one prototype. Mirrors 'PrototypeConstants' in 'population_cull.hlsl'.
 		struct PrototypeConstants
@@ -1118,8 +1121,8 @@ namespace pr::rdr12
 		}
 
 		// Order perspective views' blocks from near to far. Each block is one dispatch row, and the GPU fills the lists roughly in dispatch order,
-		// so nearer instances tend to draw first and depth testing skips the hidden pixels of those behind. Orthographic views have no eye to order from.
-		if (!view.m_orthographic && visible.size() > 1)
+		// so nearer instances tend to draw first and depth testing skips hidden pixels. Parallel views have no finite eye to order from.
+		if (view.m_projection == EPopulationProjection::Perspective && visible.size() > 1)
 		{
 			// Sort an index order by depth, then permute the blocks.
 			auto order = std::vector<int>(visible.size());
@@ -1185,7 +1188,7 @@ namespace pr::rdr12
 		for (int i = 0; i != 4; ++i)
 			cb.planes[i] = planes[i];
 
-		cb.eye = v4{ view.m_eye.x, view.m_eye.y, view.m_eye.z, view.m_orthographic ? 1.0f : 0.0f };
+		cb.eye = v4{ view.m_eye.x, view.m_eye.y, view.m_eye.z, static_cast<float>(view.m_projection) };
 		cb.range_origin = view.m_range_origin.w1();
 		cb.range_origin.w = view.m_min_radius_ratio;
 		cb.size_scale = view.m_size_scale;
@@ -1196,6 +1199,9 @@ namespace pr::rdr12
 		cb.header_size = s_cast<uint32_t>(header_size);
 		cb.coverage = coverage;
 		cb.min_lod = s_cast<uint32_t>(view.m_min_lod);
+		cb.projection_x = v4{ view.m_w2s.x.x, view.m_w2s.y.x, view.m_w2s.z.x, view.m_w2s.w.x };
+		cb.projection_y = v4{ view.m_w2s.x.y, view.m_w2s.y.y, view.m_w2s.z.y, view.m_w2s.w.y };
+		cb.projection_w = v4{ view.m_w2s.x.w, view.m_w2s.y.w, view.m_w2s.z.w, view.m_w2s.w.w };
 
 		// Upload the per-view inputs. Root SRVs need a valid address even when a table is empty.
 		auto upload_table = [&]<typename T>(std::vector<T> const& table)
@@ -1309,13 +1315,27 @@ namespace pr::rdr12
 			.m_eye = c2w.pos,
 			.m_range_origin = c2w.pos,
 			.m_size_scale = 0.5f * viewport_height * c2s.y.y,
-			.m_orthographic = cam.Orthographic(),
+			.m_projection = cam.Orthographic() ? EPopulationProjection::Orthographic : EPopulationProjection::Perspective,
 		};
 	}
 
 	// Describe a view given by its world to clip transform.
-	PopulationViewDesc PopulationProjectionView(uint64_t key, m4x4 const& w2s, float viewport_height, v4 range_origin)
+	PopulationViewDesc PopulationProjectionView(uint64_t key, m4x4 const& w2s, float viewport_height, v4 range_origin, bool warped_parallel)
 	{
+		// A warped parallel view has varying W but no finite eye. Measure size from the clip transform instead.
+		if (warped_parallel)
+		{
+			// The shader needs the viewport scale without any projection scale folded into it.
+			return PopulationViewDesc{
+				.m_key = key,
+				.m_w2s = w2s,
+				.m_eye = range_origin.w1(),
+				.m_range_origin = range_origin.w1(),
+				.m_size_scale = 0.5f * viewport_height,
+				.m_projection = EPopulationProjection::WarpedParallel,
+			};
+		}
+
 		// Clip w is the fourth row. Orthographic projections have a constant clip w, so the row has no xyz part.
 		auto row3 = v4{ w2s.x.w, w2s.y.w, w2s.z.w, w2s.w.w };
 		auto orthographic = Length(row3.xyz) <= 1e-6f * Abs(row3.w);
@@ -1337,7 +1357,7 @@ namespace pr::rdr12
 			.m_eye = eye,
 			.m_range_origin = range_origin.w1(),
 			.m_size_scale = 0.5f * viewport_height * Length(row1.xyz),
-			.m_orthographic = orthographic,
+			.m_projection = orthographic ? EPopulationProjection::Orthographic : EPopulationProjection::Perspective,
 		};
 	}
 
