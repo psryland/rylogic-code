@@ -15,20 +15,30 @@ on:
       - '**/*.cs'
       - '**/*.csproj'
       - '**/*.sln'
+      - '**/*.props'
+      - '**/*.targets'
+      - 'build/**'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
       - 'nuget.config'
       - '.github/workflows/build-csharp-projects.yml'
+      - 'script/Select-CIProjects.ps1'
+      - 'script/tests/Select-CIProjects.Tests.ps1'
   pull_request:
     branches: [main]
     paths:
       - '**/*.cs'
       - '**/*.csproj'
       - '**/*.sln'
+      - '**/*.props'
+      - '**/*.targets'
+      - 'build/**'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
       - 'nuget.config'
       - '.github/workflows/build-csharp-projects.yml'
+      - 'script/Select-CIProjects.ps1'
+      - 'script/tests/Select-CIProjects.Tests.ps1'
 
 jobs:
   build:
@@ -94,9 +104,19 @@ jobs:
             projects\apps\LDraw\LDraw\LDraw.csproj `
             projects\tests\TestWPF\TestWPF.csproj
 
+      # Use the complete immutable PR comparison; main and uncertain changes retain the full solution.
+      - name: Select affected projects
+        id: selection
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\script\Select-CIProjects.ps1
+
       # Match the build configuration so Debug-only local runtime package references stay excluded.
       - name: Restore
-        run: dotnet restore Rylogic.sln -p:Configuration=Release
+        if: steps.selection.outputs.should-build == 'true'
+        run: dotnet restore "${{ steps.selection.outputs.solution }}" -p:Configuration=Release
 
       - name: Build
-        run: dotnet build Rylogic.sln --no-restore -c Release
+        if: steps.selection.outputs.should-build == 'true'
+        run: dotnet build "${{ steps.selection.outputs.solution }}" --no-restore -c Release
