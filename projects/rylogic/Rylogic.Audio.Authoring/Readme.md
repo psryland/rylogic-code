@@ -71,8 +71,9 @@ edited sound and then `apply` once. Edits made during a publish wait for the nex
 ## Finding candidates
 
 "Find more candidates" asks an AI model, through the user's own GitHub Copilot CLI sign-in, to find new Freesound recordings for the selected
-sound. The model sees only the sound's catalog entry and the titles and notes of its accepted and rejected variants. It writes up to 4 search
-queries; the tool runs them through the Freesound API (which needs only the API credentials, not a connection), keeps CC0 and CC-BY sounds that the
+sound. The model sees only the sound's catalog entry, the titles and notes of its accepted and rejected variants, and any search terms typed beside
+the button. The terms are searched as given, and the model writes up to 4 more search queries that follow them. The tool runs the queries through the
+Freesound API (which needs only the API credentials, not a connection), keeps CC0 and CC-BY sounds that the
 project does not know yet, and asks the model to choose up to 5 of them. Each choice is added as an unheard variant. A search takes a minute or
 two. To enable it, install the Copilot CLI (`winget install GitHub.Copilot`), run `copilot` once to sign in, and restart the tool.
 
