@@ -451,6 +451,274 @@ namespace render_tests
 		fixture.m_errors.clear();
 		std::cout << "PASS directional cascades, filter sizes, shadow view caching, and cascade settings validation: MSAA " << samples << '\n';
 	}
+
+	// Verify that a live projection switch preserves caster/receiver depth comparisons on the GPU.
+	void LispsmShadowTests(api::ELight light_type)
+	{
+		// Match the orthographic fixture's framing at the receiver plane, but use a perspective camera to enable the warp.
+		Fixture fixture(1);
+		fixture.Quad(60, 0xFFFFFFFF, 45, nullptr, 0, 0xFFFFFFFF, false, true);
+		auto caster = fixture.Quad(40, 0xFFFFFFFF, 10, nullptr, 0, 0xFFFFFFFF, false, true);
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraViewRectAtDistanceSet(fixture.m_window, {100, 100}, 60.0f);
+		View3D_AmbientSet(fixture.m_window, 0xFF000000);
+		auto light = View3D_LightGet(fixture.m_window, 0);
+		light.m_type = light_type;
+		light.m_direction = {-0.8320503f, 0, -0.5547002f, 0};
+		light.m_position = {15, 0, -20, 1};
+		light.m_range = 100;
+		light.m_falloff = 0;
+		light.m_diffuse = 0xFFFFFFFF;
+		light.m_specular = 0xFF000000;
+		light.m_intensity = 1;
+		light.m_cast_shadow = 1;
+		light.m_cam_relative = FALSE;
+		light.m_on = TRUE;
+		View3D_LightSet(fixture.m_window, 0, light);
+
+		// Start with the default projection, then switch both ways to exercise the cached atlas.
+		auto settings = View3D_ShadowSettingsGet(fixture.m_window);
+		Require(settings.m_use_lispsm == TRUE, "New View3D windows must enable LiSPSM");
+		settings.m_atlas_size = 512;
+		settings.m_directional_resolution = 512;
+		settings.m_point_resolution = 128;
+		settings.m_cascade_count = 1;
+		for (auto warp : {TRUE, FALSE, TRUE})
+		{
+			// Removing the caster from the shadow pass must only brighten the pixels it actually shadows.
+			settings.m_use_lispsm = warp;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			Require(View3D_ShadowSettingsGet(fixture.m_window).m_use_lispsm == warp, "Shadow projection did not round trip");
+			auto shaded = fixture.Image();
+			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
+			auto unshaded = fixture.Image();
+			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
+			switch (light_type)
+			{
+				case api::ELight::Directional:
+				{
+					// The shadow on the receiver covers world X [-40,-20].
+					Require(RegionRed(shaded, 16, 34, 44, 84) < 0.5f * RegionRed(unshaded, 16, 34, 44, 84), "Projection lost the directional shadow");
+					break;
+				}
+				case api::ELight::Point:
+				{
+					// The shadow covers world X [-35,5] and crosses the -X/-Z cube boundary at X = -25 (pixel 32).
+					for (auto x = 25; x != 40; ++x)
+					{
+						// A light leak at the seam must fail even when the rest of the shadow is intact.
+						Require(RegionRed(shaded, x, x + 1, 44, 84) < 0.5f * RegionRed(unshaded, x, x + 1, 44, 84), "Point shadow leaked into a column crossing the cube seam");
+					}
+					break;
+				}
+				default:
+				{
+					// This fixture exercises only light types with a warp.
+					throw std::invalid_argument("Unsupported LiSPSM test light");
+				}
+			}
+			Require(std::abs(RegionRed(shaded, 90, 110, 44, 84) - RegionRed(unshaded, 90, 110, 44, 84)) < 0.02f, "Projection shadowed the lit region");
+		}
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
+	// Check the warp's texel distribution, receiver coverage, and invariance along light rays.
+	void LispsmProjectionTests()
+	{
+		// With light travelling along +X and the camera looking down -Z, a world Y interval measures density across the light.
+		using namespace pr;
+		using namespace pr::rdr12;
+		auto camera = ShadowCamera{m4x4::Identity(), 1, 64, v2(2, 2), 1000, false};
+		auto bounds = BBox(v4(0, 0, -32, 1), v4(60, 60, 32, 0));
+		Light light;
+		light.m_direction = v4::XAxis();
+		light.m_cast_shadow = 1;
+		ShadowSettings settings;
+		settings.m_cascade_count = 1;
+		ShadowViewSet standard, warped;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, warped);
+		settings.m_use_lispsm = false;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, standard);
+		Require(warped.m_views.size() == 1 && warped.m_views[0].m_atlas_rect == standard.m_views[0].m_atlas_rect, "LiSPSM changed the atlas allocation");
+		auto const& w2s = warped.m_views[0].m_w2s;
+		auto project = [&](v4 point)
+		{
+			// Light depth and map coordinates come from the same positive homogeneous denominator.
+			auto clip = w2s * point;
+			Require(clip.w > 0, "LiSPSM put a covered receiver behind the warp plane");
+			return clip / clip.w;
+		};
+		auto near_span = std::abs(project(v4(0, 1, -1, 1)).x);
+		auto far_span = std::abs(project(v4(0, 1, -64, 1)).x);
+		Require(near_span > 7 * far_span, "LiSPSM did not move texel density toward the camera");
+		auto const& uniform = standard.m_views[0].m_w2s;
+		Require(near_span > 7 * Length((uniform * v4::YAxis()).xy), "LiSPSM did not improve near density over the same standard tile");
+		for (auto dist : {1.0f, 64.0f})
+		{
+			// All slice corners fit; moving a point along its light ray changes only depth, monotonically.
+			for (auto sign : {-1.0f, 1.0f})
+			{
+				// The camera corners at this depth are at +/-dist along each camera axis.
+				auto a = project(v4(-dist, sign * dist, -dist, 1));
+				auto b = project(v4(+dist, sign * dist, -dist, 1));
+				Require(std::abs(a.x) <= 1.00001f && std::abs(a.y) <= 1.00001f, "LiSPSM clipped a slice corner");
+				Require(a.x == b.x && a.y == b.y && a.z < b.z, "LiSPSM changed the light ray or reversed its depth");
+			}
+		}
+
+		// Parallel light/view axes have no warp direction; use exactly the same projection as standard in that case.
+		light.m_direction = -v4::ZAxis();
+		settings.m_use_lispsm = true;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, warped);
+		settings.m_use_lispsm = false;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, standard);
+		Require(warped.m_views.size() == 1 && All(warped.m_views[0].m_w2s == standard.m_views[0].m_w2s), "LiSPSM did not use the standard projection for parallel axes");
+
+		// A camera at the point light has no preferred direction, so it uses standard cube faces.
+		light.m_type = ELight::Point;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, standard);
+		settings.m_use_lispsm = true;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, warped, true);
+		Require(warped.m_views.size() == 6 && standard.m_views.size() == 6, "Point light must keep all six faces");
+		for (auto i = 0; i != 6; ++i)
+		{
+			// Test both the generated projection and the raster depth policy.
+			Require(All(warped.m_views[i].m_w2s == standard.m_views[i].m_w2s) && !warped.m_views[i].m_clamp_depth && !warped.m_views[i].m_conservative_raster, "LiSPSM warped a point light at the camera");
+		}
+	}
+
+	// Check full cube coverage and texel density with the warped projections, including after atlas packing shrinks the tiles.
+	void PointLispsmProjectionTests()
+	{
+		// Put the camera to the left of the light and force six oversized requests into a small atlas.
+		using namespace pr;
+		using namespace pr::rdr12;
+		auto camera = ShadowCamera{m4x4::Identity(), 1, 64, v2(2, 2), 1000, false};
+		camera.m_c2w.pos = v4(-20, 6, 10, 1);
+		auto bounds = BBox(v4::Origin(), v4(60, 60, 60, 0));
+		Light light;
+		light.m_type = ELight::Point;
+		light.m_range = 50;
+		light.m_cast_shadow = 1;
+		ShadowSettings settings;
+		settings.m_atlas_size = 256;
+		settings.m_point_resolution = 256;
+		settings.m_filter_size = 7;
+		ShadowViewSet standard, warped, unsupported;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, unsupported, false);
+		BuildShadowViews({&light, 1}, bounds, camera, settings, warped, true);
+		settings.m_use_lispsm = false;
+		BuildShadowViews({&light, 1}, bounds, camera, settings, standard);
+		Require(warped.m_views.size() == 6 && standard.m_views.size() == 6 && unsupported.m_views.size() == 6, "Point light must keep all six faces");
+		for (auto f = 0; f != 6; ++f)
+		{
+			// Test both sides of shared edges and corners: each incident face must support its own full filter footprint.
+			auto const& view = warped.m_views[f];
+			auto size = view.m_atlas_rect.SizeX();
+			auto inset = 1.0f - (settings.m_filter_size + 2.0f) / size;
+			Require(view.m_atlas_rect == standard.m_views[f].m_atlas_rect && size < settings.m_point_resolution && !view.m_clamp_depth && view.m_conservative_raster, "Warp did not preserve allocation and depth clipping with conservative coverage");
+			Require(All(unsupported.m_views[f].m_w2s == standard.m_views[f].m_w2s) && unsupported.m_views[f].m_atlas_rect == view.m_atlas_rect && !unsupported.m_views[f].m_conservative_raster, "Point LiSPSM did not fall back to standard mapping without conservative rasterization");
+			for (auto x : {-1.0f, 0.0f, 1.0f})
+			{
+				// The two axes across each face cover the edge midpoints and corners as well as the face centre.
+				for (auto y : {-1.0f, 0.0f, 1.0f})
+				{
+					// Along each ray, the map coordinates stay fixed and the caster closer to the light writes a smaller depth.
+					auto axis = f / 2;
+					auto ray = v4::Zero();
+					ray[axis] = f % 2 == 0 ? 1.0f : -1.0f;
+					ray[(axis + 1) % 3] = x;
+					ray[(axis + 2) % 3] = y;
+					auto near_ = view.m_w2s * (0.51f * ray).w1();
+					auto far_ = view.m_w2s * (49.99f * ray).w1();
+					Require(near_.w > 0 && far_.w > 0, "Point warp put a cube ray behind its face");
+					near_ /= near_.w;
+					far_ /= far_.w;
+					Require(std::abs(near_.x) <= inset + 1e-5f && std::abs(near_.y) <= inset + 1e-5f, "Point warp lost filter-safe cube coverage");
+					Require(Length(near_.xy - far_.xy) < 1e-5f && 0 <= near_.z && near_.z < far_.z && far_.z <= 1, "Point warp changed the light ray or clipped its depth");
+				}
+			}
+		}
+
+		// Measure a short segment in the +Z face toward the camera and one with the same length on the opposite side.
+		auto span = [](m4x4 const& w2s, float x)
+		{
+			// The square tile's scale cancels when comparing projected lengths.
+			auto a = w2s * v4(x, 2, 10, 1);
+			auto b = w2s * v4(x + 0.1f, 2, 10, 1);
+			return Length(a.xy / a.w - b.xy / b.w);
+		};
+		auto const& view = warped.m_views[4].m_w2s;
+		auto near_span = span(view, -8);
+		Require(near_span > 1.5f * span(view, 8) && near_span > 1.1f * span(standard.m_views[4].m_w2s, -8), "Point warp did not improve texel density toward the camera");
+	}
+
+	// Check that the post in the reported camera view still shadows the ground when it straddles two texels.
+	void PointLispsmThinCasterTests()
+	{
+		// Match the demo's post, ground, lamp and reported camera pose. The post spans roughly [76.59, 77.39] in the warped +Y tile:
+		// it overlaps two texels, but neither centre is covered.
+		Fixture fixture(1);
+		auto add = [&](char const* script)
+		{
+			// Keep the script object alive until the fixture releases its window.
+			auto object = View3D_ObjectCreateLdrA(script, FALSE, nullptr, nullptr);
+			Require(object != nullptr, "Could not create the thin-caster test geometry");
+			fixture.m_objects.push_back(object);
+			View3D_WindowAddObject(fixture.m_window, object);
+			return object;
+		};
+		add("*Plane ground FFC0C0C0 { *Data {40 120} *AxisId {+3} *o2w {*pos {0 54 0}} }");
+		auto post = add("*Box post FF4080FF { *Data {0.16 0.16 2.4} *o2w {*pos {-1 24 1.2}} }");
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraPositionSet(fixture.m_window, {-0.311f, 35.690f, 4.129f, 1}, {-0.352f, 34.724f, 3.875f, 1}, {0, 0, 1, 0});
+		View3D_CameraViewRectAtDistanceSet(fixture.m_window, {100, 100}, 60.0f);
+		// Set absolute clip distances after framing, which changes the focus distance used to scale them.
+		View3D_CameraClipPlanesSet(fixture.m_window, 1, 140, api::EClipPlanes::Both);
+		View3D_AmbientSet(fixture.m_window, 0xFF202020);
+		auto light = View3D_LightGet(fixture.m_window, 0);
+		light.m_type = api::ELight::Point;
+		light.m_position = {-6, 8, 5, 1};
+		light.m_range = 120;
+		light.m_falloff = 0;
+		light.m_diffuse = 0xFFFFFFFF;
+		light.m_specular = 0xFF000000;
+		light.m_intensity = 1;
+		light.m_cast_shadow = 1;
+		light.m_cam_relative = FALSE;
+		light.m_on = TRUE;
+		View3D_LightSet(fixture.m_window, 0, light);
+
+		// Sample the ground along the ray through the post, away from its visible silhouette. Toggling only shadow casting keeps the
+		// post visible in both images, so its appearance cannot count as a shadow.
+		auto nss = View3D_WSPointToNSSPoint(fixture.m_window, {0.875f, 30, 0, 1});
+		auto pixel = View3D_NSSPointToSSPoint(fixture.m_window, {nss.x, nss.y});
+		auto px = static_cast<int>(pixel.x);
+		auto py = static_cast<int>(pixel.y);
+		Require(px >= 2 && px < ImageSize - 2 && py >= 2 && py < ImageSize - 2, "Ground probe is outside the fixture");
+		auto settings = View3D_ShadowSettingsGet(fixture.m_window);
+		settings.m_atlas_size = 512;
+		settings.m_point_resolution = 128;
+		for (auto warp : {FALSE, TRUE})
+		{
+			// The ground must receive some shadow from the post in either mode, including on GPUs that use the standard projection for both.
+			settings.m_use_lispsm = warp;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			auto shaded = fixture.Image();
+			View3D_ObjectFlagsSet(post, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
+			auto unshaded = fixture.Image();
+			View3D_ObjectFlagsSet(post, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
+			fixture.CheckErrors();
+			auto contrast = RegionRed(unshaded, px - 2, px + 3, py - 2, py + 3) - RegionRed(shaded, px - 2, px + 3, py - 2, py + 3);
+			if (contrast <= 0.002f)
+			{
+				// Include the measured contrast so an entirely missing shadow is distinguishable from weak filtering.
+				throw std::runtime_error(std::format("{}: ground shadow contrast {:.5f} at ({}, {})", warp ? "Point LiSPSM" : "Standard point mapping", contrast, px, py));
+			}
+		}
+		fixture.CheckDebugLayer();
+	}
 }
 
 namespace pr::unittests::view3d12
@@ -470,5 +738,30 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::DirectionalShadowTests(1);
 		render_tests::DirectionalShadowTests(4);
+	}
+	PRUnitTest(View3d12_LispsmShadows, Extended | Serial)
+	{
+		// Exercise the native settings API, the shadow pass and forward sampling together.
+		render_tests::LispsmShadowTests(pr::view3d::ELight::Directional);
+	}
+	PRUnitTest(View3d12_LispsmProjection, Quick)
+	{
+		// Measure the projection independently of rasterisation and shadow filtering.
+		render_tests::LispsmProjectionTests();
+	}
+	PRUnitTest(View3d12_PointLispsmShadows, Extended | Serial)
+	{
+		// Check for an actual shadow crossing the cube face boundary.
+		render_tests::LispsmShadowTests(pr::view3d::ELight::Point);
+	}
+	PRUnitTest(View3d12_PointLispsmProjection, Quick)
+	{
+		// Verify coverage and texel distribution using the packed view matrices.
+		render_tests::PointLispsmProjectionTests();
+	}
+	PRUnitTest(View3d12_PointLispsmThinCaster, Extended | Serial)
+	{
+		// Compare ground lighting with and without the post writing into the atlas.
+		render_tests::PointLispsmThinCasterTests();
 	}
 }

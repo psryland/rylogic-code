@@ -57,11 +57,11 @@ namespace pr::physics
 			HullKey m_key;
 		};
 
-		// Per-primitive surface counts, compact patch range, half of the largest cell height (for the dry early-out), and the first word of the
+		// Per-primitive cumulative surface counts, compact patch range, half of the largest cell height (for the dry early-out), and the first word of the
 		// primitive's sample visibility mask in the resident mask array (see buoyancy::HullPrimitivePlan). Mirrors HLSL BuoySurfPrimRecord.
 		struct PrimRecord
 		{
-			int m_count;
+			int m_sample_end;
 			int m_patch_begin;
 			int m_patch_count;
 			float m_half_cell_height;

@@ -26,6 +26,13 @@ namespace pr::rdr12
 
 	namespace
 	{
+		// True if the device supports conservative coverage for solid shadow triangles.
+		bool SupportsConservativeRaster(Renderer const& renderer)
+		{
+			// D3D12 tier 1 already covers non-degenerate triangles that miss texel centres.
+			return renderer.Features().Options.ConservativeRasterizationTier != D3D12_CONSERVATIVE_RASTERIZATION_TIER_NOT_SUPPORTED;
+		}
+
 		// Mix the bytes of 'value' into the running content hash 'h'. 'T' must not contain padding bytes.
 		// Mix one 64-bit word into a hash. The rotation carries high bits back into the low bits, so a change in any word keeps
 		// affecting the whole hash as later words are mixed in.
@@ -215,7 +222,7 @@ namespace pr::rdr12
 	}
 
 	// Compose the pipeline state for one shadow draw.
-	void RenderSmap::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, Material const& material, MaterialPass const& pass, bool clamp_depth, bool population) const
+	void RenderSmap::ComposePipeline(PipeStateDesc& desc, Nugget const& nugget, Material const& material, MaterialPass const& pass, bool clamp_depth, bool conservative_raster, bool population) const
 	{
 		// The material selects its shaders for the nugget's geometry. Clamped views keep casters in front of the near plane, at depth 0.
 		ApplyGeometryPipeline(desc, nugget);
@@ -227,6 +234,12 @@ namespace pr::rdr12
 
 		pass.SelectPipeline(MaterialPipelineContext{ .m_step_id = m_step_id, .m_material = material, .m_nugget = nugget }, desc);
 		desc.Apply(PSO<EPipeState::DepthClipEnable>(clamp_depth ? FALSE : TRUE));
+
+		// Solid triangles can write depth wherever they overlap a texel. D3D12 does not support this for lines, points or wireframes.
+		auto conservative = conservative_raster && desc.Get<EPipeState::TopologyType>() == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && desc.Get<EPipeState::FillMode>() == D3D12_FILL_MODE_SOLID;
+		if (conservative)
+			desc.Apply(PSO<EPipeState::ConservativeRaster>(D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON));
+
 		if (!population)
 			return;
 
@@ -245,10 +258,17 @@ namespace pr::rdr12
 		desc.Apply(PSO<EPipeState::VS>(skinned ? shader_code::shadow_map_skinned_population_vs : shader_code::shadow_map_population_vs));
 	}
 
-	// Add the pipeline states of the draw list and the scene's populations, for both depth clip modes
+	// Add the shadow pipeline states of the draw list and the scene's populations
 	void RenderSmap::CollectPipelines(std::vector<PipeStateDesc>& descs) const
 	{
-		// Add the states of one draw. Which views clamp depth depends on the camera and lights, so both modes are added.
+		// Prepare the clipping and coverage rules a view can select on this device.
+		auto const conservative_supported = SupportsConservativeRaster(rdr());
+		// The shadow pass uses only these combinations of clipping and coverage.
+		struct RasterMode
+		{
+			bool m_clamp_depth;
+			bool m_conservative;
+		};
 		auto add = [&](Nugget const& nugget, Material const& material, bool population)
 		{
 			// Draws without a shadow pass are skipped, as in 'Execute'
@@ -256,10 +276,14 @@ namespace pr::rdr12
 			if (pass == nullptr)
 				return;
 
-			for (auto clamp_depth : { false, true })
+			for (auto mode : { RasterMode{}, RasterMode{.m_clamp_depth = true}, RasterMode{.m_conservative = true} })
 			{
+				// The conservative variant is only valid on devices that support it.
+				if (mode.m_conservative && !conservative_supported)
+					continue;
+
 				auto desc = m_default_pipe_state;
-				ComposePipeline(desc, nugget, material, *pass, clamp_depth, population);
+				ComposePipeline(desc, nugget, material, *pass, mode.m_clamp_depth, mode.m_conservative, population);
 				descs.push_back(desc);
 			}
 		};
@@ -311,6 +335,10 @@ namespace pr::rdr12
 			}
 			else
 			{
+				// Switch projection modes together, even for cascades whose normal refresh is deferred.
+				if (settings.m_use_lispsm != m_settings.m_use_lispsm)
+					m_cache.Invalidate();
+
 				m_settings = settings;
 			}
 		}
@@ -481,7 +509,7 @@ namespace pr::rdr12
 		};
 
 		// Choose views for the shadow-casting lights and pack them into the atlas
-		BuildShadowViews(scn().ResolvedLights(), caster_bounds, camera, m_settings, m_views);
+		BuildShadowViews(scn().ResolvedLights(), caster_bounds, camera, m_settings, m_views, SupportsConservativeRaster(rdr()));
 
 		// Decide which views need rendering this frame
 		FindDirtyViews(elements);
@@ -502,6 +530,7 @@ namespace pr::rdr12
 			view_hashes[v] = HashSeed;
 			HashMix(view_hashes[v], view.m_w2s);
 			HashMix(view_hashes[v], view.m_clamp_depth);
+			HashMix(view_hashes[v], view.m_conservative_raster);
 			hashes[v] = HashSeed;
 
 			// Clamped views also see casters in front of their near plane
@@ -765,14 +794,19 @@ namespace pr::rdr12
 			bound_pipe_state = desc;
 		};
 
-		// Render the views in batches, one viewport per view in the batch. Depth clamping is part of the pipeline state,
-		// so a batch only contains views with the same clamp mode.
+		// Render the views in batches, one viewport per view. Every view in a batch shares its depth clipping and raster coverage rules.
 		auto const count = isize(views);
 		for (int batch_beg = 0, batch_end = 0; batch_beg != count; batch_beg = batch_end)
 		{
-			// Extend the batch while the views share a clamp mode
+			// Extend the batch while the views can share one pipeline.
 			auto const clamp_depth = views[batch_beg].m_clamp_depth;
-			for (batch_end = batch_beg + 1; batch_end != count && batch_end - batch_beg != ShadowViewBatchSize && views[batch_end].m_clamp_depth == clamp_depth; ++batch_end) {}
+			auto const conservative_raster = views[batch_beg].m_conservative_raster;
+			for (batch_end = batch_beg + 1; batch_end != count && batch_end - batch_beg != ShadowViewBatchSize; ++batch_end)
+			{
+				// The next view needs a separate batch if either raster rule differs.
+				if (views[batch_end].m_clamp_depth != clamp_depth || views[batch_end].m_conservative_raster != conservative_raster)
+					break;
+			}
 
 			// Set one viewport and scissor rect per view. The viewport index in the shader is relative to 'batch_beg'.
 			{
@@ -836,7 +870,7 @@ namespace pr::rdr12
 
 				// Set the pipeline state and geometry
 				auto desc = m_default_pipe_state;
-				ComposePipeline(desc, nugget, material, *pass, clamp_depth, false);
+				ComposePipeline(desc, nugget, material, *pass, clamp_depth, conservative_raster, false);
 
 				m_cmd_list.IASetPrimitiveTopology(nugget.m_topo);
 				m_cmd_list.IASetVertexBuffers(0U, { vb_view, 1 });
@@ -924,7 +958,7 @@ namespace pr::rdr12
 
 						// Set the pipeline state and geometry
 						auto desc = m_default_pipe_state;
-						ComposePipeline(desc, nugget, material, *pass, clamp_depth, true);
+						ComposePipeline(desc, nugget, material, *pass, clamp_depth, conservative_raster, true);
 
 						m_cmd_list.IASetPrimitiveTopology(nugget.m_topo);
 						m_cmd_list.IASetVertexBuffers(0U, { &nugget.m_model->m_vb_view, 1 });

@@ -26,6 +26,7 @@ namespace pr::rdr12
 			x(FillMode              , RasterizerState.FillMode              )\
 			x(CullMode              , RasterizerState.CullMode              )\
 			x(DepthClipEnable       , RasterizerState.DepthClipEnable       )\
+			x(ConservativeRaster    , RasterizerState.ConservativeRaster    )\
 			x(DepthEnable           , DepthStencilState.DepthEnable         )\
 			x(DepthWriteMask        , DepthStencilState.DepthWriteMask      )\
 			x(DepthFunc             , DepthStencilState.DepthFunc           )\

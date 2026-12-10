@@ -1275,6 +1275,9 @@ namespace Rylogic.Gfx
 			/// <summary>Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.</summary>
 			public float MinCasterRadiusRatio;
 
+			/// <summary>Enabled by default. Warp directional cascades and, on GPUs with conservative rasterization, point light cube faces for perspective cameras. Spot projections are unchanged.</summary>
+			public bool UseLiSPSM;
+
 			/// <summary>Default shadow settings</summary>
 			public static ShadowSettings Default()
 			{
@@ -1297,6 +1300,7 @@ namespace Rylogic.Gfx
 					CacheViews = true,
 					FarCascadeRefreshInterval = 0,
 					FullRateCascadeCount = 1,
+					UseLiSPSM = true,
 				};
 			}
 		}

@@ -14,6 +14,10 @@ namespace view3d_test
 	std::unique_ptr<IDemo> CreateUiGalleryDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateHitTestDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateShadowsDemo(DemoContext const& ctx);
+	// Create the directional shadow projection comparison scene.
+	std::unique_ptr<IDemo> CreateLispsmDemo(DemoContext const& ctx);
+	// Create the point-light shadow projection comparison scene.
+	std::unique_ptr<IDemo> CreatePointLispsmDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateSkyboxDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateUnderwaterDemo(DemoContext const& ctx);
 	std::unique_ptr<IDemo> CreateAmbientOcclusionDemo(DemoContext const& ctx);
@@ -26,12 +30,14 @@ namespace view3d_test
 	std::unique_ptr<IDemo> CreateExclusionZonesDemo(DemoContext const& ctx);
 
 	// All demos, in menu order
-	static std::array<DemoInfo, 14> const s_catalogue =
+	static std::array<DemoInfo, 16> const s_catalogue =
 	{{
 		{L"Scene", "audio_box", L"Spatial Audio", L"A tone plays from the rotating box. O toggles occlusion. E/R/T/Space change the step mode.", &CreateAudioBoxDemo},
 		{L"Scene", "ui_gallery", L"UI Gallery", L"The view3d UI controls. The slider changes the size of the box.", &CreateUiGalleryDemo},
 		{L"Scene", "hit_test", L"Hit Testing", L"Shift+Left Click on an object to move the coordinate frame to the hit point.", &CreateHitTestDemo},
 		{L"Lighting", "shadows", L"Shadows", L"Shadow casting from directional, point, and spot lights. Use the controls to change the light and shadow settings.", &CreateShadowsDemo},
+		{L"Lighting", "lispsm", L"LiSPSM Comparison", L"Compare standard and warped shadows from a low camera at a fixed atlas resolution.", &CreateLispsmDemo},
+		{L"Lighting", "lispsm_point", L"Point Light LiSPSM", L"Compare standard and warped point-light shadows with six fixed-resolution cube faces.", &CreatePointLispsmDemo},
 		{L"Lighting", "skybox", L"Sky and Reflections", L"Cube map and procedural skies, with optional environment map reflections on the spheres.", &CreateSkyboxDemo},
 		{L"Effects", "underwater", L"Underwater", L"The underwater post effect, with a water surface plane at a controllable height.", &CreateUnderwaterDemo},
 		{L"Effects", "ambient_occlusion", L"Ambient Occlusion", L"Screen-space ambient occlusion on creases and contacts. The glass pane must not be darkened.", &CreateAmbientOcclusionDemo},

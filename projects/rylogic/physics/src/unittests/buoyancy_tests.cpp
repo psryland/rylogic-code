@@ -943,7 +943,23 @@ namespace pr::physics::tests
 			auto mass_properties = MassProperties{};
 			auto model_to_com = v4::Zero();
 			auto const* compound = builder.BuildShape(compound_data, mass_properties, model_to_com);
-			collision::Shape const* shapes[] = {&box.m_base, &sphere.m_base, &poly.m_base, compound};
+
+			// Leading, middle and trailing hidden primitives have equal cumulative ends and must own no sample ordinals.
+			auto hidden_builder = ShapeBuilder{};
+			hidden_builder.AddShape(collision::ShapeSphere(0.15f));
+			hidden_builder.AddShape(collision::ShapeBox(v4{2,2,2,0}));
+			hidden_builder.AddShape(collision::ShapeSphere(0.2f));
+			hidden_builder.AddShape(collision::ShapeSphere(0.5f, m4x4::Translation(3, 0, 0)));
+			hidden_builder.AddShape(collision::ShapeSphere(0.1f, m4x4::Translation(3, 0, 0)));
+			auto hidden_data = byte_data<16>{};
+			auto const* hidden_compound = hidden_builder.BuildShape(hidden_data, mass_properties, model_to_com);
+			auto const hidden_plans = buoyancy::BuildHullSurfacePlans(*hidden_compound, surface::SamplePolicy::Fixed(0.035f));
+			PR_EXPECT(hidden_plans.size() == 5);
+			PR_EXPECT(hidden_plans[0].m_plan.m_count == 0 && hidden_plans[1].m_plan.m_count != 0);
+			PR_EXPECT(hidden_plans[2].m_plan.m_count == 0 && hidden_plans[3].m_plan.m_count != 0 && hidden_plans[4].m_plan.m_count == 0);
+
+			// Retain the existing dense streaming cases and add empty primitive ranges without changing their sample spacing.
+			collision::Shape const* shapes[] = {&box.m_base, &sphere.m_base, &poly.m_base, compound, hidden_compound};
 			PR_EXPECT(surface::BuildPlan(box.m_base, surface::SampleRequest::Fixed(0.035f)).m_count > 32768);
 
 			// Run one dynamic target at a time so contact forces cannot contaminate surface diagnostics.
