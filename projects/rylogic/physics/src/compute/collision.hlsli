@@ -46,7 +46,8 @@
 //     Cylinder vs Triangle
 //     Cylinder vs Polytope
 //
-//   Cylinder vs Sphere and Cylinder vs Line use GJK with margins. Cylinder vs Cylinder uses GJK + EPA.
+//   Cylinder vs Sphere and Cylinder vs Line use GJK with margins. Cylinder vs Cylinder uses cheap exact tests (separation, exactly parallel axes,
+//   crossed sides) and falls back to GJK + EPA for the remaining poses.
 #ifndef PR_PHYSICS_COLLISION_HLSLI
 #define PR_PHYSICS_COLLISION_HLSLI
 #include "pr/hlsl/core.hlsli"
@@ -2082,6 +2083,262 @@ odr bool CylinderVsTriangle(
 	return true;
 }
 
+// ---- Cylinder vs Cylinder ----
+// Cheap exact tests settle most cylinder pairs. The remaining pairs use GJK + EPA. See include/pr/collision/col_cylinder_vs_cylinder.h for details.
+
+// Outcome of 'CylinderPairClassify'
+static const int CylinderPairUnknown = 0;   // No cheap test applies; use GJK + EPA
+static const int CylinderPairSeparated = 1; // The cylinders are proven apart
+static const int CylinderPairContact = 2;   // The exact penetration axis and depth are known
+
+// Return the extent of a cylinder (unit axis 'u', half length 'h', radius 'r') along the unit direction 'n'. Symmetric in 'n'.
+odr float CylinderPairSupport(float3 u, float h, float r, float3 n)
+{
+	// The cap contributes along the axis and the rim contributes perpendicular to it.
+	// The rim term uses |u x n| rather than sqrt(1 - (u.n)^2) because the latter loses all precision when 'n' is nearly parallel to 'u'.
+	return h * abs(dot(u, n)) + r * length(cross(u, n));
+}
+
+// Return the point of a cylinder (centre 'c', unit axis 'u', half length 'h', radius 'r') that is furthest along the unit direction 'n'.
+// Where that point is not unique (a cap face or a side line facing 'n'), return the one nearest to 'hint'. Faces within 'tol' of facing 'n' count as facing it.
+odr float3 CylinderPairSupportPoint(float3 c, float3 u, float h, float r, float3 n, float3 hint, float tol)
+{
+	// Position along the axis: the cap furthest along 'n', or the point level with 'hint' when a side line faces 'n'
+	float a = dot(u, n);
+	float s = h * abs(a) > tol ? (a < 0 ? -h : +h) : clamp(dot(hint - c, u), -h, h);
+
+	// Position across the axis: the rim point furthest along 'n', or the cap point nearest 'hint' when a cap faces 'n'
+	float3 n_perp = n - a * u;
+	float n_perp_len = length(n_perp);
+	if (r * n_perp_len > tol)
+		return c + s * u + (r / n_perp_len) * n_perp;
+
+	float3 q = hint - c;
+	q -= dot(q, u) * u;
+	float q_len = length(q);
+	return c + s * u + (q_len > r ? r / q_len : 1.0f) * q;
+}
+
+// Return how far the point 'x' lies inside a cylinder: the radius of the largest ball about 'x' that the cylinder contains. Not positive outside.
+odr float CylinderPairInterior(float3 c, float3 u, float h, float r, float3 x)
+{
+	// The ball is limited by the nearer cap plane or by the side
+	float3 q = x - c;
+	float axial = dot(q, u);
+	return min(h - abs(axial), r - length(q - axial * u));
+}
+
+// Return the unit direction from the point 'x' to the nearest point of the infinite line through 'c' along the unit axis 'u'. Zero when 'x' is on the line.
+odr float3 CylinderPairRadial(float3 c, float3 u, float3 x, float tol)
+{
+	// Remove the component along the axis
+	float3 q = c - x;
+	q -= dot(q, u) * u;
+	float q_len = length(q);
+	return q_len > tol ? q / q_len : float3(0, 0, 0);
+}
+
+// The number of steps 'CylinderPairSideAxis' takes. Matches 'SideAxisSteps' in col_cylinder_vs_cylinder.h.
+static const int CylinderPairSideAxisSteps = 8;
+
+// Return the contact normal for a rim or cap of cylinder 'pt' pressed into the side of cylinder 'ax': the direction perpendicular to the axis of 'ax'
+// with the smallest overlap. 'seed' is the point of the axis of 'pt' nearest to the axis of 'ax'. Zero when the normal is undefined.
+odr float3 CylinderPairSideAxis(float3 c_pt, float3 u_pt, float h_pt, float r_pt, float3 c_ax, float3 u_ax, float3 seed, float tol)
+{
+	// The directions perpendicular to the axis of 'ax' are n(t) = cos(t) n0 + sin(t) n1, where 'n0' points from the axis of 'ax' toward 'seed'.
+	// See 'SideAxis' in col_cylinder_vs_cylinder.h for details.
+	float3 n0 = -CylinderPairRadial(c_ax, u_ax, seed, tol);
+	if (dot(n0, n0) == 0)
+		return float3(0, 0, 0);
+
+	float3 n1 = cross(u_ax, n0);
+	float3 d = c_pt - c_ax;
+	float a0 = dot(u_pt, n0);
+	float a1 = dot(u_pt, n1);
+	float d0 = dot(d, n0);
+	float d1 = dot(d, n1);
+	float3 x0 = cross(u_pt, n0);
+	float3 x1 = cross(u_pt, n1);
+
+	// Minimise the overlap by Newton steps on its derivative, falling back to bisection when a step leaves the bracket around the minimum
+	float lo = -1.5707963f;
+	float hi = +1.5707963f;
+	float t = 0.0f;
+	for (int i = 0; i != CylinderPairSideAxisSteps; ++i)
+	{
+		// The terms of the overlap at 't'. 'ap' and 'dp' are the derivatives of 'a' and d.n with respect to 't'.
+		float cs = cos(t);
+		float sn = sin(t);
+		float a = cs * a0 + sn * a1;
+		float ap = cs * a1 - sn * a0;
+		float dn = cs * d0 + sn * d1;
+		float dp = cs * d1 - sn * d0;
+		float k = length(cs * x0 + sn * x1);
+
+		// The first and second derivatives of the overlap. The rim terms are dropped where 'k' is too small to divide by.
+		float f1 = h_pt * (a < 0 ? -1.0f : +1.0f) * ap - dp;
+		float f2 = -h_pt * abs(a) + dn;
+		if (k > 1e-6f)
+		{
+			f1 -= r_pt * a * ap / k;
+			f2 += r_pt * ((a * a - ap * ap) / k - a * a * ap * ap / (k * k * k));
+		}
+
+		// Shrink the bracket, then take the Newton step if it stays inside (with slack for rounding), otherwise bisect
+		if (f1 < 0)
+			lo = t;
+		else
+			hi = t;
+
+		float t_newton = f2 > 0 ? t - f1 / f2 : lo - 1.0f;
+		t = t_newton >= lo - 1e-6f && t_newton <= hi + 1e-6f ? t_newton : 0.5f * (lo + hi);
+	}
+	return cos(t) * n0 + sin(t) * n1;
+}
+
+// Classify a cylinder pair from the centres 'ca'/'cb', unit axes 'ua'/'ub', half lengths 'ha'/'hb' and radii 'ra'/'rb' (world space).
+// On 'CylinderPairContact', 'axis' is the unit penetration axis from A toward B and 'depth' is the exact penetration depth.
+odr int CylinderPairClassify(float3 ca, float3 ua, float ha, float ra, float3 cb, float3 ub, float hb, float rb, out_(float3) axis, out_(float) depth)
+{
+	// Shared terms. 'tol' bounds the rounding error of the few products below (a generous multiple of float epsilon times the size of the problem).
+	axis = float3(0, 0, 1);
+	depth = 0;
+	float3 d = cb - ca;
+	float r_sum = ra + rb;
+	float da = dot(d, ua);
+	float3 cross_ab = cross(ua, ub);
+	float k_sq = dot(cross_ab, cross_ab);
+	float tol = 32.0f * 1.1920929e-7f * (length(d) + ha + hb + r_sum);
+
+	// Exactly parallel axes. The Minkowski difference is a cylinder with the summed half lengths and radii,
+	// so the depth is the smaller of the cap depth and the side depth.
+	if (k_sq == 0)
+	{
+		// Separation along the axis or across it is exact
+		float axial = ha + hb - abs(da);
+		float3 d_perp = d - da * ua;
+		float rho = length(d_perp);
+		float radial = r_sum - rho;
+		if (axial < -tol || radial < -tol)
+			return CylinderPairSeparated;
+		if (axial < 0 || radial < 0)
+			return CylinderPairUnknown;
+
+		// Use the shallower direction. Centres too close to fix its sign are left to GJK.
+		if (axial <= radial)
+		{
+			if (abs(da) <= tol)
+				return CylinderPairUnknown;
+
+			axis = (da < 0 ? -1.0f : +1.0f) * ua;
+			depth = axial;
+			return CylinderPairContact;
+		}
+		if (rho <= tol)
+			return CylinderPairUnknown;
+
+		axis = d_perp / rho;
+		depth = radial;
+		return CylinderPairContact;
+	}
+
+	// The closest points of the two axis segments. They seed the candidate axes and choose between equally deep witness points.
+	float2 t = ClosestPoint_SegmentToSegment(float4(ca, 0), float4(ua, 0), ha, float4(cb, 0), float4(ub, 0), hb);
+	float3 pa = ca + t.x * ua;
+	float3 pb = cb + t.y * ub;
+
+	// Candidate penetration axes, one per kind of contact: side vs side (the common normal of the axes), a cap face vs anything (each cap normal),
+	// a rim or cap pressed into a side (the direction perpendicular to one cylinder's axis with the smallest overlap), and the line between the closest points.
+	// Zero vectors are skipped.
+	float3 pab = pb - pa;
+	float pab_len = length(pab);
+	float3 candidates[6];
+	candidates[0] = pab_len != 0 ? pab / pab_len : float3(0, 0, 0);
+	candidates[1] = cross_ab / sqrt(k_sq);
+	candidates[2] = ua;
+	candidates[3] = ub;
+	candidates[4] = CylinderPairSideAxis(ca, ua, ha, ra, cb, ub, pa, tol);
+	candidates[5] = CylinderPairSideAxis(cb, ub, hb, rb, ca, ua, pb, tol);
+
+	// Every candidate is a separating-axis test, and the overlap along the best one is an upper bound on the depth.
+	// Each overlap is oriented so that it moves B away from A along the axis.
+	float3 best_axis = float3(0, 0, 0);
+	float best_overlap = 3.402823466e+38f;
+	float best_dist = 0;
+	for (int i = 0; i != 6; ++i)
+	{
+		// Skip degenerate candidates
+		float3 n = candidates[i];
+		if (dot(n, n) == 0)
+			continue;
+
+		float dn = dot(d, n);
+		float overlap = CylinderPairSupport(ua, ha, ra, n) + CylinderPairSupport(ub, hb, rb, n) - abs(dn);
+		if (overlap < -tol)
+			return CylinderPairSeparated;
+		if (overlap >= best_overlap)
+			continue;
+
+		best_axis = (dn < 0 ? -1.0f : +1.0f) * n;
+		best_overlap = overlap;
+		best_dist = abs(dn);
+	}
+
+	// Touching pairs, and axes whose direction from A to B is too close to call, are left to GJK
+	if (best_overlap < 0 || best_dist <= tol)
+		return CylinderPairUnknown;
+
+	// The overlap is the exact depth when a point of one cylinder lies at least that far inside the other: no shorter translation can move
+	// that point out, so no shorter translation can separate the cylinders. This holds even if 'best_axis' carries rounding error.
+	float3 wa = CylinderPairSupportPoint(ca, ua, ha, ra, best_axis, pb, tol);
+	float3 wb = CylinderPairSupportPoint(cb, ub, hb, rb, -best_axis, pa, tol);
+	float room = max(CylinderPairInterior(cb, ub, hb, rb, wa), CylinderPairInterior(ca, ua, ha, ra, wb));
+	if (room < best_overlap - tol)
+		return CylinderPairUnknown;
+
+	axis = best_axis;
+	depth = best_overlap;
+	return CylinderPairContact;
+}
+
+// Cylinder 'a' vs cylinder 'b'. Returns the contact with the axis from A toward B.
+odr bool CylinderVsCylinder(
+	in_(GpuShape) cyl_a, float4x4 a2w_,
+	in_(GpuShape) cyl_b, float4x4 b2w_,
+	in_(StructuredBuffer<float4>) verts,
+	out_(GpuContact) out_contact,
+	out_(int) out_gjk_iters, out_(int) out_epa_iters)
+{
+	// Shape frames include each shape's offset. The cylinder axis is the shape's Z axis.
+	ContactClear(out_contact);
+	out_gjk_iters = 0;
+	out_epa_iters = 0;
+	float4x4 a2w = mul(cyl_a.s2rb, a2w_);
+	float4x4 b2w = mul(cyl_b.s2rb, b2w_);
+
+	// Use the cheap result when there is one, otherwise GJK + EPA
+	float3 axis;
+	float depth;
+	int result = CylinderPairClassify(a2w[3].xyz, a2w[2].xyz, cyl_a.data.x, cyl_a.data.y, b2w[3].xyz, b2w[2].xyz, cyl_b.data.x, cyl_b.data.y, axis, depth);
+	switch (result)
+	{
+		case CylinderPairSeparated:
+		{
+			return false;
+		}
+		case CylinderPairContact:
+		{
+			FindContactManifold(cyl_a, a2w, cyl_b, b2w, float4(axis, 0), depth, verts, out_contact);
+			return true;
+		}
+		case CylinderPairUnknown:
+		default:
+		{
+			return GjkCollide(cyl_a, a2w_, cyl_b, b2w_, verts, out_contact, out_gjk_iters, out_epa_iters);
+		}
+	}
+}
+
 // ---- Collision Dispatch ----
 odr bool CollideShapes(
 	in_(GpuShape) a, float4x4 a2w,
@@ -2157,7 +2414,7 @@ odr bool CollideShapes(
 		case SHAPE_CYLINDER:
 		{
 			// Flat-faced partners use the cylinder SAT. Sphere and line partners add their radius analytically to avoid EPA on their curved surfaces.
-			// Cylinder vs cylinder uses GJK + EPA.
+			// Cylinder vs cylinder uses cheap exact tests where they apply, otherwise GJK + EPA.
 			int epa_iters = 0;
 			switch (sa.type)
 			{
@@ -2166,7 +2423,7 @@ odr bool CollideShapes(
 				case SHAPE_LINE:     hit = ConvexVsLine(sb, wb, sa, wa, verts, out_contact, gjk_iters); break;
 				case SHAPE_TRIANGLE: hit = CylinderVsTriangle(sb, wb, sa, wa, verts, out_contact); break;
 				case SHAPE_POLYTOPE: hit = CylinderVsPolytope(sb, wb, sa, wa, verts, faces, edges, out_contact); break;
-				case SHAPE_CYLINDER: hit = GjkCollide(sa, wa, sb, wb, verts, out_contact, gjk_iters, epa_iters); break;
+				case SHAPE_CYLINDER: hit = CylinderVsCylinder(sa, wa, sb, wb, verts, out_contact, gjk_iters, epa_iters); break;
 			}
 			break;
 		}

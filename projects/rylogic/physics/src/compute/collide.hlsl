@@ -545,10 +545,10 @@ void CollidePairCylinderVsCylinder(uint pair_index)
 	float4x4 a2w, b2w;
 	LoadPair(pair_index, pair, shape_a, shape_b, a2w, b2w);
 
-	// Same-type bins keep the broadphase order, so GjkCollide returns the axis from A toward B directly.
+	// Same-type bins keep the broadphase order, so the contact axis points from A toward B directly.
 	int gjk_iters = 0, epa_iters = 0;
 	GpuContact col;
-	bool hit = GjkCollide(shape_a, a2w, shape_b, b2w, g_verts, col, gjk_iters, epa_iters);
+	bool hit = CylinderVsCylinder(shape_a, a2w, shape_b, b2w, g_verts, col, gjk_iters, epa_iters);
 	StoreCollisionResult(pair, shape_a, shape_b, hit, col);
 }
 
