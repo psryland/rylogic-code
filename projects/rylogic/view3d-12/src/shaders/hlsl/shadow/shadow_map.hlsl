@@ -49,7 +49,7 @@ PSIn_ShadowMap VSShadowMap(VSIn In, uint instance_id :SV_InstanceID)
 	// Transform
 	float4 os_vert = mul(In.vert, g_nugget.m2o);
 	float4 ws_vert = mul(os_vert, g_nugget.o2w);
-	Out.ss_vert = mul(ws_vert, g_shadow_views[view].w2s);
+	Out.ss_vert = mul(ws_vert - g_shadow_views[view].ws_origin, g_shadow_views[view].rw2s);
 
 	// Tinting and per vertex colour
 	Out.diff = In.diff * g_nugget.tint;
@@ -79,7 +79,7 @@ PSIn_ShadowMap PlacePopulationShadowVertex(VSIn In, float4 os_vert, View3DPopula
 
 	// Place the vertex with the element's object transform and the instance transform, then project into the shadow view
 	float4 ws_vert = View3DPopulationTransform(inst, mul(os_vert, g_nugget.o2w));
-	Out.ss_vert = mul(ws_vert, g_shadow_views[view].w2s);
+	Out.ss_vert = mul(ws_vert - g_shadow_views[view].ws_origin, g_shadow_views[view].rw2s);
 
 	// Tinting, alpha cut-out texture coordinates, and the LOD transition dither
 	Out.diff = In.diff * g_nugget.tint * View3DPopulationTint(inst);

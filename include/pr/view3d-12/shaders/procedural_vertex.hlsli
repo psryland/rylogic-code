@@ -120,9 +120,11 @@ struct View3DShadowDrawViews
 };
 
 // Stock shadow view data consumed by a procedural ShadowMap vertex wrapper. Bind as 'StructuredBuffer<View3DShadowView>'.
+// Project a world position 'ws' with 'mul(ws - ws_origin, rw2s)'.
 struct View3DShadowView
 {
-	row_major float4x4 w2s;
+	row_major float4x4 rw2s;
+	float4 ws_origin;
 	float4 atlas_rect;
 	float4 bias;
 };
@@ -191,7 +193,7 @@ View3DShadowVertexOut View3DProceduralShadowVertex(
 	// Match the stock shadow view selection, tint, and texture-coordinate contract.
 	View3DShadowVertexOut output = (View3DShadowVertexOut)0;
 	uint view = draw.views[instance_id / 4][instance_id % 4];
-	output.ss_vert = mul(View3DProceduralWorldPosition(ms_vert, nugget.m2o, nugget.o2w), views[view].w2s);
+	output.ss_vert = mul(View3DProceduralWorldPosition(ms_vert, nugget.m2o, nugget.o2w) - views[view].ws_origin, views[view].rw2s);
 	output.diff = diff * nugget.tint;
 	output.tex0 = mul(float4(tex0, 0, 1), nugget.tex2surf0).xy;
 	output.dither = nugget.dither;

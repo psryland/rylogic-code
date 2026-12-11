@@ -41,17 +41,19 @@ namespace render_tests
 		struct View
 		{
 			pr::m4x4 m_w2s;
+			pr::v4 m_ws_origin;
 			pr::v4 m_rect;
 			pr::v4 m_bias;
 		};
-		static_assert(sizeof(View) == 96);
+		static_assert(sizeof(View) == 112);
 		auto views = std::array<View, case_count * 3>{};
 		for (UINT c = 0; c != case_count; ++c)
 		{
 			// The second view has half the resolution and twice the world coverage; a third view exercises overlapping blend bands.
+			// A zero origin makes each 'm_w2s' an ordinary world to clip transform.
 			auto filter = c < 9 ? 5.0f : 7.0f;
-			auto fine = View{pr::m4x4::Identity(), {0.5f, 1, 0, 0}, {0, filter, 0, 0}};
-			auto coarse = View{pr::m4x4{{0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}, {0.25f, 0.5f, 0.5f, 0}, {0, filter, 0, 0}};
+			auto fine = View{pr::m4x4::Identity(), {}, {0.5f, 1, 0, 0}, {0, filter, 0, 0}};
+			auto coarse = View{pr::m4x4{{0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}, {}, {0.25f, 0.5f, 0.5f, 0}, {0, filter, 0, 0}};
 			views[3 * c] = fine;
 			views[3 * c + 1] = coarse;
 			views[3 * c + 2] = coarse;
@@ -523,6 +525,154 @@ namespace render_tests
 		fixture.CheckDebugLayer();
 	}
 
+	// Verify that the warped directional view's normal offset is measured in its own texels, so a grazing shadow keeps its true length.
+	void LispsmShadowLengthTest()
+	{
+		// A ground plane seen at a grazing angle under a low sun crossing the view gives a strongly warped view, like a landscape camera.
+		// The receiver is the plane z = -60 with normal +Z. The camera is just above it and looks along +Y.
+		Fixture fixture(1);
+		auto ground = fixture.Quad(60, 0xFFFFFFFF, 200, nullptr, 0, 0xFFFFFFFF, false, true);
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraViewRectAtDistanceSet(fixture.m_window, {100, 100}, 100.0f);
+		View3D_CameraClipPlanesSet(fixture.m_window, 0.5f, 400, api::EClipPlanes::Both);
+		View3D_CameraPositionSet(fixture.m_window, {0, -60, -52, 1}, {0, 0, -60, 1}, {0, 0, 1, 0});
+		View3D_AmbientSet(fixture.m_window, 0xFF000000);
+
+		// A vertical wall near the camera, 3 units tall and facing the sun, casts a shadow about 10.5 units long towards -X.
+		auto normal = api::Vec4{1, 0, 0, 0};
+		api::Vertex verts[] =
+		{
+			{{8,-40,-60,1}, normal, {}, 0xFFFFFFFF, 0},
+			{{8,-30,-60,1}, normal, {}, 0xFFFFFFFF, 0},
+			{{8,-30,-57,1}, normal, {}, 0xFFFFFFFF, 0},
+			{{8,-40,-57,1}, normal, {}, 0xFFFFFFFF, 0},
+		};
+		UINT16 indices[] = {0,1,2,0,2,3};
+		auto nugget = api::Nugget{};
+		nugget.m_topo = api::ETopo::TriList;
+		nugget.m_geom = static_cast<api::EGeom>(static_cast<int>(api::EGeom::Vert) | static_cast<int>(api::EGeom::Norm));
+		nugget.m_cull_mode = api::ECullMode::None;
+		nugget.m_tint = 0xFFFFFFFF;
+		auto wall = View3D_ObjectCreate("Wall", 0xFFFFFFFF, 4, 6, 1, verts, indices, &nugget, GUID{});
+		Require(wall != nullptr, "Wall creation failed");
+		fixture.m_objects.push_back(wall);
+		View3D_WindowAddObject(fixture.m_window, wall);
+
+		// The sun is 16 degrees above the ground and at right angles to the view direction.
+		auto light = View3D_LightGet(fixture.m_window, 0);
+		light.m_type = api::ELight::Directional;
+		light.m_direction = {-0.9612617f, 0, -0.2756374f, 0};
+		light.m_diffuse = 0xFFFFFFFF;
+		light.m_specular = 0xFF000000;
+		light.m_intensity = 1;
+		light.m_cast_shadow = 1;
+		light.m_cam_relative = FALSE;
+		light.m_on = TRUE;
+		View3D_LightSet(fixture.m_window, 0, light);
+		auto settings = View3D_ShadowSettingsGet(fixture.m_window);
+		settings.m_atlas_size = 1024;
+		settings.m_directional_resolution = 1024;
+		settings.m_cascade_count = 1;
+		settings.m_shadow_distance = 200;
+
+		// Find the image column of the shadow's tip with each projection. Removing the wall from the shadow pass gives the unshadowed image.
+		// The tip is the leftmost pixel that has lost more than half of its light, which puts it in the middle of a soft edge.
+		auto shadow_tip = [&](BOOL warp)
+		{
+			// Compare each pixel with itself, so shading across the receiver does not affect the result.
+			settings.m_use_lispsm = warp;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			auto shaded = fixture.Image();
+			View3D_ObjectFlagsSet(wall, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
+			auto unshaded = fixture.Image();
+			View3D_ObjectFlagsSet(wall, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
+
+			// Scan every row, keeping the leftmost shadowed column.
+			auto tip = ImageSize;
+			for (auto y = 0; y != ImageSize; ++y)
+			{
+				for (auto x = 0; x != tip; ++x)
+				{
+					// Only columns left of the current tip can move it, so stop at the first shadowed one.
+					if (RegionRed(shaded, x, x + 1, y, y + 1) >= 0.5f * RegionRed(unshaded, x, x + 1, y, y + 1))
+						continue;
+
+					tip = x;
+					break;
+				}
+			}
+			return tip;
+		};
+		// Project the geometric tip at the wall's near end, which is the leftmost point of the true shadow.
+		// The tip is at x = 8 - 3 / tan(16°) = -2.46, and the camera's half field of view has a tangent of 0.5.
+		using namespace pr;
+		auto to_tip = v4(-2.4622f, -40, -60, 1) - v4(0, -60, -52, 1);
+		auto depth = Dot(to_tip, Normalise(v4(0, 60, -8, 0)));
+		auto expected = (to_tip.x / (0.5f * depth) + 1) * 0.5f * ImageSize;
+
+		// The normal offset shortens a grazing shadow by a few texels of its view. The warped view's texels near the camera are much finer
+		// than the standard view's, so its shadow must end close to the true tip and must not be shorter than the standard one.
+		auto warped = shadow_tip(TRUE);
+		auto standard = shadow_tip(FALSE);
+		std::cout << "Shadow tip columns: expected " << expected << ", warped " << warped << ", standard " << standard << '\n';
+		Require(standard > 0 && standard < ImageSize, "The wall's shadow is not fully in view");
+		Require(std::abs(warped - expected) <= 3, "LiSPSM changed the length of the directional shadow");
+		Require(warped <= standard, "LiSPSM shortened the directional shadow");
+
+		// The ground cannot shadow itself, so any lit pixel that is darker than with shadows off is acne.
+		auto acne = [&](BOOL warp, int cascades)
+		{
+			// Render the ground alone with and without shadow casting, and count the pixels that lost more than a tenth of their light.
+			View3D_ObjectFlagsSet(wall, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
+			settings.m_use_lispsm = warp;
+			settings.m_cascade_count = cascades;
+			View3D_ShadowSettingsSet(fixture.m_window, settings);
+			auto shaded = fixture.Image();
+			light.m_cast_shadow = 0;
+			View3D_LightSet(fixture.m_window, 0, light);
+			auto lit = fixture.Image();
+			light.m_cast_shadow = 1;
+			View3D_LightSet(fixture.m_window, 0, light);
+			View3D_ObjectFlagsSet(wall, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
+			auto count = 0;
+			for (auto y = 0; y != ImageSize; ++y)
+			{
+				for (auto x = 0; x != ImageSize; ++x)
+				{
+					// Skip pixels that are not part of the lit ground.
+					auto l = RegionRed(lit, x, x + 1, y, y + 1);
+					if (l < 0.05f)
+						continue;
+
+					count += RegionRed(shaded, x, x + 1, y, y + 1) < 0.9f * l ? 1 : 0;
+				}
+			}
+			return count;
+		};
+		// A game camera stands just above a landscape far from the world origin. Its LiSPSM texels near the camera are a fraction of a
+		// millimetre, so projecting large world coordinates directly loses enough precision to put the ground in its own shadow.
+		View3D_CameraClipPlanesSet(fixture.m_window, 0.02f, 400, api::EClipPlanes::Both);
+		settings.m_atlas_size = 2048;
+		settings.m_directional_resolution = 2048;
+		settings.m_first_cascade_distance = 20;
+		settings.m_shadow_distance = 0;
+		auto const ofs = 4000.0f;
+		auto move = api::Mat4x4{{1,0,0,0},{0,1,0,0},{0,0,1,0},{ofs,ofs,0,1}};
+		View3D_ObjectO2WSet(ground, move, nullptr);
+		View3D_ObjectO2WSet(wall, move, nullptr);
+		View3D_CameraPositionSet(fixture.m_window, {ofs, ofs - 45, -58.5f, 1}, {ofs, ofs - 38, -60, 1}, {0, 0, 1, 0});
+		for (auto cascades : {1, 4})
+		{
+			// Neither projection may darken the ground.
+			auto warped_acne = acne(TRUE, cascades);
+			auto standard_acne = acne(FALSE, cascades);
+			std::cout << "Acne pixels far from the origin (" << cascades << " cascades): warped " << warped_acne << ", standard " << standard_acne << '\n';
+			Require(warped_acne == 0 && standard_acne == 0, "Shadows far from the world origin put the ground in its own shadow");
+		}
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
 	// Check the warp's texel distribution, receiver coverage, and invariance along light rays.
 	void LispsmProjectionTests()
 	{
@@ -828,6 +978,11 @@ namespace pr::unittests::view3d12
 	{
 		// Check the projected blend region independently of rasterisation.
 		render_tests::LispsmCascadeOverlapTest();
+	}
+	PRUnitTest(View3d12_LispsmShadowLength, Extended | Serial)
+	{
+		// Check that the warp does not change how far the receiver normal offset moves a shadow.
+		render_tests::LispsmShadowLengthTest();
 	}
 	PRUnitTest(View3d12_PointLispsmShadows, Extended | Serial)
 	{
