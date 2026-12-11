@@ -82,10 +82,10 @@ inline bool BelowSleepSpeed(in_(GpuRigidBody) body, float lin_threshold, float a
 	float max_point_speed_sq = 0.0f;
 	for (int i = 0; i != 8; ++i)
 	{
-		// |w x p|^2 = |w|^2 |p|^2 - (w . p)^2
+		// Form the transverse velocity directly so a thin body's small surface speed is not lost by subtracting large squared magnitudes.
 		float3 corner = centre + radius * float3((i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f);
-		float w_dot_p = dot(ang_os, corner);
-		max_point_speed_sq = max(max_point_speed_sq, ang_speed_sq * dot(corner, corner) - sqr(w_dot_p));
+		float3 velocity = cross(ang_os, corner);
+		max_point_speed_sq = max(max_point_speed_sq, dot(velocity, velocity));
 	}
 	return max_point_speed_sq < sqr(lin_threshold);
 }
