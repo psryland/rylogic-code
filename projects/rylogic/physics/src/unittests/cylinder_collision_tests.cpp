@@ -241,19 +241,258 @@ namespace pr::physics::tests
 			auto base = collision::ShapeCylinder(1.0f, 2.0f);
 			RunPartner({ "cylinder", base, m4x4::Identity(), 0.5f, true });
 
-			// Two cylinders lying side by side with parallel axes touch along a line. Both surfaces are curved across the contact,
-			// so the generic GPU EPA (24 vertices) stops at an approximate face. Its axis error is about 2e-2 here.
+			// Two cylinders lying side by side with parallel axes touch along a line. The exact parallel-axes test gives the exact axis.
 			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
 			auto errors = Errors{};
 			auto lie = m3x3::RotationDeg(90, 0, 0);
 			auto exp = Expect{ v4::XAxis(), RestDepth, 2, 2 };
-			Check("cylinder side-by-side", cyl, m4x4::Transform(lie, v4::Origin()), cyl, m4x4::Transform(lie, v4(2 * CylRadius - RestDepth, 0, 0, 1)), &exp, errors, 2e-3f, 5e-2f);
+			Check("cylinder side-by-side", cyl, m4x4::Transform(lie, v4::Origin()), cyl, m4x4::Transform(lie, v4(2 * CylRadius - RestDepth, 0, 0, 1)), &exp, errors);
 
-			// Crossed cylinders lying on their sides touch at a single point. See above for the tolerance.
+			// Crossed cylinders lying on their sides touch at a single point. The crossed-sides test gives the exact axis.
 			auto cross = m3x3::RotationDeg(0, 90, 0);
 			auto exp_cross = Expect{ v4::ZAxis(), RestDepth, 1, 1 };
-			Check("cylinder crossed", cyl, m4x4::Transform(lie, v4::Origin()), cyl, m4x4::Transform(cross, v4(0, 0, 2 * CylRadius - RestDepth, 1)), &exp_cross, errors, 2e-3f, 5e-2f);
+			Check("cylinder crossed", cyl, m4x4::Transform(lie, v4::Origin()), cyl, m4x4::Transform(cross, v4(0, 0, 2 * CylRadius - RestDepth, 1)), &exp_cross, errors);
 			log_stream() << std::format("cylinder pairs: max depth error={:.2e}, max axis error={:.2e}\n", errors.max_depth_error, errors.max_axis_error);
+		}
+		PRUnitTestMethod(CylinderVsCylinderClassify, Quick)
+		{
+			// Classify a pair with the CPU and the GPU (compiled as C++) code. Both must give the same result.
+			using EResult = collision::cylinder_pair::EResult;
+			auto classify = [](collision::ShapeCylinder const& a, m4x4 const& a2w, collision::ShapeCylinder const& b, m4x4 const& b2w)
+			{
+				// Compare the CPU result with the GPU result
+				auto cpu = collision::cylinder_pair::Classify(a2w.pos, a2w.z, a.m_hlength, a.m_radius, b2w.pos, b2w.z, b.m_hlength, b.m_radius);
+				float3 gpu_axis;
+				float gpu_depth;
+				auto gpu = physics::CylinderPairClassify(a2w.pos.xyz, a2w.z.xyz, a.m_hlength, a.m_radius, b2w.pos.xyz, b2w.z.xyz, b.m_hlength, b.m_radius, gpu_axis, gpu_depth);
+				PR_EXPECT(gpu == int(cpu.result));
+				if (cpu.result == EResult::Contact && gpu == int(cpu.result))
+				{
+					PR_EXPECT(FEql(cpu.depth, gpu_depth));
+					PR_EXPECT(FEql(cpu.axis, v4(gpu_axis, 0)));
+				}
+				return cpu;
+			};
+
+			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
+			auto errors = Errors{};
+			auto lie = m3x3::RotationDeg(90, 0, 0);
+			auto cross = m3x3::RotationDeg(0, 90, 0);
+
+			// Exactly parallel axes. Stacked caps use the axial depth, offset side-by-side poses use the radial depth.
+			{
+				auto b2w = m4x4::Translation(0.3f, 0, 2 * (CylLength * 0.5f) - RestDepth);
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 3, 4 };
+				Check("parallel cap", cyl, m4x4::Identity(), cyl, b2w, &exp, errors);
+			}
+			{
+				auto b2w = m4x4::Translation(2 * CylRadius - 0.05f, 0, 0.9f);
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::XAxis(), 0.05f, 2, 2 };
+				Check("parallel side", cyl, m4x4::Identity(), cyl, b2w, &exp, errors);
+			}
+
+			// Anti-parallel axes are parallel too. The axis must be exactly reversed, so build the rotation directly.
+			{
+				auto flip = m4x4{ v4::XAxis(), -v4::YAxis(), -v4::ZAxis(), v4(0, 0.2f, 1.0f - RestDepth, 1) };
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, flip).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 3, 4 };
+				Check("anti-parallel cap", cyl, m4x4::Identity(), cyl, flip, &exp, errors);
+			}
+
+			// Parallel and exactly separated along the axis or across it
+			PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, m4x4::Translation(0, 0, 1.01f)).result == EResult::Separated);
+			PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, m4x4::Translation(0, 1.01f, 0)).result == EResult::Separated);
+			Check("parallel separated", cyl, m4x4::Identity(), cyl, m4x4::Translation(0, 1.01f, 0), nullptr, errors);
+
+			// Coincident centres have no direction for the axis, so GJK decides
+			{
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, m4x4::Identity()).result == EResult::Unknown);
+				auto big = collision::ShapeCylinder(2.0f, 1.0f);
+				PR_EXPECT(classify(big, m4x4::Identity(), cyl, m4x4::Identity()).result == EResult::Unknown);
+				collision::Contact c;
+				PR_EXPECT(collision::Collide(big, m4x4::Identity(), cyl, m4x4::Identity(), c));
+			}
+
+			// Crossed at mid-span: the side overlap is the exact depth, in either pair order
+			{
+				auto a2w = m4x4::Transform(lie, v4::Origin());
+				auto b2w = m4x4::Transform(cross, v4(0.1f, 0.2f, 2 * CylRadius - RestDepth, 1));
+				PR_EXPECT(classify(cyl, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 1, 1 };
+				Check("crossed mid-span", cyl, a2w, cyl, b2w, &exp, errors);
+				auto exp_flip = Expect{ -v4::ZAxis(), RestDepth, 1, 1 };
+				Check("crossed flipped", cyl, b2w, cyl, a2w, &exp_flip, errors);
+			}
+
+			// Touching crossed cylinders are classified as in contact with zero depth (contacts need a positive depth, so dispatchers ignore them)
+			{
+				auto a2w = m4x4::Transform(lie, v4::Origin());
+				auto b2w = m4x4::Transform(cross, v4(0, 0, 2 * CylRadius, 1));
+				auto r = classify(cyl, a2w, cyl, b2w);
+				PR_EXPECT(r.result == EResult::Contact && r.depth == 0);
+			}
+
+			// Crossed near the cut end of A: a side point of B, level with the end of A, is still a full overlap inside A, so the side overlap is exact
+			{
+				auto a2w = m4x4::Transform(lie, v4::Origin());
+				auto b2w = m4x4::Transform(cross, v4(0, 0.49f, 2 * CylRadius - RestDepth, 1));
+				PR_EXPECT(classify(cyl, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 1, 2 };
+				Check("crossed near end", cyl, a2w, cyl, b2w, &exp, errors);
+			}
+
+			// The rim of a tilted cylinder resting on the flat cap of an upright one. The cap normal is the exact axis.
+			{
+				auto tilt = m3x3::RotationDeg(30, 0, 0);
+				auto drop = (CylLength * 0.5f) * Cos(DegreesToRadians(30.0f)) + CylRadius * Sin(DegreesToRadians(30.0f));
+				auto b2w = m4x4::Transform(tilt, v4(0.05f, 0, CylLength * 0.5f + drop - RestDepth, 1));
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 1, 2 };
+				Check("rim on cap", cyl, m4x4::Identity(), cyl, b2w, &exp, errors);
+			}
+
+			// The flat end of an upright cylinder standing on the side of a lying one. The cap normal is the exact axis.
+			{
+				auto a2w = m4x4::Transform(lie, v4::Origin());
+				auto b2w = m4x4::Translation(0.1f, 0.2f, CylRadius + CylLength * 0.5f - RestDepth);
+				PR_EXPECT(classify(cyl, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 1, 2 };
+				Check("end on side", cyl, a2w, cyl, b2w, &exp, errors);
+				auto exp_flip = Expect{ -v4::ZAxis(), RestDepth, 1, 2 };
+				Check("end on side flipped", cyl, b2w, cyl, a2w, &exp_flip, errors);
+			}
+
+			// The rim of a tilted cylinder pressed into the side of a lying one, with the deepest rim point over the top line of the lying cylinder.
+			// The radial of the lying cylinder through that rim point is the exact axis.
+			{
+				auto a2w = m4x4::Transform(lie, v4::Origin());
+				auto tilt = m3x3::RotationDeg(0, 30, 0);
+				auto rim = collision::cylinder_pair::SupportPoint(v4::Origin(), tilt.z.w0(), CylLength * 0.5f, CylRadius, -v4::ZAxis(), v4::Origin(), 0.0f);
+				auto b2w = m4x4::Transform(tilt, v4(-rim.x, 0.1f, CylRadius - rim.z - RestDepth, 1));
+				PR_EXPECT(classify(cyl, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::ZAxis(), RestDepth, 1, 2 };
+				Check("rim on side", cyl, a2w, cyl, b2w, &exp, errors);
+			}
+
+			// The rim of a wider, tilted and yawed cylinder pressed into the side of a thin lying one. The exact axis is perpendicular to the thin
+			// cylinder's axis, through the rim point nearest to it. The rim point is placed so that 'n' and 'RestDepth' are exact.
+			{
+				auto thin = collision::ShapeCylinder(2.0f, 0.15f);
+				auto a2w = m4x4::Transform(cross, v4::Origin());
+				auto n = v4(0, Sin(DegreesToRadians(10.0f)), Cos(DegreesToRadians(10.0f)), 0);
+				auto ub = Normalise(v4(0.4f, -0.5f, 0.77f, 0));
+				auto bx = Normalise(Cross(v4::YAxis(), ub).w0());
+				auto by = Cross(ub, bx).w0();
+				auto rim = collision::cylinder_pair::SupportPoint(v4::Origin(), ub, CylLength * 0.5f, CylRadius, -n, v4::Origin(), 0.0f);
+				auto b2w = m4x4{ bx, by, ub, v4(0.1f, 0, 0, 1) + (thin.m_radius - RestDepth) * n - rim.w0() };
+				PR_EXPECT(classify(thin, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ n, RestDepth, 1, 2 };
+				Check("wide rim on thin side", thin, a2w, cyl, b2w, &exp, errors);
+			}
+
+			// Nearly parallel axes lying side by side. The line between the closest points of the axes is the exact axis.
+			{
+				auto b2w = m4x4::Transform(m3x3::RotationDeg(0.01f, 0, 0), v4(2 * CylRadius - RestDepth, 0, 0, 1));
+				PR_EXPECT(classify(cyl, m4x4::Identity(), cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ v4::XAxis(), RestDepth, 2, 2 };
+				Check("nearly parallel side", cyl, m4x4::Identity(), cyl, b2w, &exp, errors);
+			}
+
+			// The crossed result does not depend on the world frame
+			{
+				auto w = m4x4::Transform(Normalise(v4(1, 2, 3, 0)), 0.7f, v4(12, -40, 3, 1));
+				auto a2w = w * m4x4::Transform(lie, v4::Origin());
+				auto b2w = w * m4x4::Transform(cross, v4(0.1f, 0.2f, 2 * CylRadius - RestDepth, 1));
+				PR_EXPECT(classify(cyl, a2w, cyl, b2w).result == EResult::Contact);
+				auto exp = Expect{ w * v4::ZAxis(), RestDepth, 1, 1 };
+				Check("crossed transformed", cyl, a2w, cyl, b2w, &exp, errors, 2e-3f, 2e-3f);
+			}
+			log_stream() << std::format("cylinder classify: max depth error={:.2e}, max axis error={:.2e}\n", errors.max_depth_error, errors.max_axis_error);
+		}
+		PRUnitTestMethod(CylinderVsCylinderRandomPoses, Quick)
+		{
+			// Random cylinder pairs near contact. Every certified depth must be the true minimum overlap: no sampled direction may
+			// separate the cylinders by less. Every certified separation must also be a GJK miss.
+			using EResult = collision::cylinder_pair::EResult;
+			using namespace collision::cylinder_pair;
+			auto rng = std::default_random_engine(3);
+			auto unit = std::uniform_real_distribution<float>(-1.0f, 1.0f);
+			auto size = std::uniform_real_distribution<float>(0.1f, 1.0f);
+
+			// Directions spread evenly over the sphere for the brute-force minimum overlap
+			auto dirs = std::vector<v4>{};
+			for (int i = 0, n = 4000; i != n; ++i)
+			{
+				auto z = 1.0f - 2.0f * (i + 0.5f) / n;
+				auto r = Sqrt(std::max(0.0f, 1.0f - z * z));
+				auto phi = i * 2.399963f;
+				dirs.push_back(v4(r * Cos(phi), r * Sin(phi), z, 0));
+			}
+
+			int counts[3] = {};
+			auto worst = 0.0f;
+			for (int i = 0; i != 2000; ++i)
+			{
+				// Mix exactly parallel, exactly crossed, and random orientations
+				auto a = collision::ShapeCylinder(2 * size(rng), size(rng));
+				auto b = collision::ShapeCylinder(2 * size(rng), size(rng));
+				auto rot_a = m3x3::Rotation(Normalise(v3(unit(rng), unit(rng), unit(rng)) + v3(1e-3f, 0, 0)), unit(rng) * 3.0f);
+				auto rot_b = rot_a;
+				switch (i % 3)
+				{
+					case 0: { break; }
+					case 1: { rot_b = rot_a * m3x3::RotationDeg(90, 0, 0); break; }
+					case 2: { rot_b = m3x3::Rotation(Normalise(v3(unit(rng), unit(rng), unit(rng)) + v3(0, 1e-3f, 0)), unit(rng) * 3.0f); break; }
+					default: { throw std::runtime_error("Unknown orientation mix"); }
+				}
+				auto reach = a.m_hlength + a.m_radius + b.m_hlength + b.m_radius;
+				auto a2w = m4x4::Transform(rot_a, v4::Origin());
+				auto b2w = m4x4::Transform(rot_b, (v4(unit(rng), unit(rng), unit(rng), 0) * 0.6f * reach).w1());
+				auto ca = a2w.pos, ua = a2w.z, cb = b2w.pos, ub = b2w.z;
+				auto d = (cb - ca).w0();
+				auto overlap = [&](v4 n)
+				{
+					// Overlap of the projections onto 'n'
+					return Support(ua, a.m_hlength, a.m_radius, n) + Support(ub, b.m_hlength, b.m_radius, n) - Abs(Dot3(d, n));
+				};
+
+				auto r = Classify(ca, ua, a.m_hlength, a.m_radius, cb, ub, b.m_hlength, b.m_radius);
+				counts[int(r.result)]++;
+				switch (r.result)
+				{
+					case EResult::Unknown:
+					{
+						break;
+					}
+					case EResult::Separated:
+					{
+						collision::Contact c;
+						PR_EXPECT(!collision::GjkCollide(a, a2w, b, b2w, c));
+						break;
+					}
+					case EResult::Contact:
+					{
+						// The axis points from A to B and achieves the depth; no direction overlaps less
+						PR_EXPECT(Dot3(r.axis, d) >= 0);
+						PR_EXPECT(Abs(overlap(r.axis) - r.depth) <= 1e-4f);
+						auto min_overlap = std::numeric_limits<float>::max();
+						for (auto n : dirs)
+							min_overlap = std::min(min_overlap, overlap(n));
+
+						worst = std::max(worst, r.depth - min_overlap);
+						PR_EXPECT(r.depth <= min_overlap + 1e-4f);
+						break;
+					}
+					default:
+					{
+						throw std::runtime_error("Unknown cylinder pair classification");
+					}
+				}
+			}
+			log_stream() << std::format("random cylinder pairs: unknown={} separated={} contact={} worst excess depth={:.2e}\n", counts[0], counts[1], counts[2], worst);
+			PR_EXPECT(counts[1] > 0 && counts[2] > 0);
 		}
 		PRUnitTestMethod(RollingOnLargeBox, Quick)
 		{

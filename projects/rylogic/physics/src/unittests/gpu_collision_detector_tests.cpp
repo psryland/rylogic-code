@@ -564,6 +564,154 @@ namespace pr::physics::tests
 			PR_EXPECT(std::ssize(gpu_contacts) == expected);
 			PR_EXPECT(bad == 0);
 		}
+
+		// Exact touching must not report penetration or append a zero-depth GPU resolver contact.
+		PRUnitTestMethod(CylinderVsCylinder_ExactTouching, Extended)
+		{
+			// Cover parallel caps, parallel sides, and crossed sides with exactly representable transforms.
+			auto sa = collision::ShapeCylinder(1.0f, 0.5f);
+			auto sb = collision::ShapeCylinder(1.0f, 0.5f);
+			auto const poses = std::array{
+				m4x4::Translation(0, 0, 1),
+				m4x4::Translation(1, 0, 0),
+				m4x4{v4::XAxis(), v4::ZAxis(), -v4::YAxis(), v4(1, 0, 0, 1)},
+			};
+			for (auto const& b2w : poses)
+			{
+				// Keep the classifier's zero-depth result while requiring both collision wrappers to reject it.
+				auto classified = collision::cylinder_pair::Classify(v4::Origin(), v4::ZAxis(), sa.m_hlength, sa.m_radius, b2w.pos, b2w.z, sb.m_hlength, sb.m_radius);
+				PR_EXPECT(classified.result == collision::cylinder_pair::EResult::Contact && classified.depth == 0);
+				CompareGpuVsCpu(sa, m4x4::Identity(), sb, b2w, false);
+			}
+		}
+
+		// The GPU cylinder-vs-cylinder kernel must agree with the serial shader (compiled as C++) for random pairs that use every
+		// classifier path: exactly parallel, exactly crossed, and random orientations (mostly the GJK fallback).
+		PRUnitTestMethod(CylinderVsCylinder_RandomPosesMatchSerial, Extended)
+		{
+			// A few cylinders of about the size of tree logs, one with a non-identity shape-to-root transform
+			auto cyls = std::vector<collision::ShapeCylinder>{};
+			cyls.reserve(4);
+			cyls.emplace_back(2.0f, 0.3f);
+			cyls.emplace_back(0.8f, 0.5f);
+			cyls.emplace_back(3.0f, 0.15f);
+			cyls.emplace_back(1.2f, 0.25f, m4x4::Transform(Normalise(v4{1, 2, 3, 0}), 0.4f, v4{0.05f, -0.03f, 0.02f, 1}));
+
+			// Pack the cylinders the same way the engine does
+			auto shape_cache = ShapeCache{};
+			auto shape_ids = std::vector<int>{};
+			for (auto const& cyl : cyls)
+				shape_ids.push_back(shape_cache.GetOrAdd(cyl));
+
+			// Random relative poses near contact, mixing the orientations that reach each classifier path
+			auto rng = std::default_random_engine(11);
+			auto unit = std::uniform_real_distribution<float>(-1.0f, 1.0f);
+			auto const unique_count = 1024;
+			auto const pair_count = 20000;
+			auto unique_pairs = std::vector<GpuCollisionPair>{};
+			for (int i = 0; i != unique_count; ++i)
+			{
+				// The relative rotation is applied in A's frame, so identity is parallel and a quarter turn about X is crossed (before shape-to-root)
+				auto rot = m3x3::Identity();
+				switch (i % 3)
+				{
+					case 0: { break; }
+					case 1: { rot = m3x3::RotationDeg(90, 0, 0); break; }
+					case 2: { rot = m3x3::Rotation(Normalise(v3(unit(rng), unit(rng), unit(rng)) + v3(1e-3f, 0, 0)), unit(rng) * 3.0f); break; }
+					default: { throw std::runtime_error("Unknown orientation mix"); }
+				}
+				auto const& ca = cyls[i % 4];
+				auto const& cb = cyls[(i / 4) % 4];
+				auto reach = ca.m_hlength + ca.m_radius + cb.m_hlength + cb.m_radius;
+				auto b2a = m4x4::Transform(rot, (v4{unit(rng), unit(rng), unit(rng), 0} * 0.6f * reach).w1());
+				unique_pairs.push_back(GpuCollisionPair{
+					.body_idx_a = i,
+					.body_idx_b = pair_count + i,
+					.shape_idx_a = shape_ids[i % 4],
+					.shape_idx_b = shape_ids[(i / 4) % 4],
+					.b2a = b2a,
+				});
+			}
+
+			// Collide each unique pose with the serial shader code. Cylinders use no hull data, so the buffers stay empty.
+			hlsl::StructuredBuffer<float4> verts;
+			hlsl::StructuredBuffer<GpuPolytopeFace> faces;
+			hlsl::StructuredBuffer<GpuPolytopeEdge> edges;
+			auto serial = std::vector<GpuContact>(unique_count);
+			auto serial_hit = std::vector<bool>(unique_count);
+			for (int i = 0; i != unique_count; ++i)
+			{
+				auto const& p = unique_pairs[i];
+				serial_hit[i] = physics::CollideShapes(shape_cache.m_shapes[p.shape_idx_a], m4x4::Identity(), shape_cache.m_shapes[p.shape_idx_b], p.b2a, verts, faces, edges, serial[i]);
+			}
+
+			// Run the GPU kernel on many copies of the unique poses
+			auto pairs = std::vector<GpuCollisionPair>{};
+			for (int i = 0; i != pair_count; ++i)
+			{
+				auto pair = unique_pairs[i % unique_count];
+				pair.body_idx_a = i;
+				pair.body_idx_b = pair_count + i;
+				pairs.push_back(pair);
+			}
+			auto out_contacts = std::vector<GpuResolveContact>(pair_count);
+			auto gpu_contacts = m_detector.DetectCollisions(m_gpu.m_job, pairs, shape_cache, out_contacts);
+
+			// Every serial hit must appear once on the GPU with the same axis, depth, and manifold
+			auto expected = 0;
+			for (int i = 0; i != pair_count; ++i)
+				expected += serial_hit[i % unique_count] ? 1 : 0;
+
+			// Classify each unique pose so the comparison can use tolerances suited to the path that produced the contact
+			auto analytic = std::vector<bool>(unique_count);
+			for (int i = 0; i != unique_count; ++i)
+			{
+				auto const& p = unique_pairs[i];
+				auto const& sa = cyls[i % 4];
+				auto const& sb = cyls[(i / 4) % 4];
+				auto a2w = sa.m_base.m_s2r;
+				auto b2w = p.b2a * sb.m_base.m_s2r;
+				analytic[i] = collision::cylinder_pair::Classify(a2w.pos, a2w.z, sa.m_hlength, sa.m_radius, b2w.pos, b2w.z, sb.m_hlength, sb.m_radius).result == collision::cylinder_pair::EResult::Contact;
+			}
+
+			// Match each GPU contact to its pose
+			auto seen = std::vector<bool>(pair_count);
+			auto bad = 0;
+			for (auto const& c : gpu_contacts)
+			{
+				// Compare against the serial contact for this pose. Every hit must have the same feature count.
+				auto u = c.body_idx_a % unique_count;
+				auto const& s = serial[u];
+				auto axis_c = Normalise(c.axis);
+				auto axis_s = Normalise(s.axis);
+				auto ok = serial_hit[u] && !seen[c.body_idx_a] && c.feature == s.feature;
+				if (ok && analytic[u])
+				{
+					// The analytic axis and depth are exact on both sides. The manifold uses the shared face clipping and reduction, where identically
+					// oriented caps have colinear clip edges and a float tie can keep a different corner. Require only that every point is on the contact plane.
+					ok = FEqlRelative(c.depth, s.depth, DepthRelTol) && Dot3(axis_c, axis_s) > 1.0f - 1e-5f;
+					for (int k = 0; ok && k != c.feature; ++k)
+						ok = FEqlAbsolute(Dot3(c.manifold[k], axis_s), Dot3(s.manifold[0], axis_s), PointTol);
+				}
+				else if (ok)
+				{
+					// GJK/EPA rounds differently on the GPU, so the axis and contact points can differ by a few millimetres
+					ok = FEqlRelative(c.depth, s.depth, 1e-2f) && Dot3(axis_c, axis_s) > 1.0f - 1e-3f;
+					for (int k = 0; ok && k != c.feature; ++k)
+						ok = FEqlAbsolute(c.manifold[k], s.manifold[k], 1e-2f);
+				}
+
+				seen[c.body_idx_a] = true;
+				if (!ok && bad++ < 30)
+				{
+					log_stream() << std::format("pair {} (mix {} analytic {}): gpu depth={:.6f} feature={}, serial depth={:.6f} feature={} axis_err={:.3e}\n",
+						c.body_idx_a, u % 3, bool(analytic[u]), c.depth, c.feature, s.depth, s.feature, 1.0f - Dot3(axis_c, axis_s));
+				}
+			}
+			log_stream() << std::format("cylinder pairs: {} contacts of {} expected, {} bad\n", std::ssize(gpu_contacts), expected, bad);
+			PR_EXPECT(std::ssize(gpu_contacts) == expected);
+			PR_EXPECT(bad == 0);
+		}
 	};
 }
 #endif
