@@ -565,6 +565,26 @@ namespace pr::physics::tests
 			PR_EXPECT(bad == 0);
 		}
 
+		// Exact touching must not report penetration or append a zero-depth GPU resolver contact.
+		PRUnitTestMethod(CylinderVsCylinder_ExactTouching, Extended)
+		{
+			// Cover parallel caps, parallel sides, and crossed sides with exactly representable transforms.
+			auto sa = collision::ShapeCylinder(1.0f, 0.5f);
+			auto sb = collision::ShapeCylinder(1.0f, 0.5f);
+			auto const poses = std::array{
+				m4x4::Translation(0, 0, 1),
+				m4x4::Translation(1, 0, 0),
+				m4x4{v4::XAxis(), v4::ZAxis(), -v4::YAxis(), v4(1, 0, 0, 1)},
+			};
+			for (auto const& b2w : poses)
+			{
+				// Keep the classifier's zero-depth result while requiring both collision wrappers to reject it.
+				auto classified = collision::cylinder_pair::Classify(v4::Origin(), v4::ZAxis(), sa.m_hlength, sa.m_radius, b2w.pos, b2w.z, sb.m_hlength, sb.m_radius);
+				PR_EXPECT(classified.result == collision::cylinder_pair::EResult::Contact && classified.depth == 0);
+				CompareGpuVsCpu(sa, m4x4::Identity(), sb, b2w, false);
+			}
+		}
+
 		// The GPU cylinder-vs-cylinder kernel must agree with the serial shader (compiled as C++) for random pairs that use every
 		// classifier path: exactly parallel, exactly crossed, and random orientations (mostly the GJK fallback).
 		PRUnitTestMethod(CylinderVsCylinder_RandomPosesMatchSerial, Extended)

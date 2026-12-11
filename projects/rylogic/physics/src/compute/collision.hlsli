@@ -2328,6 +2328,10 @@ odr bool CylinderVsCylinder(
 		}
 		case CylinderPairContact:
 		{
+			// Exact touching must not append a zero-depth resolver contact.
+			if (depth <= 0)
+				return false;
+
 			FindContactManifold(cyl_a, a2w, cyl_b, b2w, float4(axis, 0), depth, verts, out_contact);
 			return true;
 		}

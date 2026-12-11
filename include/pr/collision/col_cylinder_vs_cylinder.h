@@ -15,8 +15,8 @@
 //      no translation shorter than its distance to the other cylinder's surface can move it out. When a witness point (the deepest point
 //      of either cylinder along the smallest-overlap candidate) lies at least that overlap inside the other cylinder, the bounds meet and
 //      the overlap is the exact depth. The candidates have rounding errors, but the certificate only relies on the values computed for them.
-// Rim vs rim contacts have no candidate axis and use GJK + EPA. Touching cylinders (depth zero) are in contact. Separation is only reported
-// beyond a rounding tolerance, so any pose that is too close to call is left to GJK + EPA.
+// Rim vs rim contacts have no candidate axis and use GJK + EPA. The classifier reports touching cylinders with depth zero; collision dispatch requires
+// positive penetration. Separation is only reported beyond a rounding tolerance, so any pose that is too close to call is left to GJK + EPA.
 // The GPU implementation in physics/src/compute/collision.hlsli follows the same steps.
 #pragma once
 #include "pr/collision/forward.h"
@@ -271,6 +271,10 @@ namespace pr::collision
 			}
 			case cylinder_pair::EResult::Contact:
 			{
+				// Exact touching has no penetration to resolve.
+				if (classified.depth <= 0)
+					return false;
+
 				auto [manifold, feature] = FindContactManifold(lhs, l2w, rhs, r2w, classified.axis, classified.depth);
 				contact.m_axis = classified.axis;
 				contact.m_depth = classified.depth;
