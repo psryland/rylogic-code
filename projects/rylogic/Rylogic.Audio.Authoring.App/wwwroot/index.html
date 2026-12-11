@@ -889,7 +889,26 @@ function render_ids()
 }
 
 // The sound list sections the author has collapsed, kept in the browser between sessions
-const collapsed_sections = new Set(JSON.parse(localStorage.getItem("audio_authoring.collapsed_sections") ?? "[]"));
+const collapsed_sections = load_collapsed_sections();
+
+// Read the optional browser preference without preventing the authoring UI from loading.
+function load_collapsed_sections()
+{
+	// Storage can be denied by browser policy, and saved data is outside the application's control.
+	try
+	{
+		const sections = JSON.parse(localStorage.getItem("audio_authoring.collapsed_sections") ?? "[]");
+		if (!Array.isArray(sections) || !sections.every(section => typeof section === "string"))
+			throw new TypeError("Collapsed sections must be an array of names.");
+
+		return new Set(sections);
+	}
+	catch (error)
+	{
+		console.warn("Could not read collapsed sound sections; showing all sections.", error);
+		return new Set();
+	}
+}
 
 // Collapse or expand a section of the sound list
 function toggle_section(section)
@@ -898,7 +917,15 @@ function toggle_section(section)
 	if (!collapsed_sections.delete(section))
 		collapsed_sections.add(section);
 
-	localStorage.setItem("audio_authoring.collapsed_sections", JSON.stringify([...collapsed_sections]));
+	// Persistence is optional; a storage failure must not block the current selection or redraw.
+	try
+	{
+		localStorage.setItem("audio_authoring.collapsed_sections", JSON.stringify([...collapsed_sections]));
+	}
+	catch (error)
+	{
+		console.warn("Could not save collapsed sound sections.", error);
+	}
 	render_ids();
 }
 
