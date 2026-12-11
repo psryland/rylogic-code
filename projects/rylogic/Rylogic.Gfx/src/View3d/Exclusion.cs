@@ -99,6 +99,7 @@ public sealed partial class View3d
 #if PR_UNITTESTS
 /// <summary>Validate the managed exclusion blob builder against the native View3D DLL.</summary>
 [TestFixture]
+[TestFlags(EUnitTestFlags.Serial)] // View3d is a thread-affine process singleton shared with other native fixtures.
 public class ExclusionBlobTests
 {
 	/// <summary>The volume record matches the native layout.</summary>

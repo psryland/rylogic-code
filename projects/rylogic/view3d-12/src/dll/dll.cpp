@@ -3391,8 +3391,13 @@ VIEW3D_API BOOL __stdcall View3D_ExclusionBlob(view3d::ExclusionVolumeDesc const
 			});
 		}
 
-		// Build the blob and copy it out only when the caller's buffer is large enough.
-		auto const blob = geometry::ExclusionSet{descs}.Local(math::Vec2<double>{origin_xy[0], origin_xy[1]});
+		// Keep the geometry workspace and packed output between calls, including the caller's size query and subsequent copy.
+		thread_local geometry::ExclusionSet set;
+		thread_local std::vector<std::byte> blob;
+		set.Assign(descs);
+		set.Local(math::Vec2<double>{origin_xy[0], origin_xy[1]}, blob);
+
+		// Copy the blob out only when the caller's buffer is large enough.
 		if (blob.size() > std::numeric_limits<uint32_t>::max())
 			throw std::invalid_argument("Exclusion blob is too large");
 
