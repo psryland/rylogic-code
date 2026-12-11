@@ -1571,6 +1571,107 @@ namespace pr::physics::tests
 			PR_EXPECT(&adaptive_small != &adaptive_large && world.m_plan_cache.size() == 3);
 		}
 
+		// Plans built in parallel before planning give the same plan streams as planning each leaf in turn, and no plan that planning does not use.
+		PRUnitTestMethod(PrebuiltPlansMatchSerialPlanning, Extended)
+		{
+			// Many differently sized leaves give the prebuild plenty of parallel work. A compound, a repeated shape, a body whose filter rejects
+			// the world, and an infinite-mass body cover the cases where planning skips or shares work.
+			auto spheres = std::vector<collision::ShapeSphere>{};
+			auto boxes = std::vector<collision::ShapeBox>{};
+			spheres.reserve(16);
+			boxes.reserve(16);
+			for (int i = 0; i != 16; ++i)
+			{
+				spheres.emplace_back(0.3f + 0.05f * i);
+				boxes.emplace_back(v4(0.5f + 0.1f * i, 0.4f, 0.3f, 0));
+			}
+			auto builder = ShapeBuilder{};
+			builder.AddShape(collision::ShapeBox(v4(0.8f, 0.8f, 0.8f, 0), m4x4::Translation(-0.5f, 0, 0)));
+			builder.AddShape(collision::ShapeSphere(0.3f, m4x4::Translation(0.6f, 0, 0)));
+			auto storage = byte_data<16>{};
+			auto mass = MassProperties{};
+			auto centre = v4{};
+			auto compound = builder.BuildShape(storage, mass, centre);
+			auto filtered = collision::ShapeSphere(2.5f);
+			auto immovable = collision::ShapeSphere(3.5f);
+
+			// Pack one body per shape, in a row clear of each other.
+			auto cache = ShapeCache{};
+			auto packed = std::vector<GpuRigidBody>{};
+			auto sources = std::vector<Shape const*>{};
+			auto add = [&](Shape const& shape) -> GpuRigidBody&
+			{
+				// Each body keeps its packed index, so the expected streams can follow the same body order.
+				auto body = RigidBody(&shape, m4x4::Translation(4.0f * isize(packed), 0, 10), Inertia::Sphere(1, 1));
+				packed.push_back(PackDynamics(body, cache.GetOrAdd(shape)));
+				sources.push_back(&shape);
+				return packed.back();
+			};
+			for (int i = 0; i != 16; ++i)
+			{
+				add(spheres[i]);
+				add(boxes[i]);
+			}
+			add(*compound);
+			add(spheres[3]);
+			add(filtered).collision_mask = 0;
+			add(immovable).os_com_and_invmass.w = 0;
+
+			// Plan with a separate boundary density, so every leaf has two plans.
+			auto& gpu = SharedTestGpu();
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto const boundary = CylindricalBoundaryConfig{.m_min_spacing = 4 * surface::DefaultSpacing, .m_max_spacing = 4 * surface::DefaultSpacing};
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, boundary);
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			PR_EXPECT(world.m_boundary_plan_offset != 0);
+
+			// Build the expected streams one leaf at a time in planning order: each shape once, its primary plans then its boundary plans.
+			auto reference = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, boundary);
+			auto expected_patches = std::vector<surface::SurfacePatch>{};
+			auto expected_blocks = std::vector<GpuWorldContacts::BlockBound>{};
+			auto planned = std::unordered_set<Shape const*>{};
+			for (size_t i = 0; i != packed.size() - 2; ++i)
+			{
+				// Shapes used by more than one body are planned once.
+				auto const& source = *sources[i];
+				if (!planned.insert(&source).second)
+					continue;
+
+				auto leaves = std::vector<Shape const*>{};
+				if (source.m_type == collision::EShape::Array)
+				{
+					auto const& array = shape_cast<collision::ShapeArray>(source);
+					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
+						leaves.push_back(&*child);
+				}
+				else
+				{
+					leaves.push_back(&source);
+				}
+				auto const extent = surface::BodyExtent(source);
+				for (auto const& request : {world.m_primary_policy.Request(extent), world.m_boundary->Policy().Request(extent)})
+				{
+					// Append the leaf plans for one request in leaf order.
+					for (auto leaf : leaves)
+					{
+						auto const& cached = reference.PlanFor(*leaf, request);
+						expected_patches.insert(expected_patches.end(), cached.m_plan.m_patches.begin(), cached.m_plan.m_patches.end());
+						expected_blocks.insert(expected_blocks.end(), cached.m_blocks.begin(), cached.m_blocks.end());
+					}
+				}
+			}
+
+			// The streams match byte for byte, the cache holds exactly the plans that planning used, and every one was used by the current replan.
+			PR_EXPECT(world.m_patches.size() == expected_patches.size());
+			PR_EXPECT(world.m_block_bounds.size() == expected_blocks.size());
+			PR_EXPECT(std::memcmp(world.m_patches.data(), expected_patches.data(), expected_patches.size() * sizeof(surface::SurfacePatch)) == 0);
+			PR_EXPECT(std::memcmp(world.m_block_bounds.data(), expected_blocks.data(), expected_blocks.size() * sizeof(GpuWorldContacts::BlockBound)) == 0);
+			PR_EXPECT(world.m_plan_cache.size() == reference.m_plan_cache.size());
+			for (auto const& [key, cached] : world.m_plan_cache)
+				PR_EXPECT(cached.m_generation == world.m_plan_generation);
+		}
+
 		// Exhaustive terrain sampling retains the full dispatch group limit when survivor dispatch is disabled.
 		PRUnitTestMethod(ExhaustiveIgnoresSurvivorLimit, Extended)
 		{

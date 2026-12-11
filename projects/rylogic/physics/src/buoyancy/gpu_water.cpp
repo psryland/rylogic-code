@@ -7,6 +7,7 @@
 #include "pr/physics/rigid_body/rigid_body.h"
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "src/utility/shader_recipes.h"
+#include "src/utility/parallel.h"
 
 namespace pr::physics
 {
@@ -364,17 +365,28 @@ namespace pr::physics
 		m_pending_readback = {};
 		m_query_count = 0;
 
-		// Select the wet hulls and find the local water elements of each.
+		// Select the wet hulls, and cache their shapes in one batch so new shapes are built in parallel.
 		auto const& field = m_config.m_field;
-		auto const level = field.Level();
-		auto buffer = std::array<terrain::water::WaterFieldElement, terrain::water::MaxElementCount>{};
+		auto wet = std::vector<Hull const*>{};
+		auto wet_shapes = std::vector<collision::Shape const*>{};
 		for (auto const& hull : hulls)
 		{
 			// A cheap conservative test first, so hulls far from the water cost nothing more.
 			if (!MayBeWet(hull, field, elapsed_s))
 				continue;
 
+			wet.push_back(&hull);
+			wet_shapes.push_back(hull.m_shape);
+		}
+		CacheShapes(wet_shapes);
+
+		// Find the local water elements of each wet hull.
+		auto const level = field.Level();
+		auto buffer = std::array<terrain::water::WaterFieldElement, terrain::water::MaxElementCount>{};
+		for (auto const* wet_hull : wet)
+		{
 			// The local elements found at the centre of the hull's bounds are used over the whole hull for the frame (see WaterConfig).
+			auto const& hull = *wet_hull;
 			auto const centre = terrain::v2d{hull.m_bbox_ws.m_centre.x, hull.m_bbox_ws.m_centre.y};
 			auto const elements = field.LocalElements(centre, buffer);
 
@@ -388,7 +400,7 @@ namespace pr::physics
 
 			// Skip hulls whose whole shape is above that surface. The shader would find every sample dry, so this does not change the result.
 			// Heights are measured along world +Z, the water's up.
-			auto const& shape = GetOrCreateShape(*hull.m_shape);
+			auto const& shape = *m_shapes.at(hull.m_shape);
 			auto const lowest = LowestAlong(hull.m_o2w, shape.m_bbox_os, v4::ZAxis());
 			if (lowest > water_max_height + std::max(shape.m_eps, 1e-4f) + shape.m_max_half_cell_height)
 				continue;
@@ -765,70 +777,96 @@ namespace pr::physics
 		return static_cast<double>(hull.m_com_ws.z) - range < field.MaxHeight(lo, hi);
 	}
 
-	// Return the cached shape data, building it on first use.
-	GpuWater::CompositeShape const& GpuWater::GetOrCreateShape(collision::Shape const& shape)
+	// Build the data and geometry of one shape, independently of the resident arrays.
+	GpuWater::PreparedShape GpuWater::PrepareShape(collision::Shape const& shape, surface::SamplePolicy const& policy)
 	{
-		// Collision shapes are immutable while cached, so pointer identity is a stable key (see Reset).
-		if (auto iter = m_shapes.find(&shape); iter != m_shapes.end())
-			return *iter->second;
-
 		// Flatten the shape into the primitive layout used by the shader.
-		auto const hull = buoyancy::FlattenShape(shape);
-		if (hull.Empty())
+		auto prepared = PreparedShape{};
+		prepared.m_hull = buoyancy::FlattenShape(shape);
+		if (prepared.m_hull.Empty())
 			throw std::runtime_error("Water hull contains no primitives");
 
 		// Build the cull-classified surface plans in the same primitive order as the flattened descriptors. The largest cell of each primitive
 		// bounds how far above the water a wet sample can be.
-		auto data = std::make_unique<CompositeShape>();
-		auto const plans = buoyancy::BuildHullSurfacePlans(shape, m_config.m_surface);
-		auto half_cell_heights = std::vector<float>(plans.size(), 0.0f);
-		auto patch_count = size_t{0};
-		for (size_t k = 0; k != plans.size(); ++k)
+		auto& data = prepared.m_data;
+		prepared.m_plans = buoyancy::BuildHullSurfacePlans(shape, policy);
+		prepared.m_half_cell_heights.assign(prepared.m_plans.size(), 0.0f);
+		for (size_t k = 0; k != prepared.m_plans.size(); ++k)
 		{
-			auto const& plan = plans[k].m_plan;
-			if (plan.m_count > surface::MaxSampleCount - static_cast<uint32_t>(data->m_total_surface_samples))
+			// Sum the samples and patches, keeping the total sample count representable.
+			auto const& plan = prepared.m_plans[k].m_plan;
+			if (plan.m_count > surface::MaxSampleCount - static_cast<uint32_t>(data.m_total_surface_samples))
 				throw std::runtime_error("Water hull exceeds the representable surface sample count");
 
 			for (auto const& patch : plan.m_patches)
-				half_cell_heights[k] = std::max(half_cell_heights[k], 0.5f * std::sqrt(surface::MaxSampleArea(patch)));
+				prepared.m_half_cell_heights[k] = std::max(prepared.m_half_cell_heights[k], 0.5f * std::sqrt(surface::MaxSampleArea(patch)));
 
-			data->m_total_surface_samples += static_cast<int>(plan.m_count);
-			patch_count += plan.m_patches.size();
+			data.m_total_surface_samples += static_cast<int>(plan.m_count);
+			prepared.m_patch_count += plan.m_patches.size();
 		}
-		if (m_patches.m_cpu.size() + patch_count > static_cast<size_t>(std::numeric_limits<int>::max()) / sizeof(surface::SurfacePatch))
-			throw std::runtime_error("Water surface patches exceed the addressable buffer size");
 
 		// Bounds and a scale-relative slack for the dry cull.
-		auto const bbox = collision::CalcBBox(shape);
-		data->m_bbox_os = bbox;
-		data->m_eps = buoyancy::HullInsideSlack(shape);
-		data->m_max_half_cell_height = std::ranges::max(half_cell_heights);
+		data.m_bbox_os = collision::CalcBBox(shape);
+		data.m_eps = buoyancy::HullInsideSlack(shape);
+		data.m_max_half_cell_height = std::ranges::max(prepared.m_half_cell_heights);
+		return prepared;
+	}
 
-		// Append the geometry to the resident arrays. The shader reads only the primitive descriptors, patches, and visibility masks, so only
-		// the patch and mask offsets need rebasing into the shared arrays.
-		data->m_prim_base = isize(m_prims.m_cpu);
-		data->m_prim_count = isize(hull.m_primitives);
-		auto sample_end = 0;
-		for (int k = 0; k != data->m_prim_count; ++k)
+	// Cache every shape in 'shapes' that is not cached yet.
+	void GpuWater::CacheShapes(std::span<collision::Shape const* const> shapes)
+	{
+		// Find the distinct uncached shapes in first-use order. Collision shapes are immutable while cached, so pointer identity is a stable key (see Reset).
+		auto missing = std::vector<collision::Shape const*>{};
+		auto seen = std::unordered_set<collision::Shape const*>{};
+		for (auto shape : shapes)
 		{
-			m_prims.m_cpu.push_back(hull.m_primitives[k]);
-
-			auto const& plan = plans[k].m_plan;
-			sample_end += static_cast<int>(plan.m_count);
-			m_records.m_cpu.push_back(PrimRecord{
-				.m_sample_end = sample_end,
-				.m_patch_begin = isize(m_patches.m_cpu),
-				.m_patch_count = isize(plan.m_patches),
-				.m_half_cell_height = half_cell_heights[k],
-				.m_visible_base = isize(m_visible.m_cpu),
-			});
-			m_patches.m_cpu.insert(m_patches.m_cpu.end(), plan.m_patches.begin(), plan.m_patches.end());
-			m_visible.m_cpu.insert(m_visible.m_cpu.end(), plans[k].m_visible.begin(), plans[k].m_visible.end());
+			// Each uncached shape is prepared once, however many hulls use it.
+			if (!m_shapes.contains(shape) && seen.insert(shape).second)
+				missing.push_back(shape);
 		}
+		if (missing.empty())
+			return;
 
-		auto& slot = m_shapes[&shape];
-		slot = std::move(data);
-		return *slot;
+		// Each shape's data depends only on the shape and the sampling policy, so preparing them in parallel gives the same data as preparing them in turn.
+		auto const& policy = m_config.m_surface;
+		auto prepared = ParallelMap(std::span<collision::Shape const* const>(missing), [&policy](collision::Shape const* shape)
+		{
+			// Prepare one shape from its own inputs only.
+			return PrepareShape(*shape, policy);
+		});
+
+		// Append the geometry to the resident arrays in first-use order, so the arrays match caching each shape on first use. The shader reads only
+		// the primitive descriptors, patches, and visibility masks, so only the patch and mask offsets need rebasing into the shared arrays.
+		for (size_t i = 0; i != missing.size(); ++i)
+		{
+			// Keep the patch offsets addressable before appending anything for this shape.
+			auto& shape = prepared[i];
+			if (m_patches.m_cpu.size() + shape.m_patch_count > static_cast<size_t>(std::numeric_limits<int>::max()) / sizeof(surface::SurfacePatch))
+				throw std::runtime_error("Water surface patches exceed the addressable buffer size");
+
+			auto data = std::make_unique<CompositeShape>(shape.m_data);
+			data->m_prim_base = isize(m_prims.m_cpu);
+			data->m_prim_count = isize(shape.m_hull.m_primitives);
+			auto sample_end = 0;
+			for (int k = 0; k != data->m_prim_count; ++k)
+			{
+				// Append one primitive with its plan, rebasing its offsets into the shared arrays.
+				m_prims.m_cpu.push_back(shape.m_hull.m_primitives[k]);
+
+				auto const& plan = shape.m_plans[k].m_plan;
+				sample_end += static_cast<int>(plan.m_count);
+				m_records.m_cpu.push_back(PrimRecord{
+					.m_sample_end = sample_end,
+					.m_patch_begin = isize(m_patches.m_cpu),
+					.m_patch_count = isize(plan.m_patches),
+					.m_half_cell_height = shape.m_half_cell_heights[k],
+					.m_visible_base = isize(m_visible.m_cpu),
+				});
+				m_patches.m_cpu.insert(m_patches.m_cpu.end(), plan.m_patches.begin(), plan.m_patches.end());
+				m_visible.m_cpu.insert(m_visible.m_cpu.end(), shape.m_plans[k].m_visible.begin(), shape.m_plans[k].m_visible.end());
+			}
+			m_shapes[missing[i]] = std::move(data);
+		}
 	}
 
 	// Upload the newly appended entries of a resident array.

@@ -31,6 +31,9 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <optional>
+#include <exception>
+#include <execution>
 
 #include "pr/common/assert.h"
 #include "pr/common/assert_reporting.h"

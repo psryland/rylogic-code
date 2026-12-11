@@ -7,6 +7,7 @@
 #include "src/collision/shape_cache.h"
 #include "src/compute/shader_code.h"
 #include "src/utility/shader_recipes.h"
+#include "src/utility/parallel.h"
 #include "pr/physics/materials/material.h"
 
 namespace pr::physics
@@ -92,6 +93,90 @@ namespace pr::physics
 			// The optional cache skips DXC when the source is unchanged.
 			auto resolver = shader_cache::ResourceSourceResolver{};
 			return ShaderCompiler().Source("src/surface/gpu_world_contacts.hlsl", resolver).Cache(shader_cache).EntryPoint(entry_point).ShaderModel(L"cs_6_0").HlslVersion(EHlslVersion::Hlsl2021).Arg(L"-Gis").Optimise(true).Compile();
+		}
+
+		// Return the request that a plan for 'request' is built from. Requests that give identical plans return the same value.
+		surface::SampleRequest PlanRequest(surface::SampleRequest const& request)
+		{
+			// Adaptive requests can vary with body size. Fixed requests have identical plans regardless of tolerance or counterpart curvature.
+			return request.m_min_spacing == request.m_max_spacing ? surface::SampleRequest::Fixed(request.m_min_spacing) : request;
+		}
+
+		// Return the plan-cache key of a primitive leaf sampled with 'plan_request' (see PlanRequest).
+		std::string PlanKey(Shape const& shape, surface::SampleRequest const& plan_request)
+		{
+			// A plan depends only on the leaf type, the request, and the type-specific data after the shape header. It does not depend on the
+			// shape's address, transform, bounds or material, so keying on content stays valid when shapes are repacked, reset or reallocated.
+			auto const data_size = static_cast<size_t>(shape.m_size) - sizeof(Shape);
+			auto key = std::string(sizeof(shape.m_type) + sizeof(plan_request) + data_size, '\0');
+			memcpy(key.data(), &shape.m_type, sizeof(shape.m_type));
+			memcpy(key.data() + sizeof(shape.m_type), &plan_request, sizeof(plan_request));
+			memcpy(key.data() + sizeof(shape.m_type) + sizeof(plan_request), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
+			return key;
+		}
+
+		// Build the plan of a primitive leaf for 'plan_request' and the bounds of its cull units. Depends only on its arguments, so it is safe to call concurrently.
+		GpuWorldContacts::CachedPlan BuildCachedPlan(Shape const& shape, surface::SampleRequest const& plan_request)
+		{
+			// Bound the shape-local positions of each run of 'CullSamples' sample ordinals, which is the unit the GPU culls as one. The positions come
+			// from the same emitter the shader uses, so the bound holds for the GPU samples up to rounding, which the slack covers.
+			constexpr auto CullSamples = GpuWorldContacts::CullSamples;
+			auto plan = surface::BuildPlan(shape, plan_request);
+			auto blocks = std::vector<GpuWorldContacts::BlockBound>((plan.m_count + CullSamples - 1) / CullSamples);
+			auto lower = v4{}, upper = v4{};
+			auto ordinal = uint32_t{0};
+			for (auto const& patch : plan.m_patches)
+			{
+				// Patch-local indices run from zero up to the patch's share of the plan's ordinals.
+				auto const first = ordinal;
+				for (; ordinal != patch.m_sample_end; ++ordinal)
+				{
+					// Start a new bound at each unit boundary, and close it at the last ordinal of the unit or the plan.
+					auto const sample = surface::EmitSurfaceSample(patch, ordinal - first);
+					auto const position = v4{sample.m_pos_local.x, sample.m_pos_local.y, sample.m_pos_local.z, 0};
+					lower = ordinal % CullSamples == 0 ? position : Min(lower, position);
+					upper = ordinal % CullSamples == 0 ? position : Max(upper, position);
+					if (ordinal % CullSamples != CullSamples - 1 && ordinal + 1 != plan.m_count)
+						continue;
+
+					// Widen the bound by the slack, scaled by the magnitude of the coordinates involved.
+					auto const centre = (lower + upper) * 0.5f;
+					auto const half = (upper - lower) * 0.5f;
+					auto const slack_abs = static_cast<float>(BlockSlackAbs);
+					auto const slack = static_cast<float>(BlockSlackRel) * (Abs(centre) + half) + v4{slack_abs, slack_abs, slack_abs, 0};
+					auto& block = blocks[ordinal / CullSamples];
+					block = GpuWorldContacts::BlockBound{{centre.x, centre.y, centre.z, 0}, {half.x + slack.x, half.y + slack.y, half.z + slack.z, 0}};
+				}
+			}
+			return GpuWorldContacts::CachedPlan{.m_plan = std::move(plan), .m_blocks = std::move(blocks), .m_generation = 0};
+		}
+
+		// Call 'fn' for every leaf of 'shape' in packed shape-cache order, descending through compound arrays. Empty leaves pass null because they
+		// occupy a packed slot without being sampled.
+		template <typename Fn> void ForEachLeaf(Shape const& shape, Fn&& fn)
+		{
+			// Arrays contribute their children's leaves rather than a slot of their own.
+			switch (shape.m_type)
+			{
+				case collision::EShape::Array:
+				{
+					auto const& array = shape_cast<collision::ShapeArray>(shape);
+					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
+						ForEachLeaf(*child, fn);
+
+					return;
+				}
+				case collision::EShape::NoShape:
+				{
+					fn(static_cast<Shape const*>(nullptr));
+					return;
+				}
+				default:
+				{
+					fn(&shape);
+					return;
+				}
+			}
 		}
 	}
 
@@ -217,54 +302,81 @@ namespace pr::physics
 	// Return the plan for a primitive leaf, sharing it between every leaf with identical plan-relevant content.
 	GpuWorldContacts::CachedPlan const& GpuWorldContacts::PlanFor(Shape const& shape, surface::SampleRequest const& request)
 	{
-		// A plan depends only on the leaf type, the request, and the type-specific data after the shape header. It does not depend on the
-		// shape's address, transform, bounds or material, so keying on content stays valid when shapes are repacked, reset or reallocated.
-		// Adaptive requests can vary with body size. Fixed requests have identical plans regardless of tolerance or counterpart curvature.
-		auto const plan_request = request.m_min_spacing == request.m_max_spacing ? surface::SampleRequest::Fixed(request.m_min_spacing) : request;
-		auto const data_size = static_cast<size_t>(shape.m_size) - sizeof(Shape);
-		auto key = std::string(sizeof(shape.m_type) + sizeof(plan_request) + data_size, '\0');
-		memcpy(key.data(), &shape.m_type, sizeof(shape.m_type));
-		memcpy(key.data() + sizeof(shape.m_type), &plan_request, sizeof(plan_request));
-		memcpy(key.data() + sizeof(shape.m_type) + sizeof(plan_request), reinterpret_cast<std::byte const*>(&shape) + sizeof(Shape), data_size);
-
 		// Build missing plans once, inserting only after a successful build, and mark every lookup as used by the current replan generation.
+		auto const plan_request = PlanRequest(request);
+		auto key = PlanKey(shape, plan_request);
 		auto it = m_plan_cache.find(key);
 		if (it == m_plan_cache.end())
-		{
-			// Bound the shape-local positions of each run of 'CullSamples' sample ordinals, which is the unit the GPU culls as one. The positions come
-			// from the same emitter the shader uses, so the bound holds for the GPU samples up to rounding, which the slack covers.
-			auto plan = surface::BuildPlan(shape, plan_request);
-			auto blocks = std::vector<BlockBound>((plan.m_count + CullSamples - 1) / CullSamples);
-			auto lower = v4{}, upper = v4{};
-			auto ordinal = uint32_t{0};
-			for (auto const& patch : plan.m_patches)
-			{
-				// Patch-local indices run from zero up to the patch's share of the plan's ordinals.
-				auto const first = ordinal;
-				for (; ordinal != patch.m_sample_end; ++ordinal)
-				{
-					// Start a new bound at each unit boundary, and close it at the last ordinal of the unit or the plan.
-					auto const sample = surface::EmitSurfaceSample(patch, ordinal - first);
-					auto const position = v4{sample.m_pos_local.x, sample.m_pos_local.y, sample.m_pos_local.z, 0};
-					lower = ordinal % CullSamples == 0 ? position : Min(lower, position);
-					upper = ordinal % CullSamples == 0 ? position : Max(upper, position);
-					if (ordinal % CullSamples != CullSamples - 1 && ordinal + 1 != plan.m_count)
-						continue;
-
-					// Widen the bound by the slack, scaled by the magnitude of the coordinates involved.
-					auto const centre = (lower + upper) * 0.5f;
-					auto const half = (upper - lower) * 0.5f;
-					auto const slack_abs = static_cast<float>(BlockSlackAbs);
-					auto const slack = static_cast<float>(BlockSlackRel) * (Abs(centre) + half) + v4{slack_abs, slack_abs, slack_abs, 0};
-					auto& block = blocks[ordinal / CullSamples];
-					block = BlockBound{{centre.x, centre.y, centre.z, 0}, {half.x + slack.x, half.y + slack.y, half.z + slack.z, 0}};
-				}
-			}
-			it = m_plan_cache.emplace(std::move(key), CachedPlan{.m_plan = std::move(plan), .m_blocks = std::move(blocks), .m_generation = 0}).first;
-		}
+			it = m_plan_cache.emplace(std::move(key), BuildCachedPlan(shape, plan_request)).first;
 
 		it->second.m_generation = m_plan_generation;
 		return it->second;
+	}
+
+	// Build, in parallel, the missing plans of every shape that Upload will plan for 'bodies'.
+	void GpuWorldContacts::PrebuildPlans(std::span<GpuRigidBody const> bodies, uint32_t world_layer, uint32_t world_mask)
+	{
+		// One distinct missing plan, identified by its cache key.
+		struct Missing
+		{
+			std::string m_key;
+			Shape const* m_leaf;
+			surface::SampleRequest m_request;
+		};
+
+		// Queue each distinct missing plan of a shape's leaves for one request.
+		auto missing = std::vector<Missing>{};
+		auto queued = std::unordered_set<std::string>{};
+		auto queue = [&](Shape const& source, surface::SampleRequest const& request)
+		{
+			// Empty leaves have no plan, and cached or already queued plans need no build.
+			auto const plan_request = PlanRequest(request);
+			ForEachLeaf(source, [&](Shape const* leaf)
+			{
+				// Only new plans are queued.
+				if (leaf == nullptr)
+					return;
+
+				auto key = PlanKey(*leaf, plan_request);
+				if (m_plan_cache.contains(key) || !queued.insert(key).second)
+					return;
+
+				missing.push_back(Missing{std::move(key), leaf, plan_request});
+			});
+		};
+
+		// Select the same bodies and requests as the planning step of Upload, so every prebuilt plan is one that Upload looks up.
+		auto queued_shapes = std::unordered_set<int>{};
+		for (auto const& body : bodies)
+		{
+			// Only dynamic, world-colliding shapes that are not planned yet get plans.
+			if (body.os_com_and_invmass.w == 0 || body.shape_id < 0)
+				continue;
+			if (!CollisionFilterPasses(body.collision_layer, body.collision_mask, world_layer, world_mask))
+				continue;
+			if (m_planned[body.shape_id])
+				continue;
+
+			// Bodies sharing an unplanned shape need only one leaf traversal and set of geometry keys.
+			if (!queued_shapes.insert(body.shape_id).second)
+				continue;
+
+			auto const& source = *m_sources[body.shape_id];
+			auto const extent = surface::BodyExtent(source);
+			queue(source, m_primary_policy.Request(extent));
+			if (m_boundary_plan_offset != 0)
+				queue(source, m_boundary->Policy().Request(extent));
+		}
+
+		// Each plan depends only on its leaf and request, so building them in parallel gives the same plans as building them one at a time.
+		// Insertion happens afterwards on this thread because the cache is not thread-safe.
+		auto plans = ParallelMap(std::span<Missing const>(missing), [](Missing const& item)
+		{
+			// Build one plan from its own inputs only.
+			return BuildCachedPlan(*item.m_leaf, item.m_request);
+		});
+		for (size_t i = 0; i != missing.size(); ++i)
+			m_plan_cache.emplace(std::move(missing[i].m_key), std::move(plans[i]));
 	}
 
 	// Prepare cached primitive plans, this frame's instances, and timing capacity for the requested substeps.
@@ -346,32 +458,27 @@ namespace pr::physics
 			m_shape_count = shape_count;
 		}
 
-		// Append primitive plans in packed leaf order, descending through compound arrays.
-		auto append = [&](auto&& self, Shape const& shape, int& index, surface::SampleRequest const& request) -> void
+		// Append primitive plans in packed leaf order. Empty leaves keep their packed slot without a plan.
+		auto append = [&](Shape const& source, int& index, surface::SampleRequest const& request)
 		{
-			switch (shape.m_type)
+			ForEachLeaf(source, [&](Shape const* leaf)
 			{
-				case collision::EShape::Array:
+				// Append each physical leaf in the same order as the packed shape cache.
+				if (leaf == nullptr)
 				{
-					auto const& array = shape_cast<collision::ShapeArray>(shape);
-					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
-						self(self, *child, index, request);
+					++index;
 					return;
 				}
-				case collision::EShape::NoShape: { ++index; return; }
-				default: { break; }
-			}
+				auto const& cached = PlanFor(*leaf, request);
+				auto const& plan = cached.m_plan;
+				if ((m_patches.size() + plan.m_patches.size()) * sizeof(surface::SurfacePatch) > INT_MAX || (m_block_bounds.size() + cached.m_blocks.size()) * sizeof(BlockBound) > INT_MAX)
+					throw std::runtime_error("World-contact patch stream exceeds addressable resource size");
 
-			// Append each physical leaf in the same order as the packed shape cache.
-			auto const& cached = PlanFor(shape, request);
-			auto const& plan = cached.m_plan;
-			if ((m_patches.size() + plan.m_patches.size()) * sizeof(surface::SurfacePatch) > INT_MAX || (m_block_bounds.size() + cached.m_blocks.size()) * sizeof(BlockBound) > INT_MAX)
-				throw std::runtime_error("World-contact patch stream exceeds addressable resource size");
-
-			// Publish the range only after its additional patch and block storage has passed the resource bound.
-			m_ranges[index++] = Range{s_cast<uint32_t>(m_patches.size()), s_cast<uint32_t>(plan.m_patches.size()), plan.m_count, s_cast<uint32_t>(m_block_bounds.size())};
-			m_patches.insert(m_patches.end(), plan.m_patches.begin(), plan.m_patches.end());
-			m_block_bounds.insert(m_block_bounds.end(), cached.m_blocks.begin(), cached.m_blocks.end());
+				// Publish the range only after its additional patch and block storage has passed the resource bound.
+				m_ranges[index++] = Range{s_cast<uint32_t>(m_patches.size()), s_cast<uint32_t>(plan.m_patches.size()), plan.m_count, s_cast<uint32_t>(m_block_bounds.size())};
+				m_patches.insert(m_patches.end(), plan.m_patches.begin(), plan.m_patches.end());
+				m_block_bounds.insert(m_block_bounds.end(), cached.m_blocks.begin(), cached.m_blocks.end());
+			});
 		};
 
 		// The immutable recipe needs only one upload for this terrain source.
@@ -383,6 +490,9 @@ namespace pr::physics
 			UploadStream(m_gpu, job, m_local_decals, std::span<uint32_t const>(m_local_decals_host), "WorldContacts:LocalDecals");
 			UploadStream(m_gpu, job, m_local_exclusions, std::span<uint32_t const>(m_local_exclusions_host), "WorldContacts:LocalExclusions");
 		}
+
+		// Build this frame's missing plans in parallel, so the serial planning below only looks them up.
+		PrebuildPlans(bodies, world_layer, world_mask);
 
 		// Skip infinite-mass bodies and bodies whose collision filter rejects the world. Generate missing plans only when a shape first becomes dynamic.
 		m_instances.clear();
@@ -412,11 +522,11 @@ namespace pr::physics
 				auto const& source = *m_sources[body.shape_id];
 				auto const extent = surface::BodyExtent(source);
 				auto index = begin;
-				append(append, source, index, m_primary_policy.Request(extent));
+				append(source, index, m_primary_policy.Request(extent));
 				if (m_boundary_plan_offset != 0)
 				{
 					index = begin + s_cast<int>(m_boundary_plan_offset);
-					append(append, source, index, m_boundary->Policy().Request(extent));
+					append(source, index, m_boundary->Policy().Request(extent));
 				}
 				m_planned[body.shape_id] = true;
 				upload_plans = true;

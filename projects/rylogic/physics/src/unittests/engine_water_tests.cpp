@@ -8,6 +8,7 @@
 #include "pr/physics/physics.h"
 #include "pr/physics/terrain/water/wave_spectrum.h"
 #include "pr/physics/terrain/water/wind_sea.h"
+#include "pr/physics/shape/shape_builder.h"
 #include "src/buoyancy/gpu_water.h"
 #include "src/unittests/shared_engine.h"
 
@@ -383,6 +384,70 @@ namespace pr::physics::tests
 				PR_EXPECT(All(moved[i] == ref[i]));
 
 			PR_EXPECT(ref[2].z > -10.0f);
+		}
+
+		PRUnitTestMethod(BatchedShapeCachingMatchesOneAtATime, Quick)
+		{
+			// Caching every new shape of a frame in one batch places the same geometry at the same offsets as caching the shapes over separate frames
+			// in the same order. The hulls cover distinct primitives, a compound, a shape shared by two hulls, and a dry hull whose shape is never cached.
+			auto box_a = collision::ShapeBox(v4{ 1, 1, 1, 0 });
+			auto sphere_b = collision::ShapeSphere(0.5f);
+			auto box_c = collision::ShapeBox(v4{ 2, 1, 0.5f, 0 });
+			auto dry_shape = collision::ShapeSphere(0.75f);
+			auto builder = ShapeBuilder{};
+			builder.AddShape(collision::ShapeBox(v4{ 0.4f, 0.4f, 0.4f, 0 }, m4x4::Translation(-0.5f, 0, 0)));
+			builder.AddShape(collision::ShapeSphere(0.2f, m4x4::Translation(0.5f, 0, 0)));
+			auto storage = byte_data<16>{};
+			auto mass = MassProperties{};
+			auto centre = v4{};
+			auto compound = builder.BuildShape(storage, mass, centre);
+
+			// Submerged bodies apart from the last, which is far above the water.
+			collision::Shape const* shapes[] = { &box_a.m_base, &sphere_b.m_base, compound, &box_a.m_base, &box_c.m_base, &dry_shape.m_base };
+			auto bodies = std::vector<RigidBody>(std::size(shapes));
+			auto hulls = std::vector<GpuWater::Hull>{};
+			for (size_t i = 0; i != bodies.size(); ++i)
+			{
+				// Space the bodies along X so each has its own place in the water.
+				auto const z = shapes[i] == &dry_shape.m_base ? 100.0f : -10.0f;
+				bodies[i].Shape(shapes[i], Density);
+				bodies[i].O2W(m4x4::Translation(10.0f * i, 0, z));
+				hulls.push_back(HullOf(bodies[i]));
+			}
+
+			// Cache the shapes in one frame, and again one hull per frame.
+			auto& gpu = SharedTestGpu();
+			auto batched = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
+			auto serial = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
+			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			gpu.m_job.Run();
+			for (auto const& hull : hulls)
+			{
+				// Each frame sees only one hull, so at most one shape is new.
+				serial.BeginFrame(gpu.m_job, std::span(&hull, 1), FrameTime, 1, {}, {});
+				gpu.m_job.Run();
+			}
+
+			// The resident arrays match byte for byte, and each cached shape has the same block within them.
+			auto same = [](auto const& lhs, auto const& rhs)
+			{
+				// Compare sizes first so the byte comparison never reads past either array.
+				return lhs.m_cpu.size() == rhs.m_cpu.size() && std::memcmp(lhs.m_cpu.data(), rhs.m_cpu.data(), lhs.m_cpu.size() * sizeof(lhs.m_cpu[0])) == 0;
+			};
+			PR_EXPECT(!batched.m_prims.m_cpu.empty());
+			PR_EXPECT(same(batched.m_prims, serial.m_prims));
+			PR_EXPECT(same(batched.m_records, serial.m_records));
+			PR_EXPECT(same(batched.m_patches, serial.m_patches));
+			PR_EXPECT(same(batched.m_visible, serial.m_visible));
+			PR_EXPECT(batched.m_shapes.size() == 4 && serial.m_shapes.size() == 4 && !batched.m_shapes.contains(&dry_shape.m_base));
+			for (auto const& [shape, data] : batched.m_shapes)
+			{
+				// Compare the block placement and every value used to select hulls.
+				auto const& other = *serial.m_shapes.at(shape);
+				PR_EXPECT(data->m_prim_base == other.m_prim_base && data->m_prim_count == other.m_prim_count);
+				PR_EXPECT(data->m_total_surface_samples == other.m_total_surface_samples);
+				PR_EXPECT(data->m_max_half_cell_height == other.m_max_half_cell_height && data->m_eps == other.m_eps);
+			}
 		}
 
 		PRUnitTestMethod(SubmergedBoxBuoyancy, Quick)

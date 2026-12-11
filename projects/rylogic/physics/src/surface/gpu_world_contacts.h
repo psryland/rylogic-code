@@ -183,6 +183,10 @@ namespace pr::physics
 		// Return the plan and block bounds for a primitive leaf built from 'request', building them only when no leaf with the same geometry has them.
 		CachedPlan const& PlanFor(Shape const& shape, surface::SampleRequest const& request);
 
+		// Build, in parallel, every plan that this frame's Upload of 'bodies' will request but the cache lacks. The resulting cache is the same as
+		// when Upload builds the plans one at a time. Must be called after Upload has prepared the shape slots for the current layout.
+		void PrebuildPlans(std::span<GpuRigidBody const> bodies, uint32_t world_layer, uint32_t world_mask);
+
 		// Build the terrain slope pages near this frame's terrain leaves that are not built yet, and upload the page blob when it changes.
 		void UpdatePages(GpuJob& job, ShapeCache const& shapes, std::span<GpuRigidBody const> bodies);
 
