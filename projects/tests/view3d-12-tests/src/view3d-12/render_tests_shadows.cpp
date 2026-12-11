@@ -591,7 +591,7 @@ namespace render_tests
 	// Check that perpendicular directional cascades can blend even when packing shrinks the finer view.
 	void LispsmCascadeOverlapTest()
 	{
-		// Along -Z the unpadded cascade edges would meet exactly at depth 32, with their filter-safe regions separated.
+		// Along -Z the nominal cascade edges meet at half the far distance; fitting must provide finite interior overlap.
 		using namespace pr;
 		using namespace pr::rdr12;
 		auto camera = ShadowCamera{m4x4::Identity(), 1, 64, v2(2, 2), 1000, false};
@@ -607,8 +607,6 @@ namespace render_tests
 		settings.m_far_cascade_resolution = 64;
 		settings.m_filter_size = 7;
 		ShadowViewSet views;
-		BuildShadowViews({&light, 1}, bounds, camera, settings, views);
-		Require(views.m_views.size() == 2 && views.m_views[0].m_atlas_rect.SizeX() == 128 && views.m_views[1].m_atlas_rect.SizeX() == 64, "Expected differently sized packed cascades");
 
 		// Measure the same normalized filter-safe edge distance used by ShadowVisibility.
 		auto edge = [&](ShadowView const& view, v4 point)
@@ -619,23 +617,37 @@ namespace render_tests
 			auto safe = 1.0f - (settings.m_filter_size + 2.0f) / view.m_atlas_rect.SizeX();
 			return 0.5f * (1.0f - std::max(std::abs(clip.x), std::abs(clip.y)) / (clip.w * safe));
 		};
-		for (auto y : {-32.0f, 0.0f, 32.0f})
+		for (auto far_depth : {64.0f, 640.0f})
 		{
-			// Include the slice corners, not just the centre ray where footprint overlap is easiest to obtain.
-			auto point = v4(0, y, -32, 1);
-			Require(edge(views.m_views[0], point) >= 0.09999f && edge(views.m_views[1], point) >= 0.09999f, "Split is not inside the full-weight region of both cascades");
-		}
+			// The larger near/far ratio exposes padding that traps the fine view's asymptote inside its usable region.
+			camera.m_far = far_depth;
+			bounds = BBox(v4(0, 0, -0.5f * far_depth, 1), v4(0.9375f * far_depth, 0.9375f * far_depth, 0.5f * far_depth, 0));
+			settings.m_first_cascade_distance = 0.5f * far_depth;
+			BuildShadowViews({&light, 1}, bounds, camera, settings, views);
+			Require(views.m_views.size() == 2 && views.m_views[0].m_atlas_rect.SizeX() == 128 && views.m_views[1].m_atlas_rect.SizeX() == 64, "Expected differently sized packed cascades");
+			for (auto y : {-0.5f * far_depth, 0.0f, 0.5f * far_depth})
+			{
+				// Include the slice corners, not just the centre ray where footprint overlap is easiest to obtain.
+				auto point = v4(0, y, -0.5f * far_depth, 1);
+				Require(edge(views.m_views[0], point) > 0 && edge(views.m_views[1], point) >= 0.09999f, "Split lacks fine coverage or full-weight coarse coverage");
+			}
 
-		// Beyond the split there must be a region where the fine view blends into the coarse view.
-		auto blends = false;
-		for (auto dist = 32.25f; dist < 48.0f; dist += 0.25f)
-		{
-			// Require useful weight from both views rather than contact at a single plane.
-			auto point = v4(0, 0, -dist, 1);
-			auto fine = edge(views.m_views[0], point);
-			blends |= fine > 0.025f && fine < 0.075f && edge(views.m_views[1], point) >= 0.1f;
+			// A finite interval must blend both views and then transfer all weight to the coarse view before the camera's far plane.
+			auto blends = false;
+			auto previous_fine = 1.0f;
+			for (auto i = 1; i != 257; ++i)
+			{
+				// Fine coverage must decrease continuously along the centre ray rather than reappear at a distant depth.
+				auto point = v4(0, 0, -far_depth * (0.25f + 0.75f * i / 256.0f), 1);
+				auto fine = edge(views.m_views[0], point);
+				Require(fine <= previous_fine + 1e-5f, "Fine cascade coverage increased with receiver depth");
+				previous_fine = fine;
+				blends |= fine > 0.025f && fine < 0.075f && edge(views.m_views[1], point) >= 0.1f;
+			}
+			Require(blends, "No interior region blends fine and coarse shadows");
+			Require(edge(views.m_views[0], v4(0, 0, -0.8f * far_depth, 1)) <= 0, "Fine cascade still contributes beyond its finite receiver slice");
+			Require(edge(views.m_views[0], v4(0, 0, -1000 * far_depth, 1)) < 0, "Fine cascade asymptote retains shadow weight");
 		}
-		Require(blends, "No interior region blends fine and coarse shadows");
 
 		// An atlas with no filter-safe tile interior must not reverse the projection or receiver normal bias.
 		settings.m_atlas_size = 16;

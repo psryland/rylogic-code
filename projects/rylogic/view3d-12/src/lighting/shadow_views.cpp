@@ -185,8 +185,9 @@ namespace pr::rdr12
 			// The slice is a truncated pyramid with half-diagonals 'h0' and 'h1' at its ends. Place the sphere centre on the view axis
 			// where it is equally far from the near and far corners, or at the far end if the far corners are always further.
 			// The radius depends only on the slice depths and field of view, so it does not change as the camera rotates.
-			auto s0 = splits[c];
-			auto s1 = splits[c + 1];
+			// Warped neighbours share half of each adjacent slice so their filter-safe interiors overlap before the finer view ends.
+			auto s0 = warp_enabled && c != 0 ? 0.5f * (splits[c - 1] + splits[c]) : splits[c];
+			auto s1 = warp_enabled && c + 1 != count ? 0.5f * (splits[c + 1] + splits[c + 2]) : splits[c + 1];
 			auto h0 = Length(camera.ViewSizeAt(s0) * 0.5f);
 			auto h1 = Length(camera.ViewSizeAt(s1) * 0.5f);
 			auto t = std::clamp((s1 * s1 - s0 * s0 + h1 * h1 - h0 * h0) / (2 * (s1 - s0)), s0, s1);
@@ -376,19 +377,19 @@ namespace pr::rdr12
 				if (conservative_raster_supported && settings.m_use_lispsm && !camera.m_orthographic && lights[i].m_type == ELight::Point)
 					warped = WarpPointView(req, camera, lights[i].m_position, size, settings.m_filter_size);
 
-				// Leave room for filtering and the outer-tenth blend in ShadowVisibility, using the packed tile size.
-				// Both views then have full weight at the nominal split, so the fine view can fade into the coarse view beyond it.
+				// Leave room for filtering using the packed tile size. The fitted receiver slices supply the depth overlap.
 				auto scale = 1.0f;
 				auto filter_safe = 1.0f - (settings.m_filter_size + 2.0f) / size;
 				if (warped_directional && count > 1 && filter_safe > 0)
 				{
-					// Expand only a positive filter-safe interior, without changing W or light depth.
+					// Pad across the warp for corner coverage, but keep its depth-axis endpoints at the filter-safe border.
+					// Shrinking that numerator further can move its far-depth asymptote inside the border and prevent a finite handoff.
 					scale = 0.8f * filter_safe;
 					for (auto& col : w2s.arr)
 					{
 						// Scale the homogeneous X and Y numerators, including their offsets.
 						col.x *= scale;
-						col.y *= scale;
+						col.y *= filter_safe;
 					}
 				}
 
