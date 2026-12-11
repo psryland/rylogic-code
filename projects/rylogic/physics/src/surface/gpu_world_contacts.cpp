@@ -346,6 +346,7 @@ namespace pr::physics
 		};
 
 		// Select the same bodies and requests as the planning step of Upload, so every prebuilt plan is one that Upload looks up.
+		auto queued_shapes = std::unordered_set<int>{};
 		for (auto const& body : bodies)
 		{
 			// Only dynamic, world-colliding shapes that are not planned yet get plans.
@@ -354,6 +355,10 @@ namespace pr::physics
 			if (!CollisionFilterPasses(body.collision_layer, body.collision_mask, world_layer, world_mask))
 				continue;
 			if (m_planned[body.shape_id])
+				continue;
+
+			// Bodies sharing an unplanned shape need only one leaf traversal and set of geometry keys.
+			if (!queued_shapes.insert(body.shape_id).second)
 				continue;
 
 			auto const& source = *m_sources[body.shape_id];
