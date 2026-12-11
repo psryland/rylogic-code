@@ -244,11 +244,13 @@ namespace pr::physics::tests
 			auto const dt = 1.0f / 60.0f;
 
 			// Drift on the GPU and with the C++ mirror
-			auto bodies = std::vector<GpuRigidBody>{PackDynamics(rb, 0)};
+			auto shapes = std::vector<GpuShape>{};
+			auto verts = std::vector<v4>{};
+			auto bodies = std::vector<GpuRigidBody>{PackDynamics(rb, PackShapeTree(box.m_base, shapes, verts))};
 			auto aabbs = std::vector<BBox>(1);
 			auto& gpu = SharedTestGpu();
 			auto integrator = GpuIntegrator{gpu, EngineConfig{}};
-			integrator.Integrate(gpu.m_job, bodies, dt, aabbs);
+			integrator.Integrate(gpu.m_job, bodies, shapes, dt, aabbs);
 			auto expected = PackDynamics(rb, 0);
 			KinematicDrift(expected, dt);
 

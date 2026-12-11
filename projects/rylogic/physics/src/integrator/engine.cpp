@@ -1698,7 +1698,7 @@ namespace pr::physics
 				.m_modes = m_gpu_world_contacts->DriftClampModes(),
 			};
 		}
-		m_gpu_integrator->Integrate(m_gpu->m_job, body_count, dt, m_cache->BroadphaseSortAxis(), clamps);
+		m_gpu_integrator->Integrate(m_gpu->m_job, body_count, dt, m_cache->BroadphaseSortAxis(), clamps, m_gpu_collision_detector->Shapes().get());
 
 		if constexpr (PR_PHYSICS_DIAGNOSTICS)
 		{

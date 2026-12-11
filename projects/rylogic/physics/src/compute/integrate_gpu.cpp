@@ -37,6 +37,7 @@ namespace pr::physics
 		inline static constexpr auto FrameForces = ESRVReg::t0;
 		inline static constexpr auto ClampRanges = ESRVReg::t1;
 		inline static constexpr auto Clamps = ESRVReg::t2;
+		inline static constexpr auto Shapes = ESRVReg::t3;
 		inline static constexpr auto Counters = EUAVReg::u0;
 		inline static constexpr auto Bodies = EUAVReg::u1;
 		inline static constexpr auto AABB_Idx = EUAVReg::u2;
@@ -65,6 +66,7 @@ namespace pr::physics
 				.U32<cbIntegrate>(EReg::Params)
 				.SRV(EReg::ClampRanges)
 				.SRV(EReg::Clamps)
+				.SRV(EReg::Shapes)
 				.UAV(EReg::Counters)
 				.UAV(EReg::Bodies)
 				.UAV(EReg::AABB_Idx)
@@ -228,13 +230,14 @@ namespace pr::physics
 	}
 
 	// Integrate bodies on GPU
-	void GpuIntegrator::Integrate(GpuJob& job, int body_count, float dt, int broadphase_sort_axis, DriftClamps const& clamps)
+	void GpuIntegrator::Integrate(GpuJob& job, int body_count, float dt, int broadphase_sort_axis, DriftClamps const& clamps, ID3D12Resource* shapes)
 	{
 		if (body_count == 0)
 			return;
 
 		assert(m_r_counters != nullptr);
 		assert(m_r_bodies != nullptr && m_capacity >= body_count);
+		assert(shapes != nullptr);
 		assert((clamps.m_body_count == 0) == (clamps.m_ranges == nullptr) && (clamps.m_ranges == nullptr) == (clamps.m_planes == nullptr));
 
 		pix::BeginEvent(job.m_cmd_list.get(), 0xFFbc45f2, "Physics::Integrate");
@@ -260,6 +263,7 @@ namespace pr::physics
 		{
 			job.m_barriers.Transition(clamp_ranges, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			job.m_barriers.Transition(clamp_planes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			job.m_barriers.Transition(shapes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			job.m_barriers.Transition(m_r_counters.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			job.m_barriers.Transition(m_r_bodies.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			job.m_barriers.Transition(m_r_aabb_idx.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -275,6 +279,7 @@ namespace pr::physics
 			job.m_cmd_list.AddComputeRoot32BitConstants(cb_integrate);
 			job.m_cmd_list.AddComputeRootShaderResourceView(clamp_ranges);
 			job.m_cmd_list.AddComputeRootShaderResourceView(clamp_planes);
+			job.m_cmd_list.AddComputeRootShaderResourceView(shapes);
 			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_counters);
 			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_bodies);
 			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_aabb_idx);
@@ -296,10 +301,12 @@ namespace pr::physics
 	}
 
 	// CPU-side testing: upload bodies, integrate on GPU, readback results. Calls job.Run() internally.
-	void GpuIntegrator::Integrate(GpuJob& job, std::span<GpuRigidBody> bodies, float dt, std::span<BBox> aabbs)
+	void GpuIntegrator::Integrate(GpuJob& job, std::span<GpuRigidBody> bodies, std::span<GpuShape const> shapes, float dt, std::span<BBox> aabbs)
 	{
+		// The shape buffer only needs to outlive this call, because the readback runs the job.
+		auto r_shapes = m_gpu.CreateResource(ResDesc::Buf<GpuShape>(std::ssize(shapes), shapes), job, "Physics:IntegrateTestShapes");
 		Upload(job, bodies);
-		Integrate(job, static_cast<int>(bodies.size()), dt, 0, {});
+		Integrate(job, static_cast<int>(bodies.size()), dt, 0, {}, r_shapes.get());
 		Readback(job, bodies, aabbs);
 	}
 

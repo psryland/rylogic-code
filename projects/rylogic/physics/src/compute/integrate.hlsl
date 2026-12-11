@@ -10,6 +10,7 @@
 //   t0: StructuredBuffer<GpuFrameForce>       — frame-constant force seed
 //   t1: StructuredBuffer<GpuDriftClampRange>  — per-body drift-clamp instance range (CSIntegrate only)
 //   t2: StructuredBuffer<GpuDriftClampPlane>  — drift-clamp planes, 'DriftClampSlotsPerInstance' per instance (CSIntegrate only)
+//   t3: StructuredBuffer<GpuShape>            — packed shapes, used to bound compound bodies by their leaves (CSIntegrate only)
 //   u0: RWStructuredBuffer<GpuCollisionCounters> - shared step counters
 //   u1: RWStructuredBuffer<GpuRigidBody>      — per-body dynamic state (read/write)
 //   u2: RWStructuredBuffer<int>               — per-body encoded BodyIndex (write)
@@ -57,6 +58,7 @@ ConstantBuffer<cbIntegrate> resource(g, b0);
 StructuredBuffer<GpuFrameForce> resource(g_frame_forces, t0);
 StructuredBuffer<GpuDriftClampRange> resource(g_clamp_ranges, t1);
 StructuredBuffer<GpuDriftClampPlane> resource(g_clamps, t2);
+StructuredBuffer<GpuShape> resource(g_shapes, t3);
 RWStructuredBuffer<GpuCollisionCounters> resource(g_counters, u0);
 RWStructuredBuffer<GpuRigidBody> resource(g_bodies, u1);
 RWStructuredBuffer<int> resource(g_aabb_idx, u2);
@@ -209,10 +211,31 @@ bool LowVelocity(GpuRigidBody body)
 	return BelowSleepSpeed(body, g.sleep_velocity_threshold_lin, g.sleep_velocity_threshold_ang);
 }
 
+// Return the world-space bounds of a body's shape. Compound shapes are bounded by the union of their leaves' world-space boxes.
+odr BBox BodyWorldBounds(in_(GpuRigidBody) body)
+{
+	// Shape-less bodies, convex shapes and empty compounds use the whole-body box.
+	if (body.shape_id < 0)
+		return body.os_bbox.Transform(body.o2w);
+
+	// Only a compound root has leaves to bound.
+	GpuShape root = g_shapes[body.shape_id];
+	if (root.type != SHAPE_ARRAY || root.child_count == 0)
+		return body.os_bbox.Transform(body.o2w);
+
+	// Rotating a compound's whole-body box inflates it on every axis, while each leaf box only inflates by its own extent.
+	// The leaf boxes are body-space boxes inside the whole-body box, so their union is never larger than the rotated whole-body box.
+	BBox ws_bbox = g_shapes[root.child_offset].rb_bbox.Transform(body.o2w);
+	for (int i = 1; i != root.child_count; ++i)
+		ws_bbox = ws_bbox.Union(g_shapes[root.child_offset + i].rb_bbox.Transform(body.o2w));
+
+	return ws_bbox;
+}
+
 // Compute the world-space AABB for a body and write it to the output buffers.
 odr void UpdateAABB(in_(GpuRigidBody) body, int idx)
 {
-	BBox ws_bbox = body.os_bbox.Transform(body.o2w);
+	BBox ws_bbox = BodyWorldBounds(body);
 	float3 ws_centre = ws_bbox.centre.xyz;
 	float3 ws_radius = ws_bbox.radius.xyz;
 	float margin = max(g.broadphase_aabb_margin, 0.0f);

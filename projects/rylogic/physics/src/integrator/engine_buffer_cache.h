@@ -59,6 +59,7 @@ namespace pr::physics
 		int m_moving_body_count;
 		double m_broadphase_axis_sum[3] = {};
 		double m_broadphase_axis_sum_sq[3] = {};
+		double m_broadphase_axis_extent[3] = {};
 		int m_broadphase_axis_sample_count;
 		int m_broadphase_sort_axis;
 
@@ -97,6 +98,9 @@ namespace pr::physics
 			m_broadphase_axis_sum_sq[0] = 0.0;
 			m_broadphase_axis_sum_sq[1] = 0.0;
 			m_broadphase_axis_sum_sq[2] = 0.0;
+			m_broadphase_axis_extent[0] = 0.0;
+			m_broadphase_axis_extent[1] = 0.0;
+			m_broadphase_axis_extent[2] = 0.0;
 			m_broadphase_axis_sample_count = 0;
 			m_broadphase_sort_axis = 0;
 
@@ -125,6 +129,9 @@ namespace pr::physics
 			m_broadphase_axis_sum_sq[0] = 0.0;
 			m_broadphase_axis_sum_sq[1] = 0.0;
 			m_broadphase_axis_sum_sq[2] = 0.0;
+			m_broadphase_axis_extent[0] = 0.0;
+			m_broadphase_axis_extent[1] = 0.0;
+			m_broadphase_axis_extent[2] = 0.0;
 			m_broadphase_axis_sample_count = 0;
 			m_broadphase_sort_axis = 0;
 			m_log.Close();
@@ -160,42 +167,51 @@ namespace pr::physics
 			return m_moving_body_count;
 		}
 
-		// Accumulate AABB-centre variance so broadphase can sort along the longest spread.
+		// Accumulate the spread of world bounding-box centres and the total box extent along each axis, so the broadphase can choose its sort axis.
 		void AddBroadphaseSortSample(GpuRigidBody const& dyn)
 		{
-			auto const centre = dyn.o2w * dyn.os_bbox.m_centre;
+			auto const ws_bbox = dyn.o2w * dyn.os_bbox;
+			auto const centre = ws_bbox.m_centre;
+			auto const radius = ws_bbox.m_radius;
 			m_broadphase_axis_sum[0] += centre.x;
 			m_broadphase_axis_sum[1] += centre.y;
 			m_broadphase_axis_sum[2] += centre.z;
 			m_broadphase_axis_sum_sq[0] += centre.x * centre.x;
 			m_broadphase_axis_sum_sq[1] += centre.y * centre.y;
 			m_broadphase_axis_sum_sq[2] += centre.z * centre.z;
+			m_broadphase_axis_extent[0] += 2.0 * radius.x;
+			m_broadphase_axis_extent[1] += 2.0 * radius.y;
+			m_broadphase_axis_extent[2] += 2.0 * radius.z;
 			++m_broadphase_axis_sample_count;
 		}
 
+		// Choose the sort axis expected to give the sweep the fewest interval visits.
 		void FinaliseBroadphaseSortAxis()
 		{
+			// The number of intervals each body's interval overlaps grows with its extent and shrinks with the spread of body centres along the axis.
+			// The axis with the smallest (total extent / centre standard deviation) is therefore the one with the fewest expected visits.
+			// An axis with no spread cannot separate any bodies, so it is never chosen while another axis has spread.
+			m_broadphase_sort_axis = 0;
 			if (m_broadphase_axis_sample_count < 2)
-			{
-				m_broadphase_sort_axis = 0;
 				return;
-			}
 
 			auto const inv_count = 1.0 / m_broadphase_axis_sample_count;
-			auto best_axis = 0;
-			auto best_variance = -1.0;
+			auto best_score = std::numeric_limits<double>::infinity();
 			for (int axis = 0; axis != 3; ++axis)
 			{
+				// Score this axis, skipping axes whose centres have no spread.
 				auto const mean = m_broadphase_axis_sum[axis] * inv_count;
 				auto const variance = m_broadphase_axis_sum_sq[axis] * inv_count - mean * mean;
-				if (variance > best_variance)
+				if (!(variance > 0.0))
+					continue;
+
+				auto const score = m_broadphase_axis_extent[axis] / std::sqrt(variance);
+				if (score < best_score)
 				{
-					best_variance = variance;
-					best_axis = axis;
+					best_score = score;
+					m_broadphase_sort_axis = axis;
 				}
 			}
-
-			m_broadphase_sort_axis = best_axis;
 		}
 
 		int BroadphaseSortAxis() const

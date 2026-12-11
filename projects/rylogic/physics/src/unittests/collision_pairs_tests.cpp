@@ -17,6 +17,7 @@
 #include "pr/physics/collision/broadphase_brute.h"
 #include "pr/physics/shape/shape_builder.h"
 #include "src/compute/physics_types.h"
+#include "src/compute/integrate_gpu.h"
 #include "src/compute/sweep_gpu.h"
 #include "src/constraint/constraint_gpu.h"
 #include "src/unittests/shared_engine.h"
@@ -1097,6 +1098,42 @@ namespace pr::physics::tests
 			}
 		}
 
+		// A rotated compound's broadphase box must be the union of its leaf boxes, which is tighter than its rotated whole-body box.
+		PRUnitTestMethod(CompoundBroadphaseBoxIsLeafUnion, Extended)
+		{
+			// Rotate an L-shaped pair of boxes so its whole-body box gains empty corners that the leaf boxes do not cover
+			CompoundShape ell;
+			ChildBox const children[] = {
+				{.m_dim = v4{0.5f, 0.5f, 0.5f, 0}, .m_pos = v4{-2.0f, 0, 0, 0}},
+				{.m_dim = v4{0.5f, 0.5f, 0.5f, 0}, .m_pos = v4{0, 2.0f, 0, 0}},
+			};
+			BuildCompoundBoxes(ell, children);
+			auto shapes = std::vector<GpuShape>{};
+			auto verts = std::vector<v4>{};
+			auto root = PackShapeTree(*ell.shape(), shapes, verts);
+
+			RigidBody body;
+			body.Shape(ell.shape(), 1.0f);
+			body.O2W(m4x4::Transform(v4::ZAxis(), constants<float>::tau_by_8, v4{1, 2, 3, 1}));
+
+			// Integrate a resting body so the pose is unchanged and the box depends only on the shape
+			auto bodies = std::vector<GpuRigidBody>{PackDynamics(body, root)};
+			auto aabbs = std::vector<BBox>(1);
+			auto& gpu = SharedTestGpu();
+			auto integrator = GpuIntegrator{gpu, EngineConfig{}};
+			integrator.Integrate(gpu.m_job, bodies, shapes, 1.0f / 60.0f, aabbs);
+
+			// Compare with the union of the leaf boxes in world space
+			auto expected = BBox::Reset();
+			for (int i = 0; i != shapes[root].child_count; ++i)
+				expected = Union(expected, bodies[0].o2w * shapes[shapes[root].child_offset + i].rb_bbox);
+
+			auto whole = bodies[0].o2w * bodies[0].os_bbox;
+			PR_EXPECT(FEqlAbsolute(aabbs[0].Centre(), expected.Centre(), 1e-4f));
+			PR_EXPECT(FEqlAbsolute(aabbs[0].Radius(), expected.Radius(), 1e-4f));
+			PR_EXPECT(Volume(aabbs[0]) < 0.75f * Volume(whole));
+		}
+
 		// Every child of a compound that overlaps a single-shape body must produce contacts, and the
 		// pair count must be exactly one per overlapping child rather than one per body.
 		PRUnitTestMethod(CompoundVsSingleCollidesPerChild, Extended)
@@ -1347,6 +1384,46 @@ namespace pr::physics::tests
 			engine.Step(1.0f / 60.0f, bodies);
 
 			PR_EXPECT(engine.LastCollisionStats().m_pair_count == 1);
+		}
+
+		// Leaf culling against the body-overlap region must keep exactly the touching leaf pair, including leaves past the first 32 of a large compound and when the bodies are rotated.
+		PRUnitTestMethod(LargeCompoundPairsOnlyOverlappingLeaves, Extended)
+		{
+			// A row of 40 boxes along x, and a three-box bar along y that crosses only leaf 35 of the row.
+			auto row_children = std::vector<ChildBox>{};
+			for (int i = 0; i != 40; ++i)
+				row_children.push_back({.m_dim = v4{0.8f, 0.8f, 0.8f, 0}, .m_pos = v4{i - 19.5f, 0, 0, 0}});
+
+			ChildBox const bar_children[] = {
+				{.m_dim = v4{0.8f, 0.8f, 0.8f, 0}, .m_pos = v4{0, -1.0f, 0, 0}},
+				{.m_dim = v4{0.8f, 0.8f, 0.8f, 0}, .m_pos = v4{0, 0, 0, 0}},
+				{.m_dim = v4{0.8f, 0.8f, 0.8f, 0}, .m_pos = v4{0, +1.0f, 0, 0}},
+			};
+			CompoundShape row, bar;
+			BuildCompoundBoxes(row, row_children);
+			BuildCompoundBoxes(bar, bar_children);
+
+			// Rotate the whole scene so the overlap region must be carried into the row's frame correctly.
+			auto const rot = m4x4::Transform(v4::ZAxis(), 0.5f, v4::Origin());
+			RigidBody bodies[2];
+			bodies[0].Shape(row.shape(), 1.0f);
+			bodies[0].O2W(rot);
+			bodies[1].Shape(bar.shape(), 1.0f);
+			bodies[1].O2W(rot * m4x4::Translation(35.0f - 19.5f, 0, 0.7f));
+
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			auto contacts = StepAndCollectContacts(engine, bodies);
+
+			// Only the middle bar leaf touches the row, and only at leaf 35.
+			PR_EXPECT(engine.LastCollisionStats().m_pair_count == 1);
+			PR_EXPECT(!contacts.empty());
+			for (auto const& c : contacts)
+			{
+				PR_EXPECT(c.m_objA == &bodies[0]);
+				PR_EXPECT(c.m_child_idA == 35);
+				PR_EXPECT(c.m_child_idB == 1);
+			}
 		}
 	};
 	// Native coverage of the bounded prefix and cooperative continuation, including group-shared end markers.
