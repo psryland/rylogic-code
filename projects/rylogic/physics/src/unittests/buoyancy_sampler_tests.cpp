@@ -951,6 +951,10 @@ namespace pr::physics::tests
 			sb.AddShape(ShapeBox(v4{2.0f, 1.0f, 1.0f, 0.0f}, m4x4::Translation(-0.5f, 0.0f, 0.0f)));
 			sb.AddShape(ShapeBox(v4{1.0f, 1.0f, 1.0f, 0.0f}, m4x4::Translation(0.0f, 0.0f, +1.0f)));
 
+			// Tilted capsule and cylinder branches, so the reach boxes of the plan build skip some siblings and test others.
+			sb.AddShape(ShapeLine(v4{0.5f, 0.2f, 0.8f, 1.0f}, v4{2.5f, 1.4f, 2.0f, 1.0f}, 0.3f));
+			sb.AddShape(ShapeCylinder(v4{-0.6f, -0.3f, 0.2f, 1.0f}, v4{-2.4f, -1.8f, 1.1f, 1.0f}, 0.25f));
+
 			byte_data<16> data;
 			MassProperties mp;
 			v4 model_to_com;
@@ -961,6 +965,9 @@ namespace pr::physics::tests
 			auto r2s = std::vector<m4x4>{};
 			for (auto const* prim : prims)
 				r2s.push_back(InvertOrthonormal(prim->m_s2r));
+
+			// The oracle tests every sibling of every sample, so it also shows that the plan build's reach boxes never skip a hiding sibling.
+			auto const unbounded = std::vector<BBox>(prims.size(), BBox::Infinity());
 
 			// Every sample is either kept or hidden, the mask matches the per-sample rule, and every hidden sample is culled.
 			auto const plans = BuildHullSurfacePlans(*hull, surface::SamplePolicy::Fixed(DefaultSurfaceSpacing));
@@ -978,7 +985,7 @@ namespace pr::physics::tests
 					auto const sample = surface::EmitSurfaceSample(plan, i);
 					auto const p_root = prims[k]->m_s2r * sample.m_pos_local;
 					auto const n_root = Normalise((prims[k]->m_s2r * sample.m_normal_local).w0(), v4::Zero());
-					return IsCulledBySibling(prims, r2s, k, p_root, n_root, eps);
+					return IsCulledBySibling(prims, r2s, unbounded, k, p_root, n_root, eps);
 				};
 				for (uint32_t i = 0; i != p.m_plan.m_count; ++i)
 				{

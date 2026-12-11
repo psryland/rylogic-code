@@ -84,16 +84,23 @@ namespace pr::physics::tests
 			cache.Evict(first.m_base);
 			first = collision::ShapeSphere(2.0f);
 
-			// The reused address is packed from the new shape's data, and the evicted data waits for the next flush.
+			// The reused address is packed from the new shape's data, and the evicted data stays in the arrays.
 			auto reused = cache.GetOrAdd(first.m_base);
 			PR_EXPECT(FEql(cache.m_shapes[reused].data.x, 2.0f));
 			PR_EXPECT(cache.m_shapes.size() == 3);
 
-			// Flushing drops the orphaned data while keeping both live shapes.
+			// Flushing keeps the layout while the unreferenced data is smaller than the live data, so consumers keep their copies.
+			auto const layout = cache.m_layout;
 			cache.Flush();
-			PR_EXPECT(cache.m_shapes.size() == 2);
+			PR_EXPECT(cache.m_layout == layout);
+			PR_EXPECT(cache.m_shapes.size() == 3);
+
+			// Once the unreferenced data outweighs the live data, flushing compacts the arrays under a new layout, keeping the live shape.
+			cache.Evict(second.m_base);
+			cache.Flush();
+			PR_EXPECT(cache.m_layout != layout);
+			PR_EXPECT(cache.m_shapes.size() == 1);
 			PR_EXPECT(FEql(cache.m_shapes[cache.GetOrAdd(first.m_base)].data.x, 2.0f));
-			PR_EXPECT(FEql(cache.m_shapes[cache.GetOrAdd(second.m_base)].data.x, 3.0f));
 		}
 	};
 

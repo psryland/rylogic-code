@@ -129,8 +129,8 @@ namespace pr::physics
 		std::unordered_map<collision::Shape const*, std::unique_ptr<CompositeShape>> m_shapes;
 
 		// The geometry of every cached shape, resident on the GPU. Each shape is appended once when it is first built, with its patch and
-		// visibility-mask offsets already rebased into these arrays, so frames only upload the per-hull headers and water elements. The arrays
-		// are emptied with 'm_shapes', and like it they grow with the number of distinct shapes seen until then.
+		// visibility-mask offsets already rebased into these arrays, so frames only upload the per-hull headers and water elements. A forgotten
+		// shape's blocks are erased and later entries move down (see ForgetShape), so the arrays hold only the shapes in 'm_shapes'.
 		ResidentArray<uint32_t> m_visible;
 		ResidentArray<buoyancy::GpuPrimitive> m_prims;
 		ResidentArray<PrimRecord> m_records;
@@ -187,7 +187,8 @@ namespace pr::physics
 		// Update the cached data of a leaf shape after its 'm_s2r' changed in place. Shapes not in the cache need nothing.
 		void RefreshTransform(collision::Shape const& shape);
 
-		// Forget the cached data of 'shape' before its caller destroys it. Shapes not in the cache need nothing.
+		// Forget the cached data of 'shape' before its caller destroys it. Shapes not in the cache need nothing. Other cached shapes stay
+		// valid; entries after the removed geometry are uploaded again at the next sync. Call only between steps.
 		void ForgetShape(collision::Shape const& shape);
 
 		// Select the hulls that may be wet during a frame of 'elapsed_s' seconds and stage their inputs for each of its 'substeps' substeps.

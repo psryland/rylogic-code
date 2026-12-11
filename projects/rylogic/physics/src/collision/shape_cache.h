@@ -12,7 +12,8 @@ namespace pr::physics
 	{
 		// Note:
 		//  - Cached collision shape data that persists across frames.
-		//  - Shapes are only re-packed when first seen or after being evicted.
+		//  - Shapes are only re-packed when first seen, after being evicted, or when Flush compacts the arrays.
+		//  - Evicted and stale entries leave their packed data in place, unreferenced, so other slots never move until compaction.
 		//  - When no shapes change between frames, the GPU upload can be skipped entirely.
 		//  - Within one 'm_layout', packed data only grows at the end of each array, and existing slots only change through RefreshTransform,
 		//    which records them in the dirty range. A consumer that remembers the layout and the array sizes it last copied therefore needs
@@ -42,7 +43,6 @@ namespace pr::physics
 		uint64_t m_layout;                                 // Identity of the current packed layout, unique across all caches. Appending keeps it; repacking replaces it.
 		int m_dirty_begin;                                 // First 'm_shapes' slot changed in place since the last ClearDirty
 		int m_dirty_end;                                   // One past the last 'm_shapes' slot changed in place since the last ClearDirty
-		bool m_orphaned;                                   // True if evicted shapes left unreferenced data in the packed arrays
 
 		ShapeCache()
 			: m_shapes()
@@ -54,7 +54,6 @@ namespace pr::physics
 			, m_layout(NewLayout())
 			, m_dirty_begin(0)
 			, m_dirty_end(0)
-			, m_orphaned(false)
 		{}
 
 		// Begin a new frame. Must be called before any GetOrAdd() calls.
@@ -82,7 +81,6 @@ namespace pr::physics
 			m_frame = 0;
 			m_layout = NewLayout();
 			ClearDirty();
-			m_orphaned = false;
 		}
 
 		// Forget the in-place changes recorded by RefreshTransform, after the consumer has copied them.
@@ -95,9 +93,8 @@ namespace pr::physics
 		// Forget 'shape' before its caller destroys it, so a later shape at the same address is packed from its own data.
 		void Evict(Shape const& shape)
 		{
-			// The packed data of other entries keeps its indices. The evicted data stays in the arrays, unreferenced, until the next Flush compacts them.
-			if (m_entries.erase(&shape) != 0)
-				m_orphaned = true;
+			// The packed data of other entries keeps its indices. The evicted data stays in the arrays, unreferenced, until a Flush compacts them.
+			m_entries.erase(&shape);
 		}
 
 		// Get the GPU shape index for a collision shape, adding it to the cache if new.
@@ -156,24 +153,37 @@ namespace pr::physics
 			m_dirty_end = std::max(m_dirty_end, index + 1);
 		}
 
-		// Evict shapes that haven't been used for StaleFrameLimit frames.
-		// This is called periodically (not every frame) to keep the cache compact.
-		// After eviction, the shape/vert arrays are rebuilt from surviving entries, which also drops the data of shapes removed by 'Evict'.
+		// Evict shapes that haven't been used for StaleFrameLimit frames, and compact the packed arrays once their unreferenced data outweighs the live data.
+		// This is called periodically (not every frame). Compacting starts a new layout, which makes every consumer copy and replan everything,
+		// so it is deferred until it reclaims at least as much as it rebuilds.
 		void Flush()
 		{
-			// Check if any entries are stale
-			bool has_stale = m_orphaned;
-			for (auto& [ptr, entry] : m_entries)
+			// Evicting a stale entry leaves its packed data in place, unreferenced, so the layout and other entries' slots stay valid.
+			std::erase_if(m_entries, [this](auto const& kv)
 			{
-				if (m_frame - entry.last_used > StaleFrameLimit)
-				{
-					has_stale = true;
-					break;
-				}
-			}
-			if (!has_stale) return;
+				// Entries unused for longer than the limit are stale.
+				return m_frame - kv.second.last_used > StaleFrameLimit;
+			});
 
-			// Rebuild: remove stale entries, repack survivors
+			// Compare the bytes still referenced by entries with the bytes of the whole packed arrays.
+			auto live_bytes = size_t{};
+			for (auto const& [ptr, entry] : m_entries)
+			{
+				// A compound root is followed by its flattened leaves.
+				live_bytes += (1 + entry.child_count) * sizeof(GpuShape);
+				live_bytes += entry.vert_count * sizeof(v4);
+				live_bytes += entry.face_count * sizeof(GpuPolytopeFace);
+				live_bytes += entry.edge_count * sizeof(GpuPolytopeEdge);
+			}
+			auto const total_bytes =
+				m_shapes.size() * sizeof(GpuShape) +
+				m_verts.size() * sizeof(v4) +
+				m_faces.size() * sizeof(GpuPolytopeFace) +
+				m_edges.size() * sizeof(GpuPolytopeEdge);
+			if (total_bytes - live_bytes <= live_bytes)
+				return;
+
+			// Rebuild the arrays from the surviving entries
 			auto old_entries = std::move(m_entries);
 			m_entries.clear();
 			m_shapes.clear();
@@ -183,9 +193,6 @@ namespace pr::physics
 
 			for (auto& [ptr, entry] : old_entries)
 			{
-				if (m_frame - entry.last_used > StaleFrameLimit)
-					continue;
-
 				// Re-pack this shape at its new index
 				auto new_vert_offset = static_cast<int>(m_verts.size());
 				auto new_face_offset = static_cast<int>(m_faces.size());
@@ -209,7 +216,6 @@ namespace pr::physics
 			}
 			m_layout = NewLayout();
 			ClearDirty();
-			m_orphaned = false;
 		}
 
 	private:

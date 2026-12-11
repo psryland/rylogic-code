@@ -341,6 +341,50 @@ namespace pr::physics::tests
 			PR_EXPECT(All(dry.VelocityWS().lin == wet_world.VelocityWS().lin));
 		}
 
+		PRUnitTestMethod(ForgottenShapeLeavesOtherShapesExact, Quick)
+		{
+			// Forgetting one cached shape removes only its resident geometry. Shapes cached after it move down in the resident arrays, and
+			// must still produce exactly the forces they produce when nothing is forgotten.
+			auto box_a = collision::ShapeBox(v4{ 1, 1, 1, 0 });
+			auto sphere_b = collision::ShapeSphere(0.5f);
+			auto box_c = collision::ShapeBox(v4{ 2, 1, 0.5f, 0 });
+			auto run = [&](bool forget)
+			{
+				// Submerged bodies far enough apart that they never touch. B is cached between A and C, then leaves the scene.
+				auto a = RigidBody{};
+				auto b = RigidBody{};
+				auto c = RigidBody{};
+				a.Shape(collision::shape_cast(&box_a), 2.0f * Density);
+				b.Shape(collision::shape_cast(&sphere_b), Density);
+				c.Shape(collision::shape_cast(&box_c), 0.5f * Density);
+				a.O2W(m4x4::Translation(0, 0, -10));
+				b.O2W(m4x4::Translation(10, 0, -10));
+				c.O2W(m4x4::Translation(20, 0, -10));
+
+				auto& engine = AwakeEngine();
+				engine.Water(FlatWater(0.0));
+				RigidBody* all_bodies[] = { &a, &b, &c };
+				Run(engine, all_bodies, 1, 2);
+
+				// Forgetting B moves C's geometry down. Without it, C keeps its original place.
+				if (forget)
+					engine.ForgetShape(sphere_b.m_base);
+
+				RigidBody* kept_bodies[] = { &a, &c };
+				Run(engine, kept_bodies, 40, 2, 1);
+				ClearWater(engine);
+				return std::array{ a.O2W().pos, a.VelocityWS().lin, c.O2W().pos, c.VelocityWS().lin };
+			};
+
+			// Every position and velocity must match exactly, and C must have risen so the comparison covers water forces.
+			auto const ref = run(false);
+			auto const moved = run(true);
+			for (size_t i = 0; i != ref.size(); ++i)
+				PR_EXPECT(All(moved[i] == ref[i]));
+
+			PR_EXPECT(ref[2].z > -10.0f);
+		}
+
 		PRUnitTestMethod(SubmergedBoxBuoyancy, Quick)
 		{
 			// A fully submerged 1 m^3 box of 2000 kg feels a net force of 1000*g. Without added mass it sinks at g/2. Added mass Ca*rho*V

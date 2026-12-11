@@ -225,6 +225,10 @@ namespace pr::physics
 		std::unique_ptr<struct GpuWorldContacts, Deleter<struct GpuWorldContacts>> m_gpu_world_contacts;
 		bool m_world_surfaces_changed = false;
 
+		// Install 'replacement' (possibly null) as the world sources, retire contact impulses that refer to the previous world geometry, and request
+		// a wake when any world source is added, removed or replaced. Shape-derived caches, such as the shape cache and water hull plans, are kept.
+		void ReplaceWorldContacts(std::unique_ptr<struct GpuWorldContacts, Deleter<struct GpuWorldContacts>> replacement);
+
 		// Lazily created water pipeline, retained while water is disabled so re-enabling it does not recompile.
 		std::unique_ptr<struct GpuWater, Deleter<struct GpuWater>> m_gpu_water;
 		bool m_water_active = false;

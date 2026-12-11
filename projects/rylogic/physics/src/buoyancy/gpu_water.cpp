@@ -295,10 +295,47 @@ namespace pr::physics
 	// Forget the cached data of a shape that is about to be destroyed.
 	void GpuWater::ForgetShape(collision::Shape const& shape)
 	{
-		// Only shapes of wet dynamic bodies are cached, so this is rare. Their geometry is appended to shared resident arrays that cannot drop one
-		// shape's range, so the whole cache is rebuilt from the shapes still in use.
-		if (m_shapes.contains(&shape))
-			ClearShapes();
+		// Only shapes in the cache own resident geometry.
+		auto iter = m_shapes.find(&shape);
+		if (iter == m_shapes.end())
+			return;
+
+		// Each shape's primitives and records form one block, and its patches and mask words form one block in each array. Shapes are appended
+		// and erased in order, so the blocks of all arrays are in the same order, and a shape's patch and mask blocks end where the next
+		// record's blocks begin (or at the end of the array).
+		auto const prim_lo = iter->second->m_prim_base;
+		auto const prim_hi = prim_lo + iter->second->m_prim_count;
+		auto const patch_lo = m_records.m_cpu[prim_lo].m_patch_begin;
+		auto const visible_lo = m_records.m_cpu[prim_lo].m_visible_base;
+		auto const patch_hi = prim_hi != isize(m_records.m_cpu) ? m_records.m_cpu[prim_hi].m_patch_begin : isize(m_patches.m_cpu);
+		auto const visible_hi = prim_hi != isize(m_records.m_cpu) ? m_records.m_cpu[prim_hi].m_visible_base : isize(m_visible.m_cpu);
+		m_shapes.erase(iter);
+
+		// Remove the blocks. Later entries move down, so they are uploaded again from the first moved index.
+		auto erase = [](auto& arr, int lo, int hi)
+		{
+			// Ranges are in elements of 'arr'.
+			arr.m_cpu.erase(arr.m_cpu.begin() + lo, arr.m_cpu.begin() + hi);
+			arr.m_uploaded = std::min(arr.m_uploaded, lo);
+		};
+		erase(m_prims, prim_lo, prim_hi);
+		erase(m_records, prim_lo, prim_hi);
+		erase(m_patches, patch_lo, patch_hi);
+		erase(m_visible, visible_lo, visible_hi);
+
+		// Rebase the offsets that refer to the moved entries.
+		for (auto& record : std::span(m_records.m_cpu).subspan(prim_lo))
+		{
+			// Every later record's blocks moved down by the removed amounts.
+			record.m_patch_begin -= patch_hi - patch_lo;
+			record.m_visible_base -= visible_hi - visible_lo;
+		}
+		for (auto& [key, data] : m_shapes)
+		{
+			// Later shapes' primitive blocks moved down by the removed count.
+			if (data->m_prim_base > prim_lo)
+				data->m_prim_base -= prim_hi - prim_lo;
+		}
 	}
 
 	// Forget every cached shape and its resident geometry.
