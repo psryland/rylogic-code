@@ -40,6 +40,13 @@
 //     Polytope vs Box
 //     Polytope vs Triangle
 //     Polytope vs Polytope
+//
+//   Cylinder SAT (exact projections onto axes chosen from the cylinder's caps, side and rims):
+//     Cylinder vs Box
+//     Cylinder vs Triangle
+//     Cylinder vs Polytope
+//
+//   Cylinder vs Sphere and Cylinder vs Line use GJK with margins. Cylinder vs Cylinder uses GJK + EPA.
 #ifndef PR_PHYSICS_COLLISION_HLSLI
 #define PR_PHYSICS_COLLISION_HLSLI
 #include "pr/hlsl/core.hlsli"
@@ -1127,27 +1134,33 @@ odr PolytopeEdgeCone PolytopeEdgeConeMake(float3 normal0, float3 normal1)
 	return cone;
 }
 
+// Express the unit vector 'axis' in terms of the two face normals of 'cone'. Negating the axis negates both weights exactly.
+// Returns false for a degenerate cone (parallel faces), which contains no axis.
+odr bool PolytopeEdgeConeWeights(in_(PolytopeEdgeCone) cone, float3 axis, out_(float) weight0, out_(float) weight1)
+{
+	// Solve axis = weight0 * normal0 + weight1 * normal1 for the in-plane part of the axis
+	weight0 = 0;
+	weight1 = 0;
+	if (cone.det < 1e-10f)
+		return false;
+
+	float dot0 = dot(axis, cone.normal0);
+	float dot1 = dot(axis, cone.normal1);
+	weight0 = (dot0 - cone.cos_angle * dot1) / cone.det;
+	weight1 = (dot1 - cone.cos_angle * dot0) / cone.det;
+	return true;
+}
+
 // Test whether the unit vector 'axis' lies in 'cone' ('in_pos') and whether '-axis' does ('in_neg').
 // Both normals and 'axis' must be in the same space, and 'axis' must be normalised.
 odr void PolytopeEdgeConeContains(in_(PolytopeEdgeCone) cone, float3 axis, out_(bool) in_pos, out_(bool) in_neg)
 {
-	// A degenerate cone accepts no axis
+	// One evaluation of the weights answers the test for both signs
 	const float Tol = 1e-5f;
-	if (cone.det < Tol * Tol)
-	{
-		in_pos = false;
-		in_neg = false;
-		return;
-	}
-
-	// Express the axis in terms of the two face normals. Negating the axis negates both weights exactly,
-	// so one evaluation answers the test for both signs.
-	float dot0 = dot(axis, cone.normal0);
-	float dot1 = dot(axis, cone.normal1);
-	float weight0 = (dot0 - cone.cos_angle * dot1) / cone.det;
-	float weight1 = (dot1 - cone.cos_angle * dot0) / cone.det;
-	in_pos = weight0 >= -Tol && weight1 >= -Tol;
-	in_neg = weight0 <= +Tol && weight1 <= +Tol;
+	float weight0, weight1;
+	bool valid = PolytopeEdgeConeWeights(cone, axis, weight0, weight1);
+	in_pos = valid && weight0 >= -Tol && weight1 >= -Tol;
+	in_neg = valid && weight0 <= +Tol && weight1 <= +Tol;
 }
 
 // Return the normal cone of 'edge', with face normals expressed in the space of 's2w'
@@ -1433,6 +1446,642 @@ odr bool PolytopeVsTriangle(
 	return true;
 }
 
+// ---- Cylinder vs Box/Triangle/Polytope (SAT) ----
+// Exact SAT between a cylinder and a flat-faced partner, computed in the cylinder frame (centre at the origin, axis along +Z).
+// A curved shape has infinitely many candidate axes, so the candidates come from the feature pairs that can define the depth or the separation:
+//   - partner face normals
+//   - the cylinder caps (+Z and -Z)
+//   - the radial axis through the partner vertex nearest the cylinder axis
+//   - the direction from the cylinder to the partner vertex nearest its surface (only when every vertex is outside)
+//   - cylinder side vs partner edge (horizontal axes perpendicular to the edge)
+//   - cylinder rim vs partner edge (common normal found by a short Newton search along the edge)
+// Every candidate overlap is exact, so a missed candidate can only make the reported depth deeper, never shallower.
+// The rim-edge search finds a local minimum of distance; in rare poses this gives a slightly non-optimal axis, not a wrong one.
+
+// The best candidate axis found so far
+struct CylinderSat
+{
+	float3 axis;    // Unit axis pointing from the cylinder toward the partner, in cylinder space
+	float depth;    // Overlap of the shapes along 'axis'
+	bool separated; // True if any tested axis separates the shapes
+};
+
+// Summary of the partner's vertices in cylinder space, gathered in one pass
+struct CylinderSatVerts
+{
+	float z_min;     // Lowest vertex height
+	float z_max;     // Highest vertex height
+	float rho_min;   // Smallest distance from the cylinder axis
+	float3 rho_vert; // Vertex at 'rho_min'
+	float sdf_min;   // Smallest signed distance to the cylinder surface (negative inside)
+	float3 sdf_vert; // Vertex at 'sdf_min'
+};
+
+// The normal cone of a partner edge, in cylinder space. Triangle edges have a half-plane cone because the triangle is two-sided.
+struct CylinderSatEdgeCone
+{
+	PolytopeEdgeCone cone; // Cone between the two adjacent face normals (solid partners)
+	float3 side;           // Outward in-plane normal of the edge (triangles only)
+	bool half_plane;       // True to use 'side' instead of 'cone'
+};
+
+// Return the extent of a cylinder (half length 'h', radius 'r', centred at the origin along Z) along the unit direction 'n'. Symmetric in 'n'.
+odr float CylinderSatSupport(float h, float r, float3 n)
+{
+	// The cap contributes along Z and the rim contributes perpendicular to it
+	return h * abs(n.z) + r * length(n.xy);
+}
+
+// Prepare the transforms and the empty result. 'cyl2w' and 'part2w' include each shape's offset; 'p2c' maps partner space into cylinder space.
+odr void CylinderSatBegin(
+	in_(GpuShape) cyl, float4x4 cyl2w_,
+	in_(GpuShape) part, float4x4 part2w_,
+	out_(float4x4) cyl2w, out_(float4x4) part2w, out_(float4x4) p2c,
+	out_(CylinderSat) sat)
+{
+	// Both transforms are rigid, so the cylinder frame is an orthonormal inverse
+	cyl2w = mul(cyl.s2rb, cyl2w_);
+	part2w = mul(part.s2rb, part2w_);
+	p2c = mul(part2w, InvertOrthonormal(cyl2w));
+
+	sat.axis = float3(0, 0, 1);
+	sat.depth = +1e30f;
+	sat.separated = false;
+}
+
+// Record 'overlap' along the unit axis 'n' (pointing from the cylinder toward the partner)
+odr void CylinderSatKeep(float3 n, float overlap, inout_(CylinderSat) sat)
+{
+	// A negative overlap is a separating axis; otherwise keep the shallowest axis
+	if (overlap < 0)
+	{
+		sat.separated = true;
+		return;
+	}
+	if (overlap < sat.depth)
+	{
+		sat.depth = overlap;
+		sat.axis = n;
+	}
+}
+
+// Test the unit axis 'n' (pointing from the cylinder toward the partner) given the partner's minimum projection onto it
+odr void CylinderSatTestAxis(float h, float r, float3 n, float partner_min, inout_(CylinderSat) sat)
+{
+	// The cylinder's extent toward the partner is its support distance along 'n'
+	CylinderSatKeep(n, CylinderSatSupport(h, r, n) - partner_min, sat);
+}
+
+// Test the partner face with outward unit normal 'n_face', where 'face_max' is the partner's maximum projection onto 'n_face'
+odr void CylinderSatTestFace(float h, float r, float3 n_face, float face_max, inout_(CylinderSat) sat)
+{
+	// The partner is pushed along its inward normal, and its minimum along '-n_face' is '-face_max'
+	CylinderSatKeep(-n_face, CylinderSatSupport(h, r, n_face) + face_max, sat);
+}
+
+// Start an empty vertex summary
+odr void CylinderSatVertsBegin(out_(CylinderSatVerts) acc)
+{
+	// Use extreme values so the first vertex replaces every field
+	acc.z_min = +1e30f;
+	acc.z_max = -1e30f;
+	acc.rho_min = +1e30f;
+	acc.rho_vert = float3(0, 0, 0);
+	acc.sdf_min = +1e30f;
+	acc.sdf_vert = float3(0, 0, 0);
+}
+
+// Add the cylinder-space vertex 'v' to the summary
+odr void CylinderSatVertsAdd(float h, float r, float3 v, inout_(CylinderSatVerts) acc)
+{
+	// Track the height range for the cap axes
+	acc.z_min = min(acc.z_min, v.z);
+	acc.z_max = max(acc.z_max, v.z);
+
+	// Track the vertex nearest the axis for the radial axis
+	float rho = length(v.xy);
+	if (rho < acc.rho_min)
+	{
+		acc.rho_min = rho;
+		acc.rho_vert = v;
+	}
+
+	// Track the vertex nearest the cylinder surface. Outside, the signed distance is the true distance to the cylinder.
+	float dr = rho - r;
+	float dz = abs(v.z) - h;
+	float sdf = length(float2(max(dr, 0.0f), max(dz, 0.0f))) + min(max(dr, dz), 0.0f);
+	if (sdf < acc.sdf_min)
+	{
+		acc.sdf_min = sdf;
+		acc.sdf_vert = v;
+	}
+}
+
+// Test the cap axes. The partner's extent along Z is exact from its vertices.
+odr void CylinderSatTestCaps(float h, in_(CylinderSatVerts) acc, inout_(CylinderSat) sat)
+{
+	// The +Z axis pushes the partner up past the top cap, the -Z axis pushes it down past the bottom cap
+	CylinderSatKeep(float3(0, 0, +1), h - acc.z_min, sat);
+	if (sat.separated)
+		return;
+
+	CylinderSatKeep(float3(0, 0, -1), h + acc.z_max, sat);
+}
+
+// Get the radial axis through the vertex nearest the cylinder axis. This is the depth axis whenever the deepest contact is the cylinder side vs a vertex.
+odr bool CylinderSatRadialAxis(float r, in_(CylinderSatVerts) acc, out_(float3) n)
+{
+	// A vertex on the axis has no defined radial direction
+	n = float3(0, 0, 1);
+	if (acc.rho_min <= 1e-6f * r)
+		return false;
+
+	n = float3(acc.rho_vert.xy / acc.rho_min, 0);
+	return true;
+}
+
+// Get the axis from the cylinder to the vertex nearest its surface, when every vertex is outside the cylinder.
+// If the shapes are separated and that vertex is the closest partner feature, this axis separates them.
+odr bool CylinderSatGradientAxis(float h, float r, in_(CylinderSatVerts) acc, out_(float3) n)
+{
+	// Only useful when no vertex is inside the cylinder
+	n = float3(0, 0, 1);
+	if (acc.sdf_min <= 0)
+		return false;
+
+	// The nearest cylinder point is on the rim, the side, or a cap. The cap axes are already tested.
+	float3 v = acc.sdf_vert;
+	float rho = length(v.xy);
+	float dr = rho - r;
+	float dz = abs(v.z) - h;
+	if (dr <= 0)
+		return false;
+
+	float3 radial = float3(v.xy / rho, 0);
+	n = dz > 0 ? normalize(v - float3(r * radial.xy, sign(v.z) * h)) : radial;
+	return true;
+}
+
+// Test whether the unit axis 'axis' lies in the edge's normal cone ('in_pos') and whether '-axis' does ('in_neg'). 'axis' must be perpendicular to the edge.
+// There is no outward slack: outside the cone the edge is not the partner's minimum, and the error grows with the partner's size.
+// Rejecting a boundary axis is safe because the face axes on the cone boundary are tested separately.
+odr void CylinderSatEdgeConeContains(in_(CylinderSatEdgeCone) cone, float3 axis, out_(bool) in_pos, out_(bool) in_neg)
+{
+	// A triangle edge accepts every perpendicular axis on its outward side, including the two face normals
+	if (cone.half_plane)
+	{
+		float side = dot(axis, cone.side);
+		in_pos = side >= 0;
+		in_neg = side <= 0;
+		return;
+	}
+
+	// A solid edge accepts axes between its two face normals
+	float weight0, weight1;
+	bool valid = PolytopeEdgeConeWeights(cone.cone, axis, weight0, weight1);
+	in_pos = valid && weight0 >= 0 && weight1 >= 0;
+	in_neg = valid && weight0 <= 0 && weight1 <= 0;
+}
+
+// Test the unit axis 'n', perpendicular to the edge starting at 'p0', for both signs.
+// A sign is only tested when the edge supports the partner in that direction, so the edge's projection is the partner's exact minimum.
+odr void CylinderSatTestEdgeAxis(float h, float r, float3 n, float3 p0, in_(CylinderSatEdgeCone) cone, inout_(CylinderSat) sat)
+{
+	// The partner minimum along 'n' is at the edge when '-n' is an outward normal of the edge, and vice versa
+	bool in_pos, in_neg;
+	CylinderSatEdgeConeContains(cone, n, in_pos, in_neg);
+	float proj = dot(n, p0);
+	float support = CylinderSatSupport(h, r, n);
+	if (in_neg)
+		CylinderSatKeep(n, support - proj, sat);
+	if (in_pos && !sat.separated)
+		CylinderSatKeep(-n, support + proj, sat);
+}
+
+// Search along the edge 'p0 + t*d' for the point nearest the rim circle at height 'zc', starting from 't', then test the common normal there
+odr void CylinderSatTestRimEdge(float h, float r, float zc, float3 p0, float3 d, float t, in_(CylinderSatEdgeCone) cone, inout_(CylinderSat) sat)
+{
+	// Newton iterations on g(t) = dot(p(t) - q(t), d), where q(t) is the rim point nearest p(t).
+	// g'(t) = |d|^2 - (r/rho)|d_tan|^2, where d_tan is the part of d along the rim tangent. Where g' is small or negative
+	// (the distance is not locally convex), the step falls back to the plain projection step g/|d|^2.
+	float dd = dot(d, d);
+	for (int i = 0; i != 8; ++i)
+	{
+		// Stop at the axis, where every rim point is equally near
+		float3 p = p0 + t * d;
+		float rho = length(p.xy);
+		if (rho <= 1e-6f * r)
+			return;
+
+		float2 rhat = p.xy / rho;
+		float3 q = float3(r * rhat, zc);
+		float2 d_tan = d.xy - dot(d.xy, rhat) * rhat;
+		float denom = dd - (r / rho) * dot(d_tan, d_tan);
+		if (denom < 0.25f * dd)
+			denom = dd;
+
+		float t_next = saturate(t - dot(p - q, d) / denom);
+		bool converged = abs(t_next - t) < 1e-6f;
+		t = t_next;
+		if (converged)
+			break;
+	}
+
+	// The common normal of the edge and the rim tangent at the nearest pair
+	float3 p = p0 + t * d;
+	float rho = length(p.xy);
+	if (rho <= 1e-6f * r)
+		return;
+
+	float2 rhat = p.xy / rho;
+	float3 tangent = float3(-rhat.y, rhat.x, 0);
+	float3 n = cross(d, tangent);
+	if (length_sq(n) <= 1e-12f * dd)
+	{
+		// The edge is parallel to the rim tangent: use the offset to the rim, made perpendicular to the edge
+		float3 q = float3(r * rhat, zc);
+		n = (q - p) - (dot(q - p, d) / dd) * d;
+		if (length_sq(n) <= 1e-12f * dd)
+			return;
+	}
+	CylinderSatTestEdgeAxis(h, r, normalize(n), p0, cone, sat);
+}
+
+// Test the side and rim axes for the partner edge 'p0'-'p1' (cylinder space). 'sdf_min' is from the vertex summary.
+odr void CylinderSatTestEdge(float h, float r, float3 p0, float3 p1, in_(CylinderSatEdgeCone) cone, float sdf_min, inout_(CylinderSat) sat)
+{
+	// Zero-length edges have no axes
+	float3 d = p1 - p0;
+	float dd = dot(d, d);
+	if (dd < 1e-12f)
+		return;
+
+	// Side vs edge: the horizontal axis perpendicular to the edge. Vertical edges are covered by the radial vertex axis.
+	float bb = dot(d.xy, d.xy);
+	if (bb > 1e-8f * dd)
+	{
+		float3 n = float3(-d.y, d.x, 0) * rsqrt(bb);
+		CylinderSatTestEdgeAxis(h, r, n, p0, cone, sat);
+		if (sat.separated)
+			return;
+	}
+
+	// Rim vs edge, for each cap
+	for (int c = 0; c != 2; ++c)
+	{
+		// Every rim-edge axis has an overlap of at least the rim-edge distance when overlapping, and the separation distance is at most 'sdf_min'
+		// when every vertex is outside. Skip the rim when a lower bound on that distance cannot beat either.
+		float zc = c == 0 ? +h : -h;
+		float floor_dist = max(sat.depth, sdf_min);
+		{
+			// Lower bound from the cap plane: both endpoints on the same side
+			float z0 = p0.z - zc;
+			float z1 = p1.z - zc;
+			float slab = z0 * z1 > 0 ? min(abs(z0), abs(z1)) : 0.0f;
+
+			// Lower bound from the sphere through the rim, centred at the cap centre
+			float3 c0 = p0 - float3(0, 0, zc);
+			float3 c1 = p1 - float3(0, 0, zc);
+			float3 nearest = c0 + saturate(-dot(c0, d) / dd) * d;
+			float dist_min = length(nearest);
+			float dist_max = sqrt(max(dot(c0, c0), dot(c1, c1)));
+			float shell = r < dist_min ? dist_min - r : r > dist_max ? r - dist_max : 0.0f;
+			if (max(slab, shell) >= floor_dist)
+				continue;
+		}
+
+		// Seed the search where the edge passes nearest the axis, where it crosses the cylinder's infinite surface, and where it crosses the cap plane.
+		// The distance to the rim can have more than one local minimum, so each seed is searched separately.
+		float2 a = p0.xy;
+		float2 b = d.xy;
+		float ab = dot(a, b);
+		if (bb > 1e-12f)
+		{
+			// Nearest approach to the axis
+			CylinderSatTestRimEdge(h, r, zc, p0, d, saturate(-ab / bb), cone, sat);
+			if (sat.separated)
+				return;
+
+			// Crossings of the infinite cylinder: |a + t*b|^2 = r^2
+			float disc = ab * ab - bb * (dot(a, a) - r * r);
+			if (disc >= 0)
+			{
+				float root = sqrt(disc);
+				float t0 = (-ab - root) / bb;
+				float t1 = (-ab + root) / bb;
+				if (t0 >= 0 && t0 <= 1)
+				{
+					CylinderSatTestRimEdge(h, r, zc, p0, d, t0, cone, sat);
+					if (sat.separated)
+						return;
+				}
+				if (t1 >= 0 && t1 <= 1)
+				{
+					CylinderSatTestRimEdge(h, r, zc, p0, d, t1, cone, sat);
+					if (sat.separated)
+						return;
+				}
+			}
+		}
+		else
+		{
+			// A vertical edge is equally near the axis everywhere
+			CylinderSatTestRimEdge(h, r, zc, p0, d, 0.5f, cone, sat);
+			if (sat.separated)
+				return;
+		}
+
+		// Crossing of the cap plane
+		if (abs(d.z) > 1e-12f)
+		{
+			float tz = (zc - p0.z) / d.z;
+			if (tz >= 0 && tz <= 1)
+			{
+				CylinderSatTestRimEdge(h, r, zc, p0, d, tz, cone, sat);
+				if (sat.separated)
+					return;
+			}
+		}
+	}
+}
+
+// Test the vertex axes (caps, radial, gradient), given a summary of the partner's vertices.
+// 'radial' and 'gradient' return the vertex axes for the caller to project the partner onto.
+odr bool CylinderSatVertexAxes(float h, float r, in_(CylinderSatVerts) acc, inout_(CylinderSat) sat, out_(bool) has_radial, out_(float3) radial, out_(bool) has_gradient, out_(float3) gradient)
+{
+	// The cap axes need only the height range
+	CylinderSatTestCaps(h, acc, sat);
+	has_radial = CylinderSatRadialAxis(r, acc, radial);
+	has_gradient = CylinderSatGradientAxis(h, r, acc, gradient);
+	return !sat.separated;
+}
+
+// Build the contact from the chosen axis
+odr void CylinderSatEnd(in_(GpuShape) cyl, float4x4 cyl2w, in_(GpuShape) part, float4x4 part2w, in_(CylinderSat) sat, in_(StructuredBuffer<float4>) verts, out_(GpuContact) out_contact)
+{
+	// The manifold is built in world space from the support features along the axis
+	float4 axis_w = mul(float4(sat.axis, 0), cyl2w);
+	FindContactManifold(cyl, cyl2w, part, part2w, axis_w, sat.depth, verts, out_contact);
+}
+
+odr bool CylinderVsPolytope(
+	in_(GpuShape) cyl, float4x4 cyl2w_,
+	in_(GpuShape) poly, float4x4 poly2w_,
+	in_(StructuredBuffer<float4>) verts,
+	in_(StructuredBuffer<GpuPolytopeFace>) faces,
+	in_(StructuredBuffer<GpuPolytopeEdge>) edges,
+	out_(GpuContact) out_contact)
+{
+	// The topology SAT needs faces and edges
+	ContactClear(out_contact);
+	if (poly.face_count == 0 || poly.edge_count == 0)
+		return false;
+
+	float4x4 cyl2w, poly2w, p2c;
+	CylinderSat sat;
+	CylinderSatBegin(cyl, cyl2w_, poly, poly2w_, cyl2w, poly2w, p2c, sat);
+	float h = cyl.data.x;
+	float r = cyl.data.y;
+
+	// Partner face axes. The face's first vertex gives the polytope's maximum along its normal.
+	// Every face is tested, because POLY_FACE_IGNORE_AXIS also marks faces opposite an earlier face, and this test only covers the outward direction.
+	for (int i = 0; i != poly.face_count; ++i)
+	{
+		GpuPolytopeFace face = faces[poly.face_offset + i];
+		float3 n = mul(float4(face.plane.xyz, 0), p2c).xyz;
+		float3 v = mul(float4(verts[poly.vert_offset + face.index0].xyz, 1), p2c).xyz;
+		CylinderSatTestFace(h, r, n, dot(n, v), sat);
+		if (sat.separated)
+			return false;
+	}
+
+	// Vertex axes
+	{
+		// Summarise the vertices in cylinder space
+		CylinderSatVerts acc;
+		CylinderSatVertsBegin(acc);
+		for (int i = 0; i != poly.vert_count; ++i)
+			CylinderSatVertsAdd(h, r, mul(float4(verts[poly.vert_offset + i].xyz, 1), p2c).xyz, acc);
+
+		bool has_radial, has_gradient;
+		float3 radial, gradient;
+		if (!CylinderSatVertexAxes(h, r, acc, sat, has_radial, radial, has_gradient, gradient))
+			return false;
+
+		// The radial and gradient axes need the polytope's full projection
+		float lo, hi;
+		if (has_radial)
+		{
+			PolytopeProject(poly, p2c, float4(radial, 0), verts, lo, hi);
+			CylinderSatTestAxis(h, r, radial, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+		if (has_gradient)
+		{
+			PolytopeProject(poly, p2c, float4(gradient, 0), verts, lo, hi);
+			CylinderSatTestAxis(h, r, gradient, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+
+		// Side and rim vs each edge
+		for (int i = 0; i != poly.edge_count; ++i)
+		{
+			// Only degenerate cones can be skipped; the generic edge flag also removes valid shallow wedges.
+			GpuPolytopeEdge edge = edges[poly.edge_offset + i];
+			CylinderSatEdgeCone cone;
+			cone.cone = PolytopeEdgeConeFromEdge(poly, p2c, edge, faces);
+			if (cone.cone.det < 1e-10f)
+				continue;
+
+			// Avoid the rim search for parallel faces without dropping shallow-edge separating axes.
+			cone.side = float3(0, 0, 0);
+			cone.half_plane = false;
+			float3 p0 = mul(float4(verts[poly.vert_offset + edge.v0].xyz, 1), p2c).xyz;
+			float3 p1 = mul(float4(verts[poly.vert_offset + edge.v1].xyz, 1), p2c).xyz;
+			CylinderSatTestEdge(h, r, p0, p1, cone, acc.sdf_min, sat);
+			if (sat.separated)
+				return false;
+		}
+	}
+
+	CylinderSatEnd(cyl, cyl2w, poly, poly2w, sat, verts, out_contact);
+	return true;
+}
+odr bool CylinderVsBox(
+	in_(GpuShape) cyl, float4x4 cyl2w_,
+	in_(GpuShape) box, float4x4 box2w_,
+	in_(StructuredBuffer<float4>) verts,
+	out_(GpuContact) out_contact)
+{
+	// Rows of 'b2c' are the box axes in cylinder space and row 3 is its centre
+	ContactClear(out_contact);
+	float4x4 cyl2w, box2w, b2c;
+	CylinderSat sat;
+	CylinderSatBegin(cyl, cyl2w_, box, box2w_, cyl2w, box2w, b2c, sat);
+	float h = cyl.data.x;
+	float r = cyl.data.y;
+	float3 centre = b2c[3].xyz;
+	float3 axis[3] = { b2c[0].xyz, b2c[1].xyz, b2c[2].xyz };
+	float ext[3] = { box.data.x, box.data.y, box.data.z };
+
+	// Box face axes, both signs per box axis
+	for (int i = 0; i != 3; ++i)
+	{
+		float c = dot(axis[i], centre);
+		CylinderSatTestFace(h, r, +axis[i], ext[i] + c, sat);
+		if (sat.separated)
+			return false;
+
+		CylinderSatTestFace(h, r, -axis[i], ext[i] - c, sat);
+		if (sat.separated)
+			return false;
+	}
+
+	// Vertex axes
+	{
+		// Summarise the corners
+		CylinderSatVerts acc;
+		CylinderSatVertsBegin(acc);
+		for (int i = 0; i != 8; ++i)
+		{
+			float3 v = centre +
+				((i & 1) ? +ext[0] : -ext[0]) * axis[0] +
+				((i & 2) ? +ext[1] : -ext[1]) * axis[1] +
+				((i & 4) ? +ext[2] : -ext[2]) * axis[2];
+			CylinderSatVertsAdd(h, r, v, acc);
+		}
+
+		bool has_radial, has_gradient;
+		float3 radial, gradient;
+		if (!CylinderSatVertexAxes(h, r, acc, sat, has_radial, radial, has_gradient, gradient))
+			return false;
+
+		// The radial and gradient axes need the box's full projection
+		float lo, hi;
+		if (has_radial)
+		{
+			BoxProject(box, b2c, float4(radial, 0), lo, hi);
+			CylinderSatTestAxis(h, r, radial, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+		if (has_gradient)
+		{
+			BoxProject(box, b2c, float4(gradient, 0), lo, hi);
+			CylinderSatTestAxis(h, r, gradient, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+
+		// Side and rim vs each of the 12 edges. An edge along axis 'i' lies between the faces with normals along 'j' and 'k'.
+		for (int i = 0; i != 3; ++i)
+		{
+			int j = (i + 1) % 3;
+			int k = (i + 2) % 3;
+			for (int e = 0; e != 4; ++e)
+			{
+				float sj = (e & 1) ? +1.0f : -1.0f;
+				float sk = (e & 2) ? +1.0f : -1.0f;
+				CylinderSatEdgeCone cone;
+				cone.cone = PolytopeEdgeConeMake(sj * axis[j], sk * axis[k]);
+				cone.side = float3(0, 0, 0);
+				cone.half_plane = false;
+				float3 mid = centre + (sj * ext[j]) * axis[j] + (sk * ext[k]) * axis[k];
+				CylinderSatTestEdge(h, r, mid - ext[i] * axis[i], mid + ext[i] * axis[i], cone, acc.sdf_min, sat);
+				if (sat.separated)
+					return false;
+			}
+		}
+	}
+
+	CylinderSatEnd(cyl, cyl2w, box, box2w, sat, verts, out_contact);
+	return true;
+}
+odr bool CylinderVsTriangle(
+	in_(GpuShape) cyl, float4x4 cyl2w_,
+	in_(GpuShape) tri, float4x4 tri2w_,
+	in_(StructuredBuffer<float4>) verts,
+	out_(GpuContact) out_contact)
+{
+	// Work with the triangle's vertices in cylinder space
+	ContactClear(out_contact);
+	float4x4 cyl2w, tri2w, t2c;
+	CylinderSat sat;
+	CylinderSatBegin(cyl, cyl2w_, tri, tri2w_, cyl2w, tri2w, t2c, sat);
+	float h = cyl.data.x;
+	float r = cyl.data.y;
+	float4 v0, v1, v2;
+	GetTriangleVerts(tri, t2c, verts, v0, v1, v2);
+	float3 vert[3] = { v0.xyz, v1.xyz, v2.xyz };
+
+	// Reject zero area without classifying small nonzero triangles as degenerate.
+	float3 normal = cross(vert[1] - vert[0], vert[2] - vert[0]);
+	if (length_sq(normal) == 0)
+		return false;
+
+	normal = normalize(normal);
+
+	// Both faces of the two-sided triangle
+	float plane = dot(normal, vert[0]);
+	CylinderSatTestFace(h, r, +normal, +plane, sat);
+	if (sat.separated)
+		return false;
+
+	CylinderSatTestFace(h, r, -normal, -plane, sat);
+	if (sat.separated)
+		return false;
+
+	// Vertex axes
+	{
+		// Summarise the corners
+		CylinderSatVerts acc;
+		CylinderSatVertsBegin(acc);
+		for (int i = 0; i != 3; ++i)
+			CylinderSatVertsAdd(h, r, vert[i], acc);
+
+		bool has_radial, has_gradient;
+		float3 radial, gradient;
+		if (!CylinderSatVertexAxes(h, r, acc, sat, has_radial, radial, has_gradient, gradient))
+			return false;
+
+		// The radial and gradient axes need the triangle's full projection
+		float lo, hi;
+		if (has_radial)
+		{
+			TriangleProject(v0, v1, v2, float4(radial, 0), lo, hi);
+			CylinderSatTestAxis(h, r, radial, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+		if (has_gradient)
+		{
+			TriangleProject(v0, v1, v2, float4(gradient, 0), lo, hi);
+			CylinderSatTestAxis(h, r, gradient, lo, sat);
+			if (sat.separated)
+				return false;
+		}
+
+		// Side and rim vs each edge. The outward in-plane normal of edge 'a'-'b' is cross(b - a, normal) for the winding that gave 'normal'.
+		for (int i = 0; i != 3; ++i)
+		{
+			float3 a = vert[i];
+			float3 b = vert[(i + 1) % 3];
+			CylinderSatEdgeCone cone;
+			cone.cone = PolytopeEdgeConeMake(normal, normal);
+			cone.side = NormaliseSafe(float4(cross(b - a, normal), 0), float4(0, 0, 0, 0)).xyz;
+			cone.half_plane = true;
+			CylinderSatTestEdge(h, r, a, b, cone, acc.sdf_min, sat);
+			if (sat.separated)
+				return false;
+		}
+	}
+
+	CylinderSatEnd(cyl, cyl2w, tri, tri2w, sat, verts, out_contact);
+	return true;
+}
+
 // ---- Collision Dispatch ----
 odr bool CollideShapes(
 	in_(GpuShape) a, float4x4 a2w,
@@ -1507,15 +2156,16 @@ odr bool CollideShapes(
 		}
 		case SHAPE_CYLINDER:
 		{
-			// Cylinder pairs use the generic GJK paths. Sphere and line partners add their radius analytically to avoid EPA on their curved surfaces.
+			// Flat-faced partners use the cylinder SAT. Sphere and line partners add their radius analytically to avoid EPA on their curved surfaces.
+			// Cylinder vs cylinder uses GJK + EPA.
 			int epa_iters = 0;
 			switch (sa.type)
 			{
 				case SHAPE_SPHERE:   hit = ConvexVsSphere(sb, wb, sa, wa, verts, out_contact, gjk_iters); break;
-				case SHAPE_BOX:      hit = GjkCollide(sb, wb, sa, wa, verts, out_contact, gjk_iters, epa_iters); break;
+				case SHAPE_BOX:      hit = CylinderVsBox(sb, wb, sa, wa, verts, out_contact); break;
 				case SHAPE_LINE:     hit = ConvexVsLine(sb, wb, sa, wa, verts, out_contact, gjk_iters); break;
-				case SHAPE_TRIANGLE: hit = GjkCollide(sb, wb, sa, wa, verts, out_contact, gjk_iters, epa_iters); break;
-				case SHAPE_POLYTOPE: hit = GjkCollide(sb, wb, sa, wa, verts, out_contact, gjk_iters, epa_iters); break;
+				case SHAPE_TRIANGLE: hit = CylinderVsTriangle(sb, wb, sa, wa, verts, out_contact); break;
+				case SHAPE_POLYTOPE: hit = CylinderVsPolytope(sb, wb, sa, wa, verts, faces, edges, out_contact); break;
 				case SHAPE_CYLINDER: hit = GjkCollide(sa, wa, sb, wb, verts, out_contact, gjk_iters, epa_iters); break;
 			}
 			break;

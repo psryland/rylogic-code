@@ -131,6 +131,30 @@ odr bool CollisionExcluded(int body_idx_a, int body_idx_b)
 	return false;
 }
 
+// Append one narrowphase pair. Returns false when the pair buffer is full.
+odr bool EmitPair(int idxA, int idxB, int shape_idx_a, int shape_idx_b, int child_idx_a, int child_idx_b, float4x4 b2a)
+{
+	// Allocate a slot in the collision pairs buffer atomically.
+	uint slot;
+	InterlockedAdd(g_counters[0].pair_count, 1, slot);
+	if (slot >= g.max_pair_count)
+		return false;
+
+	// The leaf indices are the stable half of the contact identity that distinguishes leaves of the same body pair from one another.
+	GpuCollisionPair pair;
+	pair.body_idx_a = idxA;
+	pair.body_idx_b = idxB;
+	pair.shape_idx_a = shape_idx_a;
+	pair.shape_idx_b = shape_idx_b;
+	pair.b2a = b2a;
+	pair.child_idx_a = child_idx_a;
+	pair.child_idx_b = child_idx_b;
+	pair.pad0 = 0;
+	pair.pad1 = 0;
+	g_collision_pairs[slot] = pair;
+	return true;
+}
+
 // Emit the narrowphase pairs for two bodies whose bounds overlap.
 // The narrowphase only understands convex operands, so a compound body is expanded here into its
 // flattened convex leaves. A body with a single convex shape has one leaf and therefore emits
@@ -168,42 +192,50 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 	if (count_a == 0 || count_b == 0)
 		return true;
 
-	float4x4 b2a = mul(g_bodies[idxB].o2w, InvertOrthonormal(g_bodies[idxA].o2w));
+	float4x4 a2w = g_bodies[idxA].o2w;
+	float4x4 b2a = mul(g_bodies[idxB].o2w, InvertOrthonormal(a2w));
 
-	// Leaf bounds only need testing when at least one side actually expands; the caller has already
-	// established that the two bodies overlap, so a 1x1 expansion must not pay for a second test.
-	bool expanded = (count_a * count_b) > 1;
+	// The caller has already established that the two bodies overlap, so a 1x1 expansion must not pay for a second test.
+	// A one-leaf compound still has an array root, which the narrowphase cannot dispatch.
+	if (count_a * count_b == 1)
+		return EmitPair(idxA, idxB, compound_a ? root_a.child_offset : root_idx_a, compound_b ? root_b.child_offset : root_idx_b, 0, 0, b2a);
 
-	for (int j = 0; j != count_b; ++j)
+	// Each world box contains every leaf shape of its body, so any point where a leaf of A touches a leaf of B lies inside both world boxes.
+	// Their intersection, re-bounded in A's frame, therefore culls the leaves on both sides that cannot touch the other body before the pairwise tests.
+	// Pairwise testing is done for up to 32 leaves of A at a time so that the surviving A leaves fit in one bit mask.
+	BBox ws_overlap = BBox_FromMinMax(max(g_aabb_box[idxA].Min(), g_aabb_box[idxB].Min()), min(g_aabb_box[idxA].Max(), g_aabb_box[idxB].Max()));
+	BBox overlap_a = ws_overlap.Transform(InvertOrthonormal(a2w));
+	for (int chunk = 0; chunk < count_a; chunk += 32)
 	{
-		int shape_idx_b = compound_b ? (root_b.child_offset + j) : root_idx_b;
-		BBox bbox_b = g_shapes[shape_idx_b].rb_bbox.Transform(b2a);
-
-		for (int i = 0; i != count_a; ++i)
+		// Find the leaves of A in this chunk that reach into the overlap region.
+		uint mask_a = 0;
+		int chunk_count = min(count_a - chunk, 32);
+		for (int k = 0; k != chunk_count; ++k)
 		{
-			int shape_idx_a = compound_a ? (root_a.child_offset + i) : root_idx_a;
-			if (expanded && !g_shapes[shape_idx_a].rb_bbox.IsIntersection(bbox_b))
+			int shape_idx_a = compound_a ? (root_a.child_offset + chunk + k) : root_idx_a;
+			if (g_shapes[shape_idx_a].rb_bbox.IsIntersection(overlap_a))
+				mask_a |= 1U << k;
+		}
+		if (mask_a == 0)
+			continue;
+
+		// Test each leaf of B that reaches into the overlap region against the surviving leaves of A.
+		for (int j = 0; j != count_b; ++j)
+		{
+			int shape_idx_b = compound_b ? (root_b.child_offset + j) : root_idx_b;
+			BBox bbox_b = g_shapes[shape_idx_b].rb_bbox.Transform(b2a);
+			if (!bbox_b.IsIntersection(overlap_a))
 				continue;
 
-			// Allocate a slot in the collision pairs buffer atomically.
-			uint slot;
-			InterlockedAdd(g_counters[0].pair_count, 1, slot);
-			if (slot >= g.max_pair_count)
-				return false;
-
-			// Write the pair. The leaf indices are the stable half of the contact identity that
-			// distinguishes leaves of the same body pair from one another.
-			GpuCollisionPair pair;
-			pair.body_idx_a = idxA;
-			pair.body_idx_b = idxB;
-			pair.shape_idx_a = shape_idx_a;
-			pair.shape_idx_b = shape_idx_b;
-			pair.b2a = b2a;
-			pair.child_idx_a = i;
-			pair.child_idx_b = j;
-			pair.pad0 = 0;
-			pair.pad1 = 0;
-			g_collision_pairs[slot] = pair;
+			for (uint bits = mask_a; bits != 0; bits &= bits - 1)
+			{
+				int i = chunk + (int)firstbitlow(bits);
+				int shape_idx_a = compound_a ? (root_a.child_offset + i) : root_idx_a;
+				if (!g_shapes[shape_idx_a].rb_bbox.IsIntersection(bbox_b))
+					continue;
+				if (!EmitPair(idxA, idxB, shape_idx_a, shape_idx_b, i, j, b2a))
+					return false;
+			}
 		}
 	}
 	return true;

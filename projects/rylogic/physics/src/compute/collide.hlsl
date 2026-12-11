@@ -473,7 +473,7 @@ void CollidePairPolytopeVsTriangle(uint pair_index)
 	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
 }
 
-// Cylinder pairs use the generic GJK paths. In the mixed bins, shape_hi is the cylinder.
+// Cylinder pairs. In the mixed bins, shape_hi is the cylinder. Flat-faced partners use the cylinder SAT; cylinder vs cylinder uses GJK + EPA.
 void CollidePairCylinderVsSphere(uint pair_index)
 {
 	GpuCollisionPair pair;
@@ -502,7 +502,7 @@ void CollidePairCylinderVsLine(uint pair_index)
 	bool hit = ConvexVsLine(shape_hi, hi2w, shape_lo, lo2w, g_verts, col, gjk_iters);
 	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
 }
-void CollidePairCylinderVsConvex(uint pair_index)
+void CollidePairCylinderVsBox(uint pair_index)
 {
 	GpuCollisionPair pair;
 	GpuShape shape_a, shape_b, shape_lo, shape_hi;
@@ -510,10 +510,32 @@ void CollidePairCylinderVsConvex(uint pair_index)
 	LoadPair(pair_index, pair, shape_a, shape_b, a2w, b2w);
 	CanonicalisePair(shape_a, a2w, shape_b, b2w, shape_lo, lo2w, shape_hi, hi2w);
 
-	// Box, triangle and polytope partners use GJK + EPA, then build the manifold from the support features.
-	int gjk_iters = 0, epa_iters = 0;
 	GpuContact col;
-	bool hit = GjkCollide(shape_hi, hi2w, shape_lo, lo2w, g_verts, col, gjk_iters, epa_iters);
+	bool hit = CylinderVsBox(shape_hi, hi2w, shape_lo, lo2w, g_verts, col);
+	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
+}
+void CollidePairCylinderVsTriangle(uint pair_index)
+{
+	GpuCollisionPair pair;
+	GpuShape shape_a, shape_b, shape_lo, shape_hi;
+	float4x4 a2w, b2w, lo2w, hi2w;
+	LoadPair(pair_index, pair, shape_a, shape_b, a2w, b2w);
+	CanonicalisePair(shape_a, a2w, shape_b, b2w, shape_lo, lo2w, shape_hi, hi2w);
+
+	GpuContact col;
+	bool hit = CylinderVsTriangle(shape_hi, hi2w, shape_lo, lo2w, g_verts, col);
+	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
+}
+void CollidePairCylinderVsPolytope(uint pair_index)
+{
+	GpuCollisionPair pair;
+	GpuShape shape_a, shape_b, shape_lo, shape_hi;
+	float4x4 a2w, b2w, lo2w, hi2w;
+	LoadPair(pair_index, pair, shape_a, shape_b, a2w, b2w);
+	CanonicalisePair(shape_a, a2w, shape_b, b2w, shape_lo, lo2w, shape_hi, hi2w);
+
+	GpuContact col;
+	bool hit = CylinderVsPolytope(shape_hi, hi2w, shape_lo, lo2w, g_verts, g_faces, g_edges, col);
 	StoreCanonicalResult(pair, shape_a, shape_b, hit, col);
 }
 void CollidePairCylinderVsCylinder(uint pair_index)
@@ -556,10 +578,10 @@ COLLISION_BIN_ENTRY(CSCollidePolytopeVsBox,      COLLISION_BIN_POLYTOPE_VS_BOX, 
 COLLISION_BIN_ENTRY(CSCollidePolytopeVsLine,     COLLISION_BIN_POLYTOPE_VS_LINE,     CollidePairPolytopeVsLine)
 COLLISION_BIN_ENTRY(CSCollidePolytopeVsTriangle, COLLISION_BIN_POLYTOPE_VS_TRIANGLE, CollidePairPolytopeVsTriangle)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsSphere,   COLLISION_BIN_CYLINDER_VS_SPHERE,   CollidePairCylinderVsSphere)
-COLLISION_BIN_ENTRY(CSCollideCylinderVsBox,      COLLISION_BIN_CYLINDER_VS_BOX,      CollidePairCylinderVsConvex)
+COLLISION_BIN_ENTRY(CSCollideCylinderVsBox,      COLLISION_BIN_CYLINDER_VS_BOX,      CollidePairCylinderVsBox)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsLine,     COLLISION_BIN_CYLINDER_VS_LINE,     CollidePairCylinderVsLine)
-COLLISION_BIN_ENTRY(CSCollideCylinderVsTriangle, COLLISION_BIN_CYLINDER_VS_TRIANGLE, CollidePairCylinderVsConvex)
-COLLISION_BIN_ENTRY(CSCollideCylinderVsPolytope, COLLISION_BIN_CYLINDER_VS_POLYTOPE, CollidePairCylinderVsConvex)
+COLLISION_BIN_ENTRY(CSCollideCylinderVsTriangle, COLLISION_BIN_CYLINDER_VS_TRIANGLE, CollidePairCylinderVsTriangle)
+COLLISION_BIN_ENTRY(CSCollideCylinderVsPolytope, COLLISION_BIN_CYLINDER_VS_POLYTOPE, CollidePairCylinderVsPolytope)
 COLLISION_BIN_ENTRY(CSCollideCylinderVsCylinder, COLLISION_BIN_CYLINDER_VS_CYLINDER, CollidePairCylinderVsCylinder)
 #undef COLLISION_BIN_ENTRY
 

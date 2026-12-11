@@ -205,6 +205,36 @@ namespace pr::physics::tests
 			auto poly = collision::BuildPolytopeFromPoints(pts);
 			RunPartner({ "polytope", poly.as<collision::ShapePolytope>(), m4x4::Identity(), 0.5f, true });
 		}
+
+		// Small, nondegenerate triangles must not become collision holes under an absolute area cutoff.
+		PRUnitTestMethod(SmallTriangleRetainsCylinderContact, Quick)
+		{
+			// The triangle fits inside the cylinder's cap, with a known axial penetration.
+			auto tri = collision::ShapeTriangle(v4(0, 0, 0, 1), v4(0.0005f, 0, 0, 1), v4(0, 0.0005f, 0, 1));
+			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
+			auto errors = Errors{};
+			auto expected = Expect{v4::ZAxis(), RestDepth, 1, 4};
+			Check("small triangle", tri, m4x4::Identity(), cyl, m4x4::Translation(0, 0, CylLength * 0.5f - RestDepth), &expected, errors);
+		}
+
+		// A shallow convex ridge still owns separating axes between its adjacent face normals.
+		PRUnitTestMethod(ShallowPolytopeEdgeSeparatesCylinder, Quick)
+		{
+			// The roof normals differ by less than the generic duplicate-axis tolerance.
+			v4 const pts[] = {
+				v4(-2, -2, -1, 1), v4(+2, -2, -1, 1), v4(-2, +2, -1, 1), v4(+2, +2, -1, 1),
+				v4(-2, -2, -0.012f, 1), v4(0, -2, 0, 1), v4(+2, -2, -0.012f, 1),
+				v4(-2, +2, -0.012f, 1), v4(0, +2, 0, 1), v4(+2, +2, -0.012f, 1),
+			};
+			auto data = collision::BuildPolytopeFromPoints(pts);
+			auto& poly = data.as<collision::ShapePolytope>();
+			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
+			auto errors = Errors{};
+
+			// The tilted cylinder clears the ridge along Z while overlapping both roof-face projections.
+			auto c2w = m4x4::Transform(m3x3::RotationDeg(45, 0, 0), v4(0, 0, Sqrt(0.5f) + 2e-6f, 1));
+			Check("shallow ridge", cyl, c2w, poly, m4x4::Identity(), nullptr, errors);
+		}
 		PRUnitTestMethod(CylinderVsCylinder, Quick)
 		{
 			// A wide upright cylinder whose top cap is flat at z = 0.5
@@ -228,7 +258,7 @@ namespace pr::physics::tests
 		PRUnitTestMethod(RollingOnLargeBox, Quick)
 		{
 			// A cylinder lying on a ground-sized box must give the same line contact at every roll angle.
-			// The box is much larger than the cylinder, which stresses the precision of the generic GJK path.
+			// The box is much larger than the cylinder, so a small error in the contact axis gives a large error in the box's projection.
 			auto cyl = collision::ShapeCylinder(1.2f, 0.3f);
 			auto ground = collision::ShapeBox(v4{ 200, 200, 10, 0 });
 			auto g2w = m4x4::Translation(-30, 40, -5);
@@ -243,7 +273,7 @@ namespace pr::physics::tests
 			log_stream() << std::format("rolling: max depth error={:.2e}, max axis error={:.2e}\n", errors.max_depth_error, errors.max_axis_error);
 
 			// Random lying poses on a ground-sized box, through both the CPU and the GPU collision code.
-			// The Minkowski coordinates are tens of metres, so this checks that EPA converges at the float precision of those coordinates.
+			// The box coordinates are tens of metres, so this checks that the depth stays accurate at the float precision of those coordinates.
 			{
 				auto g = collision::ShapeBox(v4{ 107, 107, 10, 0 });
 				hlsl::StructuredBuffer<float4> verts;
@@ -288,6 +318,196 @@ namespace pr::physics::tests
 				PR_EXPECT(max_depth_error < 2e-4f);
 				PR_EXPECT(min_axis_dot > 0.9999f);
 				PR_EXPECT(max_point_dist < 0.68f);
+			}
+		}
+
+		// Overlap of a cylinder and a convex vertex set along the world axis 'n' (pointing from the cylinder toward the vertices).
+		// The penetration depth of two convex shapes is the minimum of this over all axes; a negative value means 'n' separates them.
+		static float SatOverlap(collision::ShapeCylinder const& cyl, m4x4 const& c2w, std::span<v4 const> verts, v4 n)
+		{
+			// Cylinder support along 'n', plus the vertex set's minimum along 'n'
+			auto nl = InvertOrthonormal(c2w) * n;
+			auto cyl_max = Dot3(c2w.pos, n) + cyl.m_hlength * Abs(nl.z) + cyl.m_radius * Sqrt(Sqr(nl.x) + Sqr(nl.y));
+			auto vert_min = +limits<float>::max();
+			for (auto const& v : verts)
+				vert_min = std::min(vert_min, Dot3(v, n));
+
+			return cyl_max - vert_min;
+		}
+
+		// Brute-force minimum of 'SatOverlap' over all axes: a dense sphere of directions, then a shrinking local search from the best one.
+		// The result is an upper bound on the true depth (or a lower bound on the separation), accurate to the local search tolerance.
+		static float ReferenceOverlap(collision::ShapeCylinder const& cyl, m4x4 const& c2w, std::span<v4 const> verts)
+		{
+			// Sample directions evenly over the sphere
+			constexpr int N = 2000;
+			auto best = +limits<float>::max();
+			auto best_n = v4::ZAxis();
+			for (int i = 0; i != N; ++i)
+			{
+				auto z = 1.0f - 2.0f * (i + 0.5f) / N;
+				auto rho = Sqrt(1.0f - z * z);
+				auto phi = i * 2.39996323f;
+				auto n = v4(rho * Cos(phi), rho * Sin(phi), z, 0);
+				auto o = SatOverlap(cyl, c2w, verts, n);
+				if (o < best)
+				{
+					best = o;
+					best_n = n;
+				}
+			}
+
+			// Refine by stepping along two perpendicular directions, halving the step when no move improves
+			for (auto step = 0.05f; step > 1e-5f;)
+			{
+				auto t0 = Perpendicular(best_n);
+				auto t1 = Cross(best_n, t0);
+				auto improved = false;
+				for (auto const& dir : { t0, -t0, t1, -t1 })
+				{
+					auto n = Normalise(best_n + step * dir);
+					auto o = SatOverlap(cyl, c2w, verts, n);
+					if (o < best)
+					{
+						best = o;
+						best_n = n;
+						improved = true;
+					}
+				}
+				if (!improved)
+					step *= 0.5f;
+			}
+			return best;
+		}
+
+		// Collide a cylinder in random poses around a partner, through the CPU and GPU code, and compare with the brute-force reference.
+		// 'verts' are the partner's world-space vertices.
+		void RandomCylinderSat(std::string_view label, collision::Shape const& partner, m4x4 const& p2w, std::span<v4 const> verts, float size, int seed)
+		{
+			// Pack the shapes for the GPU code
+			auto cyl = collision::ShapeCylinder(1.0f, 0.25f);
+			hlsl::StructuredBuffer<float4> gverts;
+			hlsl::StructuredBuffer<GpuPolytopeFace> gfaces;
+			hlsl::StructuredBuffer<GpuPolytopeEdge> gedges;
+			auto sa = PackShape(cyl, gverts, &gfaces, &gedges);
+			auto sb = PackShape(partner, gverts, &gfaces, &gedges);
+
+			// Random cylinder orientations, at distances from touching deeply to clearly separated
+			auto rng = std::default_random_engine(seed);
+			auto ang = std::uniform_real_distribution<float>(0, 360);
+			auto dir = std::uniform_real_distribution<float>(-1, 1);
+			auto dist = std::uniform_real_distribution<float>(0.3f * size, 1.6f * size);
+			auto contacts = 0;
+			auto separations = 0;
+			auto max_excess = 0.0f;
+			auto max_consistency = 0.0f;
+			auto max_cpu_gpu = 0.0f;
+			for (int i = 0; i != 400; ++i)
+			{
+				// Pose the cylinder
+				auto rot = m3x3::RotationDeg(ang(rng), ang(rng), ang(rng));
+				auto offset = Normalise(v4(dir(rng), dir(rng), dir(rng), 0), v4::ZAxis()) * dist(rng);
+				auto c2w = m4x4::Transform(rot, (p2w.pos + offset).w1());
+				auto reference = ReferenceOverlap(cyl, c2w, verts);
+
+				// Skip near-touching poses, where the contact decision depends on rounding
+				if (Abs(reference) < 1e-4f)
+					continue;
+
+				// Run both implementations
+				auto gc = GpuContact{};
+				physics::CollideShapes(sa, c2w, sb, p2w, gverts, gfaces, gedges, gc);
+				auto gpu = To<collision::Contact>(gc);
+				auto cpu = collision::Contact{};
+				collision::Collide(cyl, c2w, partner, p2w, cpu);
+
+				// A separated pose must have no contact. A touching pose must have contact, because every tested overlap is exact.
+				auto ok = true;
+				for (auto const* c : { &cpu, &gpu })
+					ok &= c->contact() == (reference > 0);
+
+				if (!ok)
+					log_stream() << std::format("{} pose {}: reference={:.6f} cpu={} gpu={}\n", label, i, reference, cpu.contact(), gpu.contact());
+
+				PR_EXPECT(ok);
+				if (!ok || reference < 0)
+				{
+					++separations;
+					continue;
+				}
+
+				// The reported depth is exact along the reported axis, and no deeper than the true minimum.
+				++contacts;
+				for (auto const* c : { &cpu, &gpu })
+				{
+					auto consistency = Abs(SatOverlap(cyl, c2w, verts, c->m_axis) - c->m_depth);
+					auto excess = c->m_depth - reference;
+					max_consistency = std::max(max_consistency, consistency);
+					max_excess = std::max(max_excess, excess);
+					if (consistency > 1e-4f || excess > 1e-3f)
+						log_stream() << std::format("{} pose {}: depth={:.6f} reference={:.6f} consistency={:.2e}\n", label, i, c->m_depth, reference, consistency);
+
+					PR_EXPECT(consistency <= 1e-4f);
+					PR_EXPECT(excess <= 1e-3f);
+				}
+
+				// The CPU and GPU implementations agree
+				auto cpu_gpu = Abs(cpu.m_depth - gpu.m_depth);
+				max_cpu_gpu = std::max(max_cpu_gpu, cpu_gpu);
+				PR_EXPECT(cpu_gpu <= 1e-4f);
+			}
+			log_stream() << std::format("{}: contacts={} separated={} max excess depth={:.2e} max axis consistency={:.2e} max cpu-gpu={:.2e}\n",
+				label, contacts, separations, max_excess, max_consistency, max_cpu_gpu);
+			PR_EXPECT(contacts > 50 && separations > 50);
+		}
+
+		PRUnitTestMethod(CylinderSatRandomPoses, Quick)
+		{
+			// A rock-like hull from 48 noisy points on an ellipsoid
+			{
+				auto rng = std::default_random_engine(7);
+				auto dir = std::uniform_real_distribution<float>(-1, 1);
+				auto noise = std::uniform_real_distribution<float>(0.85f, 1.0f);
+				std::vector<v4> pts;
+				for (; pts.size() != 48;)
+				{
+					auto d = v4(dir(rng), dir(rng), dir(rng), 0);
+					if (LengthSq(d) < 1e-4f || LengthSq(d) > 1)
+						continue;
+
+					d = Normalise(d) * noise(rng);
+					pts.push_back(v4(1.2f * d.x, 0.9f * d.y, 0.7f * d.z, 1));
+				}
+				auto poly_buf = collision::BuildPolytopeFromPoints(pts);
+				auto& poly = poly_buf.as<collision::ShapePolytope>();
+				auto p2w = m4x4::Transform(m3x3::RotationDeg(20, 35, 50), v4(3, -2, 1, 1));
+				std::vector<v4> world;
+				for (auto const& v : poly.verts())
+					world.push_back(p2w * poly.m_base.m_s2r * v);
+
+				RandomCylinderSat("rock", poly.m_base, p2w, world, 1.2f, 1);
+			}
+
+			// A box
+			{
+				auto box = collision::ShapeBox(v4{ 1.6f, 1.0f, 0.6f, 0 });
+				auto b2w = m4x4::Transform(m3x3::RotationDeg(10, -40, 70), v4(-1, 2, 0.5f, 1));
+				std::vector<v4> world;
+				for (int i = 0; i != 8; ++i)
+					world.push_back(b2w * v4((i & 1) ? 0.8f : -0.8f, (i & 2) ? 0.5f : -0.5f, (i & 4) ? 0.3f : -0.3f, 1));
+
+				RandomCylinderSat("box", box, b2w, world, 0.9f, 2);
+			}
+
+			// A two-sided triangle
+			{
+				auto tri = collision::ShapeTriangle(v4(-1, -0.8f, 0.1f, 1), v4(1.2f, -0.6f, -0.1f, 1), v4(0.1f, 1.1f, 0, 1));
+				auto t2w = m4x4::Transform(m3x3::RotationDeg(-25, 15, 5), v4(0.5f, 0.5f, -1, 1));
+				std::vector<v4> world;
+				for (auto const& v : { tri.m_v.x, tri.m_v.y, tri.m_v.z })
+					world.push_back(t2w * tri.m_base.m_s2r * v.w1());
+
+				RandomCylinderSat("triangle", tri, t2w, world, 1.0f, 3);
 			}
 		}
 	};

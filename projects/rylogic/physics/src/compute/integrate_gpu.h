@@ -46,10 +46,12 @@ namespace pr::physics
 
 		// Integrate bodies on GPU and write AABBs (but keep bodies GPU-resident for later readback).
 		// 'clamps' limits how far the drift may move bodies; it never changes momentum.
-		void Integrate(GpuJob& job, int body_count, float dt, int broadphase_sort_axis, DriftClamps const& clamps);
+		// 'shapes' is the packed StructuredBuffer<GpuShape> that body shape ids index; compound bodies are bounded by the union of their leaves.
+		void Integrate(GpuJob& job, int body_count, float dt, int broadphase_sort_axis, DriftClamps const& clamps, ID3D12Resource* shapes);
 
 		// CPU-side testing: upload bodies, integrate on GPU, readback results. Calls job.Run() internally.
-		void Integrate(GpuJob& job, std::span<GpuRigidBody> bodies, float dt, std::span<BBox> aabbs);
+		// 'shapes' are the packed shapes that the body shape ids index.
+		void Integrate(GpuJob& job, std::span<GpuRigidBody> bodies, std::span<GpuShape const> shapes, float dt, std::span<BBox> aabbs);
 
 		// Readback data into the provided buffers. 0-length means "don't readback".
 		void Readback(GpuJob& job, std::span<GpuRigidBody> bodies, std::span<BBox> aabbs);

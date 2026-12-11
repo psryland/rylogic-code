@@ -18,6 +18,7 @@
 #include "pr/collision/col_polytope_vs_box.h"
 #include "pr/collision/col_polytope_vs_triangle.h"
 #include "pr/collision/col_polytope_vs_polytope.h"
+#include "pr/collision/col_cylinder_vs_polytope.h"
 #include "pr/collision/col_gjk.h"
 #include "pr/collision/penetration.h"
 #include "pr/collision/support.h"
@@ -70,13 +71,13 @@ namespace pr::collision
 			PolytopeVsTriangle,      // (4 v 3) - Polytope v Triangle
 			PolytopeVsPolytope,      // (4 v 4) - Polytope v Polytope
 
-			// Cylinder pairs use generic GJK/EPA with SupportFeature clipping for the contact manifold.
-			// Add a specialised function for a pair only when measured depth error, contact jitter, or cost requires it.
+			// Cylinder vs flat-faced shapes use an exact SAT (see col_cylinder_vs_polytope.h). Cylinder vs Sphere/Line use closest-point GJK with an exact margin,
+			// and Cylinder vs Cylinder uses generic GJK/EPA. All build the contact manifold with SupportFeature clipping.
 			ConvexVsSphere,          // (5 v 0) - Cylinder v Sphere (closest-point GJK; exact sphere margin)
-			GjkCollide,              // (5 v 1) - Cylinder v Box
+			CylinderVsBox,           // (5 v 1) - Cylinder v Box (SAT)
 			ConvexVsLine,            // (5 v 2) - Cylinder v Line (closest-point GJK on line core; analytic margin)
-			GjkCollide,              // (5 v 3) - Cylinder v Triangle
-			GjkCollide,              // (5 v 4) - Cylinder v Polytope
+			CylinderVsTriangle,      // (5 v 3) - Cylinder v Triangle (SAT)
+			CylinderVsPolytope,      // (5 v 4) - Cylinder v Polytope (SAT)
 			GjkCollide,              // (5 v 5) - Cylinder v Cylinder
 
 			CollisionNotImplemented, // (6 v 0) - Array v Sphere

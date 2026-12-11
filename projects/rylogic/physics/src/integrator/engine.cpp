@@ -237,10 +237,7 @@ namespace pr::physics
 		if (surface || boundary)
 			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), std::move(surface), policy, boundary));
 
-		// Retire cached support and request a wake only when a terrain source is added, removed, or replaced.
-		ResetCaches();
-		m_world_surfaces_changed = m_world_surfaces_changed || m_gpu_world_contacts != nullptr || replacement != nullptr;
-		m_gpu_world_contacts = std::move(replacement);
+		ReplaceWorldContacts(std::move(replacement));
 	}
 
 	// Replace the decals on the owned terrain, keeping its recipe and sample policy.
@@ -281,8 +278,22 @@ namespace pr::physics
 		if (surface || boundary)
 			replacement.reset(new GpuWorldContacts(*m_gpu, WorldContactPipeline(), surface, policy, boundary));
 
-		// Cached contacts cannot outlive their static endpoint or changed world geometry.
-		ResetCaches();
+		ReplaceWorldContacts(std::move(replacement));
+	}
+
+	// Install new world sources between completed frames, keeping caches that depend only on shapes.
+	void Engine::ReplaceWorldContacts(std::unique_ptr<GpuWorldContacts, Deleter<GpuWorldContacts>> replacement)
+	{
+		// Retained contact impulses were solved against the previous world geometry and its static endpoint, so they must not warm start the new
+		// one. Shape plans, water hull plans and joint solvers do not depend on the world sources; keeping them avoids rebuilding every body's plans.
+		m_gpu_resolver->InvalidateWarmStart();
+		m_gpu_selective_resolver->InvalidateWarmStart();
+		if (m_gpu_coupled_contact_solver != nullptr)
+			m_gpu_coupled_contact_solver->Deactivate();
+
+		m_coupled_contacts_active = false;
+
+		// Request a wake only when a world source is added, removed, or replaced, because resting support may have changed.
 		m_world_surfaces_changed = m_world_surfaces_changed || m_gpu_world_contacts != nullptr || replacement != nullptr;
 		m_gpu_world_contacts = std::move(replacement);
 	}
@@ -1698,7 +1709,7 @@ namespace pr::physics
 				.m_modes = m_gpu_world_contacts->DriftClampModes(),
 			};
 		}
-		m_gpu_integrator->Integrate(m_gpu->m_job, body_count, dt, m_cache->BroadphaseSortAxis(), clamps);
+		m_gpu_integrator->Integrate(m_gpu->m_job, body_count, dt, m_cache->BroadphaseSortAxis(), clamps, m_gpu_collision_detector->Shapes().get());
 
 		if constexpr (PR_PHYSICS_DIAGNOSTICS)
 		{

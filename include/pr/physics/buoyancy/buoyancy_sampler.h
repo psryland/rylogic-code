@@ -265,17 +265,51 @@ namespace pr::physics::buoyancy
 		return std::max(1e-6f, MaxElement(bbox.m_radius.w0()) * 1e-5f);
 	}
 
+	// Return a COM-root space box that holds every surface sample that 'prim' can hide in the sibling cull (see IsCulledBySibling).
+	// 'eps' is the hull's inside-test slack. The per-sample test can skip 'prim' for any sample outside this box.
+	inline BBox SiblingCullReach(collision::Shape const& prim, float eps)
+	{
+		using namespace collision;
+		switch (prim.m_type)
+		{
+			case EShape::Box:
+			case EShape::Sphere:
+			case EShape::Line:
+			case EShape::Cylinder:
+			{
+				// These shapes accept only points within their shape-space box grown by the test slack. The probe point is 'eps' from the
+				// sample and its slack is at most '2 eps', so a box grown by '3 eps' holds every hidden sample. One more 'eps' covers rounding.
+				auto bbox = CalcBBox(prim);
+				bbox.m_radius += v4{4 * eps, 4 * eps, 4 * eps, 0};
+				return prim.m_s2r * bbox;
+			}
+			case EShape::Polytope:
+			{
+				// Offset face planes reach beyond the grown box near sharp corners, so polytopes are always tested.
+				return BBox::Infinity();
+			}
+			default:
+			{
+				// ContainsLocal never accepts a point for other shape types.
+				return BBox::Reset();
+			}
+		}
+	}
+
 	// Return true if a sibling of primitive 'k' hides the COM-root surface point 'p_root' (outward normal 'n_root') from the union
 	// boundary of the hull. 'r2s' maps COM-root space into each primitive's shape space. A surface sample is on the union boundary iff
 	// its exterior side is outside every OTHER primitive, so it is hidden if any other sibling contains the slightly-outward point or
 	// strictly contains the sample itself. The outward point is 'eps' outside a coplanar sibling face, so lower-index siblings use a
 	// wider slack: coplanar faces are then kept by exactly one primitive (the lowest index) rather than by all or none.
-	inline bool IsCulledBySibling(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, size_t k, v4 p_root, v4 n_root, float eps)
+	// 'reach' holds one COM-root box per primitive that contains every sample the primitive can hide (see SiblingCullReach).
+	// Larger boxes, such as BBox::Infinity(), give the same result at a higher cost.
+	inline bool IsCulledBySibling(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, std::vector<BBox> const& reach, size_t k, v4 p_root, v4 n_root, float eps)
 	{
 		auto const probe_root = p_root + n_root * eps;
 		for (size_t j = 0; j != prims.size(); ++j)
 		{
-			if (j == k)
+			// Skip the primitive itself, and siblings too far away to hide the sample.
+			if (j == k || !IsWithin(reach[j], p_root))
 				continue;
 
 			if (ContainsLocal(*prims[j], r2s[j] * probe_root, j < k ? 2.0f * eps : 0.5f * eps) ||
@@ -304,7 +338,7 @@ namespace pr::physics::buoyancy
 	namespace impl
 	{
 		// Build the plans of 'prims' from one request and classify every sample with the sibling cull (see BuildHullSurfacePlans).
-		inline std::vector<HullPrimitivePlan> ClassifyHullSurfacePlans(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, float eps, surface::SampleRequest const& request)
+		inline std::vector<HullPrimitivePlan> ClassifyHullSurfacePlans(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, std::vector<BBox> const& reach, float eps, surface::SampleRequest const& request)
 		{
 			auto plans = std::vector<HullPrimitivePlan>(prims.size());
 			for (size_t k = 0; k != prims.size(); ++k)
@@ -325,7 +359,7 @@ namespace pr::physics::buoyancy
 						auto const sample = surface::EmitSurfaceSample(patch, i);
 						auto const p_root = prims[k]->m_s2r * sample.m_pos_local;
 						auto const n_root = Normalise((prims[k]->m_s2r * sample.m_normal_local).w0(), v4::Zero());
-						auto const culled = prims.size() != 1 && IsCulledBySibling(prims, r2s, k, p_root, n_root, eps);
+						auto const culled = prims.size() != 1 && IsCulledBySibling(prims, r2s, reach, k, p_root, n_root, eps);
 						visible.push_back(!culled);
 						hidden += culled ? 1 : 0;
 					}
@@ -356,16 +390,21 @@ namespace pr::physics::buoyancy
 	// Callers that cache shapes run it once rather than for every sample on every step. The GPU pass and the CPU oracle both use these plans.
 	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy)
 	{
-		// Shape-space transforms and the inside-test slack for the sibling cull.
+		// Shape-space transforms, reach boxes, and the inside-test slack for the sibling cull.
 		auto const prims = CollectPrimitives(hull);
 		auto const eps = HullInsideSlack(hull);
 		auto r2s = std::vector<m4x4>(prims.size());
+		auto reach = std::vector<BBox>(prims.size());
 		for (size_t k = 0; k != prims.size(); ++k)
+		{
+			// Each primitive's frame and reach are fixed for every classification of this hull.
 			r2s[k] = InvertOrthonormal(prims[k]->m_s2r);
+			reach[k] = SiblingCullReach(*prims[k], eps);
+		}
 
 		// Most hulls already have enough samples at the requested spacing.
 		auto request = policy.Request(surface::BodyExtent(hull));
-		auto plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, request);
+		auto plans = impl::ClassifyHullSurfacePlans(prims, r2s, reach, eps, request);
 		auto const visible_count = [&]
 		{
 			// Count the set mask bits of every primitive.
@@ -391,7 +430,7 @@ namespace pr::physics::buoyancy
 		{
 			// Refine the spacing in proportion to the shortfall.
 			request = request.Scaled(static_cast<float>(std::sqrt(static_cast<double>(std::max(count, 1u)) / MinSurfaceSamplesPerHull)));
-			plans = impl::ClassifyHullSurfacePlans(prims, r2s, eps, request);
+			plans = impl::ClassifyHullSurfacePlans(prims, r2s, reach, eps, request);
 		}
 		return plans;
 	}

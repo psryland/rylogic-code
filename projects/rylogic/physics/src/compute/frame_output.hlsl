@@ -38,7 +38,6 @@ RWStructuredBuffer<GpuFrameOutputHeader> resource(g_header, u3);
 RWStructuredBuffer<GpuSubstepOutputState> resource(g_substep_state, u4);
 RWStructuredBuffer<GpuCollisionEvent> resource(g_events, u5);
 RWStructuredBuffer<GpuRigidBody> resource(g_bodies, u6);
-RWStructuredBuffer<GpuCollisionEvent> resource(g_event_readback, u7);
 RWStructuredBuffer<GpuArticulation> resource(g_articulations, u8);
 RWStructuredBuffer<GpuArticulationIntegrationState> resource(g_articulation_states, u9);
 RWStructuredBuffer<float> resource(g_articulation_positions, u10);
@@ -48,6 +47,10 @@ RWStructuredBuffer<GpuArticulationFrameOutput> resource(g_output_articulations, 
 RWStructuredBuffer<float> resource(g_output_positions, u14);
 RWStructuredBuffer<float> resource(g_output_velocities, u15);
 RWStructuredBuffer<float> resource(g_output_accelerations, u16);
+
+// 16-byte word views of the event stream (u5) and its readback destination (u7), used only by the event copy.
+RWStructuredBuffer<uint4> resource(g_event_words, u5);
+RWStructuredBuffer<uint4> resource(g_event_readback_words, u7);
 
 // Capture B's post-solve velocity field relative to A at A's model origin, expressed in A space.
 void CollisionEventRelativeVelocity(GpuRigidBody body_a, GpuRigidBody body_b, out_(float4) relative_angular, out_(float4) relative_linear)
@@ -237,13 +240,16 @@ void CSGatherFrameArticulations(int3 DTID(dtid))
 
 // Copy exactly the frame's retained events into CPU-readable memory. The GPU-side count sets the copy length, so the CPU never reads unwritten slots.
 // A fixed grid strides over the events, so the dispatch size does not depend on the event count.
+// The destination is CPU-cached system memory. Adjacent threads copy adjacent 16-byte words so each wave writes one contiguous span.
+// Copying whole events per thread spreads a wave's writes across many separate cache lines, which is many times slower over the bus.
 numthreads(CSCopyCollisionEvents, FrameOutputThreadCount, 1, 1)
 void CSCopyCollisionEvents(int3 DTID(dtid))
 {
 	// The header count is final when the readback pass runs. Clamp it so a bad count cannot write past the destination.
 	int event_count = clamp(g_header[0].event_count, 0, g.event_capacity);
-	for (int index = dtid.x; index < event_count; index += FrameOutputThreadCount * FrameOutputEventCopyGroupCount)
-		g_event_readback[index] = g_events[index];
+	int word_count = event_count * (int)(sizeof(GpuCollisionEvent) / 16);
+	for (int index = dtid.x; index < word_count; index += FrameOutputThreadCount * FrameOutputEventCopyGroupCount)
+		g_event_readback_words[index] = g_event_words[index];
 }
 
 #ifdef __cplusplus
