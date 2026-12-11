@@ -81,7 +81,7 @@ namespace pr::physics
 		};
 
 		// Per-shape values used to select and stage a hull, shared by every hull that uses the same collision shape. The shape's geometry and surface
-		// sample plans live in the resident arrays (see GetOrCreateShape).
+		// sample plans live in the resident arrays (see CacheShapes).
 		struct CompositeShape
 		{
 			// The shape's block of primitives and records in the resident arrays, and the total surface samples over those primitives.
@@ -98,6 +98,21 @@ namespace pr::physics
 
 			// Shape-root-space bounds enclosing every primitive, for the host-side dry cull.
 			BBox m_bbox_os = BBox::Reset();
+		};
+
+		// A shape's data and geometry built from the shape alone, before its geometry is placed in the resident arrays.
+		struct PreparedShape
+		{
+			// The per-shape values. The block offsets are set when the geometry is appended.
+			CompositeShape m_data;
+
+			// The flattened primitives, their surface plans in the same order, and the half height of each primitive's largest surface cell.
+			buoyancy::CompositeHull m_hull;
+			std::vector<buoyancy::HullPrimitivePlan> m_plans;
+			std::vector<float> m_half_cell_heights;
+
+			// The total patches over all plans.
+			size_t m_patch_count = 0;
 		};
 
 		// A hull selected for this frame's GPU work.
@@ -226,8 +241,12 @@ namespace pr::physics
 
 	private:
 
-		// Return the cached shape data for 'shape', building it and appending its geometry to the resident arrays on first use.
-		CompositeShape const& GetOrCreateShape(collision::Shape const& shape);
+		// Return the shape data for every shape in 'shapes', building it in parallel and appending its geometry to the resident arrays for shapes
+		// not yet cached. Shapes are appended in their first-use order in 'shapes', so the resident arrays match caching the shapes one at a time.
+		void CacheShapes(std::span<collision::Shape const* const> shapes);
+
+		// Build the data and geometry of 'shape' with 'policy'. Depends only on its arguments, so it can run concurrently for different shapes.
+		static PreparedShape PrepareShape(collision::Shape const& shape, surface::SamplePolicy const& policy);
 
 		// Forget every cached shape and its resident geometry. The GPU buffers are kept for reuse.
 		void ClearShapes();

@@ -314,6 +314,9 @@
     <ClInclude Include="src\utility\gpu.h">
       <Filter>src\utility</Filter>
     </ClInclude>
+    <ClInclude Include="src\utility\parallel.h">
+      <Filter>src\utility</Filter>
+    </ClInclude>
     <ClInclude Include="src\utility\shader_recipes.h">
       <Filter>src\utility</Filter>
     </ClInclude>
