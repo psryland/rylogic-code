@@ -196,8 +196,9 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 	float4x4 b2a = mul(g_bodies[idxB].o2w, InvertOrthonormal(a2w));
 
 	// The caller has already established that the two bodies overlap, so a 1x1 expansion must not pay for a second test.
+	// A one-leaf compound still has an array root, which the narrowphase cannot dispatch.
 	if (count_a * count_b == 1)
-		return EmitPair(idxA, idxB, root_idx_a, root_idx_b, 0, 0, b2a);
+		return EmitPair(idxA, idxB, compound_a ? root_a.child_offset : root_idx_a, compound_b ? root_b.child_offset : root_idx_b, 0, 0, b2a);
 
 	// Each world box contains every leaf shape of its body, so any point where a leaf of A touches a leaf of B lies inside both world boxes.
 	// Their intersection, re-bounded in A's frame, therefore culls the leaves on both sides that cannot touch the other body before the pairwise tests.

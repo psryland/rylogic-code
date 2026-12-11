@@ -1888,12 +1888,14 @@ odr bool CylinderVsPolytope(
 		// Side and rim vs each edge
 		for (int i = 0; i != poly.edge_count; ++i)
 		{
+			// Only degenerate cones can be skipped; the generic edge flag also removes valid shallow wedges.
 			GpuPolytopeEdge edge = edges[poly.edge_offset + i];
-			if (AnySet(edge.flags, POLY_EDGE_IGNORE_AXES))
-				continue;
-
 			CylinderSatEdgeCone cone;
 			cone.cone = PolytopeEdgeConeFromEdge(poly, p2c, edge, faces);
+			if (cone.cone.det < 1e-10f)
+				continue;
+
+			// Avoid the rim search for parallel faces without dropping shallow-edge separating axes.
 			cone.side = float3(0, 0, 0);
 			cone.half_plane = false;
 			float3 p0 = mul(float4(verts[poly.vert_offset + edge.v0].xyz, 1), p2c).xyz;
@@ -2014,9 +2016,9 @@ odr bool CylinderVsTriangle(
 	GetTriangleVerts(tri, t2c, verts, v0, v1, v2);
 	float3 vert[3] = { v0.xyz, v1.xyz, v2.xyz };
 
-	// Degenerate triangles have no faces
+	// Reject zero area without classifying small nonzero triangles as degenerate.
 	float3 normal = cross(vert[1] - vert[0], vert[2] - vert[0]);
-	if (length_sq(normal) < 1e-12f)
+	if (length_sq(normal) == 0)
 		return false;
 
 	normal = normalize(normal);

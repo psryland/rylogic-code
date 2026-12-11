@@ -1174,6 +1174,42 @@ namespace pr::physics::tests
 			PR_EXPECT(seen_child1);
 		}
 
+		// One-leaf compounds must dispatch their convex child in either body order and against another compound.
+		PRUnitTestMethod(SingleLeafCompoundReachesNarrowphase, Extended)
+		{
+			// Keep an explicit array root because the shape builder may simplify a single child.
+			auto box = collision::ShapeBox(v4{0.5f, 0.5f, 0.5f, 0});
+			auto data = byte_data<16>{};
+			data.push_back<collision::ShapeArray>();
+			data.push_back(box);
+			data.at_byte_ofs<collision::ShapeArray>(0).Complete(1);
+			auto const* compound = &data.at_byte_ofs<collision::Shape>(0);
+
+			// Exercise compound-convex, convex-compound, and compound-compound through the real GPU sweep and binning.
+			for (int scenario = 0; scenario != 3; ++scenario)
+			{
+				// Overlap the two boxes slightly so a correctly dispatched leaf must produce a contact.
+				RigidBody bodies[2];
+				bodies[0].Shape(scenario != 1 ? compound : &box.m_base, 1.0f);
+				bodies[0].O2W(m4x4::Identity());
+				bodies[1].Shape(scenario != 0 ? compound : &box.m_base, physics::Inertia::Infinite());
+				bodies[1].O2W(m4x4::Translation(0, 0, -0.48f));
+				auto& engine = SharedEngine();
+				ResetEngineForNextTest(engine);
+				auto contacts = StepAndCollectContacts(engine, bodies);
+
+				// Pair allocation alone is insufficient: array operands are rejected by the narrowphase bins.
+				PR_EXPECT(engine.LastCollisionStats().m_pair_count == 1);
+				PR_EXPECT(!contacts.empty());
+				for (auto const& contact : contacts)
+				{
+					// Flattening one leaf preserves the zero child identity on both sides.
+					PR_EXPECT(contact.m_child_idA == 0);
+					PR_EXPECT(contact.m_child_idB == 0);
+				}
+			}
+		}
+
 		// Compound-vs-compound must pair every child combination that overlaps and only report contacts
 		// for the child pair that actually touches.
 		PRUnitTestMethod(CompoundVsCompoundIdentifiesBothChildren, Extended)

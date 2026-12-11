@@ -205,6 +205,36 @@ namespace pr::physics::tests
 			auto poly = collision::BuildPolytopeFromPoints(pts);
 			RunPartner({ "polytope", poly.as<collision::ShapePolytope>(), m4x4::Identity(), 0.5f, true });
 		}
+
+		// Small, nondegenerate triangles must not become collision holes under an absolute area cutoff.
+		PRUnitTestMethod(SmallTriangleRetainsCylinderContact, Quick)
+		{
+			// The triangle fits inside the cylinder's cap, with a known axial penetration.
+			auto tri = collision::ShapeTriangle(v4(0, 0, 0, 1), v4(0.0005f, 0, 0, 1), v4(0, 0.0005f, 0, 1));
+			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
+			auto errors = Errors{};
+			auto expected = Expect{v4::ZAxis(), RestDepth, 1, 4};
+			Check("small triangle", tri, m4x4::Identity(), cyl, m4x4::Translation(0, 0, CylLength * 0.5f - RestDepth), &expected, errors);
+		}
+
+		// A shallow convex ridge still owns separating axes between its adjacent face normals.
+		PRUnitTestMethod(ShallowPolytopeEdgeSeparatesCylinder, Quick)
+		{
+			// The roof normals differ by less than the generic duplicate-axis tolerance.
+			v4 const pts[] = {
+				v4(-2, -2, -1, 1), v4(+2, -2, -1, 1), v4(-2, +2, -1, 1), v4(+2, +2, -1, 1),
+				v4(-2, -2, -0.012f, 1), v4(0, -2, 0, 1), v4(+2, -2, -0.012f, 1),
+				v4(-2, +2, -0.012f, 1), v4(0, +2, 0, 1), v4(+2, +2, -0.012f, 1),
+			};
+			auto data = collision::BuildPolytopeFromPoints(pts);
+			auto& poly = data.as<collision::ShapePolytope>();
+			auto cyl = collision::ShapeCylinder(CylLength, CylRadius);
+			auto errors = Errors{};
+
+			// The tilted cylinder clears the ridge along Z while overlapping both roof-face projections.
+			auto c2w = m4x4::Transform(m3x3::RotationDeg(45, 0, 0), v4(0, 0, Sqrt(0.5f) + 2e-6f, 1));
+			Check("shallow ridge", cyl, c2w, poly, m4x4::Identity(), nullptr, errors);
+		}
 		PRUnitTestMethod(CylinderVsCylinder, Quick)
 		{
 			// A wide upright cylinder whose top cap is flat at z = 0.5

@@ -496,12 +496,14 @@ namespace pr::collision
 		// Side and rim vs each edge
 		for (auto const& edge : poly.edges())
 		{
-			if (IgnoreEdgeAxes(edge))
-				continue;
-
+			// Only degenerate cones can be skipped; the generic edge flag also removes valid shallow wedges.
 			auto normal0 = Normalise(p2c * poly.face(edge.m_face0).m_plane.direction());
 			auto normal1 = Normalise(p2c * poly.face(edge.m_face1).m_plane.direction());
 			auto cone = cylinder_sat::EdgeCone::Wedge(normal0, normal1);
+			if (cone.m_det < 1e-10f)
+				continue;
+
+			// Avoid the rim search for parallel faces without dropping shallow-edge separating axes.
 			sat.TestEdge(verts[edge.m_v0], verts[edge.m_v1], cone, acc.m_sdf_min);
 			if (sat.m_separated)
 				return;
@@ -578,9 +580,9 @@ namespace pr::collision
 		auto sat = cylinder_sat::Sat<Penetration>(c2w, cyl, rhs_, pen);
 		v4 const vert[3] = { t2c * tri.m_v.x.w1(), t2c * tri.m_v.y.w1(), t2c * tri.m_v.z.w1() };
 
-		// A degenerate triangle has no area, so it is reported as separated
+		// Reject zero area without classifying small nonzero triangles as degenerate.
 		auto normal = Cross(vert[1] - vert[0], vert[2] - vert[0]);
-		if (LengthSq(normal) < 1e-12f)
+		if (LengthSq(normal) == 0)
 		{
 			sat.Keep(v4::ZAxis(), -1.0f);
 			return;
