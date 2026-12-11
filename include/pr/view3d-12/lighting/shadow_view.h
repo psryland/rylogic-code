@@ -88,8 +88,9 @@ namespace pr::rdr12
 	struct ShadowView
 	{
 		m4x4  m_w2s;         // World space to clip space transform (D3D clip space, depth in [0,1])
+		v4    m_ws_origin;   // World position near the camera. Shaders project positions relative to it to keep precision far from the world origin
 		IRect m_atlas_rect;  // The region of the atlas that holds this view (in pixels)
-		float m_normal_bias; // Receiver normal offset at clip W = 1 for directional views, or per world unit from the light for spot and point views
+		float m_normal_bias; // Receiver normal offset in texels at the receiver for directional views, or world units per world unit from the light for spot and point views
 		v2    m_fade_depth;  // Distances from the camera (start, end) over which the shadow fades to fully lit. An end of zero means no fade
 		int   m_light_index; // Index of the light (in the resolved light list) that this view belongs to
 		int   m_face;        // Cube face index for point lights (+X,-X,+Y,-Y,+Z,-Z), cascade index for directional lights, otherwise 0

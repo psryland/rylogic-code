@@ -37,11 +37,14 @@ static const int MaxShadowCascades = 4;
 // One depth render of the scene from a shadow-casting light, stored in a region of the shadow atlas.
 // The frame's shadow views are provided in a structured buffer. Lights refer to their views by index.
 // Directional lights have one view per cascade, ordered from nearest to furthest from the camera.
+// Project a world position 'ws' with 'mul(ws - ws_origin, rw2s)'. Subtracting a nearby origin first keeps the numbers small, so that positions far
+// from the world origin do not lose the precision needed by the small texels near the camera.
 struct ShadowView
 {
-	row_major float4x4 w2s; // World space to clip space for the view (depth in [0,1])
+	row_major float4x4 rw2s; // Clip space transform (depth in [0,1]) of world positions relative to 'ws_origin'
+	float4 ws_origin;       // World position near the camera (w = 0) that positions are made relative to before 'rw2s'
 	float4 atlas_rect;      // Region of the atlas in UV units: xy = size, zw = offset
-	float4 bias;            // x = receiver normal offset (world units, or world units per unit distance for spot and point lights), y = filter width in texels (5 or 7),
+	float4 bias;            // x = receiver normal offset (texels at the receiver for directional lights, or world units per unit distance for spot and point lights), y = filter width in texels (5 or 7),
 	                        // zw = distances from the camera (start, end) over which the shadow fades to fully lit (end = 0 means no fade)
 };
 

@@ -316,7 +316,7 @@ View3DShadowVertexOut View3DPopulationShadowVertex(
 	View3DShadowVertexOut output = (View3DShadowVertexOut)0;
 	uint view = draw.views[0][0];
 	float4 ws_vert = View3DPopulationTransform(inst, View3DProceduralWorldPosition(ms_vert, nugget.m2o, nugget.o2w));
-	output.ss_vert = mul(ws_vert, views[view].w2s);
+	output.ss_vert = mul(ws_vert - views[view].ws_origin, views[view].rw2s);
 	output.diff = diff * nugget.tint * View3DPopulationTint(inst);
 	output.tex0 = mul(float4(tex0, 0, 1), nugget.tex2surf0).xy;
 	output.dither = entry.dither;

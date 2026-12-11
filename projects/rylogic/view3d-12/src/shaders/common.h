@@ -389,8 +389,22 @@ namespace pr::rdr12
 		for (int i = 0; i != isize(views); ++i)
 		{
 			auto const& view = views[i];
+
+			// Fold the origin into the projection's translation: rw2s * (p - origin) == w2s * p. The translation is summed in double precision
+			// so that it is consistent with 'm_w2s' for any origin, and depth maps rendered with one origin stay valid when read with another.
+			auto rw2s = view.m_w2s;
+			for (int r = 0; r != 4; ++r)
+			{
+				double sum = view.m_w2s.w[r];
+				for (int c = 0; c != 3; ++c)
+					sum += double(view.m_w2s[c][r]) * double(view.m_ws_origin[c]);
+
+				rw2s.w[r] = s_cast<float>(sum);
+			}
+
 			dst[i] = shaders::ShadowView{
-				.w2s = view.m_w2s,
+				.rw2s = rw2s,
+				.ws_origin = view.m_ws_origin.w0(),
 				.atlas_rect = v4(
 					view.m_atlas_rect.SizeX() * inv_size,
 					view.m_atlas_rect.SizeY() * inv_size,

@@ -29,7 +29,7 @@ namespace pr::rdr12
 		float m_radius;     // Orthographic views: radius of the sphere that the view covers
 		float m_depth_min;  // Orthographic views: signed distance along the light direction from 'm_centre' to the near plane (<= -m_radius)
 		float m_depth_max;  // Orthographic views: signed distance along the light direction from 'm_centre' to the far plane (>= m_radius)
-		float m_bias_scale; // World width at clip W = 1 for directional views, or per world unit from the light for spot and point views
+		float m_bias_scale; // Spot and point views: world width of the view per world unit from the light
 		v2    m_fade_depth; // Distances from the camera (start, end) over which the shadow fades to fully lit. An end of zero means no fade
 		int   m_size;        // Requested width and height (in pixels)
 		bool  m_snap_to_texels; // Fit and snap an orthographic projection after the atlas region size is known
@@ -106,7 +106,6 @@ namespace pr::rdr12
 			v4(x_offset, -1, depth_offset, 1),
 		};
 		req.m_w2s = warp * InvertOrthonormal(l2w);
-		req.m_bias_scale = std::max(width, height);
 		req.m_snap_to_texels = false;
 	}
 
@@ -170,7 +169,6 @@ namespace pr::rdr12
 				.m_radius = view_radius,
 				.m_depth_min = std::min(-view_radius, d - radius),
 				.m_depth_max = std::max(view_radius, d + radius),
-				.m_bias_scale = 2 * view_radius,
 				.m_fade_depth = fade,
 				.m_size = cascade_size(cascade),
 				.m_snap_to_texels = true,
@@ -393,11 +391,34 @@ namespace pr::rdr12
 					}
 				}
 
+				// Directional views measure their texel size in the shader, because a warped view's texels vary across it.
+				// Spot and point views give the offset per world unit from the light, which their texels grow with.
+				auto normal_bias = [&]
+				{
+					switch (lights[i].m_type)
+					{
+						case ELight::Directional:
+						{
+							return settings.m_normal_bias;
+						}
+						case ELight::Point:
+						case ELight::Spot:
+						{
+							return req.m_bias_scale * settings.m_normal_bias / size;
+						}
+						default:
+						{
+							throw std::runtime_error("Unknown light type");
+						}
+					}
+				};
+
 				// Preserve cube face selection and depth clipping, regardless of the raster coverage rule.
 				out.m_views.push_back(ShadowView{
 					.m_w2s = warped.value_or(w2s),
+					.m_ws_origin = camera.m_c2w.pos,
 					.m_atlas_rect = rects[v],
-					.m_normal_bias = req.m_bias_scale * settings.m_normal_bias / (size * scale),
+					.m_normal_bias = normal_bias(),
 					.m_fade_depth = req.m_fade_depth,
 					.m_light_index = i,
 					.m_face = v - first,

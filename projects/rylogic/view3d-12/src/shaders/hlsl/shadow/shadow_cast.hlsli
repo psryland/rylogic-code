@@ -119,12 +119,31 @@ float ShadowVisibility(Texture2D<float> atlas, SamplerComparisonState cmp_sample
 		ShadowView view = views[first + i];
 		float margin = view.bias.y * 0.5f + 1.0f;
 
-		// LiSPSM texels grow with clip W (one for standard directional views). Local light texels grow with distance from the light.
-		float offset = view.bias.x * (DirectionalLight(light) ? max(0.0f, mul(ws_pos, view.w2s).w) : length(light_to_pos.xyz));
-		float4 pos = float4(ws_pos.xyz + offset * norm, 1.0f);
+		// Project the receiver. A receiver behind a warped view's projection plane is not covered by it.
+		float4 ss_pos = mul(ws_pos - view.ws_origin, view.rw2s);
+		if (ss_pos.w <= 0.0f)
+			continue;
 
-		// Project into the view
-		float4 ss_pos = mul(pos, view.w2s);
+		// Move the receiver along its normal by 'bias.x' texels. The projection is linear before the divide, so the offset is added in clip space.
+		float offset;
+		if (DirectionalLight(light))
+		{
+			// A LiSPSM view's texels change size, and differently in each map direction, across the view. Measure the world size of one
+			// texel at the receiver. Each map coordinate changes per world unit at the rate (coordinate row - map coordinate * W row) / W,
+			// and one texel is 2 / tile size of the coordinate's [-1,1] range. A standard view gives the same, constant, size everywhere.
+			float2 tile = view.atlas_rect.xy * atlas_dim;
+			float2 ndc = ss_pos.xy / ss_pos.w;
+			float3 rate_x = (view.rw2s._11_21_31 - ndc.x * view.rw2s._14_24_34) / ss_pos.w;
+			float3 rate_y = (view.rw2s._12_22_32 - ndc.y * view.rw2s._14_24_34) / ss_pos.w;
+			float2 texel_size = 2.0f / (tile * float2(length(rate_x), length(rate_y)));
+			offset = view.bias.x * max(texel_size.x, texel_size.y);
+		}
+		else
+		{
+			// Local light texels grow with distance from the light.
+			offset = view.bias.x * length(light_to_pos.xyz);
+		}
+		ss_pos += offset * mul(float4(norm, 0.0f), view.rw2s);
 		if (ss_pos.w <= 0.0f)
 			continue;
 
