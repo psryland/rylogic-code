@@ -536,14 +536,14 @@ struct Main
 
 		if (m_verbosity >= 3)
 		{
-			for (auto& mesh : m_model->m_scene.m_meshes)
+			p3d::ForEachMesh(m_model->m_scene.m_meshes, [](p3d::Mesh const& mesh)
 			{
 				std::cout
 					<< "  Mesh: " << mesh.m_name.c_str() << "\n"
 					<< "    V Count: " << mesh.vcount() << "\n"
 					<< "    I Count: " << mesh.icount() << "\n"
 					<< "    N Count: " << mesh.ncount() << "\n";
-			}
+			});
 		}
 		if (m_verbosity >= 1)
 			std::cout << "'" << outpath << "' saved." << std::endl;
@@ -638,7 +638,7 @@ struct Main
 		if (m_verbosity >= 3)
 			std::cout << "    Normal transform: " << n2w << std::endl;
 
-		for (auto& mesh : m_model->m_scene.m_meshes)
+		p3d::ForEachMesh(m_model->m_scene.m_meshes, [&](p3d::Mesh& mesh)
 		{
 			auto bbox = BBox::Reset();
 			for (auto& pos : mesh.m_vert)
@@ -651,7 +651,7 @@ struct Main
 				norm = n2w * static_cast<v4>(norm);
 			}
 			mesh.m_bbox = bbox;
-		}
+		});
 	}
 
 	// Cook a rig description against the model's skeleton

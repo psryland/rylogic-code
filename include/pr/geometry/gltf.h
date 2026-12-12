@@ -249,12 +249,13 @@ namespace pr::geometry::gltf
 		Skin m_skin;
 		BBox m_bbox;
 	};
+	// One mesh instance in a depth-first list of mesh nodes. Nodes without meshes are not listed; their transforms are folded into their descendants.
 	struct MeshTree
 	{
-		m4x4 m_o2p;              // The node to parent transform
+		m4x4 m_o2p;              // The node to mesh-parent transform. The mesh parent is the nearest listed ancestor, or the world for a root
 		std::string_view m_name; // Node of the mesh instance
 		uint32_t m_mesh_id;      // The previously created mesh
-		int m_level;             // The node hierarchy level
+		int m_level;             // The depth among mesh nodes. Roots are level 0, and a child is one level below its mesh parent
 	};
 
 	// Output interface for 'Read'

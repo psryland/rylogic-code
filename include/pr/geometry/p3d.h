@@ -815,6 +815,17 @@ namespace pr::geometry::p3d
 			,m_scene()
 		{}
 	};
+
+	// Call 'func' for each mesh in 'meshes' and all of their descendants, parents before children
+	template <typename TMeshes, typename Func> void ForEachMesh(TMeshes& meshes, Func func)
+	{
+		// Recurse into the children of each mesh after visiting the mesh itself
+		for (auto& mesh : meshes)
+		{
+			func(mesh);
+			ForEachMesh(mesh.m_children, func);
+		}
+	}
 	#pragma endregion
 
 	#pragma region Stream traits
@@ -1875,6 +1886,10 @@ namespace pr::geometry::p3d
 		for (auto const& nugget : mesh.m_nugget)
 			hdr.m_length += WriteNugget(out, nugget, flags);
 
+		// Child meshes are nested mesh chunks, positioned relative to this mesh by their 'm_o2p'
+		for (auto const& child : mesh.m_children)
+			hdr.m_length += WriteMesh(out, child, flags);
+
 		UpdateHeader(out, offset, hdr);
 		return hdr.m_length;
 	}
@@ -2749,12 +2764,15 @@ namespace pr::geometry::p3d
 		}
 	}
 
-	// Write the p3d file as code
+	// Write the p3d file as code. Child meshes are written after their parents. Mesh transforms are not written.
 	template <typename TOut> void WriteAsCode(TOut& out, File const& file, char const* indent = "")
 	{
 		std::string ind = indent;
-		for (auto& mesh : file.m_scene.m_meshes)
+		std::vector<Mesh const*> meshes;
+		ForEachMesh(file.m_scene.m_meshes, [&](Mesh const& mesh) { meshes.push_back(&mesh); });
+		for (auto mesh_ptr : meshes)
 		{
+			auto const& mesh = *mesh_ptr;
 			if (mesh.vcount() == 0)
 				continue;
 
@@ -2844,7 +2862,7 @@ namespace pr::geometry::p3d
 		}
 	}
 	
-	// Write the p3d file as ldr script
+	// Write the p3d file as ldr script. Child meshes are written after their parents. Mesh transforms are not written.
 	template <typename TOut> void WriteAsScript(TOut& out, File const& file, char const* indent = "")
 	{
 		auto ind = std::string{ indent };
@@ -2853,9 +2871,12 @@ namespace pr::geometry::p3d
 		ind.push_back('\t');
 
 		// Add a *Mesh for each mesh in the scene
-		for (auto& mesh : file.m_scene.m_meshes)
+		std::vector<Mesh const*> meshes;
+		ForEachMesh(file.m_scene.m_meshes, [&](Mesh const& mesh) { meshes.push_back(&mesh); });
+		for (auto mesh_ptr : meshes)
 		{
 			// No geometry in the mesh, skip...
+			auto const& mesh = *mesh_ptr;
 			if (mesh.m_nugget.empty())
 				continue;
 
@@ -3052,6 +3073,16 @@ namespace pr::geometry
 			file.m_scene.m_materials.push_back(mat);
 			file.m_scene.m_skeletons.push_back(skel);
 			file.m_scene.m_meshes.push_back(mesh);
+
+			// A child mesh, positioned relative to its parent, exercises nested mesh chunks
+			Mesh child;
+			child.m_name = "child";
+			child.m_o2p = m4x4::Translation(1, 2, 3);
+			child.m_vert.assign({ v4{0, 0, 0, 1}, v4{1, 0, 0, 1}, v4{0, 1, 0, 1} });
+			Nugget child_nug{ ETopo::TriList, EGeom::Vert, "mat01", sizeof(uint16_t) };
+			child_nug.m_vidx.append<uint16_t>({ 0, 1, 2 });
+			child.m_nugget.emplace_back(std::move(child_nug));
+			file.m_scene.m_meshes.back().m_children.push_back(child);
 		}
 
 		// Write the file to a file stream
@@ -3181,6 +3212,18 @@ namespace pr::geometry
 						auto i1 = n1.m_vidx[k];
 						PR_EXPECT(i0 == i1);
 					}
+				}
+
+				// Child meshes round-trip with their parent-relative transforms
+				PR_EXPECT(m0.m_children.size() == m1.m_children.size());
+				for (size_t j = 0; j != m1.m_children.size() && j != m0.m_children.size(); ++j)
+				{
+					auto& c0 = m0.m_children[j];
+					auto& c1 = m1.m_children[j];
+					PR_EXPECT(c0.m_name == c1.m_name);
+					PR_EXPECT(FEql(c0.m_o2p, c1.m_o2p));
+					PR_EXPECT(c0.m_vert.size() == c1.m_vert.size());
+					PR_EXPECT(c0.m_nugget.size() == c1.m_nugget.size());
 				}
 			}
 			//*/

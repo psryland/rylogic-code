@@ -272,7 +272,9 @@ void RemoveDegenerateVerts(p3d::Mesh& mesh_, int quantisation, float smoothing_a
 // Remove degenerate verts. Use -1.0f to ignore normals, colours, or UVs
 void RemoveDegenerateVerts(p3d::File& p3d, int quantisation, float smoothing_angle, float colour_distance, float uv_distance, int verbosity)
 {
-	// Apply to each mesh in the scene
-	for (auto& mesh : p3d.m_scene.m_meshes)
+	// Apply to each mesh in the scene, including child meshes
+	p3d::ForEachMesh(p3d.m_scene.m_meshes, [&](p3d::Mesh& mesh)
+	{
 		RemoveDegenerateVerts(mesh, quantisation, smoothing_angle, colour_distance, uv_distance, verbosity);
+	});
 }
