@@ -7,7 +7,6 @@
 // so the triangle density is highest where the waves are seen closest. The disk reaches the far side of the domain, and vertices beyond the
 // domain wall are pulled back onto it. Wave maths runs only for wet vertices within the wave radius of the camera whose triangles may be in view;
 // every other vertex is flat.
-// Vertex IDs after the lattice form an opaque curtain from the surface's edge down to the domain floor, so the water closes against the wall.
 #include "pr/view3d-12/shaders/procedural_vertex.hlsli"
 #include "pr/game-systems/ocean/ocean_surface.hlsli"
 
@@ -68,41 +67,11 @@ bool OceanBoxHidden(float3 centre, float3 half_size)
 	return any(c0 + r0 < 0.0f) || any(c1 + r1 < 0.0f);
 }
 
-// Generate one vertex of the opaque curtain that closes the water against the domain wall. 'curtain_id' counts from the first curtain vertex.
-// Even IDs are on the wave surface and odd IDs are on the domain floor. Segments follow the lattice's spacing along the wall (see OceanCurtainArc).
-View3DForwardVertexOut CurtainVertex(uint curtain_id, float central_extent, float warp_power, float half_cells)
-{
-	// Place the segment on the wall. 'u' runs over [-1, 1) around the wall, starting and ending opposite the camera, and its size is the
-	// fraction of that half of the wall between the segment and the wall point nearest the camera.
-	float3 camera = g_ocean.camera_time.xyz;
-	float domain_radius = g_ocean.level_radii.y;
-	float u = 2.0f * float(curtain_id >> 1) / float(OceanCurtainSegments) - 1.0f;
-	float nearest_angle = any(abs(camera.xy) > 1.0e-6f) ? atan2(camera.y, camera.x) : 0.0f;
-	float arc = OceanCurtainArc(abs(u), length(camera.xy), domain_radius, central_extent, g_ocean.level_radii.z, warp_power, half_cells);
-	float sine;
-	float cosine;
-	sincos(nearest_angle + sign(u) * arc / domain_radius, sine, cosine);
-	float2 wall_dir = float2(cosine, sine);
-	float2 world_xy = domain_radius * wall_dir;
-
-	// The top follows the waves exactly as the surface's edge does, while the bottom rests on the domain floor.
-	float distance = length(world_xy - camera.xy);
-	float spacing = OceanSpacingAtDistance(distance, central_extent, g_ocean.level_radii.z, warp_power, half_cells);
-	OceanWaveSample water = OceanSample(world_xy, distance, spacing);
-	float top = g_ocean.level_radii.x + water.surface.displacement_foam.z;
-	float height = (curtain_id & 1) == 0 ? top : min(g_ocean.mesh.w, top);
-
-	// The curtain faces into the domain and has the water's colour without its transparency.
-	float4 position = float4(world_xy, height, 1.0f);
-	float4 colour = float4(g_ocean.colour.rgb, 1.0f);
-	return View3DProceduralForwardVertex(position, float4(-wall_dir, 0.0f, 0.0f), colour, float2(0, 0), float2(0, 0), g_frame, g_nugget);
-}
-
-// Generate one water surface or curtain vertex for the water pixel shaders (see ocean_forward_ps.hlsli). Surface vertices carry their crest steepness in tex0.x,
+// Generate one water surface vertex for the water pixel shaders (see ocean_forward_ps.hlsli). Surface vertices carry their crest steepness in tex0.x,
 // their crest depth fade in tex0.y, and their lattice spacing (m) in idx0.y (see OceanWaveSample).
 View3DForwardVertexOut Main(uint vertex_id : SV_VertexID)
 {
-	// The lattice mapping is shared by the surface and the curtain, so both find the same waves at the wall.
+	// Find the lattice mapping for the camera's height above the water.
 	float3 camera = g_ocean.camera_time.xyz;
 	float level = g_ocean.level_radii.x;
 	float domain_radius = g_ocean.level_radii.y;
@@ -111,8 +80,6 @@ View3DForwardVertexOut Main(uint vertex_id : SV_VertexID)
 	float half_cells = 0.5f * float(side - 1);
 	float central_extent = OceanCentralExtent(g_ocean.mesh.x, half_cells, outer_radius);
 	float warp_power = OceanWarpPower(g_ocean.mesh.y, camera.z - level, outer_radius);
-	if (vertex_id >= side * side)
-		return CurtainVertex(vertex_id - side * side, central_extent, warp_power, half_cells);
 
 	// Decode the lattice position and map it to the unit disk.
 	uint grid_y = vertex_id / side;
@@ -131,12 +98,12 @@ View3DForwardVertexOut Main(uint vertex_id : SV_VertexID)
 	float neighbour_reach = 3.0f * OceanRingSpacing(unit_radius + 1.0f / half_cells, central_extent, outer_radius, warp_power, half_cells);
 
 	// Keep the surface inside the domain wall. Vertices beyond it collapse onto the wall, where their triangles have no area. They take the
-	// spacing and distance of their wall position, so they match the top of the curtain there.
+	// spacing and distance of their wall position, so neighbouring collapsed vertices get the same waves.
 	float distance = radius;
 	float centre_distance = length(world_xy);
 	if (centre_distance > domain_radius)
 	{
-		// Measure the collapsed position from the camera as the curtain does.
+		// Measure the collapsed position from the camera.
 		world_xy *= domain_radius / centre_distance;
 		distance = length(world_xy - camera.xy);
 		spacing = OceanSpacingAtDistance(distance, central_extent, outer_radius, warp_power, half_cells);

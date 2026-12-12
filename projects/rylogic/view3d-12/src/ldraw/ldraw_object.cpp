@@ -834,16 +834,12 @@ namespace pr::rdr12::ldraw
 		}, name);
 	}
 
-	// Set or clear the normal map of this object's instance material, leaving the shared model unchanged.
-	void LdrObject::MaterialOverrideNormalMap(Texture2D* tex, Sampler* sam, materials::ENormalMapSpace space, float scale, char const* name, int index)
+	namespace
 	{
-		// Apply to each matched object's own material override, so other instances of the same model are not affected.
-		Apply([=](LdrObject* obj)
+		// Replace the instance material override of 'obj', which has a model, with an edited PBR copy. 'edit' changes the copy before it is assigned.
+		// Without an existing override, the copy starts from nugget 'index's material.
+		void EditMaterialOverride(LdrObject* obj, int index, std::function<void(MaterialPBR&)> const& edit)
 		{
-			// Ignore matched objects without geometry, as the nugget setters do.
-			if (obj->m_model == nullptr)
-				return true;
-
 			// Edit a PBR copy of the existing override, or start from the selected nugget's material when there is no override yet.
 			auto material = RefPtr<MaterialPBR>{};
 			if (obj->m_material != nullptr)
@@ -860,10 +856,7 @@ namespace pr::rdr12::ldraw
 
 				material = EditablePbrMaterial(*nug.get());
 			}
-
-			// A null texture leaves an empty slot, which the PBR passes treat as having no normal map.
-			auto slot = materials::TextureSlot{ Texture2DPtr(tex, true), SamplerPtr(sam, true), {}, materials::ETextureColourSpace::Linear, {} };
-			material->normal_texture(slot, scale, space);
+			edit(*material.get());
 			obj->m_material = static_cast<MaterialPtr>(material);
 
 			// An instance material that needs blending makes the renderer skip the opaque nuggets, so the shared model needs alpha variants to draw instead.
@@ -876,6 +869,58 @@ namespace pr::rdr12::ldraw
 						n.AlphaVariant(factory, true);
 				}
 			}
+		}
+	}
+
+	// Set or clear the normal map of this object's instance material, leaving the shared model unchanged.
+	void LdrObject::MaterialOverrideNormalMap(Texture2D* tex, Sampler* sam, materials::ENormalMapSpace space, float scale, char const* name, int index)
+	{
+		// Apply to each matched object's own material override, so other instances of the same model are not affected.
+		Apply([=](LdrObject* obj)
+		{
+			// Ignore matched objects without geometry, as the nugget setters do.
+			if (obj->m_model == nullptr)
+				return true;
+
+			EditMaterialOverride(obj, index, [=](MaterialPBR& material)
+			{
+				// A null texture leaves an empty slot, which the PBR passes treat as having no normal map.
+				auto slot = materials::TextureSlot{ Texture2DPtr(tex, true), SamplerPtr(sam, true), {}, materials::ETextureColourSpace::Linear, {} };
+				material.normal_texture(slot, scale, space);
+			});
+			return true;
+		}, name);
+	}
+
+	// Replace the shader overlays of one render step in this object's instance material, leaving the shared model unchanged.
+	void LdrObject::MaterialOverrideShader(ERenderStep step, Shader* shader, char const* name, int index)
+	{
+		// A procedural shader is valid only for its declared render step, and the override is a PBR material that draws the model's own vertices.
+		if (auto const* procedural = dynamic_cast<ProceduralShader const*>(shader); procedural != nullptr)
+		{
+			if (procedural->m_rdr_step != step)
+				throw std::invalid_argument("Procedural shader render-step contract does not match its material override binding");
+			if (procedural->HasVertexShader())
+				throw std::invalid_argument("Material override shaders cannot replace the vertex shader");
+			if (procedural->HasPixelFamily() && !procedural->HasPbrPixelFamily())
+				throw std::invalid_argument("Material override shaders must use the PBR forward pixel family");
+		}
+
+		// Apply to each matched object's own material override, so other instances of the same model are not affected.
+		Apply([=](LdrObject* obj)
+		{
+			// Ignore matched objects without geometry, as the nugget setters do.
+			if (obj->m_model == nullptr)
+				return true;
+
+			EditMaterialOverride(obj, index, [=](MaterialPBR& material)
+			{
+				// Remove the step's existing overlays so the new shader is the only one, then add it unless the step is being cleared.
+				auto& overlays = material.m_shaders.m_overlays;
+				overlays.erase(std::remove_if(overlays.begin(), overlays.end(), [=](auto const& overlay) { return overlay.m_rdr_step == step; }), overlays.end());
+				if (shader != nullptr)
+					material.m_shaders.add(step, ShaderPtr(shader, true));
+			});
 			return true;
 		}, name);
 	}

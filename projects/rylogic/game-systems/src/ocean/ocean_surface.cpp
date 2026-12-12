@@ -126,8 +126,6 @@ namespace pr::game_systems::ocean
 			RequirePositiveFinite(options.m_bathymetry_cell_m, "Water surface bathymetry cell size must be finite and positive");
 			RequirePositiveFinite(options.m_radius_m, "Ocean radius must be finite and positive");
 			RequirePositiveFinite(options.m_half_height_m, "Water surface bounds height must be finite and positive");
-			if (!std::isfinite(options.m_floor_height_m))
-				throw std::invalid_argument("Water surface floor height must be finite");
 			if (options.m_vertices_per_side < 3 || options.m_vertices_per_side > 4097 || options.m_vertices_per_side % 2 == 0)
 				throw std::invalid_argument("Water surface lattice requires an odd vertex count per side between 3 and 4097");
 
@@ -157,7 +155,6 @@ namespace pr::game_systems::ocean
 			owner->m_constants.layout = pr::hlsl::uint4(static_cast<uint32_t>(options.m_vertices_per_side), 0U, 0U, static_cast<uint32_t>(element_region));
 			owner->m_constants.bathymetry = pr::hlsl::float4(static_cast<float>(options.m_bathymetry_origin_x_m), static_cast<float>(options.m_bathymetry_origin_y_m), static_cast<float>(options.m_bathymetry_cell_m), 0.0f);
 			owner->m_constants.bathymetry_dims = pr::hlsl::uint4(static_cast<uint32_t>(options.m_bathymetry_width), static_cast<uint32_t>(options.m_bathymetry_height), 0U, 0U);
-			owner->m_constants.mesh.w = static_cast<float>(options.m_floor_height_m);
 			owner->m_constants.wind_sea = wind_sea_grid;
 			owner->m_constants.wind_sea_offsets = pr::hlsl::uint4(static_cast<uint32_t>(table_offset), static_cast<uint32_t>(winds_offset), 0U, 0U);
 			owner->m_constants.foam_history = pr::hlsl::uint4(static_cast<uint32_t>(history_offset), 0U, 0U, 0U);
@@ -174,10 +171,9 @@ namespace pr::game_systems::ocean
 			std::memcpy(buffer.data() + table_offset, owner->m_table.data(), table_bytes);
 			std::memcpy(buffer.data() + winds_offset, owner->m_winds.data(), wind_count * sizeof(float2));
 
-			// The lattice and curtain indices depend only on the vertex count, so they are built once and shared by every surface.
+			// The lattice indices depend only on the vertex count, so they are built once and shared by every surface.
 			auto const side = static_cast<uint32_t>(options.m_vertices_per_side);
 			auto const& indices = LatticeIndices(side);
-			auto const surface_index_count = SurfaceIndexCount(side);
 
 			// Use the caller's pixel shaders when given (they supply the ground height for the shore), otherwise the default ones, which have no shore.
 			auto const has_overrides = options.m_forward_pixel[0].m_bytecode != nullptr;
@@ -222,15 +218,13 @@ namespace pr::game_systems::ocean
 				throw std::runtime_error("Failed to create the water surface shader");
 
 			// Translucent water is drawn from both sides so it is also visible from below, and it never casts shadows.
-			// The curtain is opaque, so the domain wall and what lies beyond it do not show through.
-			auto nuggets = std::array<pr::view3d::Nugget, 2>{};
-			auto& nugget = nuggets[0];
+			auto nugget = pr::view3d::Nugget{};
 			nugget.m_topo = pr::view3d::ETopo::TriList;
 			nugget.m_geom = pr::view3d::EGeom::Vert | pr::view3d::EGeom::Colr | pr::view3d::EGeom::Norm;
 			nugget.m_v0 = 0;
 			nugget.m_v1 = 1;
 			nugget.m_i0 = 0;
-			nugget.m_i1 = CheckedToInt(surface_index_count, "Water surface index count exceeds the View3D ABI");
+			nugget.m_i1 = CheckedToInt(indices.size(), "Water surface index count exceeds the View3D ABI");
 			nugget.m_shaders[0] = {forward.get(), pr::view3d::ERenderStep::ForwardRender, 0};
 			nugget.m_shaders[1] = {nullptr, pr::view3d::ERenderStep::Invalid, 0};
 			nugget.m_nflags = pr::view3d::ENuggetFlag::GeometryHasAlpha | pr::view3d::ENuggetFlag::ShadowCastExclude;
@@ -238,32 +232,26 @@ namespace pr::game_systems::ocean
 			nugget.m_fill_mode = pr::view3d::EFillMode::Default;
 			nugget.m_tint = 0xFFFFFFFFU;
 			nugget.m_rel_reflec = 1.0f;
-			auto& curtain = nuggets[1];
-			curtain = nugget;
-			curtain.m_i0 = nugget.m_i1;
-			curtain.m_i1 = CheckedToInt(indices.size(), "Water surface index count exceeds the View3D ABI");
-			curtain.m_nflags = pr::view3d::ENuggetFlag::ShadowCastExclude;
 
-			// The bounds cover the domain at any water level, down to the domain floor; the shader writes world positions directly.
-			auto const bounds_lo = std::min(-options.m_half_height_m, options.m_floor_height_m);
-			auto const bounds_hi = options.m_half_height_m;
+			// The bounds cover the domain at any water level; the shader writes world positions directly.
+			auto const half_height = static_cast<float>(options.m_half_height_m);
 			auto const options_create = pr::view3d::ObjectCreateOptions
 			{
 				.m_struct_size = sizeof(pr::view3d::ObjectCreateOptions),
 				.m_version = pr::view3d::ObjectCreateOptions::CurrentVersion,
 				.m_vertex_source = pr::view3d::EVertexSource::ProceduralVertexId,
-				.m_vcount_logical = CheckedToInt(static_cast<size_t>(side) * side + size_t{2} * OceanCurtainSegments, "Water surface vertex count exceeds the View3D ABI"),
+				.m_vcount_logical = CheckedToInt(static_cast<size_t>(side) * side, "Water surface vertex count exceeds the View3D ABI"),
 				.m_bbox =
 				{
-					pr::view3d::Vec4{0.0f, 0.0f, static_cast<float>(0.5 * (bounds_hi + bounds_lo)), 1.0f},
-					pr::view3d::Vec4{static_cast<float>(options.m_radius_m), static_cast<float>(options.m_radius_m), static_cast<float>(0.5 * (bounds_hi - bounds_lo)), 0.0f},
+					pr::view3d::Vec4{0.0f, 0.0f, 0.0f, 1.0f},
+					pr::view3d::Vec4{static_cast<float>(options.m_radius_m), static_cast<float>(options.m_radius_m), half_height, 0.0f},
 				},
 			};
 			auto placeholder = pr::view3d::Vertex{};
 			placeholder.pos = {0.0f, 0.0f, 0.0f, 1.0f};
 			auto context_id = GUID{};
 			CheckHr(CoCreateGuid(&context_id), "Failed to allocate the water surface object context");
-			auto object = View3D_ObjectCreateU32(name, 0xFFFFFFFFU, 1, curtain.m_i1, static_cast<int>(nuggets.size()), &placeholder, indices.data(), nuggets.data(), options_create, context_id);
+			auto object = View3D_ObjectCreateU32(name, 0xFFFFFFFFU, 1, nugget.m_i1, 1, &placeholder, indices.data(), &nugget, options_create, context_id);
 			if (object == nullptr)
 				throw std::runtime_error("Failed to create the water surface object");
 
@@ -299,9 +287,8 @@ namespace pr::game_systems::ocean
 				if (texture == nullptr || sampler == nullptr)
 					throw std::runtime_error("Failed to create the water detail map");
 
-				// Both the surface and the curtain need the map, because the water's pixel shaders replace the detail-normal variants of the stock shaders.
-				for (auto index = 0; index != static_cast<int>(nuggets.size()); ++index)
-					View3D_ObjectNuggetDetailNormalsSet(object, texture.get(), sampler.get(), nullptr, index);
+				// The water's pixel shaders replace the detail-normal variants of the stock shaders, so the surface needs the map.
+				View3D_ObjectNuggetDetailNormalsSet(object, texture.get(), sampler.get(), nullptr, 0);
 			}
 			catch (...)
 			{
@@ -617,14 +604,14 @@ namespace pr::game_systems::ocean
 		static constexpr double RoughnessDominantWavelength = 1.0 / 5.0;
 
 
-		// Return the number of lattice indices in the shared index list of 'side' vertices per side (see LatticeIndices); the curtain's follow them.
+		// Return the number of indices in the shared index list of a lattice with 'side' vertices per side (see LatticeIndices).
 		static size_t SurfaceIndexCount(uint32_t side)
 		{
 			// Two triangles per lattice cell.
 			return CheckedMul(static_cast<size_t>(side - 1) * (side - 1), size_t{6}, "Water surface index count overflowed");
 		}
 
-		// Return the shared index list of a lattice with 'side' vertices per side: the lattice's triangles, then the curtain's. The list is built on first
+		// Return the shared index list of a lattice with 'side' vertices per side. The list is built on first
 		// use for each side and kept for the life of the process, so the returned list stays valid. Any thread may call this.
 		static std::vector<uint32_t> const& LatticeIndices(uint32_t side)
 		{
@@ -640,7 +627,7 @@ namespace pr::game_systems::ocean
 			// Triangulate the lattice with each cell's diagonal pointing away from the centre, so the four quadrants mirror each other and the
 			// warped disk has no directional bias. The list holds millions of indices, so they are written through a pointer into a sized list.
 			auto const half = static_cast<int32_t>(side / 2);
-			indices.resize(SurfaceIndexCount(side) + size_t{6} * OceanCurtainSegments);
+			indices.resize(SurfaceIndexCount(side));
 			auto out = indices.data();
 			for (auto y = uint32_t{}; y != side - 1; ++y)
 			{
@@ -666,17 +653,6 @@ namespace pr::game_systems::ocean
 					}
 					out += 6;
 				}
-			}
-
-			// The curtain follows the lattice's vertex IDs as top and bottom pairs, one quad per segment, closing the ring at the last segment.
-			auto const curtain_base = side * side;
-			for (auto s = uint32_t{}; s != OceanCurtainSegments; ++s)
-			{
-				// Join this segment's top and bottom to the next segment's.
-				auto const t0 = curtain_base + 2 * s;
-				auto const t1 = curtain_base + 2 * ((s + 1) % OceanCurtainSegments);
-				out[0] = t0; out[1] = t0 + 1; out[2] = t1 + 1; out[3] = t0; out[4] = t1 + 1; out[5] = t1;
-				out += 6;
 			}
 			return indices;
 		}
@@ -1033,7 +1009,7 @@ namespace pr::game_systems::ocean
 			auto const outer_radius = std::hypot(frame.m_camera_x_m, frame.m_camera_y_m) + m_radius_m;
 			constants.camera_time = pr::hlsl::float4(static_cast<float>(frame.m_camera_x_m), static_cast<float>(frame.m_camera_y_m), static_cast<float>(frame.m_camera_z_m), static_cast<float>(frame.m_wave_time_s));
 			constants.level_radii = pr::hlsl::float4(static_cast<float>(frame.m_level_m), static_cast<float>(m_radius_m), static_cast<float>(outer_radius), static_cast<float>(frame.m_wave_radius_m));
-			constants.mesh = pr::hlsl::float4(static_cast<float>(frame.m_min_spacing_m), static_cast<float>(frame.m_warp_power), static_cast<float>(frame.m_breaking_ratio), m_constants.mesh.w);
+			constants.mesh = pr::hlsl::float4(static_cast<float>(frame.m_min_spacing_m), static_cast<float>(frame.m_warp_power), static_cast<float>(frame.m_breaking_ratio), 0.0f);
 			constants.layout.y = (frame.m_depth_effects != 0 ? OceanFlagDepthEffects : 0U) | (m_ripples ? OceanFlagRipples : 0U) | (m_foam ? OceanFlagFoam : 0U) | (m_show_ripple_strength ? OceanFlagShowRippleStrength : 0U);
 			constants.waves = WavesConstants(static_cast<float>(frame.m_shore_sharpness));
 			auto const colour = pr::Colour(pr::Colour32(frame.m_colour_argb));

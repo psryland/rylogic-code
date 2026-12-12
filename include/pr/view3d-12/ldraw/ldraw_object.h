@@ -275,6 +275,11 @@ namespace pr::rdr12::ldraw
 		// copy of nugget 'index's material. The override replaces the material of every nugget of the object's model.
 		void MaterialOverrideNormalMap(Texture2D* tex, Sampler* sam, materials::ENormalMapSpace space, float scale, char const* name, int index);
 
+		// Replace the shader overlays for 'step' in this object's instance material override with 'shader', or remove them when 'shader' is null.
+		// The override starts as described for MaterialOverrideNormalMap. A procedural shader must be declared for 'step', must not replace the
+		// vertex shader, and may only replace the PBR forward pixel family.
+		void MaterialOverrideShader(ERenderStep step, Shader* shader, char const* name, int index);
+
 		// Get/Set the group tint of this object or child objects matching 'name' (see Apply)
 		Colour32 GroupTint(char const* name = nullptr) const;
 		void GroupTint(Colour32 colour, char const* name = nullptr);

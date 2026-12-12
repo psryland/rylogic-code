@@ -1187,10 +1187,6 @@ namespace pr
 			// Half the vertical extent of the culling bounds, about z = 0. It must cover every water level plus the highest wave.
 			double m_half_height_m;
 
-			// Height of the domain floor. An opaque curtain hangs from the surface's edge down to this height, so the water meets the domain wall
-			// without showing what lies beyond it.
-			double m_floor_height_m;
-
 			// The detail map baked by View3D_OceanDetailMapBake: OceanDetailMapSize x OceanDetailMapSize RGBA8 pixels, row-major. Required.
 			uint32_t const* m_detail_map;
 
@@ -2855,6 +2851,12 @@ extern "C"
 	// starts as a PBR copy of nugget 'index's material. The override replaces the material of every nugget of the object's model, and population
 	// prototypes created from the object use it too.
 	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideNormalMapSet(pr::view3d::Object object, pr::view3d::Texture tex, pr::view3d::Sampler sam, pr::view3d::ENormalMapSpace space, float scale, char const* name, int index);
+
+	// Replace the shader overlays for 'step' in an object's instance material override with 'shader', or remove them when 'shader' is null.
+	// The override is created and shared as described for View3D_ObjectMaterialOverrideNormalMapSet. A procedural shader must be created for 'step'
+	// and may only replace the PBR forward pixel shaders, which suits any vertex source. View3D_ObjectProceduralConstantsSet and the other
+	// procedural setters on the object also reach this shader.
+	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(pr::view3d::Object object, pr::view3d::ERenderStep step, pr::view3d::Shader shader, char const* name, int index);
 
 	// Set or remove the tint mask of a nugget, promoting the nugget to a PBR material if needed. The mask is sampled with the nugget's first
 	// texture coordinate. Its red channel is a linear weight that limits where the tint colours the surface: 1 = the base colour is multiplied

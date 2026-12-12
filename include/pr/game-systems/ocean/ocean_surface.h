@@ -3,7 +3,7 @@
 //  Copyright (c) Rylogic Ltd 2026
 //************************************
 // A wind-driven ocean surface with foam, drawn as one procedural View3D object whose vertices are generated on the GPU.
-// The surface is a camera-centred lattice clipped to a circular domain, with an opaque curtain hanging from its edge to the domain floor.
+// The surface is a camera-centred lattice clipped to a circular domain.
 // Waves follow a wind sea (see pr/physics/terrain/water/wind_sea.hlsli) and are corrected for the depth over a bathymetry grid.
 // The CPU copy of the wave state lets callers sample the drawn surface height exactly (see Height).
 #pragma once
