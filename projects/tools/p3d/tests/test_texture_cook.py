@@ -73,6 +73,68 @@ class CookTests(unittest.TestCase):
                 with self.subTest(scale=scale, z_scale=z_scale):
                     self.check_hierarchy_transforms_and_flat_exports(z_scale, expected_normal, scale)
 
+    def test_reflected_flat_export_winding_and_nugget_ranges(self):
+        """Keep triangle faces aligned with normals and preserve strip topology and adjacent nugget ranges."""
+        # Independent P3D bytes retain both odd and even strips, which the glTF importer converts to lists.
+        def chunk(chunk_id, payload):
+            """Wrap an aligned P3D payload in its chunk header."""
+            # Chunk lengths include their header and trailing four-byte alignment.
+            payload += bytes(-len(payload) % 4)
+            return struct.pack("<II", chunk_id, len(payload) + 8) + payload
+
+        positions = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 2, 0)]
+        nuggets = [(4, [0, 1, 2, 2, 1, 3]), (5, [0, 1, 2, 3]), (5, [0, 1, 2, 3, 4]), (2, [0, 1])]
+        geometry = chunk(0x3300, struct.pack("<IHH15f", 5, 0, 12, *(v for p in positions for v in p)))
+        geometry += chunk(0x3310, struct.pack("<IHH15f", 5, 0, 12, *([0, 0, 1] * 5)))
+        for topology, indices in nuggets:
+            # Each nugget owns a tight 16-bit index buffer and declares positions plus normals.
+            geometry += chunk(0x4000, struct.pack("<HH", topology, 5) + chunk(
+                0x4010, struct.pack("<IHH", len(indices), 2, 2) + struct.pack(f"<{len(indices)}H", *indices)))
+
+        for x_scale in (1, -1):
+            # Reflection is inherited from an empty parent, leaving the binary child's geometry unchanged.
+            transform = [x_scale, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+            child = chunk(0x3100, geometry)
+            parent = chunk(0x3100, chunk(0x3103, struct.pack("<16f", *transform)) + child)
+            source = chunk(0x44335250, chunk(0x100, struct.pack("<I", 0x10101)) + chunk(0x1000, chunk(0x3000, parent)))
+            (self.work / "winding.p3d").write_bytes(source)
+            (self.work / "winding.ldrscript").write_text(
+                '*fi {"winding.p3d"} *fo {"winding.cpp" *Code} *fo {"winding.ldr" *Ldr} *fo {"unchanged.p3d"}')
+            self.run_tool("winding.ldrscript")
+
+            # Verify exact emitted indices, topology, and ranges, not merely the presence of a reflection branch.
+            expected = [indices for _, indices in nuggets]
+            if x_scale < 0:
+                # A duplicate strip head reverses every real triangle's parity without reversing its traversal.
+                expected = [[0, 2, 1, 2, 3, 1], [0, 0, 1, 2, 3], [0, 0, 1, 2, 3, 4], [0, 1]]
+            cpp = (self.work / "winding.cpp").read_text()
+            ldr = (self.work / "winding.ldr").read_text()
+            index_body = re.search(r"#pragma region Indices\n(.*?)#pragma endregion", cpp, re.S).group(1)
+            cpp_indices = [list(map(int, re.findall(r"\d+", body))) for body in
+                           re.findall(r"// nugget \d+\n(.*?)(?=// nugget|};)", index_body, re.S)]
+            ldr_indices = [(topology, list(map(int, re.findall(r"\d+", body)))) for topology, body in
+                           re.findall(r"\*(TriList|TriStrip|LineList) \{(.*?)\}", ldr, re.S)]
+            with self.subTest(x_scale=x_scale):
+                # The unreflected control also proves line indices and following nugget boundaries stay unchanged.
+                self.assertEqual(cpp_indices, expected)
+                self.assertEqual(ldr_indices, list(zip(["TriList", "TriStrip", "TriStrip", "LineList"], expected)))
+                ranges = [tuple(map(int, values)) for values in re.findall(
+                    r"rdr::ETopo\{(\d+)\}.*?rdr::Range\{\d+,\d+\}, rdr::Range\{(\d+),(\d+)\}", cpp)]
+                offset = 0
+                expected_ranges = []
+                for (topology, _), indices in zip(nuggets, expected):
+                    # The next nugget starts after all emitted indices, including the strip's degenerate head.
+                    expected_ranges.append((topology, offset, offset + len(indices)))
+                    offset += len(indices)
+                self.assertEqual(ranges, expected_ranges)
+
+            # A second export of the unchanged binary must reproduce the flat geometry exactly.
+            (self.work / "roundtrip.ldrscript").write_text(
+                '*fi {"unchanged.p3d"} *fo {"roundtrip.cpp" *Code} *fo {"roundtrip.ldr" *Ldr}')
+            self.run_tool("roundtrip.ldrscript")
+            self.assertEqual((self.work / "roundtrip.cpp").read_text(), cpp)
+            self.assertEqual((self.work / "roundtrip.ldr").read_text(), ldr)
+
     def check_hierarchy_transforms_and_flat_exports(self, z_scale, expected_normal, scale=1):
         """Check model-space exports and unchanged binary-local geometry for the supplied parent scale."""
         # A rotated, scaled parent distinguishes model-space translation from child-local rebaking.

@@ -2766,6 +2766,100 @@ namespace pr::geometry::p3d
 
 	namespace impl
 	{
+		// Return the flat-export index count, including a reflected strip's degenerate head.
+		inline size_t ExportIndexCount(Nugget const& nug, bool reflected)
+		{
+			// Only triangle strips need an extra index to reverse their winding.
+			switch (nug.m_topo)
+			{
+				case ETopo::TriStrip:
+				{
+					// Empty strips have no winding to reverse.
+					return nug.icount() + (reflected && nug.icount() != 0 ? 1 : 0);
+				}
+				case ETopo::Undefined:
+				case ETopo::PointList:
+				case ETopo::LineList:
+				case ETopo::LineStrip:
+				case ETopo::TriList:
+				case ETopo::LineListAdj:
+				case ETopo::LineStripAdj:
+				case ETopo::TriListAdj:
+				case ETopo::TriStripAdj:
+				{
+					// Other topologies retain their original index count.
+					return nug.icount();
+				}
+				default:
+				{
+					// Unknown topologies cannot define an export range.
+					throw std::runtime_error("Unsupported topology type");
+				}
+			}
+		}
+
+		// Visit flat-export indices with triangle-list and strip winding corrected for a reflected transform.
+		template <typename Func> void ForEachExportIndex(Nugget const& nug, bool reflected, Func const& func)
+		{
+			// Change winding without copying the index buffer or changing its source topology.
+			auto indices = nug.m_vidx.span_as<int>();
+			switch (nug.m_topo)
+			{
+				case ETopo::TriList:
+				{
+					// Swapping two corners reverses each independent triangle.
+					if (reflected)
+					{
+						// Triangle-list nuggets contain complete triples.
+						for (auto i = indices.begin(); i != indices.end();)
+						{
+							// Keep the first corner and exchange the remaining two.
+							auto a = *i++;
+							auto b = *i++;
+							auto c = *i++;
+							func(a);
+							func(c);
+							func(b);
+						}
+						return;
+					}
+					break;
+				}
+				case ETopo::TriStrip:
+				{
+					// One degenerate head shifts every real triangle's parity, for both odd and even strip lengths.
+					if (reflected && nug.icount() != 0)
+						func(*indices.begin());
+
+					break;
+				}
+				case ETopo::Undefined:
+				case ETopo::PointList:
+				case ETopo::LineList:
+				case ETopo::LineStrip:
+				case ETopo::LineListAdj:
+				case ETopo::LineStripAdj:
+				case ETopo::TriListAdj:
+				case ETopo::TriStripAdj:
+				{
+					// Non-list/strip triangle topologies retain their existing export representation.
+					break;
+				}
+				default:
+				{
+					// Unknown topologies have no defined index traversal.
+					throw std::runtime_error("Unsupported topology type");
+				}
+			}
+
+			// Unreflected indices and strip traversal retain their source order.
+			for (auto idx : indices)
+			{
+				// Send each index to the format-specific writer.
+				func(idx);
+			}
+		}
+
 		// Return a normal-direction transform that also handles flattened mesh transforms.
 		inline m3x3 NormalToWorld(m4x4 const& o2w)
 		{
@@ -2795,7 +2889,7 @@ namespace pr::geometry::p3d
 		}
 	}
 
-	// Write flat C++ geometry in parent-first order, baking hierarchy transforms into positions, normals, and bounds.
+	// Write flat C++ geometry in parent-first order, baking hierarchy transforms into positions, normals, winding, and bounds.
 	template <typename TOut> void WriteAsCode(TOut& out, File const& file, char const* indent = "")
 	{
 		// Flatten the hierarchy without copying or changing the source meshes.
@@ -2808,6 +2902,7 @@ namespace pr::geometry::p3d
 
 			// Keep normals perpendicular under nonuniform scaling, including flattened meshes.
 			auto n2w = impl::NormalToWorld(o2w);
+			auto reflected = Dot(o2w.x.xyz, Cross(o2w.y.xyz, o2w.z.xyz)) < 0.0f;
 			auto bbox = BBox::Reset();
 
 			// Mesh name
@@ -2844,16 +2939,17 @@ namespace pr::geometry::p3d
 			ind.push_back('\t');
 			for (auto& nug : mesh.m_nugget)
 			{
+				// Preserve nugget boundaries while correcting reflected triangles.
 				out << ind << "// nugget " << (&nug - mesh.m_nugget.data()) << "\n";
-
 				auto i = 0;
-				for (auto idx : nug.m_vidx.span_as<int>())
+				impl::ForEachExportIndex(nug, reflected, [&](int idx)
 				{
+					// Keep the existing text layout independent of index traversal.
 					out << (i == 0 ? ind : "");
 					out << idx << ", ";
 					out << (i == 31 ? "\n" : " ");
 					++i %= 32;
-				}
+				});
 				out << (i != 0 ? "\n" : "");
 			}
 			ind.pop_back();
@@ -2868,17 +2964,18 @@ namespace pr::geometry::p3d
 			size_t ibeg = 0;
 			for (auto& nug : mesh.m_nugget)
 			{
+				// Include degenerate strip heads so later nuggets start at their emitted index offset.
 				auto vrange = nug.vrange();
+				auto icount = impl::ExportIndexCount(nug, reflected);
 				out << ind 
 					<< "rdr::NuggetProps{"
 					<< "rdr::ETopo{" << s_cast<int>(nug.m_topo) << "}, "
 					<< "rdr::EGeom{" << s_cast<int>(nug.m_geom) << "}, "
 					<< "nullptr, "
 					<< "rdr::Range{" << vrange.m_beg << "," << vrange.m_end << "}, "
-					<< "rdr::Range{" << ibeg << "," << ibeg + nug.icount() << "}"
+					<< "rdr::Range{" << ibeg << "," << ibeg + icount << "}"
 					<< "},\n";
-
-				ibeg += nug.icount();
+				ibeg += icount;
 			}
 			ind.pop_back();
 			out << ind << "};\n";
@@ -2897,7 +2994,7 @@ namespace pr::geometry::p3d
 		});
 	}
 	
-	// Write flat LDraw geometry in parent-first order, baking hierarchy transforms into positions and normals.
+	// Write flat LDraw geometry in parent-first order, baking hierarchy transforms into positions, normals, and winding.
 	template <typename TOut> void WriteAsScript(TOut& out, File const& file, char const* indent = "")
 	{
 		// Emit one flat group while retaining each mesh's accumulated transform.
@@ -2915,6 +3012,7 @@ namespace pr::geometry::p3d
 
 			// Match the normal transform used by the C++ flat export.
 			auto n2w = impl::NormalToWorld(o2w);
+			auto reflected = Dot(o2w.x.xyz, Cross(o2w.y.xyz, o2w.z.xyz)) < 0.0f;
 
 			// Mesh
 			out << ind << "*Mesh " << mesh.m_name << " {\n";
@@ -2999,13 +3097,14 @@ namespace pr::geometry::p3d
 
 				// Indices
 				auto i = 0U;
-				for (auto const& vi : nug.m_vidx.span_as<int>())
+				impl::ForEachExportIndex(nug, reflected, [&](int vi)
 				{
+					// Share winding correction with C++ while retaining LDraw's index formatting.
 					out << (i == 0 ? ind : "");
 					out << vi;
 					out << (i == 15 ? "\n" : " ");
 					++i %= 16;
-				}
+				});
 				out << (i != 0 ? "\n" : "");
 				ind.pop_back();
 				out << ind << "}\n";
