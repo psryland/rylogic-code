@@ -1,6 +1,7 @@
 """Exercise the packaged p3d CLI using authored bytes only. Run from the repository root."""
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -54,6 +55,171 @@ class CookTests(unittest.TestCase):
     def run_tool(self, *args):
         result = subprocess.run([self.tool, *args], cwd=self.work, env=self.env, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+
+    def test_hierarchy_transforms_and_flat_exports(self):
+        """Preserve child-local geometry while applying repeated transforms in model space."""
+        self.check_hierarchy_transforms_and_flat_exports(1, (-2 / 3, 1 / 3, 2 / 3))
+
+    def test_singular_and_reflected_hierarchy_flat_exports(self):
+        """Export valid flattened and mirrored parents without inverting their transforms."""
+        for z_scale, expected_normal in ((0, (0, 0, 1)), (-1, (-2 / 3, 1 / 3, -2 / 3))):
+            with self.subTest(z_scale=z_scale):
+                self.check_hierarchy_transforms_and_flat_exports(z_scale, expected_normal)
+
+    def test_scaled_hierarchy_flat_export_normals(self):
+        """Retain normal directions when small model units shrink the cofactor below the zero cutoff."""
+        for scale in (0.001, 0.000001):
+            for z_scale, expected_normal in ((1, (-2 / 3, 1 / 3, 2 / 3)), (0, (0, 0, 1)), (-1, (-2 / 3, 1 / 3, -2 / 3))):
+                with self.subTest(scale=scale, z_scale=z_scale):
+                    self.check_hierarchy_transforms_and_flat_exports(z_scale, expected_normal, scale)
+
+    def test_reflected_flat_export_winding_and_nugget_ranges(self):
+        """Keep triangle faces aligned with normals and preserve strip topology and adjacent nugget ranges."""
+        # Independent P3D bytes retain both odd and even strips, which the glTF importer converts to lists.
+        def chunk(chunk_id, payload):
+            """Wrap an aligned P3D payload in its chunk header."""
+            # Chunk lengths include their header and trailing four-byte alignment.
+            payload += bytes(-len(payload) % 4)
+            return struct.pack("<II", chunk_id, len(payload) + 8) + payload
+
+        positions = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 2, 0)]
+        nuggets = [(4, [0, 1, 2, 2, 1, 3]), (5, [0, 1, 2, 3]), (5, [0, 1, 2, 3, 4]), (2, [0, 1])]
+        geometry = chunk(0x3300, struct.pack("<IHH15f", 5, 0, 12, *(v for p in positions for v in p)))
+        geometry += chunk(0x3310, struct.pack("<IHH15f", 5, 0, 12, *([0, 0, 1] * 5)))
+        for topology, indices in nuggets:
+            # Each nugget owns a tight 16-bit index buffer and declares positions plus normals.
+            geometry += chunk(0x4000, struct.pack("<HH", topology, 5) + chunk(
+                0x4010, struct.pack("<IHH", len(indices), 2, 2) + struct.pack(f"<{len(indices)}H", *indices)))
+
+        for x_scale in (1, -1):
+            # Reflection is inherited from an empty parent, leaving the binary child's geometry unchanged.
+            transform = [x_scale, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+            child = chunk(0x3100, geometry)
+            parent = chunk(0x3100, chunk(0x3103, struct.pack("<16f", *transform)) + child)
+            source = chunk(0x44335250, chunk(0x100, struct.pack("<I", 0x10101)) + chunk(0x1000, chunk(0x3000, parent)))
+            (self.work / "winding.p3d").write_bytes(source)
+            (self.work / "winding.ldrscript").write_text(
+                '*fi {"winding.p3d"} *fo {"winding.cpp" *Code} *fo {"winding.ldr" *Ldr} *fo {"unchanged.p3d"}')
+            self.run_tool("winding.ldrscript")
+
+            # Verify exact emitted indices, topology, and ranges, not merely the presence of a reflection branch.
+            expected = [indices for _, indices in nuggets]
+            if x_scale < 0:
+                # A duplicate strip head reverses every real triangle's parity without reversing its traversal.
+                expected = [[0, 2, 1, 2, 3, 1], [0, 0, 1, 2, 3], [0, 0, 1, 2, 3, 4], [0, 1]]
+            cpp = (self.work / "winding.cpp").read_text()
+            ldr = (self.work / "winding.ldr").read_text()
+            index_body = re.search(r"#pragma region Indices\n(.*?)#pragma endregion", cpp, re.S).group(1)
+            cpp_indices = [list(map(int, re.findall(r"\d+", body))) for body in
+                           re.findall(r"// nugget \d+\n(.*?)(?=// nugget|};)", index_body, re.S)]
+            ldr_indices = [(topology, list(map(int, re.findall(r"\d+", body)))) for topology, body in
+                           re.findall(r"\*(TriList|TriStrip|LineList) \{(.*?)\}", ldr, re.S)]
+            with self.subTest(x_scale=x_scale):
+                # The unreflected control also proves line indices and following nugget boundaries stay unchanged.
+                self.assertEqual(cpp_indices, expected)
+                self.assertEqual(ldr_indices, list(zip(["TriList", "TriStrip", "TriStrip", "LineList"], expected)))
+                ranges = [tuple(map(int, values)) for values in re.findall(
+                    r"rdr::ETopo\{(\d+)\}.*?rdr::Range\{\d+,\d+\}, rdr::Range\{(\d+),(\d+)\}", cpp)]
+                offset = 0
+                expected_ranges = []
+                for (topology, _), indices in zip(nuggets, expected):
+                    # The next nugget starts after all emitted indices, including the strip's degenerate head.
+                    expected_ranges.append((topology, offset, offset + len(indices)))
+                    offset += len(indices)
+                self.assertEqual(ranges, expected_ranges)
+
+            # A second export of the unchanged binary must reproduce the flat geometry exactly.
+            (self.work / "roundtrip.ldrscript").write_text(
+                '*fi {"unchanged.p3d"} *fo {"roundtrip.cpp" *Code} *fo {"roundtrip.ldr" *Ldr}')
+            self.run_tool("roundtrip.ldrscript")
+            self.assertEqual((self.work / "roundtrip.cpp").read_text(), cpp)
+            self.assertEqual((self.work / "roundtrip.ldr").read_text(), ldr)
+
+    def check_hierarchy_transforms_and_flat_exports(self, z_scale, expected_normal, scale=1):
+        """Check model-space exports and unchanged binary-local geometry for the supplied parent scale."""
+        # A rotated, scaled parent distinguishes model-space translation from child-local rebaking.
+        positions = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normals = [(1 / math.sqrt(3), 1 / math.sqrt(3), 1 / math.sqrt(3))] * 3
+        data = struct.pack("<18f", *(value for vector in positions + normals for value in vector))
+        scene = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"mesh": 0, "rotation": [0, 0, math.sqrt(0.5), math.sqrt(0.5)], "scale": [2 * scale, scale, z_scale * scale], "children": [1]},
+                {"mesh": 1, "translation": [2, 0, 0]},
+            ],
+            "buffers": [{"uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode(), "byteLength": len(data)}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36}],
+            "accessors": [
+                {"bufferView": index, "componentType": 5126, "count": 3, "type": "VEC3"} for index in range(2)
+            ],
+            "meshes": [
+                {"name": name, "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]} for name in ("parent", "child")
+            ],
+        }
+        (self.work / "hierarchy.gltf").write_text(json.dumps(scene))
+        (self.work / "transform.ldr").write_text(
+            '*fi {"hierarchy.gltf"} *fo {"before.p3d"} '
+            '*Transform {*pos{5 0 0}} *Transform {*pos{0 7 0}} '
+            '*fo {"after.p3d"} *fo {"after.cpp" *Code} *fo {"after.ldr" *Ldr}')
+        self.run_tool("transform.ldr")
+
+        def chunks(payload):
+            """Read independently authored chunk headers without decoding vertex data."""
+            offset = 0
+            while offset != len(payload):
+                chunk_id, length = struct.unpack_from("<II", payload, offset)
+                self.assertGreaterEqual(length, 8)
+                self.assertLessEqual(offset + length, len(payload))
+                yield chunk_id, payload[offset + 8:offset + length]
+                offset += length
+
+        def root_mesh(payload):
+            """Find the root mesh through the file, scene and mesh-list containers."""
+            for chunk_id in (0x44335250, 0x1000, 0x3000, 0x3100):
+                payload = dict(chunks(payload))[chunk_id]
+            return dict(chunks(payload))
+
+        # Binary output retains local vertices, normals, bounds, and child transforms; only the root placement changes.
+        before = root_mesh((self.work / "before.p3d").read_bytes())
+        after = root_mesh((self.work / "after.p3d").read_bytes())
+        self.assertEqual(before.keys(), after.keys())
+        for chunk_id in before.keys() - {0x3103}:
+            self.assertEqual(before[chunk_id], after[chunk_id], hex(chunk_id))
+        root_transform = struct.unpack("<16f", after[0x3103])
+        self.assertEqual(root_transform[12:15], (5, 7, 0))
+        self.assertIn(0x3103, dict(chunks(after[0x3100])))
+
+        # Both flat formats must contain the same model-space geometry, including the inverse-transpose normal and tight bounds.
+        expected_positions = [(5, 7, 0), (5, 9, 0), (4, 7, 0), (5, 11, 0), (5, 13, 0), (4, 11, 0)]
+        expected_positions = [(5 + (x - 5) * scale, 7 + (y - 7) * scale, z * scale) for x, y, z in expected_positions]
+        expected_normals = [expected_normal] * 6
+        number = r"[-+]?\d+\.\d+"
+        cpp = (self.work / "after.cpp").read_text()
+        ldr = (self.work / "after.ldr").read_text()
+        cpp_vectors = lambda section: [
+            tuple(float(value) for value in vector)
+            for body in re.findall(r"#pragma region " + section + r"\n(.*?)#pragma endregion", cpp, re.S)
+            for vector in re.findall(r"\{(" + number + r")f, (" + number + r")f, (" + number + r")f, [01]\.0f\}", body)
+        ]
+        cpp_verts = cpp_vectors("Verts")
+        for actual, expected in (
+            (cpp_verts[::2], expected_positions), (cpp_verts[1::2], expected_normals),
+            (cpp_vectors("BoundingBox"), [(5 - 0.5 * scale, 7 + scale, 0), (0.5 * scale, scale, 0), (5 - 0.5 * scale, 7 + 5 * scale, 0), (0.5 * scale, scale, 0)]),
+            ([tuple(map(float, line.split())) for body in re.findall(r"\*Verts \{(.*?)\}", ldr, re.S) for line in body.splitlines() if line.strip()],
+             expected_positions),
+            ([tuple(map(float, line.split())) for body in re.findall(r"\*Normals \{(.*?)\}", ldr, re.S) for line in body.splitlines() if line.strip()],
+             expected_normals),
+        ):
+            self.assertEqual(len(actual), len(expected))
+            for actual_vector, expected_vector in zip(actual, expected):
+                for actual_value, expected_value in zip(actual_vector, expected_vector):
+                    self.assertAlmostEqual(actual_value, expected_value, places=5)
+
+        # Reopening the binary hierarchy must reproduce both flat outputs without applying the model transform twice.
+        (self.work / "roundtrip.ldrscript").write_text('*fi {"after.p3d"} *fo {"roundtrip.cpp" *Code} *fo {"roundtrip.ldr" *Ldr}')
+        self.run_tool("roundtrip.ldrscript")
+        for extension in ("cpp", "ldr"):
+            self.assertEqual((self.work / f"after.{extension}").read_text(), (self.work / f"roundtrip.{extension}").read_text())
 
     def test_role_mips_and_roughness(self):
         # A non-block-sized base forces a lossless chain, exposing the actual filtering and sampled lane choices.

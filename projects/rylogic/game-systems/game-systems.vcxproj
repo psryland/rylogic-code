@@ -111,7 +111,7 @@
     <ShaderBuild Include="src\shaders\hlsl\sky\lightning.hlsl" GeometryEntryPoints="lightning_gs=GSLightning" PixelEntryPoints="lightning_ps=PSLightning;lightning_weighted_ps=PSLightningWeighted" />
     <ShaderBuild Include="src\shaders\hlsl\sky\rain.hlsl" VertexEntryPoints="rain_vs=VSRain" PixelEntryPoints="rain_ps=PSRain;rain_weighted_ps=PSRainWeighted" />
     <ShaderBuild Include="src\shaders\hlsl\ocean\ocean_forward_vs.hlsl" VertexEntryPoints="ocean_forward_vs=Main" />
-    <ShaderBuild Include="src\shaders\hlsl\ocean\ocean_forward_ps.hlsl" PixelEntryPoints="ocean_forward_ps0=PSWaterOpaque;ocean_forward_ps1=PSWaterOpaqueReflectionAttrs;ocean_forward_ps2=PSWaterAlphaCollect" />
+    <ShaderBuild Include="src\shaders\hlsl\ocean\ocean_forward_ps.hlsl" PixelEntryPoints="ocean_forward_ps0=PSWater;ocean_forward_ps1=PSWaterReflectionAttrs;ocean_forward_ps2=PSWaterAlphaCollect" />
     <ShaderBuild Include="src\shaders\hlsl\ocean\ocean_foam_cs.hlsl" ComputeEntryPoints="ocean_foam_cs=Main" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_system_cs.hlsl" ComputeEntryPoints="particle_reset_cs=ParticleResetCS;particle_finalize_cs=ParticleFinalizeCS" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_sprite_cs.hlsl" ComputeEntryPoints="particle_sprite_emit_cs=ParticleEmitCS;particle_sprite_update_cs=ParticleUpdateCS" />

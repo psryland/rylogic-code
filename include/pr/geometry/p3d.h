@@ -815,6 +815,17 @@ namespace pr::geometry::p3d
 			,m_scene()
 		{}
 	};
+
+	// Call 'func' for each mesh in 'meshes' and all of their descendants, parents before children
+	template <typename TMeshes, typename Func> void ForEachMesh(TMeshes& meshes, Func func)
+	{
+		// Recurse into the children of each mesh after visiting the mesh itself
+		for (auto& mesh : meshes)
+		{
+			func(mesh);
+			ForEachMesh(mesh.m_children, func);
+		}
+	}
 	#pragma endregion
 
 	#pragma region Stream traits
@@ -1875,6 +1886,10 @@ namespace pr::geometry::p3d
 		for (auto const& nugget : mesh.m_nugget)
 			hdr.m_length += WriteNugget(out, nugget, flags);
 
+		// Child meshes are nested mesh chunks, positioned relative to this mesh by their 'm_o2p'
+		for (auto const& child : mesh.m_children)
+			hdr.m_length += WriteMesh(out, child, flags);
+
 		UpdateHeader(out, offset, hdr);
 		return hdr.m_length;
 	}
@@ -2749,14 +2764,146 @@ namespace pr::geometry::p3d
 		}
 	}
 
-	// Write the p3d file as code
+	namespace impl
+	{
+		// Return the flat-export index count, including a reflected strip's degenerate head.
+		inline size_t ExportIndexCount(Nugget const& nug, bool reflected)
+		{
+			// Only triangle strips need an extra index to reverse their winding.
+			switch (nug.m_topo)
+			{
+				case ETopo::TriStrip:
+				{
+					// Empty strips have no winding to reverse.
+					return nug.icount() + (reflected && nug.icount() != 0 ? 1 : 0);
+				}
+				case ETopo::Undefined:
+				case ETopo::PointList:
+				case ETopo::LineList:
+				case ETopo::LineStrip:
+				case ETopo::TriList:
+				case ETopo::LineListAdj:
+				case ETopo::LineStripAdj:
+				case ETopo::TriListAdj:
+				case ETopo::TriStripAdj:
+				{
+					// Other topologies retain their original index count.
+					return nug.icount();
+				}
+				default:
+				{
+					// Unknown topologies cannot define an export range.
+					throw std::runtime_error("Unsupported topology type");
+				}
+			}
+		}
+
+		// Visit flat-export indices with triangle-list and strip winding corrected for a reflected transform.
+		template <typename Func> void ForEachExportIndex(Nugget const& nug, bool reflected, Func const& func)
+		{
+			// Change winding without copying the index buffer or changing its source topology.
+			auto indices = nug.m_vidx.span_as<int>();
+			switch (nug.m_topo)
+			{
+				case ETopo::TriList:
+				{
+					// Swapping two corners reverses each independent triangle.
+					if (reflected)
+					{
+						// Triangle-list nuggets contain complete triples.
+						for (auto i = indices.begin(); i != indices.end();)
+						{
+							// Keep the first corner and exchange the remaining two.
+							auto a = *i++;
+							auto b = *i++;
+							auto c = *i++;
+							func(a);
+							func(c);
+							func(b);
+						}
+						return;
+					}
+					break;
+				}
+				case ETopo::TriStrip:
+				{
+					// One degenerate head shifts every real triangle's parity, for both odd and even strip lengths.
+					if (reflected && nug.icount() != 0)
+						func(*indices.begin());
+
+					break;
+				}
+				case ETopo::Undefined:
+				case ETopo::PointList:
+				case ETopo::LineList:
+				case ETopo::LineStrip:
+				case ETopo::LineListAdj:
+				case ETopo::LineStripAdj:
+				case ETopo::TriListAdj:
+				case ETopo::TriStripAdj:
+				{
+					// Non-list/strip triangle topologies retain their existing export representation.
+					break;
+				}
+				default:
+				{
+					// Unknown topologies have no defined index traversal.
+					throw std::runtime_error("Unsupported topology type");
+				}
+			}
+
+			// Unreflected indices and strip traversal retain their source order.
+			for (auto idx : indices)
+			{
+				// Send each index to the format-specific writer.
+				func(idx);
+			}
+		}
+
+		// Return a normal-direction transform that also handles flattened mesh transforms.
+		inline m3x3 NormalToWorld(m4x4 const& o2w)
+		{
+			// Crossed basis columns give the inverse-transpose direction without dividing by a possibly zero determinant.
+			auto n2w = m3x3{ Cross(o2w.y.xyz, o2w.z.xyz), Cross(o2w.z.xyz, o2w.x.xyz), Cross(o2w.x.xyz, o2w.y.xyz) };
+			if (Dot(o2w.x.xyz, n2w.x) < 0.0f)
+				n2w = -n2w;
+
+			// A common scale preserves directions without mistaking small model units for zero-length normals.
+			auto scale = MaxElementAbs(n2w);
+			if (scale != 0.0f)
+				n2w /= scale;
+
+			return n2w;
+		}
+
+		// Visit flat-export meshes in parent-first order with their accumulated model-space transforms.
+		template <typename Func> void ForEachExportMesh(MeshCont const& meshes, m4x4 const& p2w, Func const& func)
+		{
+			// Preserve parent transforms even when a mesh contains no exportable geometry.
+			for (auto const& mesh : meshes)
+			{
+				auto o2w = p2w * mesh.m_o2p;
+				func(mesh, o2w);
+				ForEachExportMesh(mesh.m_children, o2w, func);
+			}
+		}
+	}
+
+	// Write flat C++ geometry in parent-first order, baking hierarchy transforms into positions, normals, winding, and bounds.
 	template <typename TOut> void WriteAsCode(TOut& out, File const& file, char const* indent = "")
 	{
+		// Flatten the hierarchy without copying or changing the source meshes.
 		std::string ind = indent;
-		for (auto& mesh : file.m_scene.m_meshes)
+		impl::ForEachExportMesh(file.m_scene.m_meshes, m4x4::Identity(), [&](Mesh const& mesh, m4x4 const& o2w)
 		{
+			// Empty parents still contribute their transforms to descendant meshes.
 			if (mesh.vcount() == 0)
-				continue;
+				return;
+
+			// Keep normals perpendicular under nonuniform scaling, including flattened meshes.
+			auto n2w = impl::NormalToWorld(o2w);
+			auto reflected = Dot(o2w.x.xyz, Cross(o2w.y.xyz, o2w.z.xyz)) < 0.0f;
+			auto bbox = BBox::Reset();
 
 			// Mesh name
 			out << "// " << mesh.m_name << "\n";
@@ -2768,10 +2915,11 @@ namespace pr::geometry::p3d
 			ind.push_back('\t');
 			for (auto const& vert : mesh.fat_verts())
 			{
-				auto p = vert.m_vert;
+				auto p = o2w * vert.m_vert;
 				auto c = vert.m_diff;
-				auto n = vert.m_norm;
+				auto n = Normalise(n2w * vert.m_norm.xyz, v3::Zero());
 				auto t = vert.m_tex0;
+				Grow(bbox, p);
 				out << ind
 					<< "{"
 					<< Fmt("{%+ff, %+ff, %+ff, 1.0f}, ", p.x, p.y, p.z)
@@ -2791,16 +2939,17 @@ namespace pr::geometry::p3d
 			ind.push_back('\t');
 			for (auto& nug : mesh.m_nugget)
 			{
+				// Preserve nugget boundaries while correcting reflected triangles.
 				out << ind << "// nugget " << (&nug - mesh.m_nugget.data()) << "\n";
-
 				auto i = 0;
-				for (auto idx : nug.m_vidx.span_as<int>())
+				impl::ForEachExportIndex(nug, reflected, [&](int idx)
 				{
+					// Keep the existing text layout independent of index traversal.
 					out << (i == 0 ? ind : "");
 					out << idx << ", ";
 					out << (i == 31 ? "\n" : " ");
 					++i %= 32;
-				}
+				});
 				out << (i != 0 ? "\n" : "");
 			}
 			ind.pop_back();
@@ -2815,17 +2964,18 @@ namespace pr::geometry::p3d
 			size_t ibeg = 0;
 			for (auto& nug : mesh.m_nugget)
 			{
+				// Include degenerate strip heads so later nuggets start at their emitted index offset.
 				auto vrange = nug.vrange();
+				auto icount = impl::ExportIndexCount(nug, reflected);
 				out << ind 
 					<< "rdr::NuggetProps{"
 					<< "rdr::ETopo{" << s_cast<int>(nug.m_topo) << "}, "
 					<< "rdr::EGeom{" << s_cast<int>(nug.m_geom) << "}, "
 					<< "nullptr, "
 					<< "rdr::Range{" << vrange.m_beg << "," << vrange.m_end << "}, "
-					<< "rdr::Range{" << ibeg << "," << ibeg + nug.icount() << "}"
+					<< "rdr::Range{" << ibeg << "," << ibeg + icount << "}"
 					<< "},\n";
-
-				ibeg += nug.icount();
+				ibeg += icount;
 			}
 			ind.pop_back();
 			out << ind << "};\n";
@@ -2836,28 +2986,33 @@ namespace pr::geometry::p3d
 			out << ind << "static pr::BBox const bbox =\n";
 			out << ind << "{\n";
 			ind.push_back('\t');
-			out << ind << Fmt("{%+ff, %+ff, %+ff, 1.0f},\n", mesh.m_bbox.m_centre.x, mesh.m_bbox.m_centre.y, mesh.m_bbox.m_centre.z);
-			out << ind << Fmt("{%+ff, %+ff, %+ff, 0.0f},\n", mesh.m_bbox.m_radius.x, mesh.m_bbox.m_radius.y, mesh.m_bbox.m_radius.z);
+			out << ind << Fmt("{%+ff, %+ff, %+ff, 1.0f},\n", bbox.m_centre.x, bbox.m_centre.y, bbox.m_centre.z);
+			out << ind << Fmt("{%+ff, %+ff, %+ff, 0.0f},\n", bbox.m_radius.x, bbox.m_radius.y, bbox.m_radius.z);
 			ind.pop_back();
 			out << ind << "}\n";
 			out << ind << "#pragma endregion\n";
-		}
+		});
 	}
 	
-	// Write the p3d file as ldr script
+	// Write flat LDraw geometry in parent-first order, baking hierarchy transforms into positions, normals, and winding.
 	template <typename TOut> void WriteAsScript(TOut& out, File const& file, char const* indent = "")
 	{
+		// Emit one flat group while retaining each mesh's accumulated transform.
 		auto ind = std::string{ indent };
 
 		out << ind << "*Group {\n";
 		ind.push_back('\t');
 
 		// Add a *Mesh for each mesh in the scene
-		for (auto& mesh : file.m_scene.m_meshes)
+		impl::ForEachExportMesh(file.m_scene.m_meshes, m4x4::Identity(), [&](Mesh const& mesh, m4x4 const& o2w)
 		{
 			// No geometry in the mesh, skip...
 			if (mesh.m_nugget.empty())
-				continue;
+				return;
+
+			// Match the normal transform used by the C++ flat export.
+			auto n2w = impl::NormalToWorld(o2w);
+			auto reflected = Dot(o2w.x.xyz, Cross(o2w.y.xyz, o2w.z.xyz)) < 0.0f;
 
 			// Mesh
 			out << ind << "*Mesh " << mesh.m_name << " {\n";
@@ -2871,7 +3026,7 @@ namespace pr::geometry::p3d
 
 				for (int i = 0, iend = s_cast<int>(mesh.vcount()); i != iend; ++i)
 				{
-					auto& vert = mesh.m_vert[i];
+					auto vert = o2w * static_cast<v4>(mesh.m_vert[i]);
 					out << ind << FmtS("%f %f %f\n", vert.x, vert.y, vert.z);
 				}
 
@@ -2903,7 +3058,7 @@ namespace pr::geometry::p3d
 
 				for (int i = 0, iend = s_cast<int>(mesh.vcount()); i != iend; ++i)
 				{
-					auto& norm = mesh.m_norm[i];
+					auto norm = Normalise(n2w * mesh.m_norm[i].xyz, v3::Zero());
 					out << ind << FmtS("%f %f %f\n", norm.x, norm.y, norm.z);
 				}
 
@@ -2942,13 +3097,14 @@ namespace pr::geometry::p3d
 
 				// Indices
 				auto i = 0U;
-				for (auto const& vi : nug.m_vidx.span_as<int>())
+				impl::ForEachExportIndex(nug, reflected, [&](int vi)
 				{
+					// Share winding correction with C++ while retaining LDraw's index formatting.
 					out << (i == 0 ? ind : "");
 					out << vi;
 					out << (i == 15 ? "\n" : " ");
 					++i %= 16;
-				}
+				});
 				out << (i != 0 ? "\n" : "");
 				ind.pop_back();
 				out << ind << "}\n";
@@ -2956,7 +3112,7 @@ namespace pr::geometry::p3d
 
 			ind.pop_back();
 			out << ind << "}\n";
-		}
+		});
 
 		ind.pop_back();
 		out << ind << "}\n";
@@ -3052,6 +3208,16 @@ namespace pr::geometry
 			file.m_scene.m_materials.push_back(mat);
 			file.m_scene.m_skeletons.push_back(skel);
 			file.m_scene.m_meshes.push_back(mesh);
+
+			// A child mesh, positioned relative to its parent, exercises nested mesh chunks
+			Mesh child;
+			child.m_name = "child";
+			child.m_o2p = m4x4::Translation(1, 2, 3);
+			child.m_vert.assign({ v4{0, 0, 0, 1}, v4{1, 0, 0, 1}, v4{0, 1, 0, 1} });
+			Nugget child_nug{ ETopo::TriList, EGeom::Vert, "mat01", sizeof(uint16_t) };
+			child_nug.m_vidx.append<uint16_t>({ 0, 1, 2 });
+			child.m_nugget.emplace_back(std::move(child_nug));
+			file.m_scene.m_meshes.back().m_children.push_back(child);
 		}
 
 		// Write the file to a file stream
@@ -3181,6 +3347,18 @@ namespace pr::geometry
 						auto i1 = n1.m_vidx[k];
 						PR_EXPECT(i0 == i1);
 					}
+				}
+
+				// Child meshes round-trip with their parent-relative transforms
+				PR_EXPECT(m0.m_children.size() == m1.m_children.size());
+				for (size_t j = 0; j != m1.m_children.size() && j != m0.m_children.size(); ++j)
+				{
+					auto& c0 = m0.m_children[j];
+					auto& c1 = m1.m_children[j];
+					PR_EXPECT(c0.m_name == c1.m_name);
+					PR_EXPECT(FEql(c0.m_o2p, c1.m_o2p));
+					PR_EXPECT(c0.m_vert.size() == c1.m_vert.size());
+					PR_EXPECT(c0.m_nugget.size() == c1.m_nugget.size());
 				}
 			}
 			//*/

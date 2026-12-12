@@ -5630,6 +5630,33 @@ VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideNormalMapSet(view3d::Obje
 	CatchAndReport(View3D_ObjectMaterialOverrideNormalMapSet, ,);
 }
 
+// Set or remove the shader overlay for one render step of an object's instance material override.
+VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(view3d::Object object, view3d::ERenderStep step, view3d::Shader shader, char const* name, int index)
+{
+	// Validate the public values before replacing the instance material.
+	try
+	{
+		Validate(object);
+		switch (step)
+		{
+			case view3d::ERenderStep::ForwardRender:
+			case view3d::ERenderStep::RayCast:
+			case view3d::ERenderStep::ShadowMap:
+			{
+				break;
+			}
+			default:
+			{
+				throw std::invalid_argument("Material override shaders support only Forward, RayCast, and ShadowMap render steps");
+			}
+		}
+
+		DllLockGuard;
+		object->MaterialOverrideShader(static_cast<rdr12::ERenderStep>(step), shader, name, index);
+	}
+	CatchAndReport(View3D_ObjectMaterialOverrideShaderSet, ,);
+}
+
 // Set or remove the tint mask of a model nugget.
 VIEW3D_API void __stdcall View3D_ObjectNuggetTintMaskSet(view3d::Object object, view3d::Texture tex, view3d::Sampler sam, char const* name, int index)
 {

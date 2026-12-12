@@ -32,6 +32,7 @@
 #include "pr/view3d-12/texture/texture_desc.h"
 #include "pr/view3d-12/texture/texture_loader.h"
 #include "pr/gfx/dds.h"
+#include "pr/geometry/gltf.h"
 #include "pr/view3d-12/resource/resource_factory.h"
 #include "view3d-12/src/render/render_raycast.h"
 #include "pr/view3d-12/utility/normal_transform.h"
