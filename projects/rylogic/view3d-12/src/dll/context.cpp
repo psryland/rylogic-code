@@ -632,7 +632,7 @@ namespace pr::rdr12
 		model->rdr().SkinnedGeometry().Invalidate(*model.get());
 	}
 
-	// Apply 'apply' to every procedural shader used by 'object's own model nuggets and its instance material override. Throws if there are none.
+	// Apply 'apply' to every procedural shader in 'object's effective material: its override when present, otherwise its own model nuggets. Throws if there are none.
 	static void ForEachProceduralShader(ldraw::LdrObject* object, std::function<void(ProceduralShader&)> const& apply)
 	{
 		// Only the object's own model and override are updated; children keep their own shaders.
@@ -659,11 +659,17 @@ namespace pr::rdr12
 				++updated;
 			}
 		};
-		for (auto* nugget = model->m_nuggets.get(); nugget != nullptr; nugget = nugget->m_next.get())
-			apply_overlays(nugget->mat());
-
 		if (object->m_material != nullptr)
+		{
+			// The renderer replaces all nugget materials with the instance override.
 			apply_overlays(*object->m_material.get());
+		}
+		else
+		{
+			// Without an override, only the model's own materials supply shaders.
+			for (auto* nugget = model->m_nuggets.get(); nugget != nullptr; nugget = nugget->m_next.get())
+				apply_overlays(nugget->mat());
+		}
 
 		if (updated == 0)
 			throw std::invalid_argument("Object has no procedural shaders");

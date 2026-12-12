@@ -3,6 +3,65 @@
 
 namespace render_tests
 {
+	// Procedural resource APIs must use the instance override without touching the model shaders shared by other instances.
+	void ProceduralMaterialOverrideTests()
+	{
+		// Give each pixel shader its own slot 0 buffer so an inactive model shader cannot masquerade as the override.
+		auto fixture = Fixture(1);
+		auto constants = ProceduralVertexConstants{};
+		auto options = api::ShaderOptions{
+			.m_struct_size = sizeof(api::ShaderOptions),
+			.m_version = api::ShaderOptions::CurrentVersion,
+			.m_stage = api::EShaderStage::Pixel,
+			.m_dbg_name = "ProceduralMaterialOverride",
+			.m_procedural = {
+				.m_rdr_step = api::ERenderStep::ForwardRender,
+				.m_constants = &constants,
+				.m_constants_size = sizeof(constants),
+				.m_buffer = &constants.m_colour,
+				.m_buffer_size = sizeof(constants.m_colour),
+				.m_forward_pixel_model = api::EForwardPixelModel::Pbr,
+				.m_forward_pixel = {
+					{compiled::procedural_pixel_pbr_opaque, sizeof(compiled::procedural_pixel_pbr_opaque)},
+					{compiled::procedural_pixel_pbr_reflection_attrs, sizeof(compiled::procedural_pixel_pbr_reflection_attrs)},
+					{compiled::procedural_pixel_pbr_alpha_collect, sizeof(compiled::procedural_pixel_pbr_alpha_collect)},
+				},
+			},
+		};
+		auto model_shader = View3D_ShaderCreate(options);
+		auto instance_shader = View3D_ShaderCreate(options);
+		Require(model_shader != nullptr && instance_shader != nullptr, "Override fixture shader creation failed");
+		fixture.m_shaders.push_back(model_shader);
+		fixture.m_shaders.push_back(instance_shader);
+		auto object = fixture.Quad(10, 0xFFFFFFFF, 45, model_shader);
+		auto surface = View3D_ProceduralSurfacePreset(api::EProceduralSurfacePreset::Soil);
+		View3D_ObjectNuggetProceduralSurfaceSet(object, surface, nullptr, 0);
+		auto instance = View3D_ObjectCreateInstance(object);
+		Require(instance != nullptr && instance->m_model == object->m_model, "Override fixture did not share its model");
+		fixture.m_objects.push_back(instance);
+		auto model_buffer = View3D_ObjectProceduralBufferGet(object, 0);
+		Require(model_buffer != nullptr, "Model shader has no fixture buffer");
+
+		// Replacing the material must change which shader supplies the first buffer, not merely append another visited shader.
+		View3D_ObjectMaterialOverrideShaderSet(instance, api::ERenderStep::ForwardRender, instance_shader, nullptr, 0);
+		auto instance_buffer = View3D_ObjectProceduralBufferGet(instance, 0);
+		Require(instance_buffer != nullptr && instance_buffer != model_buffer, "Override query returned the inactive model shader's buffer");
+		View3D_ObjectProceduralBufferSet(instance, 1, instance_buffer);
+		Require(View3D_ObjectProceduralBufferGet(instance, 1) == instance_buffer, "Override buffer update was not applied");
+		Require(View3D_ObjectProceduralBufferGet(object, 1) == nullptr, "Override buffer update changed a sibling's model shader");
+		Require(View3D_ObjectProceduralBufferGet(object, 0) == model_buffer, "Override replaced the shared model buffer");
+		fixture.CheckErrors();
+
+		// An override with no procedural overlays must not fall through to shaders the renderer no longer uses.
+		View3D_ObjectMaterialOverrideShaderSet(instance, api::ERenderStep::ForwardRender, nullptr, nullptr, 0);
+		Require(View3D_ObjectProceduralBufferGet(instance, 0) == nullptr, "Empty override exposed an inactive model buffer");
+		Require(!fixture.m_errors.empty() && fixture.m_errors.back().find("no procedural shaders") != std::string::npos, "Empty override did not report its missing procedural shader");
+		fixture.m_errors.clear();
+		Require(View3D_ObjectProceduralBufferGet(object, 0) == model_buffer, "Clearing the override changed its sibling");
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+
 	// Prove a caller-supplied forward pixel family replaces every rasterised forward pixel shader while keeping the stock outputs.
 	void ProceduralPixelFamilyTests()
 	{
@@ -496,6 +555,11 @@ namespace render_tests
 
 namespace pr::unittests::view3d12
 {
+	PRUnitTest(View3d12_ProceduralMaterialOverride, Extended | Serial)
+	{
+		// Exercise the effective-material resource contract independently of the broader pixel-family rendering cases.
+		render_tests::ProceduralMaterialOverrideTests();
+	}
 	PRUnitTest(View3d12_ProceduralSurface, Extended | Serial)
 	{
 		render_tests::ProceduralSurfaceTests();
