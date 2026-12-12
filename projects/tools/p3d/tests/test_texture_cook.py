@@ -66,7 +66,14 @@ class CookTests(unittest.TestCase):
             with self.subTest(z_scale=z_scale):
                 self.check_hierarchy_transforms_and_flat_exports(z_scale, expected_normal)
 
-    def check_hierarchy_transforms_and_flat_exports(self, z_scale, expected_normal):
+    def test_scaled_hierarchy_flat_export_normals(self):
+        """Retain normal directions when small model units shrink the cofactor below the zero cutoff."""
+        for scale in (0.001, 0.000001):
+            for z_scale, expected_normal in ((1, (-2 / 3, 1 / 3, 2 / 3)), (0, (0, 0, 1)), (-1, (-2 / 3, 1 / 3, -2 / 3))):
+                with self.subTest(scale=scale, z_scale=z_scale):
+                    self.check_hierarchy_transforms_and_flat_exports(z_scale, expected_normal, scale)
+
+    def check_hierarchy_transforms_and_flat_exports(self, z_scale, expected_normal, scale=1):
         """Check model-space exports and unchanged binary-local geometry for the supplied parent scale."""
         # A rotated, scaled parent distinguishes model-space translation from child-local rebaking.
         positions = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
@@ -75,7 +82,7 @@ class CookTests(unittest.TestCase):
         scene = {
             "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
             "nodes": [
-                {"mesh": 0, "rotation": [0, 0, math.sqrt(0.5), math.sqrt(0.5)], "scale": [2, 1, z_scale], "children": [1]},
+                {"mesh": 0, "rotation": [0, 0, math.sqrt(0.5), math.sqrt(0.5)], "scale": [2 * scale, scale, z_scale * scale], "children": [1]},
                 {"mesh": 1, "translation": [2, 0, 0]},
             ],
             "buffers": [{"uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode(), "byteLength": len(data)}],
@@ -122,6 +129,7 @@ class CookTests(unittest.TestCase):
 
         # Both flat formats must contain the same model-space geometry, including the inverse-transpose normal and tight bounds.
         expected_positions = [(5, 7, 0), (5, 9, 0), (4, 7, 0), (5, 11, 0), (5, 13, 0), (4, 11, 0)]
+        expected_positions = [(5 + (x - 5) * scale, 7 + (y - 7) * scale, z * scale) for x, y, z in expected_positions]
         expected_normals = [expected_normal] * 6
         number = r"[-+]?\d+\.\d+"
         cpp = (self.work / "after.cpp").read_text()
@@ -134,7 +142,7 @@ class CookTests(unittest.TestCase):
         cpp_verts = cpp_vectors("Verts")
         for actual, expected in (
             (cpp_verts[::2], expected_positions), (cpp_verts[1::2], expected_normals),
-            (cpp_vectors("BoundingBox"), [(4.5, 8, 0), (0.5, 1, 0), (4.5, 12, 0), (0.5, 1, 0)]),
+            (cpp_vectors("BoundingBox"), [(5 - 0.5 * scale, 7 + scale, 0), (0.5 * scale, scale, 0), (5 - 0.5 * scale, 7 + 5 * scale, 0), (0.5 * scale, scale, 0)]),
             ([tuple(map(float, line.split())) for body in re.findall(r"\*Verts \{(.*?)\}", ldr, re.S) for line in body.splitlines() if line.strip()],
              expected_positions),
             ([tuple(map(float, line.split())) for body in re.findall(r"\*Normals \{(.*?)\}", ldr, re.S) for line in body.splitlines() if line.strip()],

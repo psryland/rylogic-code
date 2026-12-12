@@ -2774,6 +2774,11 @@ namespace pr::geometry::p3d
 			if (Dot(o2w.x.xyz, n2w.x) < 0.0f)
 				n2w = -n2w;
 
+			// A common scale preserves directions without mistaking small model units for zero-length normals.
+			auto scale = MaxElementAbs(n2w);
+			if (scale != 0.0f)
+				n2w /= scale;
+
 			return n2w;
 		}
 
