@@ -69,17 +69,19 @@ bool OceanBoxHidden(float3 centre, float3 half_size)
 }
 
 // Generate one vertex of the opaque curtain that closes the water against the domain wall. 'curtain_id' counts from the first curtain vertex.
-// Even IDs are on the wave surface and odd IDs are on the domain floor. Segments crowd towards the wall nearest the camera, where they are seen largest.
+// Even IDs are on the wave surface and odd IDs are on the domain floor. Segments follow the lattice's spacing along the wall (see OceanCurtainArc).
 View3DForwardVertexOut CurtainVertex(uint curtain_id, float central_extent, float warp_power, float half_cells)
 {
-	// Place the segment on the wall. 'u' runs over [-1, 1) around the wall, starting and ending opposite the camera.
+	// Place the segment on the wall. 'u' runs over [-1, 1) around the wall, starting and ending opposite the camera, and its size is the
+	// fraction of that half of the wall between the segment and the wall point nearest the camera.
 	float3 camera = g_ocean.camera_time.xyz;
 	float domain_radius = g_ocean.level_radii.y;
 	float u = 2.0f * float(curtain_id >> 1) / float(OceanCurtainSegments) - 1.0f;
 	float nearest_angle = any(abs(camera.xy) > 1.0e-6f) ? atan2(camera.y, camera.x) : 0.0f;
+	float arc = OceanCurtainArc(abs(u), length(camera.xy), domain_radius, central_extent, g_ocean.level_radii.z, warp_power, half_cells);
 	float sine;
 	float cosine;
-	sincos(nearest_angle + 3.141592653589793f * u * abs(u), sine, cosine);
+	sincos(nearest_angle + sign(u) * arc / domain_radius, sine, cosine);
 	float2 wall_dir = float2(cosine, sine);
 	float2 world_xy = domain_radius * wall_dir;
 

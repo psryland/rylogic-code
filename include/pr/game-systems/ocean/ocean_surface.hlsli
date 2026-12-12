@@ -41,9 +41,10 @@ static const uint OceanFlagFoam = 4;
 // Draw the ripple strength as colour instead of the shaded water: blue for calm, green for a fresh breeze (8 m/s), and red for twice its roughness or more.
 static const uint OceanFlagShowRippleStrength = 8;
 
-// Number of quads in the opaque curtain that closes the water against the domain wall, from the wave surface down to the domain floor.
+// Number of quads in the opaque curtain that closes the water against the domain wall, from the wave surface down to the domain floor. The
+// segments are shared along the wall in proportion to the lattice's own spacing there (see OceanCurtainArc).
 // Curtain vertex IDs follow the lattice's, as top and bottom pairs ordered anticlockwise from above.
-static const uint OceanCurtainSegments = 8192;
+static const uint OceanCurtainSegments = 2048;
 
 // The exclusion volume selection bit that hides the drawn water. No water is drawn inside a volume whose mask has this bit (see
 // pr/geometry/exclusion_volumes.hlsli for the meaning of the mask).
@@ -141,9 +142,8 @@ odr float OceanRingSpacing(float unit_radius, float central_extent, float outer_
 	return (central_extent + (outer_radius - central_extent) * warp_power * pow(max(unit_radius, 1.0e-6f), warp_power - 1.0f)) / half_cells;
 }
 
-// Return the ring spacing (m) at 'distance' metres from the camera. Rings beyond the outer radius take the outermost ring's spacing.
-// Points on the domain wall use this, so they get the same waves whether they are on the curtain or on the surface's edge.
-odr float OceanSpacingAtDistance(float distance, float central_extent, float outer_radius, float warp_power, float half_cells)
+// Return the unit radius of the ring at 'distance' metres from the camera. Distances beyond the outer radius give the outermost ring, 1.
+odr float OceanUnitRadiusAtDistance(float distance, float central_extent, float outer_radius, float warp_power)
 {
 	// The ring radius grows steadily with the unit radius, so halving the bracket each step finds the ring at 'distance'.
 	float lo = 0.0f;
@@ -157,7 +157,52 @@ odr float OceanSpacingAtDistance(float distance, float central_extent, float out
 		else
 			hi = mid;
 	}
-	return OceanRingSpacing(0.5f * (lo + hi), central_extent, outer_radius, warp_power, half_cells);
+	return 0.5f * (lo + hi);
+}
+
+// Return the ring spacing (m) at 'distance' metres from the camera. Rings beyond the outer radius take the outermost ring's spacing.
+// Points on the domain wall use this, so they get the same waves whether they are on the curtain or on the surface's edge.
+odr float OceanSpacingAtDistance(float distance, float central_extent, float outer_radius, float warp_power, float half_cells)
+{
+	// Find the ring at 'distance' and use its spacing.
+	float unit_radius = OceanUnitRadiusAtDistance(distance, central_extent, outer_radius, warp_power);
+	return OceanRingSpacing(unit_radius, central_extent, outer_radius, warp_power, half_cells);
+}
+
+// Return the arc length (m) along the domain wall, from the wall point nearest the camera, of the curtain segment edge at 'fraction' in [0, 1]
+// of one half of the wall. Each half of the wall is shared among its segments in proportion to the lattice rings that a point moving along it
+// crosses, so the curtain's top is about as finely spaced as the surface's edge beside it: fine near the camera and coarse far from it.
+// 'camera_radius' is the camera's horizontal distance from the domain centre.
+odr float OceanCurtainArc(float fraction, float camera_radius, float domain_radius, float central_extent, float outer_radius, float warp_power, float half_cells)
+{
+	// A wall point at arc length 's' from the nearest point is 'd' from the camera, where d^2 = d0^2 + (c / R) * chord^2. Near the camera the
+	// chord is close to the arc, so 'd' is close to the larger of 'd0' and 'k * s', with k = sqrt(c / R). That estimate of the distance gives
+	// three parts along the wall, each with a simple count of rings crossed: a part at the constant distance 'd0', a part where the distance
+	// grows as 'k * s' up to the outer radius, and a part beyond the outer radius, where the ring spacing is constant.
+	float half_arc = 3.141592653589793f * domain_radius;
+	float d0 = abs(domain_radius - camera_radius);
+	float k = sqrt(camera_radius / domain_radius);
+	float arc_a = k * half_arc > d0 ? d0 / k : half_arc;
+	float arc_b = k * half_arc > max(d0, outer_radius) ? max(d0, outer_radius) / k : half_arc;
+	float t0 = OceanUnitRadiusAtDistance(d0, central_extent, outer_radius, warp_power);
+	float t1 = OceanUnitRadiusAtDistance(k * arc_b, central_extent, outer_radius, warp_power);
+	float spacing_near = OceanRingSpacing(t0, central_extent, outer_radius, warp_power, half_cells);
+	float spacing_far = OceanRingSpacing(1.0f, central_extent, outer_radius, warp_power, half_cells);
+
+	// Count the rings crossed in each part. In the middle part the distance is 'k * s', so the rings crossed are the change in the unit radius
+	// times 'half_cells / k'.
+	float count_a = arc_a / spacing_near;
+	float count_b = arc_b > arc_a ? (t1 - t0) * half_cells / k : 0.0f;
+	float count_c = (half_arc - arc_b) / spacing_far;
+
+	// Find the arc length at which the crossed rings reach this fraction of the total.
+	float n = fraction * (count_a + count_b + count_c);
+	if (n <= count_a)
+		return n * spacing_near;
+	if (n <= count_a + count_b)
+		return OceanRingRadius(t0 + (n - count_a) * k / half_cells, central_extent, outer_radius, warp_power) / k;
+
+	return arc_b + (n - count_a - count_b) * spacing_far;
 }
 
 // Return the wave weight at 'radius' metres from the camera. Waves fade out over the last 30% of the wave radius, so the far surface is flat.
