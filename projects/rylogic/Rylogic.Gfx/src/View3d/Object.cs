@@ -796,6 +796,7 @@ namespace Rylogic.Gfx
 			/// <summary>
 			/// Replace the shader overlays for 'step' in this object's instance material override with 'shader'. Only this object changes, as for
 			/// MaterialOverrideNormalMapSet. A procedural shader must be created for 'step' and may only replace the PBR forward pixel shaders.
+			/// Buffered models, including GPU-generated vertex buffers, are supported. ProceduralVertexId models are rejected without changing their material.
 			/// ProceduralConstantsSet and the other procedural setters on this object also reach the shader.
 			/// </summary>
 			public void MaterialOverrideShaderSet(ERenderStep step, IntPtr shader, string? name = null, int index = 0)
@@ -807,7 +808,10 @@ namespace Rylogic.Gfx
 				View3D_ObjectMaterialOverrideShaderSet(Handle, step, shader, name, index);
 			}
 
-			/// <summary>Remove the shader overlays for 'step' from this object's instance material override. Only this object changes.</summary>
+			/// <summary>
+			/// Remove the shader overlays for 'step' from this object's instance material override. Only this object changes.
+			/// The vertex-source restrictions of MaterialOverrideShaderSet also apply.
+			/// </summary>
 			public void MaterialOverrideShaderClear(ERenderStep step, string? name = null, int index = 0)
 			{
 				// A null shader removes the step's overlays.

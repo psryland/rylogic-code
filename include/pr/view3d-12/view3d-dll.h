@@ -2854,8 +2854,9 @@ extern "C"
 
 	// Replace the shader overlays for 'step' in an object's instance material override with 'shader', or remove them when 'shader' is null.
 	// The override is created and shared as described for View3D_ObjectMaterialOverrideNormalMapSet. A procedural shader must be created for 'step'
-	// and may only replace the PBR forward pixel shaders, which suits any vertex source. View3D_ObjectProceduralConstantsSet and the other
-	// procedural setters on the object also reach this shader.
+	// and may only replace the PBR forward pixel shaders. Buffered models, including GPU-generated vertex buffers, are supported.
+	// ProceduralVertexId models are rejected before their material changes. View3D_ObjectProceduralConstantsSet and the other procedural
+	// setters on the object also reach this shader.
 	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(pr::view3d::Object object, pr::view3d::ERenderStep step, pr::view3d::Shader shader, char const* name, int index);
 
 	// Set or remove the tint mask of a nugget, promoting the nugget to a PBR material if needed. The mask is sampled with the nugget's first

@@ -913,6 +913,16 @@ namespace pr::rdr12::ldraw
 			if (obj->m_model == nullptr)
 				return true;
 
+			// Replacing a whole step's overlays would discard the shader that generates a procedural model's vertices.
+			switch (obj->m_model->m_vertex_source)
+			{
+				case EVertexSource::Buffer: break;
+				case EVertexSource::ProceduralVertexId:
+					throw std::invalid_argument("Material override shaders do not support ProceduralVertexId models");
+				default:
+					throw std::invalid_argument("Unsupported material override vertex source");
+			}
+
 			EditMaterialOverride(obj, index, [=](MaterialPBR& material)
 			{
 				// Remove the step's existing overlays so the new shader is the only one, then add it unless the step is being cleared.

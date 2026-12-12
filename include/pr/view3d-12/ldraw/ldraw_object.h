@@ -277,7 +277,8 @@ namespace pr::rdr12::ldraw
 
 		// Replace the shader overlays for 'step' in this object's instance material override with 'shader', or remove them when 'shader' is null.
 		// The override starts as described for MaterialOverrideNormalMap. A procedural shader must be declared for 'step', must not replace the
-		// vertex shader, and may only replace the PBR forward pixel family.
+		// vertex shader, and may only replace the PBR forward pixel family. ProceduralVertexId models are rejected before their material changes;
+		// buffered models, including GPU-generated vertex buffers, are supported.
 		void MaterialOverrideShader(ERenderStep step, Shader* shader, char const* name, int index);
 
 		// Get/Set the group tint of this object or child objects matching 'name' (see Apply)

@@ -59,6 +59,50 @@ namespace render_tests
 		fixture.m_errors.clear();
 		Require(View3D_ObjectProceduralBufferGet(object, 0) == model_buffer, "Clearing the override changed its sibling");
 		fixture.CheckErrors();
+
+		// A generated triangle must keep its vertex shader when a surface-only override is set or cleared.
+		fixture.Clear();
+		constants.m_positions[0] = {-40, -40, -10, 1};
+		constants.m_positions[1] = {40, -40, -10, 1};
+		constants.m_positions[2] = {0, 40, -10, 1};
+		constants.m_colour = {0, 1, 0, 1};
+		auto vertex_shader = ProceduralVertexShader(api::ERenderStep::ForwardRender, compiled::procedural_vertex_forward, sizeof(compiled::procedural_vertex_forward), constants);
+		Require(vertex_shader != nullptr, "Override rejection vertex shader creation failed");
+		fixture.m_shaders.push_back(vertex_shader);
+		auto placeholder = api::Vertex{};
+		uint32_t indices[] = {70000, 70001, 70002};
+		auto nugget = api::Nugget{
+			.m_topo = api::ETopo::TriList,
+			.m_geom = api::EGeom::Vert,
+			.m_v1 = 1,
+			.m_cull_mode = api::ECullMode::None,
+			.m_tint = 0xFFFFFFFF,
+		};
+		nugget.m_shaders[0] = {vertex_shader, api::ERenderStep::ForwardRender, 0};
+		auto object_options = api::ObjectCreateOptions{
+			.m_struct_size = sizeof(api::ObjectCreateOptions),
+			.m_version = api::ObjectCreateOptions::CurrentVersion,
+			.m_vertex_source = api::EVertexSource::ProceduralVertexId,
+			.m_vcount_logical = 70003,
+			.m_bbox = {{0, 0, -10, 1}, {40, 40, 0, 0}},
+		};
+		auto generated = View3D_ObjectCreateU32("OverrideRejection", 0xFFFFFFFF, 1, 3, 1, &placeholder, indices, &nugget, object_options, GUID{});
+		Require(generated != nullptr, "Override rejection object creation failed");
+		fixture.m_objects.push_back(generated);
+		View3D_WindowAddObject(fixture.m_window, generated);
+		auto baseline = fixture.Image();
+		Expect(baseline, 0, 1, 0);
+		fixture.CheckErrors();
+		for (auto shader : {instance_shader, api::Shader{}})
+		{
+			// The public boundary must report rejection before publishing a material copy or discarding its generating shader.
+			View3D_ObjectMaterialOverrideShaderSet(generated, api::ERenderStep::ForwardRender, shader, nullptr, 0);
+			Require(!fixture.m_errors.empty() && fixture.m_errors.back().find("ProceduralVertexId") != std::string::npos, "Procedural vertex-source override was not rejected");
+			fixture.m_errors.clear();
+			Require(generated->m_material == nullptr, "Rejected override changed the instance material");
+			Require(ImageDifference(baseline, fixture.Image()) == 0, "Rejected override changed generated rendering");
+			fixture.CheckErrors();
+		}
 		fixture.CheckDebugLayer();
 	}
 
