@@ -2282,6 +2282,23 @@ namespace pr::rdr12
 		Invalidate();
 	}
 
+	// Get/Set the height limit of the wetness
+	v2 V3dWindow::WetnessCeiling() const
+	{
+		return m_scene.m_wetness_ceiling;
+	}
+	void V3dWindow::WetnessCeiling(v2 ceiling)
+	{
+		// The shaders divide by the blend distance, so it must be positive
+		if (!IsFinite(ceiling.x) || !IsFinite(ceiling.y) || !(ceiling.y > 0.0f))
+			throw std::runtime_error("The wetness ceiling must be a finite height with a positive blend distance");
+		if (ceiling.x == m_scene.m_wetness_ceiling.x && ceiling.y == m_scene.m_wetness_ceiling.y)
+			return;
+
+		m_scene.m_wetness_ceiling = ceiling;
+		Invalidate();
+	}
+
 	// Get/Set the world-space plane whose surfaces reflect the rendered scene
 	v4 V3dWindow::ReflectionPlane() const
 	{

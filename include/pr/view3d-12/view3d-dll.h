@@ -731,6 +731,7 @@ namespace pr
 		// 'm_clip_plane' (finite) is a world plane (xyz = normal, w = offset); drops where dot(xyz, p) + w < 0 are not drawn. A zero plane hides none.
 		// 'm_intensity' in [0,1] is how hard it rains (0 = none, 1 = a heavy downpour). 'm_opacity' in [0,1] is the most a single streak covers.
 		// 'm_streak_time' (> 0, seconds) is the streak exposure time. 'm_drop_width' (> 0) is a drop's width in world units at full intensity.
+		// 'm_sway' (>= 0) is how far each drop sways across its fall, in world units, and 'm_sway_period' (> 0, seconds) is the time for one sway.
 		// 'm_time' (finite, seconds) is the caller's clock; drops move by its change between updates, so a slow clock gives slow-motion rain.
 		struct RainSettings
 		{
@@ -743,6 +744,8 @@ namespace pr
 			float m_opacity = 0.25f;
 			float m_streak_time = 0.02f;
 			float m_drop_width = 0.0015f;
+			float m_sway = 0.0f;
+			float m_sway_period = 3.0f;
 			double m_time = 0.0;
 		};
 
@@ -2086,6 +2089,11 @@ extern "C"
 	// Get/Set the world-space unit direction (w = 0) that surfaces face to be fully wet. The default is +Z.
 	VIEW3D_API pr::view3d::Vec4 __stdcall View3D_WindowWetnessUpGet(pr::view3d::Window window);
 	VIEW3D_API void __stdcall View3D_WindowWetnessUpSet(pr::view3d::Window window, pr::view3d::Vec4 up);
+
+	// Get/Set the height limit of the window's wetness: x = the height along the wetness up direction at and below which surfaces are fully wet,
+	// y = the distance above it (> 0) over which wetness fades to dry. The default has no limit.
+	VIEW3D_API pr::view3d::Vec2 __stdcall View3D_WindowWetnessCeilingGet(pr::view3d::Window window);
+	VIEW3D_API void __stdcall View3D_WindowWetnessCeilingSet(pr::view3d::Window window, pr::view3d::Vec2 ceiling);
 
 	// Get/Set the world-space plane whose surfaces reflect the rendered scene, as (unit normal xyz, distance w along the normal). Shaders that opt in
 	// reflect the opaque scene visible on screen and fall back to the environment map where it has no data. Zero (the default) disables it.

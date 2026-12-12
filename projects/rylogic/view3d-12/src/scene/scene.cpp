@@ -53,6 +53,7 @@ namespace pr::rdr12
 		, m_global_envmap_parallax_bounds(BBox::Reset())
 		, m_wetness(0.0f)
 		, m_wetness_up(v4::ZAxis())
+		, m_wetness_ceiling(std::numeric_limits<float>::max(), 1.0f)
 		, m_reflection_plane(v4::Zero())
 		, m_reflection_min_population_radius(0.0f)
 		, m_reflection_resolution_scale(1.0f)

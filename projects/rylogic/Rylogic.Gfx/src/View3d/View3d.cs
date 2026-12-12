@@ -2246,6 +2246,8 @@ namespace Rylogic.Gfx
 		[DllImport(Dll)] private static extern void View3D_WindowWetnessSet(HWindow window, float wetness);
 		[DllImport(Dll)] private static extern v4 View3D_WindowWetnessUpGet(HWindow window);
 		[DllImport(Dll)] private static extern void View3D_WindowWetnessUpSet(HWindow window, v4 up);
+		[DllImport(Dll)] private static extern v2 View3D_WindowWetnessCeilingGet(HWindow window);
+		[DllImport(Dll)] private static extern void View3D_WindowWetnessCeilingSet(HWindow window, v2 ceiling);
 		[DllImport(Dll)] private static extern v4 View3D_WindowReflectionPlaneGet(HWindow window);
 		[DllImport(Dll)] private static extern void View3D_WindowReflectionPlaneSet(HWindow window, v4 plane);
 		[DllImport(Dll)] private static extern float View3D_WindowReflectionMinPopulationRadiusGet(HWindow window);

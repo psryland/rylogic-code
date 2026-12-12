@@ -460,6 +460,11 @@ namespace pr::rdr12
 		v4 WetnessUp() const;
 		void WetnessUp(v4 const& up);
 
+		// Get/Set the height limit of the wetness: x = the height along 'WetnessUp' at and below which surfaces are fully wet, y = the distance above it
+		// over which wetness fades to dry. The default has no limit.
+		v2 WetnessCeiling() const;
+		void WetnessCeiling(v2 ceiling);
+
 		// Get/Set the world-space plane whose surfaces reflect the rendered scene, as (unit normal, distance along the normal). Shaders that opt in
 		// reflect the opaque scene visible on screen and fall back to the environment map where it has no data. Zero (the default) disables it.
 		v4 ReflectionPlane() const;
