@@ -104,12 +104,6 @@ namespace pr
 		cgltf_node_transform_local(node, mat);
 		return ToM4x4(mat);
 	}
-	inline m4x4 NodeWorldTransform(cgltf_node const* node)
-	{
-		cgltf_float mat[16];
-		cgltf_node_transform_world(node, mat);
-		return ToM4x4(mat);
-	}
 	inline geometry::ETopo ToETopo(cgltf_primitive_type type)
 	{
 		using namespace pr::geometry;
@@ -628,9 +622,13 @@ namespace pr::geometry::gltf
 						if (mesh_parent == nullptr) mesh_parent = p;
 						++level;
 					}
-					auto o2p = mesh_parent == nullptr
-						? NodeWorldTransform(node)
-						: Invert(NodeWorldTransform(mesh_parent)) * NodeWorldTransform(node);
+					// Compose only the local path to the mesh parent; its world transform can be singular for a valid zero scale.
+					auto o2p = NodeLocalTransform(node);
+					for (auto p = node->parent; p != mesh_parent; p = p->parent)
+					{
+						// Intermediate non-mesh nodes contribute their transforms without including the mesh parent's own transform.
+						o2p = NodeLocalTransform(p) * o2p;
+					}
 
 					mesh_tree.push_back(MeshTree{
 						.m_o2p = o2p,
