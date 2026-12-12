@@ -2764,17 +2764,46 @@ namespace pr::geometry::p3d
 		}
 	}
 
-	// Write the p3d file as code. Child meshes are written after their parents. Mesh transforms are not written.
+	namespace impl
+	{
+		// Return a normal-direction transform that also handles flattened mesh transforms.
+		inline m3x3 NormalToWorld(m4x4 const& o2w)
+		{
+			// Crossed basis columns give the inverse-transpose direction without dividing by a possibly zero determinant.
+			auto n2w = m3x3{ Cross(o2w.y.xyz, o2w.z.xyz), Cross(o2w.z.xyz, o2w.x.xyz), Cross(o2w.x.xyz, o2w.y.xyz) };
+			if (Dot(o2w.x.xyz, n2w.x) < 0.0f)
+				n2w = -n2w;
+
+			return n2w;
+		}
+
+		// Visit flat-export meshes in parent-first order with their accumulated model-space transforms.
+		template <typename Func> void ForEachExportMesh(MeshCont const& meshes, m4x4 const& p2w, Func const& func)
+		{
+			// Preserve parent transforms even when a mesh contains no exportable geometry.
+			for (auto const& mesh : meshes)
+			{
+				auto o2w = p2w * mesh.m_o2p;
+				func(mesh, o2w);
+				ForEachExportMesh(mesh.m_children, o2w, func);
+			}
+		}
+	}
+
+	// Write flat C++ geometry in parent-first order, baking hierarchy transforms into positions, normals, and bounds.
 	template <typename TOut> void WriteAsCode(TOut& out, File const& file, char const* indent = "")
 	{
+		// Flatten the hierarchy without copying or changing the source meshes.
 		std::string ind = indent;
-		std::vector<Mesh const*> meshes;
-		ForEachMesh(file.m_scene.m_meshes, [&](Mesh const& mesh) { meshes.push_back(&mesh); });
-		for (auto mesh_ptr : meshes)
+		impl::ForEachExportMesh(file.m_scene.m_meshes, m4x4::Identity(), [&](Mesh const& mesh, m4x4 const& o2w)
 		{
-			auto const& mesh = *mesh_ptr;
+			// Empty parents still contribute their transforms to descendant meshes.
 			if (mesh.vcount() == 0)
-				continue;
+				return;
+
+			// Keep normals perpendicular under nonuniform scaling, including flattened meshes.
+			auto n2w = impl::NormalToWorld(o2w);
+			auto bbox = BBox::Reset();
 
 			// Mesh name
 			out << "// " << mesh.m_name << "\n";
@@ -2786,10 +2815,11 @@ namespace pr::geometry::p3d
 			ind.push_back('\t');
 			for (auto const& vert : mesh.fat_verts())
 			{
-				auto p = vert.m_vert;
+				auto p = o2w * vert.m_vert;
 				auto c = vert.m_diff;
-				auto n = vert.m_norm;
+				auto n = Normalise(n2w * vert.m_norm.xyz, v3::Zero());
 				auto t = vert.m_tex0;
+				Grow(bbox, p);
 				out << ind
 					<< "{"
 					<< Fmt("{%+ff, %+ff, %+ff, 1.0f}, ", p.x, p.y, p.z)
@@ -2854,31 +2884,32 @@ namespace pr::geometry::p3d
 			out << ind << "static pr::BBox const bbox =\n";
 			out << ind << "{\n";
 			ind.push_back('\t');
-			out << ind << Fmt("{%+ff, %+ff, %+ff, 1.0f},\n", mesh.m_bbox.m_centre.x, mesh.m_bbox.m_centre.y, mesh.m_bbox.m_centre.z);
-			out << ind << Fmt("{%+ff, %+ff, %+ff, 0.0f},\n", mesh.m_bbox.m_radius.x, mesh.m_bbox.m_radius.y, mesh.m_bbox.m_radius.z);
+			out << ind << Fmt("{%+ff, %+ff, %+ff, 1.0f},\n", bbox.m_centre.x, bbox.m_centre.y, bbox.m_centre.z);
+			out << ind << Fmt("{%+ff, %+ff, %+ff, 0.0f},\n", bbox.m_radius.x, bbox.m_radius.y, bbox.m_radius.z);
 			ind.pop_back();
 			out << ind << "}\n";
 			out << ind << "#pragma endregion\n";
-		}
+		});
 	}
 	
-	// Write the p3d file as ldr script. Child meshes are written after their parents. Mesh transforms are not written.
+	// Write flat LDraw geometry in parent-first order, baking hierarchy transforms into positions and normals.
 	template <typename TOut> void WriteAsScript(TOut& out, File const& file, char const* indent = "")
 	{
+		// Emit one flat group while retaining each mesh's accumulated transform.
 		auto ind = std::string{ indent };
 
 		out << ind << "*Group {\n";
 		ind.push_back('\t');
 
 		// Add a *Mesh for each mesh in the scene
-		std::vector<Mesh const*> meshes;
-		ForEachMesh(file.m_scene.m_meshes, [&](Mesh const& mesh) { meshes.push_back(&mesh); });
-		for (auto mesh_ptr : meshes)
+		impl::ForEachExportMesh(file.m_scene.m_meshes, m4x4::Identity(), [&](Mesh const& mesh, m4x4 const& o2w)
 		{
 			// No geometry in the mesh, skip...
-			auto const& mesh = *mesh_ptr;
 			if (mesh.m_nugget.empty())
-				continue;
+				return;
+
+			// Match the normal transform used by the C++ flat export.
+			auto n2w = impl::NormalToWorld(o2w);
 
 			// Mesh
 			out << ind << "*Mesh " << mesh.m_name << " {\n";
@@ -2892,7 +2923,7 @@ namespace pr::geometry::p3d
 
 				for (int i = 0, iend = s_cast<int>(mesh.vcount()); i != iend; ++i)
 				{
-					auto& vert = mesh.m_vert[i];
+					auto vert = o2w * static_cast<v4>(mesh.m_vert[i]);
 					out << ind << FmtS("%f %f %f\n", vert.x, vert.y, vert.z);
 				}
 
@@ -2924,7 +2955,7 @@ namespace pr::geometry::p3d
 
 				for (int i = 0, iend = s_cast<int>(mesh.vcount()); i != iend; ++i)
 				{
-					auto& norm = mesh.m_norm[i];
+					auto norm = Normalise(n2w * mesh.m_norm[i].xyz, v3::Zero());
 					out << ind << FmtS("%f %f %f\n", norm.x, norm.y, norm.z);
 				}
 
@@ -2977,7 +3008,7 @@ namespace pr::geometry::p3d
 
 			ind.pop_back();
 			out << ind << "}\n";
-		}
+		});
 
 		ind.pop_back();
 		out << ind << "}\n";
