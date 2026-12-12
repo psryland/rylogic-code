@@ -326,6 +326,20 @@ namespace render_tests
 		check(api::Vec4{0, 0, 1, 0}, 0.35f, "Wet surface with an environment map was not darkened");
 		View3D_WindowEnvMapSet(fixture.m_window, nullptr);
 
+		// The plane is at height -50. It is fully wet at the ceiling, half wet halfway through the blend above it, and dry beyond the blend.
+		auto check_ceiling = [&](float height, float expected_scale, char const* message)
+		{
+			// Only the ceiling height changes between cases; the blend is 5.
+			View3D_WindowWetnessCeilingSet(fixture.m_window, api::Vec2{height, 5.0f});
+			fixture.CheckErrors();
+			Require(std::abs(red() / dry - expected_scale) < 0.03f, message);
+		};
+		check_ceiling(-50.0f, 0.35f, "Surface at the wetness ceiling was not fully wet");
+		check_ceiling(-52.5f, 0.675f, "Surface halfway through the ceiling blend was not half wet");
+		check_ceiling(-60.0f, 1.0f, "Surface above the wetness ceiling was not dry");
+		Require(View3D_WindowWetnessCeilingGet(fixture.m_window).x == -60.0f, "Wetness ceiling did not round-trip");
+		View3D_WindowWetnessCeilingSet(fixture.m_window, api::Vec2{std::numeric_limits<float>::max(), 1.0f});
+
 		// Drying the scene restores the plain material.
 		View3D_WindowWetnessSet(fixture.m_window, 0.0f);
 		fixture.CheckErrors();

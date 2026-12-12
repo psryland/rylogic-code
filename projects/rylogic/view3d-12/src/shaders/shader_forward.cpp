@@ -178,6 +178,7 @@ namespace pr::rdr12::shaders
 		SetEnvMapConstants(cb0.env_map, scene.m_global_envmap.get(), scene.m_global_envmap_prev.get(), scene.m_global_envmap_blend, scene.m_global_envmap_parallax_bounds);
 		cb0.output = v4(scene.wnd().m_dither_amount, scene.wnd().m_alpha_kbuffer.m_alpha_rt_attrs != nullptr ? 1.f : 0.f, 0, 0);
 		cb0.wetness = v4(scene.m_wetness_up.xyz, scene.m_wetness);
+		cb0.wetness_ceiling = v4(scene.m_wetness_ceiling.x, scene.m_wetness_ceiling.y, 0, 0);
 		if (m_sky_history != nullptr)
 			cb0.sky_history = *m_sky_history;
 		if (m_reflection_plane != nullptr)

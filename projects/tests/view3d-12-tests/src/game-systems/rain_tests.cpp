@@ -114,6 +114,11 @@ namespace render_tests
 		bad.m_clip_plane = api::Vec4{ 0, 0, 1, std::numeric_limits<float>::infinity() };
 		expect_rejected(View3D_ObjectUpdateRain(rain, bad), "Rain with a non-finite clip plane was accepted");
 		bad = settings;
+		bad.m_sway = -0.1f;
+		expect_rejected(View3D_ObjectUpdateRain(rain, bad), "Rain with a negative sway was accepted");
+		bad = settings;
+		bad.m_sway_period = 0.0f;
+		expect_rejected(View3D_ObjectUpdateRain(rain, bad), "Rain with no sway period was accepted");		bad = settings;
 		bad.m_streak_time = 0.0f;
 		expect_rejected(View3D_ObjectCreateRain("BadRain", bad, nullptr) == nullptr ? FALSE : TRUE, "Rain with no streak time was created");
 		expect_rejected(View3D_ObjectUpdateRain(quad, settings), "A rain update of a non-rain object was accepted");

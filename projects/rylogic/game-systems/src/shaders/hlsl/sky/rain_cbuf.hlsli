@@ -49,6 +49,10 @@ struct CBufRain //:reg(b3)
 	// Per speed class: the drops' velocity relative to the camera, in world units per second.
 	float4 velocity[PR_RAIN_SPEED_CLASSES];
 
+	// The sway's two axes across the fall direction, each scaled by the sway distance in world units. Zero axes mean no sway.
+	float4 sway_x;
+	float4 sway_y;
+
 	// The rain intensity in [0,1], the streak exposure time in seconds, the drop's half width in world units, and the smallest drawn width in pixels.
 	float intensity;
 	float streak_time;
@@ -58,8 +62,10 @@ struct CBufRain //:reg(b3)
 	// The longest drawn streak, in world units, and the length of a streak for a drop falling at the base fall speed seen by a still camera.
 	float max_length;
 	float ref_length;
-	float pad1;
-	float pad2;
+
+	// The sway's angle now, in radians in [0, 2pi), and its rate in radians per second.
+	float sway_angle;
+	float sway_rate;
 };
 
 #ifdef __cplusplus
