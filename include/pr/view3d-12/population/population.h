@@ -226,7 +226,7 @@ namespace pr::rdr12
 		int64_t m_instances_tested;                  // Live instance slots tested by the GPU.
 		int64_t m_entries_emitted;                   // Visible list entries written. An instance in a LOD transition writes two.
 		int64_t m_entries_per_lod[PopulationMaxLods]; // Visible list entries of each LOD, summed over prototypes.
-		int64_t m_indirect_draws;                    // Indirect draw records ((prototype, LOD, nugget) triples) of the view.
+		int64_t m_indirect_draws;                    // Indirect draw records of the view; steady and dithered lists split when their shaders differ.
 		int64_t m_live_count_violations;             // Visible blocks whose GPU live count exceeded their capacity.
 	};
 
