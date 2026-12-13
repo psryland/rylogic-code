@@ -80,7 +80,7 @@ namespace pr::rdr12
 			auto& pipeline = GetVertexGeneratorPipeline(generators, factory.d3d(), bytecode, !input.empty());
 			auto cbuf = factory.UploadBuffer().Alloc(s_cast<int>(constants.size()), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 			std::memcpy(cbuf.m_mem + cbuf.m_ofs, constants.data(), constants.size());
-			auto const input_alloc = !input.empty() ? std::optional(factory.UploadBuffer().Alloc(s_cast<int>(input.size()), 16)) : std::nullopt;
+			auto const input_alloc = !input.empty() ? std::optional(factory.UploadBuffer().Alloc(s_cast<int64_t>(input.size()), 16)) : std::nullopt;
 			if (input_alloc)
 				std::memcpy(input_alloc->m_mem + input_alloc->m_ofs, input.data(), input.size());
 
