@@ -183,8 +183,8 @@ void CanonicalisePair(
 void LoadPair(uint pair_index, out_(GpuCollisionPair) pair, out_(GpuShape) shape_a, out_(GpuShape) shape_b, out_(float4x4) a2w, out_(float4x4) b2w)
 {
 	pair = g_pairs[pair_index];
-	shape_a = g_shapes[pair.shape_idx_a];
-	shape_b = g_shapes[pair.shape_idx_b];
+	shape_a = ShapeInstance(g_shapes[pair.shape_idx_a], pair.scale_a);
+	shape_b = ShapeInstance(g_shapes[pair.shape_idx_b], pair.scale_b);
 	a2w = Identity4x4();
 	b2w = pair.b2a;
 }
@@ -206,7 +206,7 @@ void StoreContact(in_(GpuCollisionPair) pair, in_(GpuShape) shape_a, in_(GpuShap
 		contact.manifold[i] = col.manifold[i];
 		contact.friction_impulses[i] = float4(0, 0, 0, 0);
 	}
-	contact.angular_impulse = float4(0, 0, 0, 0);
+	contact.angular_impulse = float3(0, 0, 0);
 	contact.b2a = pair.b2a;
 	contact.body_idx_a = pair.body_idx_a;
 	contact.body_idx_b = pair.body_idx_b;
@@ -220,7 +220,9 @@ void StoreContact(in_(GpuCollisionPair) pair, in_(GpuShape) shape_a, in_(GpuShap
 	contact.child_idx_b = pair.child_idx_b;
 	contact.approach_speed = 0;
 	contact.bias_impulse = 0;
-	contact.pad3 = 0;
+	// The normal is stored in A's body frame. Transform it back to B before testing that leaf's support direction.
+	contact.rolling_radius_a = ContactRollingRadius(shape_a, col.axis.xyz);
+	contact.rolling_radius_b = ContactRollingRadius(shape_b, mul((float3x3)pair.b2a, -col.axis.xyz));
 	g_contacts[slot] = contact;
 }
 

@@ -33,9 +33,12 @@ RWStructuredBuffer<GpuSleepIslandStats> resource(g_sleep_stats, u3);
 StructuredBuffer<GpuRigidBody> resource(g_bodies, t0);
 StructuredBuffer<GpuCollisionCounters> resource(g_counters, t1);
 StructuredBuffer<GpuResolveContact> resource(g_contacts, t2);
+StructuredBuffer<BBox> resource(g_aabb_box, t3);
+StructuredBuffer<int> resource(g_sleep_island_members, t4);
 
-// Sleeping is split into two GPU stages. 'CSDisturbIslands' runs before broadphase and conservatively marks existing sleeping islands whose bounding
-// boxes overlap awake bodies. The update kernels run after narrowphase/resolve, using real contacts to build the next set of islands.
+// Sleeping is split into two GPU stages. 'CSDisturbIslands' runs before broadphase and marks existing sleeping islands that have a member whose bounding
+// box overlaps an awake body's bounding box. These are the same boxes that broadphase pairs on, so any awake-sleeper broadphase pair belongs to a
+// disturbed island. The update kernels run after narrowphase/resolve, using real contacts to build the next set of islands.
 static const int SleepIslandNoId = 2147483647;
 
 // True if 'body' is dynamic (ie can go to sleep) as opposed to static (never sleeps)
@@ -142,8 +145,8 @@ void CSDisturbIslands(int3 dtid : SV_DispatchThreadID)
 	if (g.sleeping_enabled == 0 || g.island_count == 0)
 		return;
 
-	// One thread tests one awake-body/existing-sleeping-island pair. This is deliberately conservative: a disturbed island is allowed to enter
-	// broadphase, but the island only becomes awake later if narrowphase/resolve finds real contact.
+	// One thread tests one awake-body/existing-sleeping-island pair. A disturbed island is allowed to enter broadphase, but the island only becomes
+	// awake later if narrowphase/resolve finds real contact.
 	int pair_idx = dtid.x;
 	int pair_count = g.body_count * g.island_count;
 	if (pair_idx >= pair_count)
@@ -162,11 +165,25 @@ void CSDisturbIslands(int3 dtid : SV_DispatchThreadID)
 	if (!AllSet(island.flags, GpuSleepIslandFlags_Valid | GpuSleepIslandFlags_Sleeping))
 		return;
 
-	BBox body_bbox_ws = body.os_bbox.Transform(body.o2w);
+	// The island box contains every member's box, so a miss here rejects the whole island without visiting its members.
+	BBox body_bbox_ws = g_aabb_box[body_idx];
 	if (!body_bbox_ws.IsIntersection(island.bbox_ws))
 		return;
 
-	InterlockedOr(g_sleep_islands[island_idx].flags, GpuSleepIslandFlags_Disturbed);
+	// The island is disturbed only if a member's own box overlaps the awake body, using the same box and filter tests as broadphase.
+	// Testing members individually stops a large or spread-out island being disturbed by a body that only overlaps the gaps between its members.
+	for (uint i = 0; i != island.body_count; ++i)
+	{
+		int member_idx = g_sleep_island_members[island.member_offset + i];
+		GpuRigidBody member = g_bodies[member_idx];
+		if (!CollisionFilterPasses(body.collision_layer, body.collision_mask, member.collision_layer, member.collision_mask))
+			continue;
+		if (!g_aabb_box[member_idx].IsIntersection(body_bbox_ws))
+			continue;
+
+		InterlockedOr(g_sleep_islands[island_idx].flags, GpuSleepIslandFlags_Disturbed);
+		return;
+	}
 }
 
 numthreads(CSInitSleepState, SleepThreadCount, 1, 1)
@@ -246,7 +263,10 @@ void CSReduceSleepStats(int3 dtid : SV_DispatchThreadID)
 
 	bool sleeping = AllSet(body.state_flags, ERigidBodyStateFlags_Sleeping);
 	bool never_sleep = AllSet(body.state_flags, ERigidBodyStateFlags_NeverSleep);
-	bool low_velocity = LowVelocity(body);
+
+	// A sleeper moved by position correction (see GpuBodySleepFlags_Displaced) counts as moving, even though its momentum is still zero.
+	bool displaced = AnySet(body.sleep.flags, GpuBodySleepFlags_Displaced);
+	bool low_velocity = LowVelocity(body) && !displaced;
 	float timer_s = low_velocity ? body.sleep.timer_s + g.dt : 0.0f;
 
 	// Ordinary rigid-contact impulses retain the sleeping flag until this decision, so intermediate support impulses cannot reset resting history.

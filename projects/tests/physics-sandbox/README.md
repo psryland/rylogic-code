@@ -86,6 +86,10 @@ GPU execution and contact ordering can already produce different trajectories be
 Use the same reporting cadence in both arms and record GPU clocks; untimed diagnostics can
 still affect pacing and the GPU power state. Renderer-free timings do not establish rendered FPS.
 
+Profile rows also include `dynamic` and `sleeping` (rigid-body counts at the reporting boundary), `pairs` (collision pairs in the last step), and
+`terrain_units_tested` and `terrain_units_culled` (terrain cull units per step, summed over its substeps and averaged over the report interval). Per-stage host
+columns such as `sleepwake_ms` and `collide_ms` are recorded only when the physics library is built with `/p:PhysicsProfile=true`; otherwise they read 0.
+
 ## Sampled terrain stress demo
 
 Choose **Demos -> Stress and Scaling -> Sampled Terrain (1,000 Bodies)**, or load
@@ -153,6 +157,42 @@ Omit `-scan` for timing because contact-event collection has a significant indep
 Headless physics rate does not measure interactive/rendered FPS. Sample overlays start off.
 Capsule surface points/normals are supported; see below.
 The diagnostic's CPU penetration measurement expands compound shapes into leaf pairs because the CPU narrow phase has no array pairs.
+
+## Felled forest stress demo
+
+For an isolated rolling-contact check, load `scenes\cylinder_rim_and_side.json`. Both cylinders have the same shape and material. The green one starts
+with its centre of mass beyond its base and should topple; the blue one should roll along the ground and then stop. Spin resistance is zero.
+
+Choose **Demos -> Stress and Scaling -> Felled Forest (1,000 Trees)**, or load `scenes\felled_forest_1000.json` (`felled-forest-1000` catalogue command).
+It reproduces Petri felling every tree within 125 m at once. 1000 dynamic trees stand upright on their stumps and fall away from the centre, with
+an initial velocity and spin equal to Petri's push (an impulse of 0.5 m/s of the body's mass at two thirds of the tree's height). An explosion 30 m below
+the centre also throws every tree up and outward at its centre of mass, at 10 m/s at the centre falling to 3 m/s at the edge, so inner trees run into
+outer ones. Each tree is Petri's exact
+felled body, 17.6 to 96.3 m tall: a flat butt cylinder, the trunk capsules above the 0.4 m stump cut and the inner half of every thick branch, about
+11 shapes per tree, density 700. The bodies use 48 shapes from four species, each prototype at three heights. Every felled tree leaves a static
+eight-sided stump prism. 817 static standing trunk prisms (Petri's tree colliders), at the same tree density, fill a 45 m ring around the felled disc,
+so the outermost trees land on them. The trees fall onto each other, onto stumps and onto the standing trunks. The terrain is nearly flat
+(0.25 m amplitude, 30 m wavelength). Friction 0.8, rolling resistance 0.4, restitution 0.05, two substeps and capacity for 262,144 collision pairs match
+the game. Settled trees sleep here, whereas the game makes settled trees static bodies.
+
+The scene is generated from Petri.World by a script outside this repository; do not edit it by hand.
+
+```text
+physics-sandbox.exe -scenediag -scene projects\tests\physics-sandbox\scenes\felled_forest_1000.json -steps 900 -report 60 -engine_profile -no_terrain_metric
+```
+
+To check settling rather than timing, run the unchanged scene to 80 simulated seconds:
+
+```text
+physics-sandbox.exe -scenediag -scene projects\tests\physics-sandbox\scenes\felled_forest_1000.json -steps 4800 -report 1200 -sleep_metric -no_terrain_metric
+```
+
+The sleep check fails if any dynamic tree is still awake at the end. A passing count does not measure overlap: sleeping pairs are normally omitted from
+collision detection. To check penetration independently, sample the final poses with the bodies awake and without gravity, velocity or position correction.
+
+`-no_terrain_metric` skips the `terrain_metric` rows. Their CPU reference-grid sampling covers every dynamic surface, which takes minutes per report for
+these trees. `-fused_colour_sweep_limit N` overrides `EngineConfig::fused_colour_sweep_limit`, the largest contact set that the resolver sweeps with
+one thread group instead of one dispatch per colour.
 
 ## Compound shapes
 

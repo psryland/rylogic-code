@@ -225,9 +225,9 @@ odr BBox BodyWorldBounds(in_(GpuRigidBody) body)
 
 	// Rotating a compound's whole-body box inflates it on every axis, while each leaf box only inflates by its own extent.
 	// The leaf boxes are body-space boxes inside the whole-body box, so their union is never larger than the rotated whole-body box.
-	BBox ws_bbox = g_shapes[root.child_offset].rb_bbox.Transform(body.o2w);
+	BBox ws_bbox = ShapeInstanceBounds(g_shapes[root.child_offset].rb_bbox, body.shape_scale).Transform(body.o2w);
 	for (int i = 1; i != root.child_count; ++i)
-		ws_bbox = ws_bbox.Union(g_shapes[root.child_offset + i].rb_bbox.Transform(body.o2w));
+		ws_bbox = ws_bbox.Union(ShapeInstanceBounds(g_shapes[root.child_offset + i].rb_bbox, body.shape_scale).Transform(body.o2w));
 
 	return ws_bbox;
 }

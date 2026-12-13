@@ -486,7 +486,7 @@ namespace pr::physics
 			{
 				auto const link = articulation->LinkAt(i);
 				auto const& desc = articulation->LinkDescription(link);
-				if (desc.m_shape == nullptr || !overlaps(articulation->LinkToWorld(link) * desc.m_shape_to_link * collision::CalcBBox(*desc.m_shape)))
+				if (desc.m_shape == nullptr || !overlaps(articulation->LinkToWorld(link) * desc.m_shape_to_link * (desc.m_shape->m_s2r * desc.m_shape->m_bbox)))
 					continue;
 
 				articulation->Wake();
@@ -791,10 +791,6 @@ namespace pr::physics
 			throw std::runtime_error("Engine::RefreshShapeTransform cannot run while a step is pending or the engine is closing");
 
 		m_cache->m_shape_cache.RefreshTransform(shape);
-
-		// Water geometry is flattened from the same shapes.
-		if (m_gpu_water)
-			m_gpu_water->RefreshTransform(shape);
 	}
 
 	// Drop the cached data of one caller-owned shape before it is destroyed.
@@ -1321,7 +1317,7 @@ namespace pr::physics
 
 						// Water goes last because its implicit response treats the other accumulated forces as part of the body's load.
 						if (m_water_active)
-							m_gpu_water->Apply(m_gpu->m_job, m_gpu_integrator->Bodies().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
+							m_gpu_water->Apply(m_gpu->m_job, m_gpu_integrator->Bodies().get(), m_gpu_collision_detector->Shapes().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
 					}
 
 					// Advance both independent prediction lanes before any shared collision or constraint work so every broadphase consumer sees current-substep poses.
@@ -1635,10 +1631,11 @@ namespace pr::physics
 			auto dyn = PackDynamics(*body, shape_id);
 			dyn.state_flags = static_cast<uint32_t>(SetBits(static_cast<ERigidBodyStateFlags>(dyn.state_flags), ERigidBodyStateFlags::Collided, false));
 			m_cache->CountMovingBody(*body);
-			m_cache->PackSleepIsland(*body, dyn);
+			m_cache->PackSleepIsland(*body, dyn, m_cache->BodyCount());
 			m_cache->AddBroadphaseSortSample(dyn);
 			m_cache->m_rb_dynamics.push_back(dyn);
 		}
+		m_cache->FinaliseSleepIslands();
 		m_cache->FinaliseBroadphaseSortAxis();
 		m_cache->FinaliseRigidBodyPack();
 	}
@@ -1647,7 +1644,7 @@ namespace pr::physics
 	void Engine::Upload(bool retain_frame_forces)
 	{
 		m_gpu_integrator->Upload(m_gpu->m_job, m_cache->m_rb_dynamics, retain_frame_forces);
-		m_gpu_sleep_manager->Upload(m_gpu->m_job, m_cache->m_sleep_islands);
+		m_gpu_sleep_manager->Upload(m_gpu->m_job, m_cache->m_sleep_islands, m_cache->m_sleep_island_members);
 
 		// Prepare world-surface plans and terrain timestamps against the packed shape indices.
 		if (m_gpu_world_contacts)
@@ -1730,7 +1727,8 @@ namespace pr::physics
 		auto body_count = m_cache->RigidBodyCount();
 		auto island_count = m_cache->SleepIslandCount();
 		auto bodies = m_gpu_integrator->Bodies();
-		m_gpu_sleep_manager->SleepWake(m_gpu->m_job, body_count, island_count, bodies);
+		auto aabb_box = m_gpu_integrator->AABBBoxes();
+		m_gpu_sleep_manager->SleepWake(m_gpu->m_job, body_count, island_count, bodies, aabb_box);
 	}
 
 	// Broadphase collision detection with optional connected-body pair suppression.
@@ -2385,6 +2383,84 @@ namespace pr::physics
 			CoupledConstraintFailures(*this, coupled_failure_events);
 	}
 
+	// Present one scaled shape to the CPU reference collider, which expects rigid transforms and dimensions in body metres.
+	// Scratch is local to this query. The simulation always retains and packs the original shared shape.
+	static collision::Shape const& ReferenceShape(RigidBody const& body, byte_data<16>& scratch)
+	{
+		// Unit-scale callers can use the prototype directly.
+		auto const& prototype = body.Shape();
+		auto scale = body.ShapeScale();
+		if (scale == 1)
+			return prototype;
+
+		// Every child stores its translation in root space, so scale each one exactly once without composing parent transforms.
+		scratch.resize(prototype.m_size);
+		auto root = scratch.begin<collision::Shape>();
+		memcpy(root, &prototype, prototype.m_size);
+		auto resize = [&](this auto&& self, collision::Shape& s) -> void
+		{
+			// A positive uniform factor preserves face/edge directions and local rotations.
+			s.m_s2r.pos.xyz *= scale;
+			s.m_bbox.m_centre.xyz *= scale;
+			s.m_bbox.m_radius *= scale;
+			using namespace collision;
+			switch (s.m_type)
+			{
+				case EShape::NoShape: { break; }
+				case EShape::Sphere: { shape_cast<ShapeSphere>(s).m_radius *= scale; break; }
+				case EShape::Box: { shape_cast<ShapeBox>(s).m_radius *= scale; break; }
+				case EShape::Cylinder:
+				{
+					auto& cylinder = shape_cast<ShapeCylinder>(s);
+					cylinder.m_radius *= scale;
+					cylinder.m_hlength *= scale;
+					break;
+				}
+				case EShape::Line:
+				{
+					auto& line = shape_cast<ShapeLine>(s);
+					line.m_radius *= scale;
+					line.m_hlength *= scale;
+					break;
+				}
+				case EShape::Triangle:
+				{
+					auto& verts = shape_cast<ShapeTriangle>(s).m_v;
+					for (int i = 0; i != 3; ++i)
+						verts[i].xyz *= scale;
+
+					break;
+				}
+				case EShape::Polytope:
+				{
+					// Edge and face normals are unit vectors, while vertices and signed plane offsets are lengths.
+					auto& hull = shape_cast<ShapePolytope>(s);
+					for (auto* p = hull.vert_beg(); p != hull.vert_end(); ++p)
+						p->xyz *= scale;
+
+					for (auto* p = hull.volume_vert_beg(); p != hull.volume_vert_end(); ++p)
+						p->xyz *= scale;
+
+					for (auto* f = hull.face_beg(); f != hull.face_end(); ++f)
+						f->m_plane.m_dir_dist.w *= scale;
+
+					break;
+				}
+				case EShape::Array:
+				{
+					auto& array = shape_cast<ShapeArray>(s);
+					for (auto* child = array.begin(); child != array.end(); child = next(child))
+						self(*child);
+
+					break;
+				}
+				default: { throw std::invalid_argument("Unknown collision shape"); }
+			}
+		};
+		resize(*root);
+		return *root;
+	}
+
 	// Narrow phase collision detection.
 	bool Engine::NarrowPhaseCollision(float dt, RbContact& c)
 	{
@@ -2399,7 +2475,8 @@ namespace pr::physics
 		auto& objB = *c.m_objB;
 
 		// Collision detection in objA space: objA is at identity, objB is at c.m_b2a.
-		if (!collision::Collide(objA.Shape(), m4x4::Identity(), objB.Shape(), c.m_b2a, c))
+		byte_data<16> scratch_a, scratch_b;
+		if (!collision::Collide(ReferenceShape(objA, scratch_a), m4x4::Identity(), ReferenceShape(objB, scratch_b), c.m_b2a, c))
 			return false;
 
 		// If the collision point is moving out of collision, ignore the collision.

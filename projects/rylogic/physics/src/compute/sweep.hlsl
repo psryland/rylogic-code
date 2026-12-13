@@ -132,7 +132,7 @@ odr bool CollisionExcluded(int body_idx_a, int body_idx_b)
 }
 
 // Append one narrowphase pair. Returns false when the pair buffer is full.
-odr bool EmitPair(int idxA, int idxB, int shape_idx_a, int shape_idx_b, int child_idx_a, int child_idx_b, float4x4 b2a)
+odr bool EmitPair(int idxA, int idxB, int shape_idx_a, int shape_idx_b, int child_idx_a, int child_idx_b, float4x4 b2a, float scale_a, float scale_b)
 {
 	// Allocate a slot in the collision pairs buffer atomically.
 	uint slot;
@@ -149,8 +149,8 @@ odr bool EmitPair(int idxA, int idxB, int shape_idx_a, int shape_idx_b, int chil
 	pair.b2a = b2a;
 	pair.child_idx_a = child_idx_a;
 	pair.child_idx_b = child_idx_b;
-	pair.pad0 = 0;
-	pair.pad1 = 0;
+	pair.scale_a = scale_a;
+	pair.scale_b = scale_b;
 	g_collision_pairs[slot] = pair;
 	return true;
 }
@@ -194,11 +194,13 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 
 	float4x4 a2w = g_bodies[idxA].o2w;
 	float4x4 b2a = mul(g_bodies[idxB].o2w, InvertOrthonormal(a2w));
+	float scale_a = g_bodies[idxA].shape_scale;
+	float scale_b = g_bodies[idxB].shape_scale;
 
 	// The caller has already established that the two bodies overlap, so a 1x1 expansion must not pay for a second test.
 	// A one-leaf compound still has an array root, which the narrowphase cannot dispatch.
 	if (count_a * count_b == 1)
-		return EmitPair(idxA, idxB, compound_a ? root_a.child_offset : root_idx_a, compound_b ? root_b.child_offset : root_idx_b, 0, 0, b2a);
+		return EmitPair(idxA, idxB, compound_a ? root_a.child_offset : root_idx_a, compound_b ? root_b.child_offset : root_idx_b, 0, 0, b2a, scale_a, scale_b);
 
 	// Each world box contains every leaf shape of its body, so any point where a leaf of A touches a leaf of B lies inside both world boxes.
 	// Their intersection, re-bounded in A's frame, therefore culls the leaves on both sides that cannot touch the other body before the pairwise tests.
@@ -213,7 +215,7 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 		for (int k = 0; k != chunk_count; ++k)
 		{
 			int shape_idx_a = compound_a ? (root_a.child_offset + chunk + k) : root_idx_a;
-			if (g_shapes[shape_idx_a].rb_bbox.IsIntersection(overlap_a))
+			if (ShapeInstanceBounds(g_shapes[shape_idx_a].rb_bbox, scale_a).IsIntersection(overlap_a))
 				mask_a |= 1U << k;
 		}
 		if (mask_a == 0)
@@ -223,7 +225,7 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 		for (int j = 0; j != count_b; ++j)
 		{
 			int shape_idx_b = compound_b ? (root_b.child_offset + j) : root_idx_b;
-			BBox bbox_b = g_shapes[shape_idx_b].rb_bbox.Transform(b2a);
+			BBox bbox_b = ShapeInstanceBounds(g_shapes[shape_idx_b].rb_bbox, scale_b).Transform(b2a);
 			if (!bbox_b.IsIntersection(overlap_a))
 				continue;
 
@@ -231,9 +233,9 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 			{
 				int i = chunk + (int)firstbitlow(bits);
 				int shape_idx_a = compound_a ? (root_a.child_offset + i) : root_idx_a;
-				if (!g_shapes[shape_idx_a].rb_bbox.IsIntersection(bbox_b))
+				if (!ShapeInstanceBounds(g_shapes[shape_idx_a].rb_bbox, scale_a).IsIntersection(bbox_b))
 					continue;
-				if (!EmitPair(idxA, idxB, shape_idx_a, shape_idx_b, i, j, b2a))
+				if (!EmitPair(idxA, idxB, shape_idx_a, shape_idx_b, i, j, b2a, scale_a, scale_b))
 					return false;
 			}
 		}

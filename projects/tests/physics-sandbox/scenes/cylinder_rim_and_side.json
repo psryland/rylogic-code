@@ -1,0 +1,15 @@
+{
+	"scene": {
+		"description": "Two identical cylinders on flat ground with rolling resistance 0.4 and no spin resistance. The green cylinder starts 18 degrees from upright, with its centre of mass beyond its bottom rim, and must topple. The blue cylinder rolls without slipping along +Y and should travel before coming to rest.",
+		"gravity": [0, 0, -9.81],
+		"physics": { "substeps": 2 },
+		"material": { "friction": 0.6, "elasticity": 0.05, "rolling_resistance": 0.4 },
+		"camera": { "position": [8, -15, 7], "lookat": [0, 0, 1] },
+		"ground_plane": { "height": 0, "texture": "#checker" },
+		"shapes": { "log": { "name": "log", "type": "cylinder", "length": 4, "radius": 0.3 } },
+		"bodies": [
+			{ "name": "rim", "shape": "log", "mass": 10, "position": [-5, 0, 1.994818], "rotation": [18, 0, 0], "colour": "0xFF40A060" },
+			{ "name": "side", "shape": "log", "mass": 10, "position": [5, 0, 0.3], "z_axis": [1, 0, 0], "velocity": [0, 3, 0], "angular_velocity": [-10, 0, 0], "colour": "0xFF4090E0" }
+		]
+	}
+}

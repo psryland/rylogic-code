@@ -69,7 +69,8 @@ namespace pr::physics::tests
 			gpu_bodies.reserve(bodies.size());
 			for (size_t i = 0; i != bodies.size(); ++i)
 			{
-				shapes.push_back(PackShape(bodies[i]->Shape(), verts, &faces, &edges));
+				// Replay the same physical leaf view that LoadPair supplies to the GPU narrow phase.
+				shapes.push_back(ShapeInstance(PackShape(bodies[i]->Shape(), verts, &faces, &edges), bodies[i]->ShapeScale()));
 				gpu_bodies.push_back(PackDynamics(*bodies[i], static_cast<int>(i)));
 			}
 

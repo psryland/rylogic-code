@@ -383,6 +383,7 @@ namespace pr::physics
 					},
 					.collision_layer = DefaultCollisionLayer,
 					.collision_mask = DefaultCollisionMask,
+					.shape_scale = 1.0f, // Link geometry is authored at its physical size.
 				});
 			}
 		}

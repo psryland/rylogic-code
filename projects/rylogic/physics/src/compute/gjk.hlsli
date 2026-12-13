@@ -33,6 +33,7 @@
 #include "pr/hlsl/closest_point.hlsli"
 #include "pr/hlsl/interop.hlsli"
 #include "physics/src/compute/physics_types.hlsli"
+#include "physics/src/compute/shape_contact_feature.hlsli"
 
 #ifdef __cplusplus
 namespace pr::physics {
@@ -49,9 +50,8 @@ static const float GjkEps = 1e-8f;
 static const float EpaEps = 1e-6f;
 static const float EpaRelEps = 4e-7f; // EPA convergence tolerance relative to the polytope's coordinate magnitude (a few float ULPs)
 
-// Cylinder feature classification. These must match 'CylinderCapSides' and 'CylinderFeatureTol' in pr/collision/shape_cylinder.h.
+// Cylinder cap tessellation must match 'CylinderCapSides' in pr/collision/shape_cylinder.h.
 static const int GpuCylinderCapSides = 8;
-static const float GpuCylinderFeatureTol = 1e-3f;
 
 #ifdef __cplusplus
 #define PR_HLSL_BRANCH
@@ -120,15 +120,15 @@ odr float4 SupportVertex_Line(in_(GpuShape) shape, float4 dir)
 }
 odr float4 SupportVertex_Triangle(in_(GpuShape) shape, float4 dir, in_(StructuredBuffer<float4>) verts)
 {
-	float4 v0 = verts[shape.vert_offset + 0];
-	float4 v1 = verts[shape.vert_offset + 1];
-	float4 v2 = verts[shape.vert_offset + 2];
+	float4 v0 = ShapeVertex(shape, 0, verts);
+	float4 v1 = ShapeVertex(shape, 1, verts);
+	float4 v2 = ShapeVertex(shape, 2, verts);
 	float d0 = dot(dir.xyz, v0.xyz);
 	float d1 = dot(dir.xyz, v1.xyz);
 	float d2 = dot(dir.xyz, v2.xyz);
-	if (d0 >= d1 && d0 >= d2) return float4(v0.xyz, 1);
-	if (d1 >= d0 && d1 >= d2) return float4(v1.xyz, 1);
-	return float4(v2.xyz, 1);
+	if (d0 >= d1 && d0 >= d2) return v0;
+	if (d1 >= d0 && d1 >= d2) return v1;
+	return v2;
 }
 odr float4 SupportVertex_Polytope(in_(GpuShape) shape, float4 dir, in_(StructuredBuffer<float4>) verts)
 {
@@ -136,7 +136,7 @@ odr float4 SupportVertex_Polytope(in_(GpuShape) shape, float4 dir, in_(Structure
 	float4 best_vert = float4(0, 0, 0, 1);
 	for (int i = 0; i < shape.vert_count; ++i)
 	{
-		float4 v = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 v = ShapeVertex(shape, i, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d > best_dot)
 		{
@@ -366,9 +366,9 @@ odr void SupportFeature_Line(in_(GpuShape) shape, float4 axis, out_(GpuFeature) 
 odr void SupportFeature_Triangle(in_(GpuShape) shape, float4 axis, in_(StructuredBuffer<float4>) verts, out_(GpuFeature) feature)
 {
 	FeatureClear(feature);
-	float4 v0 = float4(verts[shape.vert_offset + 0].xyz, 1);
-	float4 v1 = float4(verts[shape.vert_offset + 1].xyz, 1);
-	float4 v2 = float4(verts[shape.vert_offset + 2].xyz, 1);
+	float4 v0 = ShapeVertex(shape, 0, verts);
+	float4 v1 = ShapeVertex(shape, 1, verts);
+	float4 v2 = ShapeVertex(shape, 2, verts);
 	float d0 = dot(axis.xyz, v0.xyz);
 	float d1 = dot(axis.xyz, v1.xyz);
 	float d2 = dot(axis.xyz, v2.xyz);
@@ -399,12 +399,12 @@ odr void SupportFeature_Polytope(in_(GpuShape) shape, float4 axis, in_(Structure
 	float best_dist = -1e30f;
 	for (int i = 0; i != shape.vert_count; ++i)
 	{
-		float4 pt = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 pt = ShapeVertex(shape, i, verts);
 		best_dist = max(best_dist, dot(axis.xyz, pt.xyz));
 	}
 	for (int j = 0; j != shape.vert_count; ++j)
 	{
-		float4 pt = float4(verts[shape.vert_offset + j].xyz, 1);
+		float4 pt = ShapeVertex(shape, j, verts);
 		if (dot(axis.xyz, pt.xyz) >= best_dist - 1e-4f)
 			FeatureAddUnique(feature, pt);
 	}
@@ -435,7 +435,7 @@ odr void SupportFeature_Cylinder(in_(GpuShape) shape, float4 axis, out_(GpuFeatu
 	// Rim point on the side facing 'axis'. A perpendicular axis selects the whole side line.
 	float rx = radius * axis.x / xy_len;
 	float ry = radius * axis.y / xy_len;
-	if (abs(axis.z) <= GpuCylinderFeatureTol * len)
+	if (CylinderSideFeature(axis.z, len))
 	{
 		feature.count = 2;
 		feature.points[0] = float4(rx, ry, -half_len, 1);
@@ -910,7 +910,7 @@ odr bool PolytopeVsFlatBoxFaceFallback(
 
 	for (int i = 0; i != poly.vert_count; ++i)
 	{
-		float4 p = float4(verts[poly.vert_offset + i].xyz, 1);
+		float4 p = ShapeVertex(poly, i, verts);
 		float4 p_box = mul(mul(p, poly2w), w2box);
 		poly_min = min(poly_min, p_box.xyz);
 		poly_max = max(poly_max, p_box.xyz);
@@ -994,7 +994,7 @@ odr float4 SupportFaceCentre_Polytope(in_(GpuShape) shape, float4 dir, in_(Struc
 	float best_dot = -1e30f;
 	for (int i = 0; i < shape.vert_count; ++i)
 	{
-		float4 v = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 v = ShapeVertex(shape, i, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d > best_dot) best_dot = d;
 	}
@@ -1002,7 +1002,7 @@ odr float4 SupportFaceCentre_Polytope(in_(GpuShape) shape, float4 dir, in_(Struc
 	int count = 0;
 	for (int j = 0; j < shape.vert_count; ++j)
 	{
-		float4 v = float4(verts[shape.vert_offset + j].xyz, 1);
+		float4 v = ShapeVertex(shape, j, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d >= best_dot - TieEps)
 		{
@@ -1167,13 +1167,11 @@ odr bool DoSimplex(inout_(Simplex) sx, inout_(float4) dir)
 	return false;
 }
 
-// Project the origin onto the (Voronoi-reduced) simplex, returning the closest
-// point in Minkowski space. Caller must have just run DoSimplex so the simplex
-// has been pruned to the closest sub-feature; this means the origin's projection
-// onto that sub-feature lies inside it (up to FP noise). Robust to degenerate
-// simplices: line/triangle helpers fall back to a vertex on degeneracy.
-odr float4 SimplexClosestPoint(in_(Simplex) sx)
+// Project the origin onto a point, segment or triangle in Minkowski space, including its boundary.
+odr float4 SimplexClosestPoint(in_(Simplex) sx, out_(float2) uv)
 {
+	// Keep the weights of vertices 1 and 2 so the same projection can locate a point on either contributing shape.
+	uv = float2(0, 0);
 	if (sx.n == 1)
 		return sx.s[0].w;
 
@@ -1185,6 +1183,7 @@ odr float4 SimplexClosestPoint(in_(Simplex) sx)
 		if (ab_sq < GjkEps)
 			return a;
 		float t = saturate(-dot(a.xyz, ab.xyz) / ab_sq);
+		uv.x = t;
 		return a + t * ab;
 	}
 
@@ -1192,11 +1191,75 @@ odr float4 SimplexClosestPoint(in_(Simplex) sx)
 	{
 		// Use the robust Voronoi-region triangle helper from closest_point.hlsli.
 		float4 origin = float4(0, 0, 0, 0);
-		return float4(ClosestPoint_PointToTriangle(origin, sx.s[0].w, sx.s[1].w, sx.s[2].w).xyz, 0);
+		return float4(ClosestPoint_PointToTriangle(origin, sx.s[0].w, sx.s[1].w, sx.s[2].w, uv).xyz, 0);
 	}
 
-	// Tetrahedron — origin is enclosed if DoSimplex returned true.
+	// A tetrahedron is handled by ProjectDistanceSimplex.
 	return float4(0, 0, 0, 0);
+}
+
+// Keep the simplex feature closest to the origin and its corresponding vertex weights. False means the origin is enclosed.
+odr bool ProjectDistanceSimplex(inout_(Simplex) sx, out_(float4) closest, out_(float2) uv)
+{
+	// A tetrahedron can have several faces visible from the origin. Taking the first one can increase the distance and cycle.
+	closest = float4(0, 0, 0, 0);
+	uv = float2(0, 0);
+	if (sx.n == 4)
+	{
+		// The opposite vertex identifies the interior side regardless of winding; coplanar faces still enter the distance comparison.
+		float best_sq = float_max;
+		int best = -1;
+		for (int i = 0; i != 4; ++i)
+		{
+			// Project only onto faces whose supporting plane does not separate the face from the origin.
+			float4 a = sx.s[i].w, b = sx.s[(i+1)&3].w, c = sx.s[(i+2)&3].w;
+			float3 n = cross((b-a).xyz, (c-a).xyz);
+			float side = dot(n, (sx.s[(i+3)&3].w - a).xyz);
+			float origin_side = dot(n, -a.xyz);
+			if ((side > 0 && origin_side > 0) || (side < 0 && origin_side < 0))
+				continue;
+
+			// Compare actual distances, not the order in which the simplex happened to receive its vertices.
+			float2 face_uv;
+			float4 p = ClosestPoint_PointToTriangle(float4(0,0,0,0), a, b, c, face_uv);
+			float sq = dot(p.xyz, p.xyz);
+			if (sq < best_sq)
+			{
+				// Retain the face as well as its point; the support vertices supply the original shape witnesses.
+				best = i;
+				best_sq = sq;
+				closest = p;
+				uv = face_uv;
+			}
+		}
+		if (best == -1)
+			return false;
+
+		// Copy before writing because the three face indices wrap around the source array.
+		MkSup a = sx.s[best], b = sx.s[(best+1)&3], c = sx.s[(best+2)&3];
+		sx.s[0] = a; sx.s[1] = b; sx.s[2] = c; sx.n = 3;
+	}
+	else
+	{
+		// Points, segments and triangles directly supply their closest point and weights.
+		closest = SimplexClosestPoint(sx, uv);
+	}
+
+	// Keep only vertices with a contribution to the closest point so the next support expands that feature.
+	float3 weights = float3(1 - (uv.x + uv.y), uv.x, uv.y);
+	int count = 0;
+	for (int j = 0; j != sx.n; ++j)
+	{
+		// Move kept weights with their vertices; the first weight is implicit in the result.
+		if (weights[j] <= 0)
+			continue;
+
+		sx.s[count] = sx.s[j];
+		weights[count++] = weights[j];
+	}
+	sx.n = count;
+	uv = float2(count > 1 ? weights.y : 0, count > 2 ? weights.z : 0);
+	return true;
 }
 
 // ---- EPA (Expanding Polytope Algorithm) ----
@@ -1615,15 +1678,11 @@ odr bool GjkClosestPointToPoint(
 
 		SimplexPush(sx, sup);
 
-		// Voronoi reduction. Returns true only if a tetrahedron encloses the
-		// origin (point_b inside shape_a) — for a strictly external point this
-		// never fires. The dummy_dir output is unused here because we recompute
-		// the closest point from the simplex directly.
-		float4 dummy_dir = dir;
-		if (DoSimplex(sx, dummy_dir))
+		// A strictly external point has a closest boundary feature; an enclosed point requires the penetration fallback.
+		float2 unused_weights;
+		if (!ProjectDistanceSimplex(sx, w_closest, unused_weights))
 			return false;
 
-		w_closest = SimplexClosestPoint(sx);
 		closest_dist_sq = dot(w_closest.xyz, w_closest.xyz);
 	}
 
@@ -1638,6 +1697,7 @@ odr bool GjkClosestPointToPoint(
 // magnitude is the world-space distance between the two shapes (using their
 // SupportVertex definitions, so any intrinsic margin like ShapeLine::m_radius
 // is included; strip the margin in the caller if you want core-to-core distance).
+// out_point_b is the corresponding point on shape B in the same world frame.
 //
 // Returns false if the shapes overlap (origin enclosed in the Minkowski
 // difference) — caller must provide the deep-penetration fallback.
@@ -1649,10 +1709,12 @@ odr bool GjkClosestPointShapeToShape(
 	in_(GpuShape) shape_a, float4x4 a2w, float4x4 w2a,
 	in_(GpuShape) shape_b, float4x4 b2w, float4x4 w2b,
 	in_(StructuredBuffer<float4>) verts,
-	out_(float4) out_w_closest, out_(int) out_iters)
+	out_(float4) out_w_closest, out_(float4) out_point_b, out_(int) out_iters)
 {
 	out_iters = 0;
 	out_w_closest = float4(0, 0, 0, 0);
+	out_point_b = float4(0, 0, 0, 1);
+	float2 uv = float2(0, 0);
 
 	// Initial search direction: from shape_b's centre toward shape_a's centre.
 	float4 dir = float4((a2w[3] - b2w[3]).xyz, 0);
@@ -1700,17 +1762,21 @@ odr bool GjkClosestPointShapeToShape(
 
 		SimplexPush(sx, sup);
 
-		// Voronoi reduction. Returns true only if a tetrahedron encloses the
-		// origin (shapes overlap). The dummy_dir output is unused here.
-		float4 dummy_dir = dir;
-		if (DoSimplex(sx, dummy_dir))
+		// Distance queries need the nearest feature, not just a face on the origin's side of the simplex.
+		if (!ProjectDistanceSimplex(sx, w_closest, uv))
 			return false;
 
-		w_closest = SimplexClosestPoint(sx);
 		closest_dist_sq = dot(w_closest.xyz, w_closest.xyz);
 	}
 
 	out_w_closest = w_closest;
+	// The closest difference and the two surface points share one set of weights. Reconstruct B only after convergence.
+	out_point_b = sx.s[0].b;
+	if (sx.n >= 2)
+		out_point_b += uv.x * (sx.s[1].b - sx.s[0].b);
+	if (sx.n >= 3)
+		out_point_b += uv.y * (sx.s[2].b - sx.s[0].b);
+
 	return true;
 }
 
@@ -1814,8 +1880,8 @@ odr bool ConvexVsLine(
 	}
 
 	// Run closest-point GJK on (convex, line_core).
-	float4 w_closest;
-	if (!GjkClosestPointShapeToShape(convex, convex_w, w2c, line_core, line_w, w2l, verts, w_closest, out_gjk_iters))
+	float4 w_closest, core_point;
+	if (!GjkClosestPointShapeToShape(convex, convex_w, w2c, line_core, line_w, w2l, verts, w_closest, core_point, out_gjk_iters))
 	{
 		// Line core is fully inside the convex (deep penetration). Fall back to
 		// full GJK+EPA on the inflated shapes — gives a best-effort axis/depth.
@@ -1848,6 +1914,12 @@ odr bool ConvexVsLine(
 	// Construct manifold using the original (thick) line so SupportFeature
 	// returns vertices on the capsule surface, not the core.
 	FindContactManifold(convex, convex_w, seg, line_w, axis, depth, verts, out_contact);
+	if (out_contact.feature == FEATURE_VERT && dist > GjkEps)
+	{
+		// The support direction identifies a plane, not a point on it. On a long nearly parallel edge, rounding can select a vertex far from the capsule.
+		// Use the measured core point for a single contact; a clipped two-point side manifold still supplies its full support span.
+		ContactSetPoint(out_contact, axis, core_point - axis * (line_radius - 0.5f * depth), depth);
+	}
 	return true;
 }
 

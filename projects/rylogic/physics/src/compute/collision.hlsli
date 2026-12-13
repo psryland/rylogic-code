@@ -71,9 +71,9 @@ static const float ContactParallelFaceTol = 1.0f - 0.5f * ContactFaceFeatureTol 
 // Get the world-space vertices of a triangle shape
 odr void GetTriangleVerts(in_(GpuShape) tri, float4x4 tri_w, in_(StructuredBuffer<float4>) verts, out_(float4) v0, out_(float4) v1, out_(float4) v2)
 {
-	v0 = mul(float4(verts[tri.vert_offset + 0].xyz, 1), tri_w);
-	v1 = mul(float4(verts[tri.vert_offset + 1].xyz, 1), tri_w);
-	v2 = mul(float4(verts[tri.vert_offset + 2].xyz, 1), tri_w);
+	v0 = mul(ShapeVertex(tri, 0, verts), tri_w);
+	v1 = mul(ShapeVertex(tri, 1, verts), tri_w);
+	v2 = mul(ShapeVertex(tri, 2, verts), tri_w);
 }
 
 // Clip a line segment's parametric range [t0,t1] against a half-plane.
@@ -951,7 +951,19 @@ odr bool LineVsBox(
 odr float4 PolytopeFaceNormal(in_(GpuShape) shape, float4x4 s2w, uint face_index, in_(StructuredBuffer<GpuPolytopeFace>) faces)
 {
 	GpuPolytopeFace face = faces[shape.face_offset + face_index];
-	return NormaliseSafe(float4(mul(float4(face.plane.xyz, 0), s2w).xyz, 0), float4(1, 0, 0, 0));
+	return NormaliseSafe(mul(face.normal, s2w), float4(1, 0, 0, 0));
+}
+
+// Return the vertex index of the triangle 'face' that is not an end of its edge 'v0'-'v1'
+odr int PolytopeFaceVertNotOnEdge(in_(GpuPolytopeFace) face, int v0, int v1)
+{
+	// Exactly one of the three corners is off the edge
+	if (face.index0 != v0 && face.index0 != v1)
+		return face.index0;
+	if (face.index1 != v0 && face.index1 != v1)
+		return face.index1;
+
+	return face.index2;
 }
 
 // Map 'dir' through the transpose of the rotation part of 's2w'. For a rigid 's2w' this maps a direction from the space of 's2w' into shape space.
@@ -966,10 +978,10 @@ odr void PolytopeProject(in_(GpuShape) shape, float4x4 s2w, float4 axis, in_(Str
 {
 	// dot(axis, v*M + t) == dot(v, transpose(M)*axis) + dot(axis, t) for any linear M, so map the axis once instead of transforming every vertex.
 	// This identity holds for any 's2w', not only rigid ones.
-	float3 axis_s = PolytopeTransposeRotate(s2w, axis.xyz);
+	float3 axis_s = PolytopeTransposeRotate(s2w, axis.xyz) * shape.vertex_scale;
 	float ofs = dot(axis.xyz, s2w[3].xyz);
 
-	// Find the extent of the vertices along the shape-space axis
+	// The scaled axis already measures physical distances, so each projection reads the original vertex without expanding it.
 	float lo = +1e30f;
 	float hi = -1e30f;
 	for (int i = 0; i != shape.vert_count; ++i)
@@ -1217,7 +1229,7 @@ odr void PolytopeSatFaces(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), s2p);
+		float4 axis = mul(face.normal, s2p);
 		PolytopeSatTestAxis(shape_a, a2p, shape_b, b2p, axis, k, verts, sat);
 	}
 }
@@ -1269,7 +1281,7 @@ odr void PolytopeSatEdges(
 			if (!in_a_pos && !in_a_neg)
 				continue;
 
-			PolytopeEdgeCone cone_b = PolytopeEdgeConeMake(faces[shape_b.face_offset + edge_b.face0].plane.xyz, faces[shape_b.face_offset + edge_b.face1].plane.xyz);
+			PolytopeEdgeCone cone_b = PolytopeEdgeConeMake(faces[shape_b.face_offset + edge_b.face0].normal.xyz, faces[shape_b.face_offset + edge_b.face1].normal.xyz);
 			PolytopeEdgeConeContains(cone_b, axis, in_b_pos, in_b_neg);
 			if (!(in_a_pos && in_b_neg) && !(in_a_neg && in_b_pos))
 				continue;
@@ -1339,7 +1351,7 @@ odr bool PolytopeVsBox(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), poly2p);
+		float4 axis = mul(face.normal, poly2p);
 		if (!PolytopeBoxTestAxis(poly, poly2p, box, box2p, axis, verts, best_depth, best_axis))
 			return false;
 	}
@@ -1412,7 +1424,7 @@ odr bool PolytopeVsTriangle(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), poly2p);
+		float4 axis = mul(face.normal, poly2p);
 		if (!PolytopeTriangleTestAxis(poly, poly2p, v0, v1, v2, axis, verts, best_depth, best_axis))
 			return false;
 	}
@@ -1478,12 +1490,14 @@ struct CylinderSatVerts
 	float3 sdf_vert; // Vertex at 'sdf_min'
 };
 
-// The normal cone of a partner edge, in cylinder space. Triangle edges have a half-plane cone because the triangle is two-sided.
+// The normal cone of a partner edge, in cylinder space, described by the partner's local shape at the edge.
+// Each wing is a direction from the edge into one adjacent face (any length, need not be perpendicular to the edge).
+// 'outward' is the sum of the adjacent face normals, or zero for a two-sided triangle, whose two wings are equal.
 struct CylinderSatEdgeCone
 {
-	PolytopeEdgeCone cone; // Cone between the two adjacent face normals (solid partners)
-	float3 side;           // Outward in-plane normal of the edge (triangles only)
-	bool half_plane;       // True to use 'side' instead of 'cone'
+	float3 wing0;
+	float3 wing1;
+	float3 outward;
 };
 
 // Return the extent of a cylinder (half length 'h', radius 'r', centred at the origin along Z) along the unit direction 'n'. Symmetric in 'n'.
@@ -1624,24 +1638,17 @@ odr bool CylinderSatGradientAxis(float h, float r, in_(CylinderSatVerts) acc, ou
 }
 
 // Test whether the unit axis 'axis' lies in the edge's normal cone ('in_pos') and whether '-axis' does ('in_neg'). 'axis' must be perpendicular to the edge.
+// An axis is in the cone when the edge is the partner's local maximum along it: the axis does not point into either adjacent face, and it points out of the solid.
+// The test uses only signs of well-conditioned dot products, so it stays exact for flat edges between coplanar faces, whose cone is just the face normal.
 // There is no outward slack: outside the cone the edge is not the partner's minimum, and the error grows with the partner's size.
-// Rejecting a boundary axis is safe because the face axes on the cone boundary are tested separately.
 odr void CylinderSatEdgeConeContains(in_(CylinderSatEdgeCone) cone, float3 axis, out_(bool) in_pos, out_(bool) in_neg)
 {
-	// A triangle edge accepts every perpendicular axis on its outward side, including the two face normals
-	if (cone.half_plane)
-	{
-		float side = dot(axis, cone.side);
-		in_pos = side >= 0;
-		in_neg = side <= 0;
-		return;
-	}
-
-	// A solid edge accepts axes between its two face normals
-	float weight0, weight1;
-	bool valid = PolytopeEdgeConeWeights(cone.cone, axis, weight0, weight1);
-	in_pos = valid && weight0 >= 0 && weight1 >= 0;
-	in_neg = valid && weight0 <= 0 && weight1 <= 0;
+	// Negating the axis negates every sign, so one set of dot products answers both tests
+	float s0 = dot(axis, cone.wing0);
+	float s1 = dot(axis, cone.wing1);
+	float so = dot(axis, cone.outward);
+	in_pos = s0 <= 0 && s1 <= 0 && so >= 0;
+	in_neg = s0 >= 0 && s1 >= 0 && so <= 0;
 }
 
 // Test the unit axis 'n', perpendicular to the edge starting at 'p0', for both signs.
@@ -1849,8 +1856,8 @@ odr bool CylinderVsPolytope(
 	for (int i = 0; i != poly.face_count; ++i)
 	{
 		GpuPolytopeFace face = faces[poly.face_offset + i];
-		float3 n = mul(float4(face.plane.xyz, 0), p2c).xyz;
-		float3 v = mul(float4(verts[poly.vert_offset + face.index0].xyz, 1), p2c).xyz;
+		float3 n = mul(face.normal, p2c).xyz;
+		float3 v = mul(ShapeVertex(poly, face.index0, verts), p2c).xyz;
 		CylinderSatTestFace(h, r, n, dot(n, v), sat);
 		if (sat.separated)
 			return false;
@@ -1862,7 +1869,8 @@ odr bool CylinderVsPolytope(
 		CylinderSatVerts acc;
 		CylinderSatVertsBegin(acc);
 		for (int i = 0; i != poly.vert_count; ++i)
-			CylinderSatVertsAdd(h, r, mul(float4(verts[poly.vert_offset + i].xyz, 1), p2c).xyz, acc);
+			CylinderSatVertsAdd(h, r, mul(ShapeVertex(poly, i, verts), p2c).xyz, acc);
+
 
 		bool has_radial, has_gradient;
 		float3 radial, gradient;
@@ -1886,21 +1894,22 @@ odr bool CylinderVsPolytope(
 				return false;
 		}
 
-		// Side and rim vs each edge
+		// Side and rim vs each edge. Every edge is tested, including flat edges between coplanar triangles, which the cone test limits to the face normal.
 		for (int i = 0; i != poly.edge_count; ++i)
 		{
-			// Only degenerate cones can be skipped; the generic edge flag also removes valid shallow wedges.
+			// The wings run from the edge to each adjacent triangle's third vertex
 			GpuPolytopeEdge edge = edges[poly.edge_offset + i];
-			CylinderSatEdgeCone cone;
-			cone.cone = PolytopeEdgeConeFromEdge(poly, p2c, edge, faces);
-			if (cone.cone.det < 1e-10f)
-				continue;
+			GpuPolytopeFace face0 = faces[poly.face_offset + edge.face0];
+			GpuPolytopeFace face1 = faces[poly.face_offset + edge.face1];
+			float3 p0 = mul(ShapeVertex(poly, edge.v0, verts), p2c).xyz;
+			float3 p1 = mul(ShapeVertex(poly, edge.v1, verts), p2c).xyz;
+			float3 w0 = mul(ShapeVertex(poly, PolytopeFaceVertNotOnEdge(face0, edge.v0, edge.v1), verts), p2c).xyz;
+			float3 w1 = mul(ShapeVertex(poly, PolytopeFaceVertNotOnEdge(face1, edge.v0, edge.v1), verts), p2c).xyz;
 
-			// Avoid the rim search for parallel faces without dropping shallow-edge separating axes.
-			cone.side = float3(0, 0, 0);
-			cone.half_plane = false;
-			float3 p0 = mul(float4(verts[poly.vert_offset + edge.v0].xyz, 1), p2c).xyz;
-			float3 p1 = mul(float4(verts[poly.vert_offset + edge.v1].xyz, 1), p2c).xyz;
+			CylinderSatEdgeCone cone;
+			cone.wing0 = w0 - p0;
+			cone.wing1 = w1 - p0;
+			cone.outward = mul(face0.normal + face1.normal, p2c).xyz;
 			CylinderSatTestEdge(h, r, p0, p1, cone, acc.sdf_min, sat);
 			if (sat.separated)
 				return false;
@@ -1985,10 +1994,11 @@ odr bool CylinderVsBox(
 			{
 				float sj = (e & 1) ? +1.0f : -1.0f;
 				float sk = (e & 2) ? +1.0f : -1.0f;
+				// The wing into face 'j' runs along '-k', and the wing into face 'k' runs along '-j'
 				CylinderSatEdgeCone cone;
-				cone.cone = PolytopeEdgeConeMake(sj * axis[j], sk * axis[k]);
-				cone.side = float3(0, 0, 0);
-				cone.half_plane = false;
+				cone.wing0 = -sk * axis[k];
+				cone.wing1 = -sj * axis[j];
+				cone.outward = sj * axis[j] + sk * axis[k];
 				float3 mid = centre + (sj * ext[j]) * axis[j] + (sk * ext[k]) * axis[k];
 				CylinderSatTestEdge(h, r, mid - ext[i] * axis[i], mid + ext[i] * axis[i], cone, acc.sdf_min, sat);
 				if (sat.separated)
@@ -2064,15 +2074,16 @@ odr bool CylinderVsTriangle(
 				return false;
 		}
 
-		// Side and rim vs each edge. The outward in-plane normal of edge 'a'-'b' is cross(b - a, normal) for the winding that gave 'normal'.
+		// Side and rim vs each edge. A two-sided triangle accepts every perpendicular axis on the outward side of the edge, so both wings point into
+		// the triangle and there is no outward normal. The outward in-plane normal of edge 'a'-'b' is cross(b - a, normal) for the winding that gave 'normal'.
 		for (int i = 0; i != 3; ++i)
 		{
 			float3 a = vert[i];
 			float3 b = vert[(i + 1) % 3];
 			CylinderSatEdgeCone cone;
-			cone.cone = PolytopeEdgeConeMake(normal, normal);
-			cone.side = NormaliseSafe(float4(cross(b - a, normal), 0), float4(0, 0, 0, 0)).xyz;
-			cone.half_plane = true;
+			cone.wing0 = cross(normal, b - a);
+			cone.wing1 = cone.wing0;
+			cone.outward = float3(0, 0, 0);
 			CylinderSatTestEdge(h, r, a, b, cone, acc.sdf_min, sat);
 			if (sat.separated)
 				return false;

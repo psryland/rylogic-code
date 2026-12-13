@@ -48,9 +48,9 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000D0000U;
-	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 5U;
-	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0000U;
+	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
+	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 
 	// Reported in place of a compound child index when the shape involved has no child identity.
 	inline constexpr std::uint32_t PHYSICS_NO_CHILD = 0xFFFFFFFFU;
@@ -265,7 +265,8 @@ namespace pr::physics
 		float density;
 
 		// Dimensionless rolling and spin resistance coefficients, both finite and >= 0. The resisting angular impulse is limited to
-		// 'coefficient * normal_impulse * r', where 'r' is the contact-to-centre-of-mass distance along the contact normal. 0 disables the resistance.
+		// 'coefficient * normal_impulse * r'. Rolling uses the curved support radius, spin uses the normal distance to the centre of mass;
+		// each uses the larger dynamic-body contribution. See Material for supported features. 0 disables that resistance.
 		float rolling_resistance;
 		float spin_resistance;
 	};
@@ -329,6 +330,16 @@ namespace pr::physics
 		Kinematic = 2,
 	};
 
+	// A set of motion types, for selecting bodies by how they move. The bit for each motion type is '1 << EMotionType'.
+	enum class EMotionMask : std::uint32_t
+	{
+		None = 0,
+		Static = 1U << 0,
+		Dynamic = 1U << 1,
+		Kinematic = 1U << 2,
+		All = Static | Dynamic | Kinematic,
+	};
+
 	// How a dynamic body's mass properties are established. 'Mass' scales the shape's uniform-density mass properties to 'mass_or_density'.
 	// 'Density' uses 'mass_or_density' as the density of every leaf shape. 'MaterialDensity' uses the density of each leaf shape's material,
 	// so the leaves of a compound can have different densities; 'mass_or_density' is ignored. Densities follow 'EBodyMassDistribution'.
@@ -340,7 +351,7 @@ namespace pr::physics
 		MaterialDensity = 3,
 	};
 
-	// How mass derived from the shape is spread (ignored for ExplicitInertia). 'Shell' places the mass in a thin skin on the shape surface,
+	// How mass is spread within the shape, including how a scaled prototype's explicit mass changes. 'Shell' places the mass in a thin skin on the shape surface,
 	// so a Density 'mass_or_density', or a MaterialDensity material density, is in kg/m². Shell requires shapes that enclose a volume (sphere, box, capsule, polytope, or compounds of them).
 	enum class EBodyMassDistribution : std::int32_t
 	{
@@ -410,6 +421,9 @@ namespace pr::physics
 		// Bodies normally use layer 1 and mask 0xFFFFFFFF.
 		std::uint32_t collision_layer;
 		std::uint32_t collision_mask;
+		// Positive, finite uniform scale about the shared shape's root. Explicit inertia describes the prototype at scale one;
+		// density is preserved, while EMassMode::Mass supplies the final mass. Object-to-world remains rigid.
+		float shape_scale = 1;
 	};
 
 	// Full body state. 'inertia' is always the body's own mass properties, which kinematic bodies keep for a later switch to Dynamic.
@@ -1234,6 +1248,8 @@ extern "C"
 	// do not change; use Physics_BodySetInertiaAndWake if they should follow the shape. Sleeping bodies stay asleep
 	// until woken, so wake them if the move should take effect immediately.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShapeSetTransform(pr::physics::EngineHandle engine, pr::physics::ShapeHandle shape, pr::physics::Matrix4 const* shape_to_root);
+	// Compute prototype mass, centre and unit inertia about the centre, using each leaf's current material density.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShapeMaterialInertia(pr::physics::EngineHandle engine, pr::physics::ShapeHandle shape, pr::physics::EBodyMassDistribution distribution, pr::physics::InertiaProperties* inertia);
 
 	// Rigid-body creation, lifetime, and state.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyCreate(pr::physics::EngineHandle engine, pr::physics::BodyDesc const* desc, pr::physics::BodyHandle* body);
@@ -1284,8 +1300,10 @@ extern "C"
 
 	// Completed immutable state, buffered events, and diagnostics.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_SnapshotCopy(pr::physics::EngineHandle engine, pr::physics::BodySnapshot* snapshots, std::uint32_t capacity, std::uint32_t* required);
-	// Outline the collision shapes of all enabled bodies as world-space line segments. Costly; intended for debug views only. Terrain and articulations are not included.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_DebugLinesCopy(pr::physics::EngineHandle engine, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required);
+	// Outline the collision shapes of the enabled bodies whose motion type is in 'motion_mask' as world-space line segments. Intended for debug views only.
+	// Terrain and articulations are not included. '*required' is always set to the full segment count. When it exceeds 'capacity' the call returns
+	// BufferTooSmall and the contents of 'lines' are unspecified; a caller that keeps its buffer between calls usually needs only one call.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_DebugLinesCopy(pr::physics::EngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EventsCopy(pr::physics::EngineHandle engine, pr::physics::Event* events, std::uint32_t capacity, std::uint32_t* required);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_DiagnosticsGet(pr::physics::EngineHandle engine, pr::physics::Diagnostics* diagnostics);
 

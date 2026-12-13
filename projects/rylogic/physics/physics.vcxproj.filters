@@ -511,6 +511,9 @@
     <None Include="src\compute\gjk.hlsli">
       <Filter>src\compute</Filter>
     </None>
+    <None Include="src\compute\shape_contact_feature.hlsli">
+      <Filter>src\compute</Filter>
+    </None>
     <None Include="src\compute\physics_types.hlsli">
       <Filter>src\compute</Filter>
     </None>

@@ -89,6 +89,7 @@ namespace pr::physics::tests
 			{
 				auto config = EngineConfig{};
 				config.push_out_iterations = 0;
+				config.velocity_baumgarte = 0.2f; // This test checks that the penetration bias cannot create a friction budget, so the bias must be active
 				auto box = collision::ShapeBox{v4{1, 1, 1, 0}};
 				auto ground = collision::ShapeBox{v4{10, 10, 1, 0}};
 				auto body = RigidBody{&box, m4x4::Translation(0, 0, 0.5f), Inertia::Box(box.m_radius, 1)};
@@ -349,6 +350,7 @@ namespace pr::physics::tests
 					.b2a = InvertOrthonormal(body.O2W()) * fixed.O2W(),
 					.body_idx_a = 0, .body_idx_b = 1,
 					.warmstart_impulse = v4{0, 0, -support, 0},
+					.rolling_radius_a = radius,
 				}};
 				auto materials = std::array{GpuMaterial{.friction_static = 0.6f, .rolling_resistance = coefficient, .spin_resistance = coefficient}};
 				auto const energy_before = body.KineticEnergy();
@@ -422,6 +424,41 @@ namespace pr::physics::tests
 					PR_EXPECT(log.Sleeping() && log_speed < 0.01f);
 				}
 			}
+		}
+
+		// A cylinder past its balance point must fall off its rim while an identical cylinder rolling on its side loses speed and sleeps.
+		PRUnitTestMethod(CylinderRimTipsWhileSideRollsToRest, Extended)
+		{
+			// Both bodies use the same cylinder. At an 18 degree tilt its centre of mass projects 0.33 m past the rim, but the
+			// centre-of-mass height of 2.0 m would give it a false 0.8 m rolling lever after applying the material coefficient.
+			auto& engine = RollingResistanceEngine(0.4f, 0.0f);
+			auto const radius = 0.3f, half_length = 2.0f;
+			auto const angle = DegreesToRadians(18.0f);
+			auto cylinder = collision::ShapeCylinder{2 * half_length, radius};
+			auto floor_shape = collision::ShapeBox{v4{50, 50, 2, 0}};
+			auto ground = RigidBody{&floor_shape, m4x4::Translation(0, 0, -1), Inertia::Infinite()};
+			auto tipping = RigidBody{}, rolling = RigidBody{};
+			tipping.Shape(collision::shape_cast(&cylinder), 10.0f, false);
+			rolling.Shape(collision::shape_cast(&cylinder), 10.0f, false);
+			tipping.O2W(m4x4::Transform(v4::XAxis(), angle, v4{-5, 0, half_length * Cos(angle) + radius * Sin(angle), 1}));
+			rolling.O2W(m4x4::Transform(v4::YAxis(), constants<float>::tau_by_4, v4{5, 0, radius, 1}));
+			rolling.VelocityWS(v4{-3.0f / radius, 0, 0, 0}, v4{0, 3, 0, 0});
+
+			// Put the ground between the two indices so contact generation also exercises the rolling leaf in B's frame.
+			auto bodies = std::array<RigidBody*, 3>{&tipping, &ground, &rolling};
+			for (int tick = 0; tick != 300; ++tick)
+			{
+				// Advance both under the same load with no spin resistance or artificial damping.
+				tipping.GravityWS(v4{0, 0, -9.81f, 0});
+				rolling.GravityWS(v4{0, 0, -9.81f, 0});
+				engine.Step(Engine::StepInput{.m_bodies = bodies, .m_elapsed_seconds = 1.0f / 60, .m_substep_count = 2, .m_time_s = tick / 60.0});
+			}
+
+			// Require actual travel and rest on the curved side, not a stopped cylinder locked in its original pose.
+			log_stream() << std::format("rim axis z={:g}, side travel={:g} speed={:g} sleeping={}\n", tipping.O2W().z.z, rolling.O2W().pos.y, Length(rolling.VelocityWS().lin), rolling.Sleeping());
+			PR_EXPECT(Abs(tipping.O2W().z.z) < 0.2f);
+			PR_EXPECT(rolling.O2W().pos.y > 0.4f);
+			PR_EXPECT(rolling.Sleeping() && Length(rolling.VelocityWS().lin) < 0.01f);
 		}
 
 		// A round body rests on a slope whose tangent is below the rolling resistance coefficient, and still rolls down a steeper slope.

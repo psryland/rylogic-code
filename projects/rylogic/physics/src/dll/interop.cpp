@@ -1748,13 +1748,57 @@ namespace pr::physics
 			state.collision_mask = record.m_body->CollisionMask();
 		}
 
-		// Set a body's mass properties from ABI inertia: the unit inertia at the centre of mass, the offset from the model origin to the centre of mass, and the mass.
-		void SetBodyInertia(RigidBody& body, PhysicsInertia const& value)
+		// Accept only a finite, positive uniform shape scale at the ABI or checkpoint boundary.
+		float RequireShapeScale(float scale)
 		{
-			// The body takes the inertia measured at the model origin, so move it there from the centre of mass
-			auto const com = ToNative(value.centre_of_mass_and_mass).w0();
-			auto const at_com = Inertia{ToNative(value.diagonal), ToNative(value.products), value.centre_of_mass_and_mass.w};
-			body.SetMassProperties(Translate(at_com, com, ETranslateInertia::AwayFromCoM), com);
+			if (!(scale > 0) || !std::isfinite(scale))
+				throw ApiException(PhysicsStatus::InvalidArgument, "Shape scale must be finite and positive");
+
+			return scale;
+		}
+
+		// Translate the ABI mass distribution before calculating or scaling a prototype's inertia.
+		EMassDistribution ToNative(PhysicsBodyMassDistribution distribution)
+		{
+			switch (distribution)
+			{
+				case PhysicsBodyMassDistribution::Solid: { return EMassDistribution::Solid; }
+				case PhysicsBodyMassDistribution::Shell: { return EMassDistribution::Shell; }
+				default: { throw ApiException(PhysicsStatus::InvalidArgument, "Unknown body mass distribution"); }
+			}
+		}
+
+		// Compute prototype properties about the model origin, with one material density per leaf.
+		MassProperties MaterialMassProperties(EngineRecord& record, ShapeRecord const& shape, EMassDistribution distribution)
+		{
+			// A compound may mix densities. A missing or invalid density cannot define its centre of mass.
+			auto density_of = [&](collision::Shape const& leaf)
+			{
+				auto density = record.m_engine->Material(leaf.m_material_id).m_density;
+				if (!(density > 0) || !std::isfinite(density))
+					throw ApiException(PhysicsStatus::InvalidArgument, "Material density must be positive and finite");
+
+				return density;
+			};
+			try
+			{
+				return CalcMassProperties(*shape.Shape(), density_of, distribution);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				throw ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		}
+
+		// Set a body's mass properties from ABI inertia: the unit inertia at the centre of mass, the offset from the model origin to the centre of mass, and the mass.
+		void SetBodyInertia(RigidBody& body, PhysicsInertia const& value, float scale = 1, EMassDistribution distribution = EMassDistribution::Solid)
+		{
+			// Scaling central unit inertia directly avoids adding and then subtracting the parallel-axis term for offset shapes.
+			auto const area = scale * scale;
+			auto const com = ToNative(value.centre_of_mass_and_mass).w0() * scale;
+			auto const mass = value.centre_of_mass_and_mass.w;
+			auto const scaled_mass = mass >= InfiniteMass ? InfiniteMass : mass * MassProperties::MassFactor(scale, distribution);
+			body.SetCentralMassProperties(Inertia{ToNative(value.diagonal) * area, ToNative(value.products) * area, scaled_mass}, com);
 		}
 
 		// Apply a validated full body state (see RequireBodyMass). The inertia is always stored as the body's own mass properties. Dynamic bodies
@@ -2167,6 +2211,8 @@ namespace pr::physics
 
 				auto snapshot = MakeSnapshot(MakeChildHandle(engine.m_cookie, i, slot.m_generation), *slot.m_object);
 				hash = HashBytes(hash, &snapshot.body, sizeof(snapshot) - offsetof(PhysicsBodySnapshot, body));
+				auto const scale = slot.m_object->m_body->ShapeScale();
+				hash = HashBytes(hash, &scale, sizeof(scale));
 			}
 
 			// Hash articulation state in stable slot and topology order so deterministic replay covers every simulated degree of freedom.
@@ -2237,6 +2283,7 @@ namespace pr::physics
 		struct CheckpointBody
 		{
 			PhysicsBodyState m_state;
+			float m_shape_scale;
 		};
 
 		// Determine serialized size, rejecting engine state that the checkpoint format cannot preserve.
@@ -3730,6 +3777,25 @@ extern "C"
 		});
 	}
 
+	PhysicsStatus __stdcall Physics_ShapeMaterialInertia(PhysicsEngineHandle engine, PhysicsShapeHandle shape, PhysicsBodyMassDistribution distribution, PhysicsInertia* inertia)
+	{
+		return pr::physics::ApiCall([&]
+		{
+			// Measure the current prototype without registering a transient body.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+			if (inertia == nullptr)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Inertia output pointer is null");
+
+			// The ABI stores unit inertia about the centre, not about the model origin.
+			auto mp = pr::physics::MaterialMassProperties(record, pr::physics::RequireShape(record, shape), pr::physics::ToNative(distribution));
+			auto at_com = Translate(pr::physics::Inertia{mp}, mp.m_centre_of_mass, pr::physics::ETranslateInertia::TowardCoM);
+			pr::physics::CopyLayout(*inertia, pr::physics::Inertia(at_com, mp.m_centre_of_mass));
+		});
+	}
+
 	PhysicsStatus __stdcall Physics_BodyCreate(PhysicsEngineHandle engine, PhysicsBodyDesc const* desc, PhysicsBodyHandle* body)
 	{
 		return pr::physics::ApiCall([&]
@@ -3781,26 +3847,17 @@ extern "C"
 
 			auto& shape_record = pr::physics::RequireShape(record, value.shape);
 			auto body_record = std::make_unique<pr::physics::BodyRecord>();
-			body_record->m_body = std::make_unique<pr::physics::RigidBody>(shape_record.Shape(), pr::physics::ToNative(value.object_to_world), pr::physics::Inertia::Infinite());
+			auto const scale = pr::physics::RequireShapeScale(value.shape_scale);
+			body_record->m_body = std::make_unique<pr::physics::RigidBody>(shape_record.Shape(), pr::physics::ToNative(value.object_to_world), pr::physics::Inertia::Infinite(), scale);
 			if (has_mass)
 			{
-				// Translate the ABI mass distribution
-				auto ToNativeDistribution = [&]
-				{
-					switch (value.mass_distribution)
-					{
-						case PhysicsBodyMassDistribution::Solid: { return pr::physics::EMassDistribution::Solid; }
-						case PhysicsBodyMassDistribution::Shell: { return pr::physics::EMassDistribution::Shell; }
-						default: { throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Unknown body mass distribution"); }
-					}
-				};
+				auto distribution = pr::physics::ToNative(value.mass_distribution);
 
 				// Derive mass properties from the shape using the requested mass distribution. Static and kinematic bodies keep them for a later switch
 				// to Dynamic. Shapes that cannot hold a shell are caller errors.
 				auto DeriveMassProperties = [&](bool is_density)
 				{
 					// Report unsupported shape and distribution combinations as invalid arguments
-					auto distribution = ToNativeDistribution();
 					try
 					{
 						body_record->m_body->Shape(shape_record.Shape(), value.mass_or_density, is_density, distribution);
@@ -3815,7 +3872,8 @@ extern "C"
 				{
 					case PhysicsMassMode::ExplicitInertia:
 					{
-						pr::physics::SetBodyInertia(*body_record->m_body, value.inertia);
+						// Supplied inertia describes the prototype about its centre. No collision leaf is visited.
+						pr::physics::SetBodyInertia(*body_record->m_body, value.inertia, scale, distribution);
 						break;
 					}
 					case PhysicsMassMode::Mass:
@@ -3836,27 +3894,9 @@ extern "C"
 					}
 					case PhysicsMassMode::MaterialDensity:
 					{
-						// Each leaf takes the density of its own material, so compounds can mix materials
-						auto distribution = ToNativeDistribution();
-						auto DensityOf = [&](pr::collision::Shape const& leaf)
-						{
-							auto density = record.m_engine->Material(leaf.m_material_id).m_density;
-							if (!(density > 0.0f) || !std::isfinite(density))
-								throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Material density must be positive and finite");
-
-							return density;
-						};
-
-						// Report unsupported shape and distribution combinations as invalid arguments
-						try
-						{
-							auto mp = pr::physics::CalcMassProperties(*shape_record.Shape(), DensityOf, distribution);
-							body_record->m_body->Shape(shape_record.Shape(), pr::physics::Inertia{mp}, mp.m_centre_of_mass);
-						}
-						catch (std::invalid_argument const& ex)
-						{
-							throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
-						}
+						// Each leaf takes the density of its own material, so compounds can mix materials.
+						auto mp = pr::physics::MaterialMassProperties(record, shape_record, distribution).Scaled(scale, distribution);
+						body_record->m_body->SetMassProperties(pr::physics::Inertia{mp}, mp.m_centre_of_mass);
 						break;
 					}
 					default:
@@ -4501,7 +4541,7 @@ extern "C"
 		});
 	}
 
-	PhysicsStatus __stdcall Physics_DebugLinesCopy(PhysicsEngineHandle engine, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required)
+	PhysicsStatus __stdcall Physics_DebugLinesCopy(PhysicsEngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required)
 	{
 		return pr::physics::ApiCall([&]
 		{
@@ -4511,42 +4551,48 @@ extern "C"
 			pr::physics::RequireIdle(record);
 			if (required == nullptr)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Debug line required-count pointer is null");
+			if (lines == nullptr && capacity != 0)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Debug line buffer is null");
 
-			// Visit each segment of every enabled body's outline. Counting and filling use the same walk so they always agree.
-			auto visit = [&](auto&& emit)
-			{
-				// 'emit(handle, body, a, b)' receives one world-space segment.
-				for (auto i = std::size_t{}; i != record.m_bodies.size(); ++i)
-				{
-					auto const& slot = record.m_bodies[i];
-					if (!slot.m_object || !slot.m_object->m_enabled || !slot.m_object->m_body->HasShape())
-						continue;
-
-					auto const& body = *slot.m_object->m_body;
-					auto handle = pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation);
-					pr::collision::ShapeWireframe(body.Shape(), body.O2W(), [&](pr::v4 const& a, pr::v4 const& b) { emit(handle, *slot.m_object, a, b); });
-				}
-			};
-
-			// Report the required size before checking the caller's buffer.
+			// Outline each selected body in one walk. Segments are written while they fit and always counted, so a buffer that is large enough
+			// is filled by a single call, and a small one still learns the full size.
 			auto count = std::uint32_t{};
-			visit([&](auto, auto const&, pr::v4 const&, pr::v4 const&) { ++count; });
-			*required = count;
-			if (capacity < count || (count != 0 && lines == nullptr))
-				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Debug line buffer is too small");
-
-			// Fill the caller's buffer, tagging each segment with its body's motion state for colouring.
-			auto output = std::uint32_t{};
-			visit([&](PhysicsBodyHandle handle, pr::physics::BodyRecord const& body, pr::v4 const& a, pr::v4 const& b)
+			for (auto i = std::size_t{}; i != record.m_bodies.size(); ++i)
 			{
-				// Copy one segment.
-				auto& line = lines[output++];
-				line.a = {a.x, a.y, a.z, 1.0f};
-				line.b = {b.x, b.y, b.z, 1.0f};
-				line.body = handle;
-				line.motion_type = pr::physics::ToAbi(body.m_body->Motion());
-				line.flags = pr::physics::BodyFlags(body);
-			});
+				// Skip empty slots, disabled bodies, shapeless bodies and motion types outside the mask.
+				auto const& slot = record.m_bodies[i];
+				if (!slot.m_object || !slot.m_object->m_enabled || !slot.m_object->m_body->HasShape())
+					continue;
+
+				auto const& body = *slot.m_object->m_body;
+				auto motion_type = pr::physics::ToAbi(body.Motion());
+				auto motion_bit = std::uint32_t{1} << static_cast<std::uint32_t>(motion_type);
+				if ((static_cast<std::uint32_t>(motion_mask) & motion_bit) == 0)
+					continue;
+
+				// Tag each segment with its body's motion state for colouring.
+				auto handle = pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation);
+				auto flags = pr::physics::BodyFlags(*slot.m_object);
+				pr::collision::ShapeWireframe(body.Shape(), body.ShapeRootToWorld(), [&](pr::v4 const& a, pr::v4 const& b)
+				{
+					// Write the segment if it fits, and count it either way.
+					if (count < capacity)
+					{
+						auto& line = lines[count];
+						line.a = {a.x, a.y, a.z, 1.0f};
+						line.b = {b.x, b.y, b.z, 1.0f};
+						line.body = handle;
+						line.motion_type = motion_type;
+						line.flags = flags;
+					}
+					++count;
+				});
+			}
+
+			// Report the full size, and fail when the buffer could not hold it.
+			*required = count;
+			if (capacity < count)
+				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Debug line buffer is too small");
 		});
 	}
 
@@ -4739,6 +4785,7 @@ extern "C"
 					continue;
 
 				auto body_entry = pr::physics::CheckpointBody{};
+				body_entry.m_shape_scale = slot.m_object->m_body->ShapeScale();
 				pr::physics::FillBodyState(
 					body_entry.m_state,
 					pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation),
@@ -4859,6 +4906,7 @@ extern "C"
 			{
 				auto entry = pr::physics::ReadCheckpointValue<pr::physics::CheckpointBody>(input, end);
 				pr::physics::RequireStruct(&entry.m_state);
+				pr::physics::RequireShapeScale(entry.m_shape_scale);
 				if (pr::physics::ChildCookie(entry.m_state.body) != header.m_engine_cookie)
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Checkpoint body cookie is invalid");
 				pr::physics::RequireKnownFlags(entry.m_state.flags, pr::physics::KnownBodyFlags, "Checkpoint body flags");
@@ -4950,7 +4998,7 @@ extern "C"
 				auto& slot = imported_bodies[index];
 				slot.m_generation = pr::physics::ChildGeneration(value.body);
 				slot.m_object = std::make_unique<pr::physics::BodyRecord>();
-				slot.m_object->m_body = std::make_unique<pr::physics::RigidBody>(shape_record.Shape(), pr::physics::ToNative(value.object_to_world), pr::physics::Inertia::Infinite());
+				slot.m_object->m_body = std::make_unique<pr::physics::RigidBody>(shape_record.Shape(), pr::physics::ToNative(value.object_to_world), pr::physics::Inertia::Infinite(), entry.m_shape_scale);
 				slot.m_object->m_shape = value.shape;
 				pr::physics::ApplyBodyState(*slot.m_object, value);
 				imported_body_handles.emplace(slot.m_object->m_body.get(), value.body);

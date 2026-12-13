@@ -39,6 +39,10 @@ namespace physics_sandbox::diag
 			v4 m_axis_a = {};
 			v4 m_point_a = {};
 			int m_feature_count = 0;
+			int m_substep = 0;
+			int m_child_a = 0;
+			int m_child_b = 0;
+			v4 m_impulse_a = {};
 		};
 		struct SleepScanSample
 		{
@@ -191,6 +195,8 @@ namespace physics_sandbox::diag
 				m_engine.m_wait_count += profile.m_engine.m_wait_count;
 				m_engine.m_readback_copy_count += profile.m_engine.m_readback_copy_count;
 				m_engine.m_terrain_gpu_ms += profile.m_engine.m_terrain_gpu_ms;
+				m_engine.m_terrain_cull_units_tested += profile.m_engine.m_terrain_cull_units_tested;
+				m_engine.m_terrain_cull_units_culled += profile.m_engine.m_terrain_cull_units_culled;
 				m_engine.m_water_gpu_ms += profile.m_engine.m_water_gpu_ms;
 			}
 
@@ -767,6 +773,9 @@ namespace physics_sandbox::diag
 				return static_cast<double>(value) / count;
 			};
 
+			// Population at the end of the interval, so step cost can be compared with how many bodies are awake.
+			auto const sleep = MeasureSleep(scene, false);
+
 			// Keep the row assembled in field order so benchmark readers can map it directly from the emitted header.
 			auto row = std::ostringstream{};
 			row << std::fixed << std::setprecision(4);
@@ -815,6 +824,12 @@ namespace physics_sandbox::diag
 				<< ',' << average(profile.m_engine.m_terrain_gpu_ms)
 				<< ',' << average(profile.m_engine.m_water_gpu_ms)
 				<< ',' << RigidStateHash(scene)
+				<< std::setprecision(1)
+				<< ',' << sleep.m_dynamic_count
+				<< ',' << sleep.m_sleeping_count
+				<< ',' << scene.m_physics.LastCollisionStats().m_pair_count
+				<< ',' << average(profile.m_engine.m_terrain_cull_units_tested)
+				<< ',' << average(profile.m_engine.m_terrain_cull_units_culled)
 				<< '\n';
 			Emit(log, row.str());
 		}
@@ -1157,14 +1172,15 @@ namespace physics_sandbox::diag
 			for (auto const& contact : contacts)
 			{
 				Emit(log, std::format(
-					"  contact#{:4d} pair=({:4d},{:4d}) depth={:10.6f} feature={} axis_a=({:8.4f},{:8.4f},{:8.4f}) point_a=({:8.4f},{:8.4f},{:8.4f})\n",
+					"  contact#{:4d} pair=({:4d},{:4d}) depth={:10.6f} feature={} axis_a=({:8.4f},{:8.4f},{:8.4f}) point_a=({:8.4f},{:8.4f},{:8.4f}) substep={} children=({},{}) impulse_a=({:.5g},{:.5g},{:.5g})\n",
 					contact.m_contact_index,
 					contact.m_body_a,
 					contact.m_body_b,
 					contact.m_depth,
 					contact.m_feature_count,
 					contact.m_axis_a.x, contact.m_axis_a.y, contact.m_axis_a.z,
-					contact.m_point_a.x, contact.m_point_a.y, contact.m_point_a.z));
+					contact.m_point_a.x, contact.m_point_a.y, contact.m_point_a.z, contact.m_substep, contact.m_child_a, contact.m_child_b,
+					contact.m_impulse_a.x, contact.m_impulse_a.y, contact.m_impulse_a.z));
 			}
 		}
 
@@ -1359,7 +1375,7 @@ namespace physics_sandbox::diag
 		Emit(log, std::format("Scene diagnostic scene: {}\n", options.m_scene_filepath.string()));
 		Emit(log, std::format("steps={} dt={:.8f} report_interval={}\n", options.m_steps, options.m_dt, options.m_report_interval));
 		if (options.m_engine_profile)
-			Emit(log, "profile,step,time_s,samples,contacts,scene_step_ms,physics_ms,new_frame_ms,pack_ms,constraint_pack_ms,articulation_pack_ms,upload_ms,constraint_upload_ms,articulation_upload_ms,external_forces_ms,integrate_ms,articulation_integrate_ms,sleepwake_ms,broadphase_ms,collide_ms,resolve_ms,selective_ms,sleepupdate_ms,readback_ms,gpu_run_ms,unpack_ms,gpu_prepare_ms,gpu_execute_ms,gpu_wait_ms,gpu_reset_ms,readback_access_ms,body_readback_copy_ms,contact_readback_copy_ms,collision_events_ms,sleep_island_unpack_ms,body_unpack_ms,articulation_unpack_ms,substeps,submissions,waits,readback_copies,terrain_gpu_ms,water_gpu_ms,rigid_state_hash\n");
+			Emit(log, "profile,step,time_s,samples,contacts,scene_step_ms,physics_ms,new_frame_ms,pack_ms,constraint_pack_ms,articulation_pack_ms,upload_ms,constraint_upload_ms,articulation_upload_ms,external_forces_ms,integrate_ms,articulation_integrate_ms,sleepwake_ms,broadphase_ms,collide_ms,resolve_ms,selective_ms,sleepupdate_ms,readback_ms,gpu_run_ms,unpack_ms,gpu_prepare_ms,gpu_execute_ms,gpu_wait_ms,gpu_reset_ms,readback_access_ms,body_readback_copy_ms,contact_readback_copy_ms,collision_events_ms,sleep_island_unpack_ms,body_unpack_ms,articulation_unpack_ms,substeps,submissions,waits,readback_copies,terrain_gpu_ms,water_gpu_ms,rigid_state_hash,dynamic,sleeping,pairs,terrain_units_tested,terrain_units_culled\n");
 		else if (options.m_column_metric)
 			Emit(log, "column_metric=true\n");
 		else if (options.m_pyramid_metric)
@@ -1393,6 +1409,9 @@ namespace physics_sandbox::diag
 				throw std::runtime_error("Scene diagnostic -solver_iterations must be non-negative");
 			scene_desc.physics_solver_iterations = *options.m_physics_solver_iterations;
 		}
+		if (options.m_physics_fused_colour_sweep_limit)
+			scene_desc.physics_fused_colour_sweep_limit = *options.m_physics_fused_colour_sweep_limit;
+
 		if (options.m_physics_position_iterations)
 		{
 			if (*options.m_physics_position_iterations < 0)
@@ -1653,6 +1672,10 @@ namespace physics_sandbox::diag
 						.m_axis_a = contact.m_axis,
 						.m_point_a = contact.Point(),
 						.m_feature_count = contact.Count(),
+						.m_substep = contact.m_substep_index,
+						.m_child_a = contact.m_child_idA,
+						.m_child_b = contact.m_child_idB,
+						.m_impulse_a = contact.m_impulse,
 					});
 				}
 			};
@@ -1666,7 +1689,9 @@ namespace physics_sandbox::diag
 
 		// Capture terrain diagnostics before stepping and report them outside the timed physics interval.
 		auto terrain_metric = TerrainMetric(scene);
-		terrain_metric.Print(log, 0, scene);
+		if (options.m_terrain_metric)
+			terrain_metric.Print(log, 0, scene);
+
 		for (int step = 0; step != options.m_steps; ++step)
 		{
 			auto before = BodyTraceState{};
@@ -1676,7 +1701,7 @@ namespace physics_sandbox::diag
 				trace_contacts.resize(0);
 
 			scene.Step(options.m_dt);
-			if ((step + 1) % std::max(options.m_report_interval, 1) == 0 || step + 1 == options.m_steps)
+			if (options.m_terrain_metric && ((step + 1) % std::max(options.m_report_interval, 1) == 0 || step + 1 == options.m_steps))
 				terrain_metric.Print(log, step + 1, scene);
 
 			// Accumulate the scene's recorded physics duration rather than the additional terrain-reporting cost.
@@ -1759,6 +1784,22 @@ namespace physics_sandbox::diag
 					auto sample = MeasureSleep(scene, options.m_sleep_metric_non_spheres);
 					if (sample.m_dynamic_count == 0 || sample.m_sleeping_count != sample.m_dynamic_count)
 					{
+						// List the bodies still awake, so a failure shows whether they are moving or held awake by a moving island neighbour
+						auto const& config = scene.m_physics.Config();
+						for (int i = 0; i != std::ssize(scene.m_body); ++i)
+						{
+							auto const& body = scene.m_body[i];
+							if (body.InvMass() <= 0.0f || body.Sleeping())
+								continue;
+
+							auto vel = body.VelocityWS();
+							auto pos = body.O2W().pos;
+							Emit(log, std::format(
+								"awake body={:5d} pos=({:9.3f},{:9.3f},{:9.3f}) lin={:9.5f} ang={:9.5f} low={}\n",
+								i, pos.x, pos.y, pos.z, Length(vel.lin), Length(vel.ang),
+								BelowSleepSpeed(body, vel, config.sleep_velocity_threshold_lin, config.sleep_velocity_threshold_ang) ? 1 : 0));
+						}
+
 						throw std::runtime_error(std::format(
 							"Sleep metric failed: sleeping {} of {} dynamic bodies at t={:.4f}",
 							sample.m_sleeping_count,

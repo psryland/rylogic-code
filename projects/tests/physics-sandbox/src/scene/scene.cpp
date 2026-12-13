@@ -34,6 +34,8 @@ namespace physics_sandbox
 			lhs.m_broadphase_ms += rhs.m_broadphase_ms;
 			lhs.m_collide_ms += rhs.m_collide_ms;
 			lhs.m_terrain_gpu_ms += rhs.m_terrain_gpu_ms;
+			lhs.m_terrain_cull_units_tested += rhs.m_terrain_cull_units_tested;
+			lhs.m_terrain_cull_units_culled += rhs.m_terrain_cull_units_culled;
 			lhs.m_water_gpu_ms += rhs.m_water_gpu_ms;
 			lhs.m_resolve_ms += rhs.m_resolve_ms;
 			lhs.m_selective_ms += rhs.m_selective_ms;
@@ -1105,6 +1107,7 @@ namespace physics_sandbox
 			.sleep_velocity_threshold_ang = scene_desc.physics_sleep_velocity_threshold_ang,
 			.sleep_delay_s = scene_desc.physics_sleep_delay_s,
 			.solver_iterations = scene_desc.physics_solver_iterations,
+			.fused_colour_sweep_limit = scene_desc.physics_fused_colour_sweep_limit,
 			.push_out_iterations = scene_desc.physics_position_iterations,
 			.broadphase_aabb_margin = scene_desc.physics_broadphase_aabb_margin,
 			.contact_sort_propagation_scale = scene_desc.physics_contact_sort_propagation_scale,
@@ -2728,6 +2731,36 @@ namespace physics_sandbox::tests
 			auto const& body = sandbox.m_body[0];
 			PR_EXPECT(body.m_gfx != nullptr);
 			auto const visual_bounds = body.m_gfx->BBoxWS(rdr12::ldraw::EBBoxFlags::IncludeChildren);
+			auto const collision_bounds = body.BBoxWS();
+			PR_EXPECT(FEqlAbsolute(visual_bounds.m_radius, collision_bounds.m_radius, 0.001f));
+			PR_EXPECT(FEqlAbsolute(visual_bounds.m_centre, collision_bounds.m_centre, 0.001f));
+			window.WaitForGpu();
+		}
+
+		PRUnitTestMethod(CompoundVisualIsOneObject, Quick)
+		{
+			// Build a compound of two offset boxes so the visual bounds can be compared exactly with the collision bounds.
+			auto renderer = rdr12::Renderer(rdr12::RdrSettings(GetModuleHandle(nullptr)));
+			auto window = rdr12::Window(renderer, rdr12::WndSettings(nullptr, true, renderer.Settings()).Size(96, 96));
+			auto sandbox = Scene(&renderer);
+			auto scene_desc = BoxScene(v4{1, 1, 1, 0}, 5.0f);
+			auto& compound = scene_desc.bodies[0];
+			compound.shape_type = scene_loader::BodyDesc::EShape::Compound;
+			for (auto [x, size] : {std::pair{2.0f, 1.0f}, std::pair{-2.0f, 0.5f}})
+			{
+				auto child = scene_loader::BodyDesc{};
+				child.shape_type = scene_loader::BodyDesc::EShape::Box;
+				child.box_dimensions = v4{size, size, size, 0};
+				child.position = v4{x, 0, 0, 1};
+				compound.compound_children.push_back(child);
+			}
+			sandbox.LoadScene(scene_desc);
+
+			// The rigidly attached parts must render as one object, with geometry covering every part.
+			auto const& body = sandbox.m_body[0];
+			PR_EXPECT(body.m_gfx != nullptr);
+			PR_EXPECT(body.m_gfx->m_child.empty());
+			auto const visual_bounds = body.m_gfx->BBoxWS(rdr12::ldraw::EBBoxFlags::None);
 			auto const collision_bounds = body.BBoxWS();
 			PR_EXPECT(FEqlAbsolute(visual_bounds.m_radius, collision_bounds.m_radius, 0.001f));
 			PR_EXPECT(FEqlAbsolute(visual_bounds.m_centre, collision_bounds.m_centre, 0.001f));

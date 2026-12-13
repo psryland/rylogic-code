@@ -73,74 +73,27 @@ namespace pr::collision
 			}
 		};
 
-		// The normal cone of a partner edge, in cylinder space. Triangle edges have a half-plane cone because the triangle is two-sided.
+		// The normal cone of a partner edge, in cylinder space, described by the partner's local shape at the edge.
+		// Each wing is a direction from the edge into one adjacent face (any length, need not be perpendicular to the edge).
+		// 'm_outward' is the sum of the adjacent face normals, or zero for a two-sided triangle, whose two wings are equal.
 		struct EdgeCone
 		{
-			v4 m_normal0;      // Adjacent face normals (solid partners)
-			v4 m_normal1;
-			float m_cos_angle; // Dot product of the face normals
-			float m_det;       // 1 - cos_angle^2; the cone is degenerate when the adjacent faces are parallel
-			v4 m_side;         // Outward in-plane normal of the edge (triangles only)
-			bool m_half_plane; // True to use 'm_side' instead of the face normals
-
-			// The cone between two unit face normals
-			static EdgeCone Wedge(v4 normal0, v4 normal1)
-			{
-				// Precompute the terms shared by every axis tested against this cone
-				auto cos_angle = Clamp(Dot3(normal0, normal1), -1.0f, +1.0f);
-				return EdgeCone{
-					.m_normal0 = normal0,
-					.m_normal1 = normal1,
-					.m_cos_angle = cos_angle,
-					.m_det = 1.0f - Sqr(cos_angle),
-					.m_side = v4::Zero(),
-					.m_half_plane = false,
-				};
-			}
-
-			// The half-plane of directions on the outward side 'side' of a two-sided triangle edge
-			static EdgeCone HalfPlane(v4 side)
-			{
-				// Only 'm_side' is used by a half-plane cone
-				return EdgeCone{
-					.m_normal0 = v4::Zero(),
-					.m_normal1 = v4::Zero(),
-					.m_cos_angle = 0.0f,
-					.m_det = 0.0f,
-					.m_side = side,
-					.m_half_plane = true,
-				};
-			}
+			v4 m_wing0;
+			v4 m_wing1;
+			v4 m_outward;
 
 			// Test whether the unit axis 'axis' lies in the cone ('in_pos') and whether '-axis' does ('in_neg'). 'axis' must be perpendicular to the edge.
+			// An axis is in the cone when the edge is the partner's local maximum along it: the axis does not point into either adjacent face, and it points out of the solid.
+			// The test uses only signs of well-conditioned dot products, so it stays exact for flat edges between coplanar faces, whose cone is just the face normal.
 			// There is no outward slack: outside the cone the edge is not the partner's minimum, and the error grows with the partner's size.
-			// Rejecting a boundary axis is safe because the face axes on the cone boundary are tested separately.
 			void Contains(v4 axis, bool& in_pos, bool& in_neg) const
 			{
-				// A triangle edge accepts every perpendicular axis on its outward side, including the two face normals
-				if (m_half_plane)
-				{
-					auto side = Dot3(axis, m_side);
-					in_pos = side >= 0;
-					in_neg = side <= 0;
-					return;
-				}
-
-				// A degenerate cone accepts no axis
-				if (m_det < 1e-10f)
-				{
-					in_pos = false;
-					in_neg = false;
-					return;
-				}
-
-				// Express the axis in terms of the two face normals. Negating the axis negates both weights.
-				auto dot0 = Dot3(axis, m_normal0);
-				auto dot1 = Dot3(axis, m_normal1);
-				auto weight0 = (dot0 - m_cos_angle * dot1) / m_det;
-				auto weight1 = (dot1 - m_cos_angle * dot0) / m_det;
-				in_pos = weight0 >= 0 && weight1 >= 0;
-				in_neg = weight0 <= 0 && weight1 <= 0;
+				// Negating the axis negates every sign, so one set of dot products answers both tests
+				auto s0 = Dot3(axis, m_wing0);
+				auto s1 = Dot3(axis, m_wing1);
+				auto so = Dot3(axis, m_outward);
+				in_pos = s0 <= 0 && s1 <= 0 && so >= 0;
+				in_neg = s0 >= 0 && s1 >= 0 && so <= 0;
 			}
 		};
 
@@ -493,18 +446,29 @@ namespace pr::collision
 		if (sat.m_separated)
 			return;
 
-		// Side and rim vs each edge
+		// Side and rim vs each edge. Every edge is tested, including flat edges between coplanar triangles, which the cone test limits to the face normal.
 		for (auto const& edge : poly.edges())
 		{
-			// Only degenerate cones can be skipped; the generic edge flag also removes valid shallow wedges.
-			auto normal0 = Normalise(p2c * poly.face(edge.m_face0).m_plane.direction());
-			auto normal1 = Normalise(p2c * poly.face(edge.m_face1).m_plane.direction());
-			auto cone = cylinder_sat::EdgeCone::Wedge(normal0, normal1);
-			if (cone.m_det < 1e-10f)
-				continue;
+			// The wings run from the edge to each adjacent triangle's third vertex
+			auto const& face0 = poly.face(edge.m_face0);
+			auto const& face1 = poly.face(edge.m_face1);
+			auto off_edge = [&](ShapePolytope::Face const& face)
+			{
+				// Exactly one of the three corners is off the edge
+				for (auto idx : face.m_index)
+					if (idx != edge.m_v0 && idx != edge.m_v1)
+						return idx;
 
-			// Avoid the rim search for parallel faces without dropping shallow-edge separating axes.
-			sat.TestEdge(verts[edge.m_v0], verts[edge.m_v1], cone, acc.m_sdf_min);
+				assert(false && "Face does not contain the edge");
+				return face.m_index[0];
+			};
+			auto p0 = verts[edge.m_v0];
+			auto cone = cylinder_sat::EdgeCone{
+				.m_wing0 = verts[off_edge(face0)] - p0,
+				.m_wing1 = verts[off_edge(face1)] - p0,
+				.m_outward = p2c * (face0.m_plane.direction() + face1.m_plane.direction()),
+			};
+			sat.TestEdge(p0, verts[edge.m_v1], cone, acc.m_sdf_min);
 			if (sat.m_separated)
 				return;
 		}
@@ -559,7 +523,12 @@ namespace pr::collision
 			{
 				auto sj = (e & 1) ? +1.0f : -1.0f;
 				auto sk = (e & 2) ? +1.0f : -1.0f;
-				auto cone = cylinder_sat::EdgeCone::Wedge(sj * axis[j], sk * axis[k]);
+				// The wing into face 'j' runs along '-k', and the wing into face 'k' runs along '-j'
+				auto cone = cylinder_sat::EdgeCone{
+					.m_wing0 = -sk * axis[k],
+					.m_wing1 = -sj * axis[j],
+					.m_outward = sj * axis[j] + sk * axis[k],
+				};
 				auto mid = centre + (sj * ext[j]) * axis[j] + (sk * ext[k]) * axis[k];
 				sat.TestEdge(mid - ext[i] * axis[i], mid + ext[i] * axis[i], cone, acc.m_sdf_min);
 				if (sat.m_separated)
@@ -604,12 +573,14 @@ namespace pr::collision
 		if (sat.m_separated)
 			return;
 
-		// Side and rim vs each edge. The outward in-plane normal of edge 'a'-'b' is cross(b - a, normal) for the winding that gave 'normal'.
+		// Side and rim vs each edge. A two-sided triangle accepts every perpendicular axis on the outward side of the edge, so both wings point into
+		// the triangle and there is no outward normal. The outward in-plane normal of edge 'a'-'b' is cross(b - a, normal) for the winding that gave 'normal'.
 		for (int i = 0; i != 3; ++i)
 		{
 			auto a = vert[i];
 			auto b = vert[(i + 1) % 3];
-			auto cone = cylinder_sat::EdgeCone::HalfPlane(Normalise(Cross(b - a, normal), v4::Zero()));
+			auto inward = Cross(normal, b - a);
+			auto cone = cylinder_sat::EdgeCone{ .m_wing0 = inward, .m_wing1 = inward, .m_outward = v4::Zero() };
 			sat.TestEdge(a, b, cone, acc.m_sdf_min);
 			if (sat.m_separated)
 				return;

@@ -1039,6 +1039,48 @@ namespace pr::physics::tests
 		}
 
 		// ---- Polytope vs Line ----
+		// A shallow contact partway along a tapered edge must apply its impulse where the capsule touches it.
+		PRUnitTestMethod(CapsuleAcrossLongTaperedEdge, Extended)
+		{
+			// A long edge magnifies small errors in the normal: either end can win a support query far from the capsule.
+			v4 const vertices[] = {
+				{1.7f,0,-1.5f,1}, {0.1f,0,75,1}, {1.202f,1.202f,-1.5f,1}, {0.071f,0.071f,75,1},
+				{0,1.7f,-1.5f,1}, {0,0.1f,75,1}, {-1.202f,1.202f,-1.5f,1}, {-0.071f,0.071f,75,1},
+				{-1.7f,0,-1.5f,1}, {-0.1f,0,75,1}, {-1.202f,-1.202f,-1.5f,1}, {-0.071f,-0.071f,75,1},
+				{0,-1.7f,-1.5f,1}, {0,-0.1f,75,1}, {1.202f,-1.202f,-1.5f,1}, {0.071f,-0.071f,75,1},
+			};
+			auto hull = collision::BuildPolytopeFromPoints(vertices);
+			auto const& poly = hull.as<collision::ShapePolytope>();
+			auto capsule = collision::ShapeLine(9.63f, 0.951f);
+			auto direction = Normalise(v4{0.75615f, -0.56359f, 0.33258f, 0});
+			hlsl::StructuredBuffer<float4> verts;
+			hlsl::StructuredBuffer<GpuPolytopeFace> faces;
+			hlsl::StructuredBuffer<GpuPolytopeEdge> edges;
+			auto sa = PackShape(poly, verts, &faces, &edges);
+			auto sb = PackShape(capsule, verts, &faces, &edges);
+
+			// Moving a few millimetres must not move the point off the contacting capsule, even if a different support vertex wins a tie.
+			for (auto dx : {-0.002f, 0.0f, 0.002f})
+			{
+				// Both implementations must place a single midplane contact on the same pair of crossing edges.
+				auto placement = m4x4::Transform(v4::ZAxis(), direction, v4{1.683f + dx, -3.858f, 18.488f, 1});
+				auto contact = GpuContact{};
+				PR_EXPECT(physics::CollideShapes(sa, m4x4::Identity(), sb, placement, verts, faces, edges, contact));
+				PR_EXPECT(contact.feature == FEATURE_VERT && contact.depth > 0.14f && contact.depth < 0.18f);
+				auto cpu_contact = collision::Contact{};
+				PR_EXPECT(collision::Collide(poly, m4x4::Identity(), capsule, placement, cpu_contact));
+				PR_EXPECT(cpu_contact.m_feature == EFeature::Vert && cpu_contact.m_depth > 0.14f && cpu_contact.m_depth < 0.18f);
+				for (auto const& c : {cpu_contact, To<collision::Contact>(contact)})
+				{
+					// Recover the two witnesses: one on the finite core and one on the hull's negative-X, negative-Y edge.
+					auto core = c.Point() + c.m_axis * (capsule.m_radius - 0.5f * c.m_depth);
+					auto edge = c.Point() + c.m_axis * (0.5f * c.m_depth);
+					PR_EXPECT(Length(core - geometry::closest_point::PointToLine(core, placement.pos - capsule.m_hlength * direction, placement.pos + capsule.m_hlength * direction)) < 0.001f);
+					PR_EXPECT(Length(edge - geometry::closest_point::PointToLine(edge, vertices[10], vertices[11])) < 0.001f);
+				}
+			}
+		}
+
 		PRUnitTestMethod(PolytopeVsLine, Extended)
 		{
 			constexpr v4 tet_pts[] = {

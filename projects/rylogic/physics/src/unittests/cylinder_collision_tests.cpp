@@ -206,6 +206,88 @@ namespace pr::physics::tests
 			RunPartner({ "polytope", poly.as<collision::ShapePolytope>(), m4x4::Identity(), 0.5f, true });
 		}
 
+		// A polytope's flat faces are split into coplanar triangles, and the flat edges between them must not give false separating axes.
+		// Each pose is a tilted cylinder sunk deep into the top of an octagonal prism, as seen when a felled tree drops onto a stump.
+		PRUnitTestMethod(CoplanarPolytopeFacesDoNotSeparateCylinder, Quick)
+		{
+			// An octagonal prism, 2.1 in circumradius, from z = -1.5 to 0.7. Its triangulated caps contain flat interior edges.
+			auto const bottom = -1.5f, top = 0.7f, circum = 2.1f;
+			v4 stump_pts[16];
+			for (int k = 0; k != 8; ++k)
+			{
+				// Two vertices per corner, at the bottom and the top
+				auto a = k * constants<float>::tau / 8;
+				stump_pts[2 * k + 0] = v4(circum * Cos(a), circum * Sin(a), bottom, 1);
+				stump_pts[2 * k + 1] = v4(circum * Cos(a), circum * Sin(a), top, 1);
+			}
+			auto stump_data = collision::BuildPolytopeFromPoints(stump_pts);
+			auto const& stump = stump_data.as<collision::ShapePolytope>();
+			auto s2w = m4x4::TransformDeg(0, 0, 208.213f, v4(-67.171f, -15.119f, 0, 1));
+
+			// The tree's butt cylinder, offset within the tree body
+			auto const hlen = 2.403f, radius = 0.679f;
+			auto butt = collision::ShapeCylinder(2 * hlen, radius, m4x4::TransformDeg(3.393f, -2.972f, 0, v4(-0.145f, -0.166f, 2.796f, 1)));
+
+			// Tree body transforms over the fall (rows are the x, y, z axes and position)
+			struct Frame { v4 x, y, z, p; };
+			Frame const frames[] = {
+				{v4(-0.46698f, 0.79153f,-0.39423f,0), v4(-0.59705f,-0.61109f,-0.51971f,0), v4(-0.65228f,-0.00732f, 0.75794f,0), v4(-65.29840f,-15.25396f, 0.49838f,1)},
+				{v4(-0.59864f, 0.63517f,-0.48804f,0), v4(-0.47155f,-0.77196f,-0.42628f,0), v4(-0.64751f,-0.02506f, 0.76164f,0), v4(-65.49943f,-15.25826f, 0.30209f,1)},
+				{v4(-0.68720f, 0.47520f,-0.54949f,0), v4(-0.34312f,-0.87901f,-0.33107f,0), v4(-0.64034f,-0.03897f, 0.76711f,0), v4(-65.67493f,-15.26835f, 0.02553f,1)},
+				{v4(-0.72193f, 0.38818f,-0.57283f,0), v4(-0.27319f,-0.92047f,-0.27946f,0), v4(-0.63575f,-0.04526f, 0.77057f,0), v4(-65.76350f,-15.27581f,-0.15000f,1)},
+				{v4(-0.73201f, 0.35832f,-0.57945f,0), v4(-0.24919f,-0.93240f,-0.26178f,0), v4(-0.63408f,-0.04724f, 0.77182f,0), v4(-65.79311f,-15.27867f,-0.21400f,1)},
+			};
+			for (auto const& f : frames)
+			{
+				// Run both dispatchers
+				auto t2w = Orthonorm(m4x4(f.x, f.y, f.z, f.p));
+				hlsl::StructuredBuffer<float4> verts;
+				hlsl::StructuredBuffer<GpuPolytopeFace> faces;
+				hlsl::StructuredBuffer<GpuPolytopeEdge> edges;
+				auto sa = PackShape(butt.m_base, verts, &faces, &edges);
+				auto sb = PackShape(stump.m_base, verts, &faces, &edges);
+				collision::Contact cpu;
+				collision::Collide(butt.m_base, t2w, stump.m_base, s2w, cpu);
+				auto gpu_contact = GpuContact{};
+				physics::CollideShapes(sa, t2w, sb, s2w, verts, faces, edges, gpu_contact);
+				auto gpu = To<collision::Contact>(gpu_contact);
+
+				// Sample the cylinder solid and find its deepest point inside the prism, measured from the nearest prism face.
+				// Moving the cylinder by the contact depth must clear every point, so a correct depth is at least this deep.
+				auto c2s = InvertOrthonormal(s2w) * t2w * butt.m_base.m_s2r;
+				auto inradius = circum * Cos(constants<float>::tau / 16);
+				auto deepest = 0.0f;
+				for (int iz = 0; iz <= 40; ++iz)
+				{
+					for (int ir = 0; ir <= 6; ++ir)
+					{
+						for (int ia = 0; ia != 32; ++ia)
+						{
+							// Penetration is the distance to the nearest cap or side face
+							auto ang = ia * constants<float>::tau / 32;
+							auto p = c2s * v4(radius * ir / 6 * Cos(ang), radius * ir / 6 * Sin(ang), -hlen + 2 * hlen * iz / 40, 1);
+							auto pen = std::min(p.z - bottom, top - p.z);
+							for (int k = 0; k != 8; ++k)
+							{
+								auto a = (2 * k + 1) * constants<float>::tau / 16;
+								pen = std::min(pen, inradius - (p.x * Cos(a) + p.y * Sin(a)));
+							}
+							deepest = std::max(deepest, pen);
+						}
+					}
+				}
+
+				// Both dispatchers must find the contact and report at least the sampled depth
+				for (auto [which, c] : { std::pair{"CPU", &cpu}, std::pair{"GPU", &gpu} })
+				{
+					log_stream() << std::format("{}: contact={} depth={:.4f} sampled={:.4f} axis=({:.3f},{:.3f},{:.3f})\n", which, c->contact(), c->m_depth, deepest, c->m_axis.x, c->m_axis.y, c->m_axis.z);
+					PR_EXPECT(deepest > 0.2f);
+					PR_EXPECT(c->contact());
+					PR_EXPECT(c->m_depth >= deepest - 1e-3f);
+				}
+			}
+		}
+
 		// Small, nondegenerate triangles must not become collision holes under an absolute area cutoff.
 		PRUnitTestMethod(SmallTriangleRetainsCylinderContact, Quick)
 		{

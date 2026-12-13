@@ -154,6 +154,10 @@ static const int FEATURE_QUAD = 4;
 static const uint POLY_FACE_IGNORE_AXIS = 1 << 0;
 static const uint POLY_EDGE_IGNORE_AXES = 1 << 0;
 
+// Per-body sleep flags (GpuSleepData::flags):
+// 'Displaced' means position correction moved a sleeping body faster than the linear sleep threshold this step. The sleep pass treats it as motion.
+static const uint GpuBodySleepFlags_Displaced = 1 << 0;
+
 // Sleep island flags:
 static const uint GpuSleepIslandFlags_None = 0;
 static const uint GpuSleepIslandFlags_Valid = 1 << 0;
@@ -204,8 +208,8 @@ struct GpuRigidBody
 	// The CoM offset is needed to convert CoM velocity to model-origin position changes.
 	float4 os_com_and_invmass;    // {com_x, com_y, com_z, inv_mass}
 	
-	// Object-space bounding box
-	BBox os_bbox; // object-space AABB (centre + half-extents)
+	// Physical object-space bounds, including the body's shape scale.
+	BBox os_bbox;
 
 	// State flags (ERigidBodyStateFlags)
 	int state_flags;
@@ -226,7 +230,7 @@ struct GpuRigidBody
 	// Collision filter: the layer bits this body is in, and the layer bits it can collide with (see CollisionFilterPasses).
 	uint collision_layer;
 	uint collision_mask;
-	uint pad_filter0;
+	float shape_scale; // Positive uniform scale about the prototype's root origin; o2w remains rigid.
 	uint pad_filter1;
 };
 
@@ -242,11 +246,14 @@ inline bool CollisionFilterPasses(uint layer_a, uint mask_a, uint layer_b, uint 
 
 struct GpuSleepIsland
 {
+	// World-space bounds of all members. A cheap conservative cull before the per-member tests.
 	BBox bbox_ws;
 	uint flags;
+
+	// The island's members are 'body_count' body indices starting at 'member_offset' in the frame's island member list.
 	uint body_count;
 	uint generation;
-	uint pad0;
+	uint member_offset;
 };
 struct GpuSleepIslandStats
 {
@@ -281,14 +288,53 @@ struct GpuShape
 	// Shape flags (collision::Shape::EFlags), carried per leaf so child shapes keep their own behaviour.
 	int flags;
 
-	// Explicit padding keeps the structured-buffer stride a 16-byte multiple to match C++ alignment.
-	int pad0;
+	// Shared shapes have unit scale. An instance carries its scale here for reads from the shared vertex stream.
+	float vertex_scale;
 
 	float4 data;            // type-specific: sphere(r), box(half_xyz), line(half_len,radius)
 };
+
+// Return the physical body-local bounds of a prototype box, scaling its offset as well as its extents about the root origin.
+inline BBox ShapeInstanceBounds(BBox bounds, float scale)
+{
+	// The host and shader boxes have the same layout but different member names.
+	#ifdef __cplusplus
+	return BBox{float4(bounds.m_centre.xyz * scale, 1), bounds.m_radius * scale};
+	#else
+	bounds.centre.xyz *= scale;
+	bounds.radius *= scale;
+	return bounds;
+	#endif
+}
+
+// Return a leaf's rigid placement in a scaled instance. Its rotation is unchanged so normals, axes and rigid inverses retain their meaning.
+inline float4x4 ShapeInstancePlacement(float4x4 placement, float scale)
+{
+	// The translation is a vector from the shared root origin to the leaf origin.
+	placement[3] = float4(placement[3].xyz * scale, 1);
+	return placement;
+}
+
+// Resolve one immutable prototype descriptor into physical body-local geometry; never write the result back to the shape buffer.
+inline GpuShape ShapeInstance(GpuShape shape, float scale)
+{
+	// Primitive dimensions live in the descriptor; indexed vertices keep their prototype coordinates until loaded.
+	shape.s2rb = ShapeInstancePlacement(shape.s2rb, scale);
+	shape.rb_bbox = ShapeInstanceBounds(shape.rb_bbox, scale);
+	shape.data *= scale;
+	shape.vertex_scale = scale;
+	return shape;
+}
+
+// Read a triangle or polytope vertex as a physical shape-local point.
+inline float4 ShapeVertex(in_(GpuShape) shape, int index, in_(StructuredBuffer<float4>) verts)
+{
+	// Triangle offsets and polytope points have different stored w values, but every collision query needs a point.
+	return float4(verts[shape.vert_offset + index].xyz * shape.vertex_scale, 1);
+}
 struct GpuPolytopeFace
 {
-	float4 plane; // xyz = local outward unit normal, w matches Plane3 convention
+	float4 normal; // Local outward unit direction (w=0). Scaled face positions come from the indexed vertices.
 	int index0;
 	int index1;
 	int index2;
@@ -319,8 +365,9 @@ struct GpuCollisionPair
 	// half is the body index.
 	int child_idx_a;
 	int child_idx_b;
-	int pad0;
-	int pad1;
+	// Narrow phase binds geometry and pairs, not bodies. Preserve the instance scales in canonical body index order.
+	float scale_a;
+	float scale_b;
 };
 struct GpuContact
 {
@@ -349,9 +396,10 @@ struct GpuResolveContact
 	int child_idx_b;        // Leaf index within body B's compound shape (0 for a single-shape body)
 	float approach_speed;   // Pre-solve normal relative speed at the centroid (negative = closing). Written by CSComputeCollisionTimes; drives restitution.
 	float bias_impulse;     // Accumulated normal Baumgarte bias impulse on B for this solve. It changes momentum but is never cached for warm starting.
-	int pad3;
+	float rolling_radius_a; // Radius of A's curved support feature in metres, or zero when tipping on a flat or sharp feature.
 	float4 friction_impulses[GpuContactMaxPoints]; // Per-point physical tangent accumulators for this solve; not replayed across contact frames.
-	float4 angular_impulse; // Accumulated rolling and spin resistance angular impulse on B (A gets the negative) for this solve, in body A space; not replayed.
+	float3 angular_impulse; // Accumulated rolling and spin resistance angular impulse on B (A gets the negative) for this solve, in body A space; not replayed.
+	float rolling_radius_b; // Same convention as A; a shapeless world endpoint contributes zero.
 };
 struct GpuWarmStartEntry
 {

@@ -526,16 +526,16 @@ namespace pr::physics::tests
 				hulls.push_back(HullOf(bodies[i]));
 			}
 
-			// Cache the shapes in one frame, and again one hull per frame.
+			// Cache the shapes in one frame, and again by adding one live hull per frame.
 			auto& gpu = SharedTestGpu();
 			auto batched = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			auto serial = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
 			gpu.m_job.Run();
-			for (auto const& hull : hulls)
+			for (size_t count = 1; count <= hulls.size(); ++count)
 			{
-				// Each frame sees only one hull, so at most one shape is new.
-				serial.BeginFrame(gpu.m_job, std::span(&hull, 1), FrameTime, 1, {}, {});
+				// Keep earlier hulls alive: a scale no longer used is retired.
+				serial.BeginFrame(gpu.m_job, std::span(hulls).first(count), FrameTime, 1, {}, {});
 				gpu.m_job.Run();
 			}
 
@@ -545,19 +545,18 @@ namespace pr::physics::tests
 				// Compare sizes first so the byte comparison never reads past either array.
 				return lhs.m_cpu.size() == rhs.m_cpu.size() && std::memcmp(lhs.m_cpu.data(), rhs.m_cpu.data(), lhs.m_cpu.size() * sizeof(lhs.m_cpu[0])) == 0;
 			};
-			PR_EXPECT(!batched.m_prims.m_cpu.empty());
-			PR_EXPECT(same(batched.m_prims, serial.m_prims));
+			PR_EXPECT(!batched.m_records.m_cpu.empty());
 			PR_EXPECT(same(batched.m_records, serial.m_records));
 			PR_EXPECT(same(batched.m_patches, serial.m_patches));
 			PR_EXPECT(same(batched.m_visible, serial.m_visible));
-			PR_EXPECT(batched.m_shapes.size() == 4 && serial.m_shapes.size() == 4 && !batched.m_shapes.contains(&dry_shape.m_base));
+			PR_EXPECT(batched.m_shapes.size() == 4 && serial.m_shapes.size() == 4 && !batched.m_shapes.contains({&dry_shape.m_base, 1.0f}));
 			for (auto const& [shape, data] : batched.m_shapes)
 			{
 				// Compare the block placement and every value used to select hulls.
-				auto const& other = *serial.m_shapes.at(shape);
-				PR_EXPECT(data->m_prim_base == other.m_prim_base && data->m_prim_count == other.m_prim_count);
-				PR_EXPECT(data->m_total_surface_samples == other.m_total_surface_samples);
-				PR_EXPECT(data->m_max_half_cell_height == other.m_max_half_cell_height && data->m_eps == other.m_eps);
+				auto const& other = serial.m_shapes.at(shape);
+				PR_EXPECT(data.m_prim_base == other.m_prim_base && data.m_prim_count == other.m_prim_count);
+				PR_EXPECT(data.m_total_surface_samples == other.m_total_surface_samples);
+				PR_EXPECT(data.m_max_half_cell_height == other.m_max_half_cell_height && data.m_eps == other.m_eps);
 			}
 		}
 
@@ -666,6 +665,108 @@ namespace pr::physics::tests
 
 			PR_EXPECT(FEqlRelative(volume, 1.0f, 1e-3f));
 			PR_EXPECT(FEqlRelative(force, v4{ 0, 0, Density * water_gravity, 0 }, 1e-3f));
+		}
+
+		// Replacing continuously varying hull sizes retires stale records but preserves shared lattices for the surviving sizes.
+		PRUnitTestMethod(ScaledWaterPlansRetireAndShareLattices, Quick)
+		{
+			// Start with two boxes in the water; only their physical scales differ.
+			auto box = collision::ShapeBox(v4{1, 0.5f, 0.75f, 0});
+			auto pose = m4x4::Translation(0, 0, -8);
+			auto inertia = Inertia::Sphere(1, Density);
+			auto first = RigidBody(&box, pose, inertia, 1);
+			auto second = RigidBody(&box, pose, inertia, 4);
+			auto replacement = RigidBody(&box, pose, inertia, std::nextafter(4.0f, 5.0f));
+			auto& gpu = SharedTestGpu();
+			auto water = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
+			auto hulls = std::array{HullOf(first), HullOf(second)};
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			gpu.m_job.Run();
+			PR_EXPECT(water.m_records.m_cpu.size() == 2);
+
+			// Replace the smaller hull with a scale so close to the larger one that all its division counts and masks are identical.
+			hulls[0] = HullOf(replacement);
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			gpu.m_job.Run();
+			PR_EXPECT(water.m_shapes.size() == 2 && water.m_records.m_cpu.size() == 1 && water.m_patches.m_cpu.size() == 6);
+			PR_EXPECT(water.m_active.size() == 2 && water.m_active[0].m_shape->m_prim_base == water.m_active[1].m_shape->m_prim_base);
+
+			// The long-lived prototype no longer has a wet instance. No historical scales or sample ranges stay in use.
+			water.BeginFrame(gpu.m_job, {}, FrameTime, 1, {}, {});
+			gpu.m_job.Run();
+			PR_EXPECT(water.m_shapes.empty() && water.m_records.m_cpu.empty() && water.m_patches.m_cpu.empty() && water.m_visible.m_cpu.empty());
+		}
+
+		// A scaled primitive in waves uses the same physical cell positions, heights and area weights as a directly sized hull.
+		PRUnitTestMethod(ScaledHullMatchesSizedHullInWaves, Quick)
+		{
+			// The larger hull exceeds one wave period and the GPU's per-hull workgroup cap; the smaller hull triggers the minimum-sample refinement.
+			auto prototype = collision::ShapeBox(v4{1, 0.5f, 0.75f, 0});
+			auto const scales = std::array{0.5f, 32.0f};
+			auto sized = std::array{collision::ShapeBox(v4{0.5f, 0.25f, 0.375f, 0}), collision::ShapeBox(v4{32, 16, 24, 0})};
+			auto const wave = terrain::water::GerstnerWave(v2{1, 0}, 0.2f, 2.75f, 1.7f, 0.35f);
+			auto config = PressureOnly(terrain::water::WaterField{0.0, std::span{&wave, 1}}, 0.0f);
+			config.m_enable_diagnostics = true;
+			auto& engine = AwakeEngine();
+			engine.Water(config);
+			for (size_t i = 0; i != scales.size(); ++i)
+			{
+				// Both representations see the same wave phase and pose, in separate steps so there is no body-body interaction.
+				auto const o2w = m4x4::Translation(0.4f, 0, 0.0f);
+				auto reference = RigidBody(&sized[i], o2w, Inertia::Sphere(1, Density));
+				auto instance = RigidBody(&prototype, o2w, Inertia::Sphere(1, Density), scales[i]);
+				Run(engine, reference, 1, 1);
+				auto const* diagnostic = engine.WaterDiagnosticsFor(reference);
+				PR_EXPECT(diagnostic != nullptr);
+				if (diagnostic == nullptr)
+					continue;
+
+				// Compare the integrated forces as well as the volume, so missing wave variation or incorrect area weights cannot hide.
+				auto const expected = *diagnostic;
+				Run(engine, instance, 1, 1);
+				auto const* actual = engine.WaterDiagnosticsFor(instance);
+				PR_EXPECT(actual != nullptr);
+				if (actual == nullptr)
+					continue;
+
+				// Powers of two make converting the local lattice exact for both fixtures.
+				PR_EXPECT(expected.m_volume_m3 > 0);
+				PR_EXPECT(FEqlRelative(actual->m_volume_m3, expected.m_volume_m3, 1e-5f));
+				PR_EXPECT(FEqlRelative(actual->m_force_ws, expected.m_force_ws, 1e-5f));
+				PR_EXPECT(FEqlAbsolute(actual->m_centre_buoyancy_ws, expected.m_centre_buoyancy_ws, 1e-4f));
+			}
+			ClearWater(engine);
+		}
+
+		// Resizing a shared hull scales its displaced volume cubically and moves its centre of buoyancy with the primitive offset.
+		PRUnitTestMethod(ScaledSharedHullDisplacement, Quick)
+		{
+			// Two completely submerged boxes use one translated unit cube, at different scales and with independent world poses.
+			auto box = collision::ShapeBox(v4{1, 1, 1, 0}, m4x4::Translation(0, 0, 1));
+			auto small_body = RigidBody(&box, m4x4::Translation(-5, 0, -10), Inertia::Sphere(1, Density), 0.5f);
+			auto large = RigidBody(&box, m4x4::Translation(+5, 0, -10), Inertia::Sphere(1, Density), 2);
+			auto bodies = std::array{&small_body, &large};
+			auto& engine = AwakeEngine();
+			auto config = PressureOnly(terrain::water::WaterField{0.0}, 0.0f);
+			config.m_enable_diagnostics = true;
+			engine.Water(config);
+			Run(engine, bodies, 1, 1);
+
+			// A closed box in flat water displaces its entire volume, centred on its physical geometric centre.
+			for (auto body : bodies)
+			{
+				// Diagnostics measure the pose used for sampling, before integration.
+				auto const* diag = engine.WaterDiagnosticsFor(*body);
+				PR_EXPECT(diag != nullptr);
+				if (diag == nullptr)
+					continue;
+
+				// Pressure integrates area times depth; the box's side length is its instance scale.
+				auto const scale = body->ShapeScale();
+				PR_EXPECT(FEqlRelative(diag->m_volume_m3, scale * scale * scale, 1e-3f));
+				PR_EXPECT(FEqlAbsolute(diag->m_centre_buoyancy_ws.z, -10.0f + scale, 1e-3f));
+			}
+			ClearWater(engine);
 		}
 
 		PRUnitTestMethod(DeepBodyDampingIsDepthIndependent, Quick)

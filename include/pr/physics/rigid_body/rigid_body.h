@@ -65,6 +65,7 @@ namespace pr::physics
 
 		// Collision shape
 		collision::Shape const* m_shape;
+		float m_shape_scale; // Immutable instance scale about the model origin; never part of the rigid pose.
 
 		// Rigid body state flags
 		ERigidBodyStateFlags m_state_flags;
@@ -95,10 +96,10 @@ namespace pr::physics
 		// Construct the rigid body with a collision shape
 		// Inertia is not automatically derived from the collision shape, that is left to the caller.
 		template <ShapeType TShape>
-		explicit RigidBody(TShape const* shape, m4x4 const& o2w = m4x4::Identity(), Inertia const& inertia = {})
-			:RigidBody(shape_cast(shape), o2w, inertia)
+		explicit RigidBody(TShape const* shape, m4x4 const& o2w = m4x4::Identity(), Inertia const& inertia = {}, float shape_scale = 1)
+			:RigidBody(shape_cast(shape), o2w, inertia, shape_scale)
 		{}
-		explicit RigidBody(collision::Shape const* shape = nullptr, m4x4 const& o2w = m4x4::Identity(), Inertia const& inertia = {});
+		explicit RigidBody(collision::Shape const* shape = nullptr, m4x4 const& o2w = m4x4::Identity(), Inertia const& inertia = {}, float shape_scale = 1);
 
 		// Return the stable identity used by persistent constraints.
 		BodyId Id() const;
@@ -110,6 +111,10 @@ namespace pr::physics
 		template <ShapeType TShape> TShape const& Shape() const;
 		collision::Shape const& Shape() const;
 		bool HasShape() const;
+		// Uniform length multiplier from shared collision geometry to body space.
+		float ShapeScale() const;
+		// Transform prototype coordinates (including child offsets) to world space. Not a rigid-body pose.
+		m4x4 ShapeRootToWorld() const;
 		
 		// Set the shape only, leave the mass properties unchanged
 		void Shape(collision::Shape const* shape);
@@ -254,6 +259,8 @@ namespace pr::physics
 		// 'os_model_to_com' is the vector from the model origin to the body's centre of mass (in object space)
 		// A dynamic body is static exactly when its mass is infinite. Static and kinematic bodies store the mass properties for later use and keep their motion type.
 		void SetMassProperties(Inertia const& os_inertia, v4 os_model_to_com = v4{});
+		// Set inertia already measured at the centre, with its offset from the model origin supplied separately.
+		void SetCentralMassProperties(Inertia const& central_inertia, v4 os_model_to_com);
 
 		// Return the kinetic energy of the body
 		float KineticEnergy() const;

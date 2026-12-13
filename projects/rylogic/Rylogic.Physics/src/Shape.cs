@@ -50,6 +50,16 @@ public sealed class Shape :IDisposable
 		Native.Check(Native.Physics_ShapeSetTransform(Engine.Handle, Handle.Value, &shape_to_root));
 	}
 
+	/// <summary>Calculate inertia at scale one using the current densities of the shape's materials.
+	/// Reuse the result in BodyOptions.Inertia with ExplicitInertia to create scaled instances without traversing the shape again.</summary>
+	public BodyInertia GetMaterialInertia(EMassDistribution distribution)
+	{
+		// Native shape and material data belong to this engine.
+		Engine.EnsureOwner();
+		Native.Check(Native.Physics_ShapeMaterialInertia(Engine.Handle, Handle.Value, distribution, out var inertia));
+		return inertia;
+	}
+
 	/// <summary>Destroy this shape after all bodies referencing it have been destroyed.</summary>
 	public void Dispose()
 	{

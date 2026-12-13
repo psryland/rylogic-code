@@ -259,10 +259,10 @@ namespace pr::physics::buoyancy
 	}
 
 	// Return the scale-relative slack used by the sibling inside tests of a hull, so boundary samples register without leaking.
-	inline float HullInsideSlack(collision::Shape const& hull)
+	inline float HullInsideSlack(collision::Shape const& hull, float scale = 1.0f)
 	{
 		auto const bbox = collision::CalcBBox(hull);
-		return std::max(1e-6f, MaxElement(bbox.m_radius.w0()) * 1e-5f);
+		return std::max(1e-6f / scale, MaxElement(bbox.m_radius.w0()) * 1e-5f);
 	}
 
 	// Return a COM-root space box that holds every surface sample that 'prim' can hide in the sibling cull (see IsCulledBySibling).
@@ -383,16 +383,16 @@ namespace pr::physics::buoyancy
 	}
 
 	// Build the surface plans of every primitive of a hull, classified by the sibling cull (see HullPrimitivePlan). Every primitive uses the request
-	// 'policy.Request(surface::BodyExtent(hull))', so all primitives of a compound share one request scaled to the whole hull. When the hull has fewer
+	// 'policy.Request(surface::BodyExtent(hull), scale)', so all primitives share a request based on the physical hull size. When the hull has fewer
 	// than MinSurfaceSamplesPerHull visible samples, every spacing of the request, including its limits, is reduced until it has enough; this
 	// refinement may go below the policy's minimum spacing. A hull that reaches the minimum without refinement gets exactly
 	// surface::BuildPlan(prim, request) for each primitive. Samples are fixed in the hull's own frame, so the cull depends only on the shape.
 	// Callers that cache shapes run it once rather than for every sample on every step. The GPU pass and the CPU oracle both use these plans.
-	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy)
+	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy, float scale = 1.0f)
 	{
 		// Shape-space transforms, reach boxes, and the inside-test slack for the sibling cull.
 		auto const prims = CollectPrimitives(hull);
-		auto const eps = HullInsideSlack(hull);
+		auto const eps = HullInsideSlack(hull, scale);
 		auto r2s = std::vector<m4x4>(prims.size());
 		auto reach = std::vector<BBox>(prims.size());
 		for (size_t k = 0; k != prims.size(); ++k)
@@ -403,7 +403,7 @@ namespace pr::physics::buoyancy
 		}
 
 		// Most hulls already have enough samples at the requested spacing.
-		auto request = policy.Request(surface::BodyExtent(hull));
+		auto request = policy.Request(surface::BodyExtent(hull), scale);
 		auto plans = impl::ClassifyHullSurfacePlans(prims, r2s, reach, eps, request);
 		auto const visible_count = [&]
 		{

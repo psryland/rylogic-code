@@ -62,7 +62,7 @@ namespace pr::physics
 		};
 		static_assert(sizeof(GpuWaterDiagnostic) == 64);
 
-		// Per-hull header. Mirrors HLSL BuoySurfHeader. 'm_prim_base' and 'm_prim_count' index the resident primitive and record arrays,
+		// Per-hull header. Mirrors HLSL BuoySurfHeader. 'm_prim_base' and 'm_prim_count' index the variant's resident plan records,
 		// 'm_element_base' and 'm_element_count' index the frame's concatenated local water elements, and 'm_group_base' and 'm_group_count'
 		// are the hull's range of sample groups and reduction partials.
 		struct GpuWaterHeader
@@ -76,13 +76,8 @@ namespace pr::physics
 			float m_water_max_height;
 			int m_group_base;
 			int m_group_count;
-			int m_pad0;
-			int m_pad1;
-			int m_pad2;
-			v4 m_bbox_centre_os;
-			v4 m_bbox_radius_os;
 		};
-		static_assert(sizeof(GpuWaterHeader) == 80);
+		static_assert(sizeof(GpuWaterHeader) == 36);
 
 		// Compile one water kernel. The constructor and precompilation share this so their cache keys match.
 		std::vector<uint8_t> CompileWaterKernel(wchar_t const* entry_point, IShaderCache* shader_cache)
@@ -140,16 +135,6 @@ namespace pr::physics
 			if (!std::isfinite(value) || value < 0.0f)
 				throw std::invalid_argument(std::format("Water {} must be finite and non-negative", what));
 		}
-
-		// Return the lowest point of a shape-space box along 'up' after transforming it by 'o2w'.
-		float LowestAlong(m4x4 const& o2w, BBox const& bbox_os, v4 up)
-		{
-			// Project the centre, then subtract the support distance contributed by each rotated axis scaled by its half extent.
-			auto const centre_ws = o2w * bbox_os.m_centre;
-			auto const r = bbox_os.m_radius;
-			auto const extent = Abs(Dot3(o2w.x, up)) * r.x + Abs(Dot3(o2w.y, up)) * r.y + Abs(Dot3(o2w.z, up)) * r.z;
-			return Dot3(centre_ws, up) - extent;
-		}
 	}
 
 	// Validate the water parameters. The field validates itself on construction.
@@ -197,7 +182,6 @@ namespace pr::physics
 		, m_reduce_step()
 		, m_shapes()
 		, m_visible()
-		, m_prims()
 		, m_records()
 		, m_patches()
 		, m_active()
@@ -276,67 +260,68 @@ namespace pr::physics
 		m_diagnostics.clear();
 	}
 
-	// Update the cached data of a leaf shape after its transform changed.
-	void GpuWater::RefreshTransform(collision::Shape const& shape)
-	{
-		// A leaf shape is one primitive whose surface plan is in the primitive's own frame, and a single primitive has no siblings to cull
-		// against. So only the primitive's transform and the root-space bounds depend on 'm_s2r'.
-		assert(shape.m_type != collision::EShape::Array && "Compound shapes keep absolute child transforms; refresh is for leaf shapes");
-		auto iter = m_shapes.find(&shape);
-		if (iter == m_shapes.end())
-			return;
-
-		auto& data = *iter->second;
-		m_prims.m_cpu[data.m_prim_base].m_s2r = shape.m_s2r;
-		m_prims.m_uploaded = std::min(m_prims.m_uploaded, data.m_prim_base);
-		data.m_bbox_os = collision::CalcBBox(shape);
-		data.m_eps = buoyancy::HullInsideSlack(shape);
-	}
-
 	// Forget the cached data of a shape that is about to be destroyed.
 	void GpuWater::ForgetShape(collision::Shape const& shape)
 	{
-		// Only shapes in the cache own resident geometry.
-		auto iter = m_shapes.find(&shape);
-		if (iter == m_shapes.end())
-			return;
+		// Shape retirement also drops every sampling density of that prototype.
+		if (std::erase_if(m_shapes, [&](auto const& entry) { return entry.first.first == &shape; }) != 0)
+			CompactPlans();
+	}
 
-		// Each shape's primitives and records form one block, and its patches and mask words form one block in each array. Shapes are appended
-		// and erased in order, so the blocks of all arrays are in the same order, and a shape's patch and mask blocks end where the next
-		// record's blocks begin (or at the end of the array).
-		auto const prim_lo = iter->second->m_prim_base;
-		auto const prim_hi = prim_lo + iter->second->m_prim_count;
-		auto const patch_lo = m_records.m_cpu[prim_lo].m_patch_begin;
-		auto const visible_lo = m_records.m_cpu[prim_lo].m_visible_base;
-		auto const patch_hi = prim_hi != isize(m_records.m_cpu) ? m_records.m_cpu[prim_hi].m_patch_begin : isize(m_patches.m_cpu);
-		auto const visible_hi = prim_hi != isize(m_records.m_cpu) ? m_records.m_cpu[prim_hi].m_visible_base : isize(m_visible.m_cpu);
-		m_shapes.erase(iter);
+	// Compact the resident streams once, even when a frame retires many scales together.
+	void GpuWater::CompactPlans()
+	{
+		// Several exact scales can select one lattice. Traverse each live block once in original order so it can move down in place.
+		auto blocks = std::map<int, int>{};
+		for (auto const& [key, variant] : m_shapes)
+			blocks.emplace(variant.m_prim_base, variant.m_prim_count);
 
-		// Remove the blocks. Later entries move down, so they are uploaded again from the first moved index.
-		auto erase = [](auto& arr, int lo, int hi)
+		// A moved block invalidates the GPU copy from its destination, but the prefix before the first move stays resident.
+		auto move = [](auto& arr, int from, int to, int count)
 		{
-			// Ranges are in elements of 'arr'.
-			arr.m_cpu.erase(arr.m_cpu.begin() + lo, arr.m_cpu.begin() + hi);
-			arr.m_uploaded = std::min(arr.m_uploaded, lo);
+			// All three resident element types are GPU buffer records, so overlapping ranges can be moved bytewise.
+			if (count != 0 && from != to)
+			{
+				memmove(arr.m_cpu.data() + to, arr.m_cpu.data() + from, size_t(count) * sizeof(arr.m_cpu[0]));
+				arr.m_uploaded = std::min(arr.m_uploaded, to);
+			}
 		};
-		erase(m_prims, prim_lo, prim_hi);
-		erase(m_records, prim_lo, prim_hi);
-		erase(m_patches, patch_lo, patch_hi);
-		erase(m_visible, visible_lo, visible_hi);
+		int record_end = 0, patch_end = 0, visible_end = 0;
+		for (auto& [old_base, count_or_base] : blocks)
+		{
+			// Replace each original count with its destination for the final update of every referring variant.
+			auto const count = std::exchange(count_or_base, record_end);
+			auto first_sample = 0;
+			for (int k = 0; k != count; ++k)
+			{
+				// Preserve the patch descriptors and sibling mask of this leaf while rebasing their offsets in its record.
+				auto record = m_records.m_cpu[old_base + k];
+				auto const words = (record.m_sample_end - first_sample + 31) / 32;
+				move(m_patches, record.m_patch_begin, patch_end, record.m_patch_count);
+				move(m_visible, record.m_visible_base, visible_end, words);
+				if (record_end != old_base + k || record.m_patch_begin != patch_end || record.m_visible_base != visible_end)
+					m_records.m_uploaded = std::min(m_records.m_uploaded, record_end);
 
-		// Rebase the offsets that refer to the moved entries.
-		for (auto& record : std::span(m_records.m_cpu).subspan(prim_lo))
-		{
-			// Every later record's blocks moved down by the removed amounts.
-			record.m_patch_begin -= patch_hi - patch_lo;
-			record.m_visible_base -= visible_hi - visible_lo;
+				record.m_patch_begin = patch_end;
+				record.m_visible_base = visible_end;
+				m_records.m_cpu[record_end++] = record;
+				patch_end += record.m_patch_count;
+				visible_end += words;
+				first_sample = record.m_sample_end;
+			}
 		}
-		for (auto& [key, data] : m_shapes)
+
+		// Retain buffer capacity as a high-water mark, not historical geometry or sample counts.
+		auto truncate = [](auto& arr, int end)
 		{
-			// Later shapes' primitive blocks moved down by the removed count.
-			if (data->m_prim_base > prim_lo)
-				data->m_prim_base -= prim_hi - prim_lo;
-		}
+			arr.m_cpu.resize(end);
+			arr.m_uploaded = std::min(arr.m_uploaded, end);
+		};
+		truncate(m_records, record_end);
+		truncate(m_patches, patch_end);
+		truncate(m_visible, visible_end);
+		for (auto& [key, variant] : m_shapes)
+			variant.m_prim_base = blocks.at(variant.m_prim_base);
 	}
 
 	// Forget every cached shape and its resident geometry.
@@ -350,7 +335,6 @@ namespace pr::physics
 			arr.m_uploaded = 0;
 		};
 		clear(m_visible);
-		clear(m_prims);
 		clear(m_records);
 		clear(m_patches);
 	}
@@ -368,7 +352,6 @@ namespace pr::physics
 		// Select the wet hulls, and cache their shapes in one batch so new shapes are built in parallel.
 		auto const& field = m_config.m_field;
 		auto wet = std::vector<Hull const*>{};
-		auto wet_shapes = std::vector<collision::Shape const*>{};
 		for (auto const& hull : hulls)
 		{
 			// A cheap conservative test first, so hulls far from the water cost nothing more.
@@ -376,9 +359,8 @@ namespace pr::physics
 				continue;
 
 			wet.push_back(&hull);
-			wet_shapes.push_back(hull.m_shape);
 		}
-		CacheShapes(wet_shapes);
+		CacheShapes(wet);
 
 		// Find the local water elements of each wet hull.
 		auto const level = field.Level();
@@ -400,9 +382,9 @@ namespace pr::physics
 
 			// Skip hulls whose whole shape is above that surface. The shader would find every sample dry, so this does not change the result.
 			// Heights are measured along world +Z, the water's up.
-			auto const& shape = *m_shapes.at(hull.m_shape);
-			auto const lowest = LowestAlong(hull.m_o2w, shape.m_bbox_os, v4::ZAxis());
-			if (lowest > water_max_height + std::max(shape.m_eps, 1e-4f) + shape.m_max_half_cell_height)
+			auto const& shape = m_shapes.at({hull.m_shape, hull.m_shape_scale});
+			auto const dry_margin = std::max(hull.m_shape_scale * shape.m_eps, 1e-4f) + hull.m_shape_scale * shape.m_max_half_cell_height;
+			if (hull.m_bbox_ws.LowerZ() > water_max_height + dry_margin)
 				continue;
 
 			m_active.push_back(ActiveHull{
@@ -457,7 +439,6 @@ namespace pr::physics
 
 		// Upload the geometry of shapes built since the last frame. Steady-state frames upload nothing here.
 		SyncResident(job, m_visible, "Physics.Water.Visible");
-		SyncResident(job, m_prims, "Physics.Water.Prims");
 		SyncResident(job, m_records, "Physics.Water.PrimRecords");
 		SyncResident(job, m_patches, "Physics.Water.Patches");
 
@@ -482,10 +463,6 @@ namespace pr::physics
 				.m_water_max_height = active.m_water_max_height,
 				.m_group_base = active.m_group_base,
 				.m_group_count = active.m_group_count,
-				.m_pad0 = 0,
-				.m_pad1 = 0,
-				.m_bbox_centre_os = shape.m_bbox_os.m_centre,
-				.m_bbox_radius_os = shape.m_bbox_os.m_radius,
 			};
 		}
 
@@ -515,7 +492,7 @@ namespace pr::physics
 	}
 
 	// Record one substep's sampled water forces.
-	void GpuWater::Apply(GpuJob& job, ID3D12Resource* bodies, float dt, double time_s, bool final_substep)
+	void GpuWater::Apply(GpuJob& job, ID3D12Resource* bodies, ID3D12Resource* shapes, float dt, double time_s, bool final_substep)
 	{
 		// Dry frames and zero-length substeps record nothing.
 		if (m_active.empty() || !(dt > 0.0f))
@@ -550,6 +527,9 @@ namespace pr::physics
 		auto& cmd_list = job.m_cmd_list;
 		cmd_list.get()->EndQuery(m_queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, m_query_count++);
 
+		// Water can be the first reader of the shared collision shapes on this command list. Record the transition before binding them.
+		job.m_barriers.Transition(shapes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE).Commit();
+
 		// Evaluate the surface samples into one partial record per thread group. The groups are tiled into a 2D grid because one
 		// dispatch dimension is limited to 65535 groups.
 		cmd_list.SetPipelineState(m_surface_step.m_pso.get());
@@ -557,7 +537,7 @@ namespace pr::physics
 		cmd_list.AddComputeRoot32BitConstants(cb);
 		cmd_list.AddComputeRootUnorderedAccessView(bodies);
 		cmd_list.AddComputeRootShaderResourceView(m_elements_addr);
-		cmd_list.AddComputeRootShaderResourceView(m_prims.m_res.get());
+		cmd_list.AddComputeRootShaderResourceView(shapes);
 		cmd_list.AddComputeRootShaderResourceView(m_visible.m_res.get());
 		cmd_list.AddComputeRootShaderResourceView(m_headers_addr);
 		cmd_list.AddComputeRootShaderResourceView(m_patches.m_res.get());
@@ -705,7 +685,7 @@ namespace pr::physics
 					continue;
 
 				auto const o2w = articulation->LinkToWorld(link) * desc.m_shape_to_link;
-				if (!in_band(o2w * collision::CalcBBox(*desc.m_shape)))
+				if (!in_band(o2w * (desc.m_shape->m_s2r * desc.m_shape->m_bbox)))
 					continue;
 
 				articulation->Wake();
@@ -724,7 +704,7 @@ namespace pr::physics
 		// The centre of mass moves at the linear momentum over the mass, which avoids forming the world-space inverse inertia.
 		hull = Hull{
 			.m_shape = &body.Shape(),
-			.m_o2w = body.O2W(),
+			.m_shape_scale = body.ShapeScale(),
 			.m_bbox_ws = body.BBoxWS(),
 			.m_com_ws = body.CentreOfMassPositionWS(),
 			.m_speed = Length(body.MomentumWS().lin) * body.InvMass(),
@@ -750,8 +730,8 @@ namespace pr::physics
 		auto const velocity = articulation.LinkVelocity(link);
 		hull = Hull{
 			.m_shape = desc.m_shape,
-			.m_o2w = o2w,
-			.m_bbox_ws = o2w * collision::CalcBBox(*desc.m_shape),
+			.m_shape_scale = 1.0f,
+			.m_bbox_ws = o2w * (desc.m_shape->m_s2r * desc.m_shape->m_bbox),
 			.m_com_ws = l2w * com_ls.w1(),
 			.m_speed = Length(velocity.lin + Cross(velocity.ang, com_ls.w0())),
 			.m_fall_acceleration = Length(articulation.GravityWS(link).w0()),
@@ -778,18 +758,18 @@ namespace pr::physics
 	}
 
 	// Build the data and geometry of one shape, independently of the resident arrays.
-	GpuWater::PreparedShape GpuWater::PrepareShape(collision::Shape const& shape, surface::SamplePolicy const& policy)
+	GpuWater::PreparedShape GpuWater::PrepareShape(PlanKey key, surface::SamplePolicy const& policy)
 	{
-		// Flatten the shape into the primitive layout used by the shader.
+		// The physical hull size selects the lattice. Points and areas remain in the prototype's units until the GPU emits them.
 		auto prepared = PreparedShape{};
-		prepared.m_hull = buoyancy::FlattenShape(shape);
-		if (prepared.m_hull.Empty())
+		auto const& [prototype, scale] = key;
+		prepared.m_plans = buoyancy::BuildHullSurfacePlans(*prototype, policy, scale);
+		if (prepared.m_plans.empty())
 			throw std::runtime_error("Water hull contains no primitives");
 
 		// Build the cull-classified surface plans in the same primitive order as the flattened descriptors. The largest cell of each primitive
 		// bounds how far above the water a wet sample can be.
 		auto& data = prepared.m_data;
-		prepared.m_plans = buoyancy::BuildHullSurfacePlans(shape, policy);
 		prepared.m_half_cell_heights.assign(prepared.m_plans.size(), 0.0f);
 		for (size_t k = 0; k != prepared.m_plans.size(); ++k)
 		{
@@ -805,54 +785,88 @@ namespace pr::physics
 			prepared.m_patch_count += plan.m_patches.size();
 		}
 
-		// Bounds and a scale-relative slack for the dry cull.
-		data.m_bbox_os = collision::CalcBBox(shape);
-		data.m_eps = buoyancy::HullInsideSlack(shape);
+		// Dry-cull slack and cell heights are shared prototype lengths, converted to metres for each hull.
+		data.m_eps = buoyancy::HullInsideSlack(*prototype, scale);
 		data.m_max_half_cell_height = std::ranges::max(prepared.m_half_cell_heights);
 		return prepared;
 	}
 
-	// Cache every shape in 'shapes' that is not cached yet.
-	void GpuWater::CacheShapes(std::span<collision::Shape const* const> shapes)
+	// Keep the sampling lattices of the potentially wet hulls, reusing equal grids across scales where possible.
+	void GpuWater::CacheShapes(std::span<Hull const* const> hulls)
 	{
-		// Find the distinct uncached shapes in first-use order. Collision shapes are immutable while cached, so pointer identity is a stable key (see Reset).
-		auto missing = std::vector<collision::Shape const*>{};
-		auto seen = std::unordered_set<collision::Shape const*>{};
-		for (auto shape : shapes)
+		// Collect each active shape/scale pair and retain first-use order for new plan descriptors.
+		auto missing = std::vector<PlanKey>{};
+		auto seen = std::set<PlanKey>{};
+		for (auto hull : hulls)
 		{
 			// Each uncached shape is prepared once, however many hulls use it.
-			if (!m_shapes.contains(shape) && seen.insert(shape).second)
-				missing.push_back(shape);
+			auto const key = PlanKey{hull->m_shape, hull->m_shape_scale};
+			if (seen.insert(key).second && !m_shapes.contains(key))
+				missing.push_back(key);
 		}
-		if (missing.empty())
+		if (missing.empty() && seen.size() == m_shapes.size())
 			return;
 
 		// Each shape's data depends only on the shape and the sampling policy, so preparing them in parallel gives the same data as preparing them in turn.
 		auto const& policy = m_config.m_surface;
-		auto prepared = ParallelMap(std::span<collision::Shape const* const>(missing), [&policy](collision::Shape const* shape)
+		auto prepared = ParallelMap(std::span<PlanKey const>(missing), [&policy](PlanKey key)
 		{
 			// Prepare one shape from its own inputs only.
-			return PrepareShape(*shape, policy);
+			return PrepareShape(key, policy);
 		});
 
-		// Append the geometry to the resident arrays in first-use order, so the arrays match caching each shape on first use. The shader reads only
-		// the primitive descriptors, patches, and visibility masks, so only the patch and mask offsets need rebasing into the shared arrays.
+		// Append new lattices in first-use order. Shape geometry comes from the collision buffer, so only sampling records need rebasing.
 		for (size_t i = 0; i != missing.size(); ++i)
 		{
 			// Keep the patch offsets addressable before appending anything for this shape.
 			auto& shape = prepared[i];
+			auto const& key = missing[i];
+			auto& data = shape.m_data;
+			data.m_prim_count = isize(shape.m_plans);
+
+			// Nearby scales often quantise to the same grid. Reuse an adjacent variant's records only when every patch and mask matches exactly:
+			// two compounds can have the same visible sample count yet hide different samples.
+			auto matches = [&](auto iter)
+			{
+				// Different prototypes need not have the same primitive frames or grids.
+				if (iter == m_shapes.end() || iter->first.first != key.first || iter->second.m_total_surface_samples != data.m_total_surface_samples)
+					return false;
+
+				auto first_sample = 0;
+				for (int k = 0; k != data.m_prim_count; ++k)
+				{
+					// Matching subdivision descriptors fix the prototype positions and area weights of all samples.
+					auto const& record = m_records.m_cpu[iter->second.m_prim_base + k];
+					auto const& plan = shape.m_plans[k];
+					if (record.m_sample_end - first_sample != static_cast<int>(plan.m_plan.m_count) || record.m_patch_count != isize(plan.m_plan.m_patches))
+						return false;
+					if (record.m_patch_count != 0 && memcmp(m_patches.m_cpu.data() + record.m_patch_begin, plan.m_plan.m_patches.data(), sizeof(surface::SurfacePatch) * record.m_patch_count) != 0)
+						return false;
+					if (!plan.m_visible.empty() && memcmp(m_visible.m_cpu.data() + record.m_visible_base, plan.m_visible.data(), sizeof(uint32_t) * plan.m_visible.size()) != 0)
+						return false;
+
+					first_sample = record.m_sample_end;
+				}
+				data.m_prim_base = iter->second.m_prim_base;
+				return true;
+			};
+			auto next = m_shapes.lower_bound(key);
+			if (matches(next) || (next != m_shapes.begin() && matches(std::prev(next))))
+			{
+				// The host-side physical slack can still differ; share the lattice, not the variant's dry-cull values.
+				m_shapes.emplace_hint(next, key, data);
+				continue;
+			}
+
+			// The first variant with this lattice owns a new block.
 			if (m_patches.m_cpu.size() + shape.m_patch_count > static_cast<size_t>(std::numeric_limits<int>::max()) / sizeof(surface::SurfacePatch))
 				throw std::runtime_error("Water surface patches exceed the addressable buffer size");
 
-			auto data = std::make_unique<CompositeShape>(shape.m_data);
-			data->m_prim_base = isize(m_prims.m_cpu);
-			data->m_prim_count = isize(shape.m_hull.m_primitives);
+			data.m_prim_base = isize(m_records.m_cpu);
 			auto sample_end = 0;
-			for (int k = 0; k != data->m_prim_count; ++k)
+			for (int k = 0; k != data.m_prim_count; ++k)
 			{
 				// Append one primitive with its plan, rebasing its offsets into the shared arrays.
-				m_prims.m_cpu.push_back(shape.m_hull.m_primitives[k]);
-
 				auto const& plan = shape.m_plans[k].m_plan;
 				sample_end += static_cast<int>(plan.m_count);
 				m_records.m_cpu.push_back(PrimRecord{
@@ -865,8 +879,12 @@ namespace pr::physics
 				m_patches.m_cpu.insert(m_patches.m_cpu.end(), plan.m_patches.begin(), plan.m_patches.end());
 				m_visible.m_cpu.insert(m_visible.m_cpu.end(), shape.m_plans[k].m_visible.begin(), shape.m_plans[k].m_visible.end());
 			}
-			m_shapes[missing[i]] = std::move(data);
+			m_shapes.emplace_hint(next, key, data);
 		}
+
+		// New hulls may reuse a retiring hull's lattice. Remove stale references only after resolving replacements, then compact the three streams once.
+		if (m_shapes.size() != seen.size() && std::erase_if(m_shapes, [&](auto const& entry) { return !seen.contains(entry.first); }) != 0)
+			CompactPlans();
 	}
 
 	// Upload the newly appended entries of a resident array.

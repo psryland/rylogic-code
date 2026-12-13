@@ -20,18 +20,20 @@ namespace pr::physics
 		ComputeStep m_cs_apply_sleep_state;      // Root signature + PSO for applying component sleep/wake decisions to bodies
 		D3DPtr<ID3D12CommandSignature> m_cmd_sig;// Command signature for indirect contact-count dispatches
 		D3DPtr<ID3D12Resource> m_r_sleep_islands;// GPU buffer: RWStructuredBuffer<GpuSleepIsland>
+		D3DPtr<ID3D12Resource> m_r_island_members;// GPU buffer: StructuredBuffer<int> of island member body indices (see GpuSleepIsland::member_offset)
 		D3DPtr<ID3D12Resource> m_r_sleep_parents;// GPU buffer: RWStructuredBuffer<int> for union-find parent links
 		D3DPtr<ID3D12Resource> m_r_sleep_stats;  // GPU buffer: RWStructuredBuffer<GpuSleepIslandStats>
 		int m_island_capacity;                   // Maximum number of islands the island buffer can hold
+		int m_member_capacity;                   // Maximum number of island members the member buffer can hold
 		int m_body_capacity;                     // Maximum number of bodies the scratch buffers can hold
 
 		explicit GpuSleepManager(Gpu& gpu, EngineConfig const& config);
 
-		// Upload staged sleep islands to the GPU.
-		void Upload(GpuJob& job, std::span<GpuSleepIsland const> islands);
+		// Upload staged sleep islands and their member body indices to the GPU.
+		void Upload(GpuJob& job, std::span<GpuSleepIsland const> islands, std::span<int const> members);
 
-		// Mark sleeping islands whose world-space bounds are overlapped by actually-awake bodies.
-		void SleepWake(GpuJob& job, int body_count, int island_count, D3DPtr<ID3D12Resource> bodies);
+		// Mark sleeping islands that have a member whose world-space bounds ('aabb_box') overlap an actually-awake or moving kinematic body.
+		void SleepWake(GpuJob& job, int body_count, int island_count, D3DPtr<ID3D12Resource> bodies, D3DPtr<ID3D12Resource> aabb_box);
 
 		// Persist wake-ups and update automatic sleeping from the resolved contact graph.
 		void SleepUpdate(GpuJob& job, float dt, int body_count, int island_count, int max_contacts, D3DPtr<ID3D12Resource> counters, D3DPtr<ID3D12Resource> contacts, D3DPtr<ID3D12Resource> contact_dispatch, D3DPtr<ID3D12Resource> bodies);
@@ -41,8 +43,8 @@ namespace pr::physics
 
 	private:
 
-		// Resize the buffers to support 'capacity' sleep islands.
-		void ResizeIslandBuffers(GpuJob& job, int capacity);
+		// Resize the buffers to support 'capacity' sleep islands and 'member_capacity' island members.
+		void ResizeIslandBuffers(GpuJob& job, int capacity, int member_capacity);
 
 		// Resize scratch buffers to support 'capacity' bodies.
 		void ResizeBodyBuffers(GpuJob& job, int capacity);

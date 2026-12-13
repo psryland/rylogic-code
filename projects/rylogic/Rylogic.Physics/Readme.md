@@ -14,9 +14,16 @@ provides the synchronous path.
 `RigidBody.SetInertiaAndWake` updates mass properties between steps without rewriting momentum, kinematic velocity, filters or accumulated forces.
 It discards the previous contact impulses, including when a collision shape was moved without changing the numerical inertia.
 
+`BodyOptions.ShapeScale` sets a positive uniform scale about the shape's root when creating a body; it never stretches the rigid pose.
+Bodies at different scales can share one `Shape`, including a compound. To prepare a prototype once, call `shape.GetMaterialInertia(distribution)`
+after setting its materials. Pass that result as `Inertia`, with `MassMode = EMassMode.ExplicitInertia` and the same `MassDistribution`, on each
+instance. This avoids traversing its leaves when spawning. Recompute the prototype if its geometry or material densities change.
+For scale `s`, the centre offset scales by `s` and unit inertia by `s²`. At fixed density, solid mass scales by `s³` and thin-shell mass by `s²`;
+`EMassMode.Mass` instead keeps the supplied final mass. State reads, state updates and `SetInertiaAndWake` use final body-space quantities.
+
 ## Explicit GPU cleanup
 
-The native and managed runtimes must use the same API version (`0x000D0000`). Engines using the same explicitly supplied device may share a queue, but their jobs,
+The native and managed runtimes must use the same API version (`0x000E0000`). Engines using the same explicitly supplied device may share a queue, but their jobs,
 fences and resources remain independently owned.
 
 `Engine.TryDispose(timeout_ms)` permanently stops its work. `-1` requests an infinite wait; other nonnegative values

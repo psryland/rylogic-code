@@ -87,9 +87,11 @@ inline float2 ClosestPoint_SegmentToSegment(float4 p0, float4 d0, float len0, fl
 	return float2(t0, t1);
 }
 
-// Closest point on a triangle to a point. Returns barycentric coords.
-inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float4 v2)
+// Closest point on a triangle. 'uv' gives the weights of v1 and v2; the weight of v0 is 1 - u - v.
+inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float4 v2, out_(float2) uv)
 {
+	// Each region supplies the same weights that locate the point on its vertex, edge or face.
+	uv = float2(0, 0);
 	float4 ab = v1 - v0, ac = v2 - v0, ap = p - v0;
 	float d1 = dot(ab, ap), d2 = dot(ac, ap);
 	if (d1 <= 0 && d2 <= 0)
@@ -98,17 +100,24 @@ inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float
 	float4 bp = p - v1;
 	float d3 = dot(ab, bp), d4 = dot(ac, bp);
 	if (d3 >= 0 && d4 <= d3)
+	{
+		uv = float2(1, 0);
 		return v1;
+	}
 
 	float4 cp = p - v2;
 	float d5 = dot(ab, cp), d6 = dot(ac, cp);
 	if (d6 >= 0 && d5 <= d6)
+	{
+		uv = float2(0, 1);
 		return v2;
+	}
 
 	float vc = d1 * d4 - d3 * d2;
 	if (vc <= 0 && d1 >= 0 && d3 <= 0)
 	{
 		float v = d1 / (d1 - d3);
+		uv = float2(v, 0);
 		return v0 + v * ab;
 	}
 
@@ -116,6 +125,7 @@ inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float
 	if (vb <= 0 && d2 >= 0 && d6 <= 0)
 	{
 		float w = d2 / (d2 - d6);
+		uv = float2(0, w);
 		return v0 + w * ac;
 	}
 
@@ -123,13 +133,23 @@ inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float
 	if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
 	{
 		float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		uv = float2(1 - w, w);
 		return v1 + w * (v2 - v1);
 	}
 
 	float denom = 1.0f / (va + vb + vc);
 	float v = vb * denom;
 	float w = vc * denom;
+	uv = float2(v, w);
 	return v0 + ab * v + ac * w;
+}
+
+// Closest point when the interpolation weights are not needed.
+inline float4 ClosestPoint_PointToTriangle(float4 p, float4 v0, float4 v1, float4 v2)
+{
+	// Use the same region tests as the weighted result.
+	float2 uv;
+	return ClosestPoint_PointToTriangle(p, v0, v1, v2, uv);
 }
 
 // Returns the parametric values of the closest point between a ray 's -> s+d' and a triangle 'a,b,c'

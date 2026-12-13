@@ -111,6 +111,7 @@ namespace pr::physics::tests
 				pair.shape_idx_a = 0;
 				pair.shape_idx_b = 1;
 				pair.b2a = InvertOrthonormal(l2w) * r2w;
+				pair.scale_a = pair.scale_b = 1.0f;
 
 				// Setup the GPU collision detector buffers
 				auto pairs = std::vector<GpuCollisionPair>{ pair };
@@ -313,6 +314,40 @@ namespace pr::physics::tests
 			CompareGpuVsCpu(poly_a, l2w, poly_b, r2w, true);
 		}
 
+		// The same convex hull on both sides must produce a manifold from its two different physical sizes and leaf offsets.
+		PRUnitTestMethod(ScaledInstancesSharePolytopeVertices, Extended)
+		{
+			// A translated unit half-extent cube puts A's right face at x=4 and B's left face at its body's origin.
+			v4 points[] = {
+				v4{-1,-1,-1,1}, v4{1,-1,-1,1}, v4{-1,1,-1,1}, v4{1,1,-1,1},
+				v4{-1,-1,1,1}, v4{1,-1,1,1}, v4{-1,1,1,1}, v4{1,1,1,1},
+			};
+			auto hull = collision::BuildPolytopeFromPoints(points, m4x4::Translation(1, 0, 0));
+			auto cache = ShapeCache{};
+			auto const id = cache.GetOrAdd(hull.as<collision::ShapePolytope>());
+
+			// Both pairs reference precisely the same geometry. One overlaps by 0.125 m, and the other is clear by 0.125 m.
+			auto pairs = std::array{
+				GpuCollisionPair{.body_idx_a = 0, .body_idx_b = 1, .shape_idx_a = id, .shape_idx_b = id, .b2a = m4x4::Translation(3.875f, 0, 0), .scale_a = 2, .scale_b = 0.5f},
+				GpuCollisionPair{.body_idx_a = 0, .body_idx_b = 2, .shape_idx_a = id, .shape_idx_b = id, .b2a = m4x4::Translation(4.125f, 0, 0), .scale_a = 2, .scale_b = 0.5f},
+			};
+			auto output = std::array<GpuResolveContact, 2>{};
+			auto contacts = m_detector.DetectCollisions(m_gpu.m_job, pairs, cache, output);
+			PR_EXPECT(contacts.size() == 1);
+			for (auto const& contact : contacts)
+			{
+				// Face clipping must also use the small cube's physical vertices, not just the scaled SAT intervals.
+				PR_EXPECT(contact.body_idx_b == 1 && contact.axis.x > 0.999f && contact.feature == FEATURE_QUAD);
+				PR_EXPECT(FEqlAbsolute(contact.depth, 0.125f, 1e-4f));
+				for (int i = 0; i != contact.feature; ++i)
+				{
+					// All four corners belong to the smaller face.
+					PR_EXPECT(FEqlAbsolute(Abs(contact.manifold[i].y), 0.5f, 1e-4f));
+					PR_EXPECT(FEqlAbsolute(Abs(contact.manifold[i].z), 0.5f, 1e-4f));
+				}
+			}
+		}
+
 		// 11. Tumbling tetrahedron deeply penetrating a large ground box.
 		// Captured from the StressDropTests scenario to guard the deep polytope-vs-ground
 		// case that exposed resolver issues after the GPU and CPU GJK paths already agreed.
@@ -390,6 +425,7 @@ namespace pr::physics::tests
 			pair.shape_idx_a = 0;
 			pair.shape_idx_b = 1;
 			pair.b2a = InvertOrthonormal(poly_o2w) * ground_l2w;
+			pair.scale_a = pair.scale_b = 1.0f;
 
 			auto pairs = std::vector<GpuCollisionPair>{ pair };
 			auto out_contacts = std::vector<GpuResolveContact>{ 1 };
@@ -424,6 +460,7 @@ namespace pr::physics::tests
 					.shape_idx_a = 0,
 					.shape_idx_b = 1,
 					.b2a = InvertOrthonormal(o2w) * ground_l2w,
+					.scale_a = 1, .scale_b = 1,
 				});
 			}
 
@@ -496,6 +533,7 @@ namespace pr::physics::tests
 					.shape_idx_a = shape_ids[i % 4],
 					.shape_idx_b = shape_ids[(i / 4) % 4],
 					.b2a = b2a,
+					.scale_a = 1, .scale_b = 1,
 				});
 			}
 
@@ -630,6 +668,7 @@ namespace pr::physics::tests
 					.shape_idx_a = shape_ids[i % 4],
 					.shape_idx_b = shape_ids[(i / 4) % 4],
 					.b2a = b2a,
+					.scale_a = 1, .scale_b = 1,
 				});
 			}
 

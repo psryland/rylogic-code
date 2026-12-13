@@ -141,6 +141,8 @@ namespace physics_sandbox
 			options.m_physics_substeps = cmd("substeps").as<int>();
 		if (cmd.count("solver_iterations"))
 			options.m_physics_solver_iterations = cmd("solver_iterations").as<int>();
+		if (cmd.count("fused_colour_sweep_limit"))
+			options.m_physics_fused_colour_sweep_limit = cmd("fused_colour_sweep_limit").as<int>();
 		if (cmd.count("position_iterations"))
 			options.m_physics_position_iterations = cmd("position_iterations").as<int>();
 		if (cmd.count("broadphase_aabb_margin"))
@@ -210,6 +212,8 @@ namespace physics_sandbox
 			options.m_sleep_metric_non_spheres = true;
 		if (cmd.count("engine_profile"))
 			options.m_engine_profile = true;
+		if (cmd.count("no_terrain_metric"))
+			options.m_terrain_metric = false;
 
 		try
 		{

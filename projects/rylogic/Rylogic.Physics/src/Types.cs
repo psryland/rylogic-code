@@ -12,6 +12,17 @@ public enum EMotionType
 	Kinematic = 2,
 }
 
+/// <summary>A set of motion types, for selecting bodies by how they move. The bit for each motion type is '1 &lt;&lt; EMotionType'.</summary>
+[Flags]
+public enum EMotionMask :uint
+{
+	None = 0,
+	Static = 1U << 0,
+	Dynamic = 1U << 1,
+	Kinematic = 1U << 2,
+	All = Static | Dynamic | Kinematic,
+}
+
 /// <summary>Selects how a dynamic body's mass properties are established. Mass scales the shape's uniform-density mass properties to
 /// BodyOptions.MassOrDensity. Density uses MassOrDensity as the density of every leaf shape. MaterialDensity uses the density of each leaf
 /// shape's material, so the leaves of a compound can have different densities, and ignores MassOrDensity.</summary>
@@ -301,7 +312,7 @@ public sealed class EngineOptions
 	public float ContactSortShockMinStrength { get; set; } = 1e-5f;
 	public float ContactSortShockDecay { get; set; } = 0.98f;
 	public float PenetrationSlop { get; set; } = 0.005f;
-	public float VelocityBaumgarte { get; set; } = 0.2f;
+	public float VelocityBaumgarte { get; set; } = 0.0f;
 	public float PositionSlop { get; set; } = 0.005f;
 	public float PositionBaumgarte { get; set; } = 0.2f;
 	public float ContactSlopScale { get; set; } = 0.01f;
@@ -363,11 +374,11 @@ public readonly struct Material
 
 	/// <summary>
 	/// Dimensionless rolling resistance (>= 0). Limits the angular impulse that opposes relative rolling to 'coefficient * normal_impulse * r',
-	/// where 'r' is the contact-to-centre-of-mass distance along the contact normal. A round body rests on a slope whose tangent is less than this value.
+	/// where 'r' is the larger curved support radius of the dynamic leaves. Spheres, capsules and cylinder sides contribute their radius; flat or sharp features contribute zero.
 	/// </summary>
 	public readonly float m_rolling_resistance;
 
-	/// <summary>Dimensionless spin resistance (>= 0). Limits the angular impulse that opposes relative spin about the contact normal, on the same scale as rolling resistance.</summary>
+	/// <summary>Dimensionless spin resistance (>= 0). Its lever arm is the larger dynamic-body distance from contact to centre of mass along the normal, independent of rolling curvature.</summary>
 	public readonly float m_spin_resistance;
 
 	/// <summary>Create a material with stable identity and physical properties.</summary>
@@ -387,6 +398,9 @@ public readonly struct Material
 /// <summary>Configuration and initial state for a new rigid body.</summary>
 public sealed class BodyOptions
 {
+	/// <summary>Positive, finite uniform scale about the shape origin, fixed at creation. Explicit inertia is supplied at scale one;
+	/// density is preserved for solid and shell bodies. Mass mode instead specifies the final mass. ObjectToWorld remains a rigid pose.</summary>
+	public float ShapeScale { get; set; } = 1;
 	public m4x4 ObjectToWorld { get; set; } = m4x4.Identity;
 	public BodyInertia Inertia { get; set; }
 	public SpatialVector Momentum { get; set; } = SpatialVector.Zero;

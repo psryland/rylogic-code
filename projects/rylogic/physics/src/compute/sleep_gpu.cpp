@@ -35,6 +35,8 @@ namespace pr::physics
 		inline static constexpr auto Bodies = ESRVReg::t0;
 		inline static constexpr auto Counters = ESRVReg::t1;
 		inline static constexpr auto Contacts = ESRVReg::t2;
+		inline static constexpr auto AABBBoxes = ESRVReg::t3;
+		inline static constexpr auto IslandMembers = ESRVReg::t4;
 	};
 
 	GpuSleepManager::GpuSleepManager(Gpu& gpu, EngineConfig const& config)
@@ -48,9 +50,11 @@ namespace pr::physics
 		, m_cs_apply_sleep_state()
 		, m_cmd_sig()
 		, m_r_sleep_islands()
+		, m_r_island_members()
 		, m_r_sleep_parents()
 		, m_r_sleep_stats()
 		, m_island_capacity()
+		, m_member_capacity()
 		, m_body_capacity()
 	{
 		{
@@ -58,6 +62,8 @@ namespace pr::physics
 				.U32<cbSleep>(EReg::Params)
 				.UAV(EReg::SleepIslands)
 				.SRV(EReg::Bodies)
+				.SRV(EReg::AABBBoxes)
+				.SRV(EReg::IslandMembers)
 				;
 
 			m_cs_disturb_islands.m_sig = sig.Create(m_gpu, "Physics:SleepWakeSig");
@@ -100,14 +106,19 @@ namespace pr::physics
 		Check(m_gpu->CreateCommandSignature(&desc, nullptr, __uuidof(ID3D12CommandSignature), (void**)m_cmd_sig.address_of()));
 	}
 
-	// Resize the buffers to support 'capacity' sleep islands.
-	void GpuSleepManager::ResizeIslandBuffers(GpuJob& job, int capacity)
+	// Resize the buffers to support 'capacity' sleep islands and 'member_capacity' island members.
+	void GpuSleepManager::ResizeIslandBuffers(GpuJob& job, int capacity, int member_capacity)
 	{
 		// Grow geometrically so that slowly changing island counts rarely reallocate.
 		if (m_r_sleep_islands == nullptr || m_island_capacity < capacity)
 		{
 			m_island_capacity = GrowCapacity(capacity, m_island_capacity);
 			m_r_sleep_islands = m_gpu.CreateResource(ResDesc::Buf<GpuSleepIsland>(m_island_capacity, {}).usage(EUsage::UnorderedAccess), job, "Physics:SleepIslands");
+		}
+		if (m_r_island_members == nullptr || m_member_capacity < member_capacity)
+		{
+			m_member_capacity = GrowCapacity(member_capacity, m_member_capacity);
+			m_r_island_members = m_gpu.CreateResource(ResDesc::Buf<int>(m_member_capacity, {}), job, "Physics:SleepIslandMembers");
 		}
 	}
 	void GpuSleepManager::ResizeBodyBuffers(GpuJob& job, int capacity)
@@ -121,32 +132,41 @@ namespace pr::physics
 		}
 	}
 
-	// Upload staged sleep islands to the GPU.
-	void GpuSleepManager::Upload(GpuJob& job, std::span<GpuSleepIsland const> islands)
+	// Upload staged sleep islands and their member body indices to the GPU.
+	void GpuSleepManager::Upload(GpuJob& job, std::span<GpuSleepIsland const> islands, std::span<int const> members)
 	{
-		ResizeIslandBuffers(job, static_cast<int>(islands.size()));
+		ResizeIslandBuffers(job, static_cast<int>(islands.size()), static_cast<int>(members.size()));
 		if (islands.empty())
 			return;
 
 		job.m_barriers.Transition(m_r_sleep_islands.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+		job.m_barriers.Transition(m_r_island_members.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		job.m_barriers.Commit();
 
 		auto upload = job.m_upload.template Alloc<GpuSleepIsland>(static_cast<int>(islands.size()));
 		memcpy(upload.template ptr<GpuSleepIsland>(), islands.data(), islands.size_bytes());
 		job.m_cmd_list.CopyBufferRegion(m_r_sleep_islands.get(), 0, upload);
 
+		// Every valid island has at least one member, so the member list is never empty here.
+		auto upload_members = job.m_upload.template Alloc<int>(static_cast<int>(members.size()));
+		memcpy(upload_members.template ptr<int>(), members.data(), members.size_bytes());
+		job.m_cmd_list.CopyBufferRegion(m_r_island_members.get(), 0, upload_members);
+
 		job.m_barriers.Transition(m_r_sleep_islands.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		job.m_barriers.Transition(m_r_island_members.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		job.m_barriers.Commit();
 	}
 
-	// Mark sleeping islands whose world-space bounds are overlapped by actually-awake bodies.
-	void GpuSleepManager::SleepWake(GpuJob& job, int body_count, int island_count, D3DPtr<ID3D12Resource> bodies)
+	// Mark sleeping islands that have a member whose world-space bounds overlap an actually-awake or moving kinematic body.
+	void GpuSleepManager::SleepWake(GpuJob& job, int body_count, int island_count, D3DPtr<ID3D12Resource> bodies, D3DPtr<ID3D12Resource> aabb_box)
 	{
 		if (body_count == 0 || island_count == 0 || !m_config.sleeping_enabled)
 			return;
 
 		assert(m_r_sleep_islands != nullptr && m_island_capacity >= island_count);
+		assert(m_r_island_members != nullptr);
 		assert(bodies != nullptr);
+		assert(aabb_box != nullptr);
 
 		pix::BeginEvent(job.m_cmd_list.get(), 0xFFf2bc45, "Physics::SleepWake");
 
@@ -164,6 +184,8 @@ namespace pr::physics
 		{
 			job.m_barriers.Transition(m_r_sleep_islands.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			job.m_barriers.Transition(bodies.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			job.m_barriers.Transition(aabb_box.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			job.m_barriers.Transition(m_r_island_members.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			job.m_barriers.Commit();
 		}
 		{
@@ -172,6 +194,8 @@ namespace pr::physics
 			job.m_cmd_list.AddComputeRoot32BitConstants(cb_sleep);
 			job.m_cmd_list.AddComputeRootUnorderedAccessView(m_r_sleep_islands);
 			job.m_cmd_list.AddComputeRootShaderResourceView(bodies);
+			job.m_cmd_list.AddComputeRootShaderResourceView(aabb_box);
+			job.m_cmd_list.AddComputeRootShaderResourceView(m_r_island_members);
 
 			auto pair_count = body_count * island_count;
 			auto dispatch_count = (pair_count + SleepThreadCount - 1) / SleepThreadCount;

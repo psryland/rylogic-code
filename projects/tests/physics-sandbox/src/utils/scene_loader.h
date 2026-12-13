@@ -412,6 +412,7 @@ namespace physics_sandbox::scene_loader
 		// Physics settings
 		int physics_substeps = 1;
 		int physics_solver_iterations = physics::EngineConfig{}.solver_iterations;
+		int physics_fused_colour_sweep_limit = physics::EngineConfig{}.fused_colour_sweep_limit;
 		int physics_position_iterations = physics::EngineConfig{}.push_out_iterations;
 		float physics_broadphase_aabb_margin = physics::EngineConfig{}.broadphase_aabb_margin;
 		float physics_contact_sort_propagation_scale = physics::EngineConfig{}.contact_sort_propagation_scale;

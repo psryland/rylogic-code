@@ -125,15 +125,15 @@ namespace pr::physics::surface
 			};
 		}
 
-		// The request for a body whose whole compound shape has bounding-box diagonal 'extent'.
-		SampleRequest Request(float extent) const
+		// The primitive-local request for a prototype with bounding-box diagonal 'extent', where one prototype unit occupies 'scale' metres.
+		SampleRequest Request(float extent, float scale = 1.0f) const
 		{
-			// The tolerance grows with the body's size (see BodyTolerance).
+			// Choose the tolerance from the physical size, then express every length in prototype units, including the counterpart's curvature radius.
 			return SampleRequest{
-				.m_tolerance = BodyTolerance(extent),
-				.m_finest_detail = m_finest_detail,
-				.m_min_spacing = m_min_spacing,
-				.m_max_spacing = m_max_spacing,
+				.m_tolerance = BodyTolerance(extent * scale) / scale,
+				.m_finest_detail = m_finest_detail / scale,
+				.m_min_spacing = m_min_spacing / scale,
+				.m_max_spacing = m_max_spacing / scale,
 			};
 		}
 

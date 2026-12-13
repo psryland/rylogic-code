@@ -15,6 +15,7 @@ namespace physics_sandbox::diag
 		float m_trace_ke_jump = 1000.0f;
 		std::optional<int> m_physics_substeps = {};
 		std::optional<int> m_physics_solver_iterations = {};
+		std::optional<int> m_physics_fused_colour_sweep_limit = {};
 		std::optional<int> m_physics_position_iterations = {};
 		std::optional<float> m_physics_broadphase_aabb_margin = {};
 		std::optional<float> m_physics_contact_sort_propagation_scale = {};
@@ -48,6 +49,9 @@ namespace physics_sandbox::diag
 		bool m_sleep_metric = false;
 		bool m_sleep_metric_non_spheres = false;
 		bool m_engine_profile = false;
+
+		// Report terrain_metric rows. Their surface sampling is untimed but grows with total dynamic surface area, so large scenes can disable it.
+		bool m_terrain_metric = true;
 	};
 
 	struct SceneDiagnosticResult

@@ -24,12 +24,13 @@ namespace pr::physics
 		float m_density = 1000.0f;      // Material density in kg/m^3
 
 		// Rolling resistance: dimensionless, >= 0. Limits the angular impulse that opposes relative rolling (rotation about axes perpendicular
-		// to the contact normal) to 'm_rolling_resistance * normal_impulse * r', where 'r' is the contact-to-centre-of-mass distance along the normal.
+		// to the contact normal) to 'm_rolling_resistance * normal_impulse * r'. Use the larger curved support radius of the dynamic leaves:
+		// a sphere, capsule or cylinder side contributes its own radius; a cap, rim or polyhedral feature contributes zero.
 		// It acts like a rolling friction coefficient: a round body rests on a slope whose tangent is less than this value. 0 = no rolling resistance.
 		float m_rolling_resistance = 0.0f;
 
-		// Spin resistance: dimensionless, >= 0. Limits the angular impulse that opposes relative spin about the contact normal, using the same
-		// 'normal_impulse * r' scale as rolling resistance. 0 = no spin resistance.
+		// Spin resistance: dimensionless, >= 0. Its lever arm is the larger dynamic-body contact-to-centre-of-mass distance along the normal,
+		// independent of rolling curvature. 0 = no spin resistance.
 		float m_spin_resistance = 0.0f;
 
 		// Merge the properties of two contacting materials

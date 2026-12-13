@@ -57,9 +57,10 @@ namespace pr::physics
 		float contact_sort_shock_min_strength = 1e-5f;
 		float contact_sort_shock_decay = 0.98f;
 
-		// Velocity-level Baumgarte bias for shallow penetrations.
+		// Velocity-level Baumgarte bias for shallow penetrations. The bias is real separating momentum that is never removed, so it adds kinetic energy
+		// in proportion to penetration depth. It is off by default because the split position correction below clears penetration without changing momentum.
 		float penetration_slop = 0.005f;
-		float velocity_baumgarte = 0.2f;
+		float velocity_baumgarte = 0.0f;
 
 		// Position-level split correction. This moves bodies only; momenta are unchanged.
 		float position_slop = 0.005f;
