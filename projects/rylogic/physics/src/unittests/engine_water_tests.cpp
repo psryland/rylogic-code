@@ -388,6 +388,71 @@ namespace pr::physics::tests
 			PR_EXPECT(sleeper.Sleeping());
 		}
 
+		// Water-only changes preserve ignored sleepers; terrain and boundary changes still wake them.
+		PRUnitTestMethod(IgnoreWaterBodySkipsWaterOnlyWakes, Quick)
+		{
+			// Keep both bodies outside the moving surface band so only explicit environment changes can wake them.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto ignored = RigidBody{};
+			auto responsive = RigidBody{};
+			ignored.Shape(collision::shape_cast(&sphere), 1.0f);
+			responsive.Shape(collision::shape_cast(&sphere), 1.0f);
+			ignored.O2W(m4x4::Translation(0, 0, 100));
+			responsive.O2W(m4x4::Translation(10, 0, 100));
+			ignored.IgnoreWater(true);
+			auto bodies = std::array{&ignored, &responsive};
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.CylindricalBoundary(std::nullopt);
+			Run(engine, bodies, 1, 1, 0, v4::Zero());
+
+			// Observe the CPU wake decision before integration can alter either body's sleep state.
+			auto check_wake = [&](bool ignored_wakes)
+			{
+				// Each change starts with identical sleeping bodies and no gravity.
+				ignored.Sleep();
+				responsive.Sleep();
+				engine.BeginStep(Engine::StepInput{
+					.m_bodies = bodies,
+					.m_elapsed_seconds = FrameTime,
+					.m_substep_count = 1,
+				});
+				auto const ignored_awake = !ignored.Sleeping();
+				auto const responsive_awake = !responsive.Sleeping();
+				engine.CompleteStep();
+				PR_EXPECT(ignored_awake == ignored_wakes);
+				PR_EXPECT(responsive_awake);
+			};
+
+			// Enabling, reconfiguring, and removing water only wake bodies that use it.
+			auto water = FlatWater(0.0);
+			engine.Water(water);
+			check_wake(false);
+			water.m_density *= 2.0f;
+			engine.Water(water);
+			check_wake(false);
+			engine.Water(std::nullopt);
+			check_wake(false);
+
+			// Both bodies overlap the exclusion, so its wake region cannot hide a missing IgnoreWater check.
+			auto const box = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {5, 0, 100}, .m_half_extents = {10, 2, 2}};
+			engine.WaterExclusions(std::span{&box, 1});
+			check_wake(false);
+			engine.WaterExclusions({});
+			check_wake(false);
+			engine.DynamicWaterExclusions(std::span{&box, 1});
+			check_wake(false);
+			engine.DynamicWaterExclusions({});
+			check_wake(false);
+
+			// A genuine world-support change still wakes the ignored body, even when water changes in the same frame.
+			engine.Water(water);
+			engine.CylindricalBoundary(CylindricalBoundaryConfig{});
+			check_wake(true);
+			engine.CylindricalBoundary(std::nullopt);
+			ClearWater(engine);
+		}
+
 		PRUnitTestMethod(ForgottenShapeLeavesOtherShapesExact, Quick)
 		{
 			// Forgetting one cached shape removes only its resident geometry. Shapes cached after it move down in the resident arrays, and
