@@ -39,6 +39,10 @@ namespace physics_sandbox::diag
 			v4 m_axis_a = {};
 			v4 m_point_a = {};
 			int m_feature_count = 0;
+			int m_substep = 0;
+			int m_child_a = 0;
+			int m_child_b = 0;
+			v4 m_impulse_a = {};
 		};
 		struct SleepScanSample
 		{
@@ -1168,14 +1172,15 @@ namespace physics_sandbox::diag
 			for (auto const& contact : contacts)
 			{
 				Emit(log, std::format(
-					"  contact#{:4d} pair=({:4d},{:4d}) depth={:10.6f} feature={} axis_a=({:8.4f},{:8.4f},{:8.4f}) point_a=({:8.4f},{:8.4f},{:8.4f})\n",
+					"  contact#{:4d} pair=({:4d},{:4d}) depth={:10.6f} feature={} axis_a=({:8.4f},{:8.4f},{:8.4f}) point_a=({:8.4f},{:8.4f},{:8.4f}) substep={} children=({},{}) impulse_a=({:.5g},{:.5g},{:.5g})\n",
 					contact.m_contact_index,
 					contact.m_body_a,
 					contact.m_body_b,
 					contact.m_depth,
 					contact.m_feature_count,
 					contact.m_axis_a.x, contact.m_axis_a.y, contact.m_axis_a.z,
-					contact.m_point_a.x, contact.m_point_a.y, contact.m_point_a.z));
+					contact.m_point_a.x, contact.m_point_a.y, contact.m_point_a.z, contact.m_substep, contact.m_child_a, contact.m_child_b,
+					contact.m_impulse_a.x, contact.m_impulse_a.y, contact.m_impulse_a.z));
 			}
 		}
 
@@ -1667,6 +1672,10 @@ namespace physics_sandbox::diag
 						.m_axis_a = contact.m_axis,
 						.m_point_a = contact.Point(),
 						.m_feature_count = contact.Count(),
+						.m_substep = contact.m_substep_index,
+						.m_child_a = contact.m_child_idA,
+						.m_child_b = contact.m_child_idB,
+						.m_impulse_a = contact.m_impulse,
 					});
 				}
 			};
