@@ -43,6 +43,14 @@ public sealed partial class View3d
 		/// <summary>The width of a drop at full intensity, in world units (> 0).</summary>
 		public float DropWidth;
 
+		/// <summary>
+		/// How far each drop sways across its fall, in world units (>= 0, finite), like a snowflake in still air. Each drop circles with its own phase. 0 is no sway.
+		/// </summary>
+		public float Sway;
+
+		/// <summary>The time for one sway, in seconds of the caller's clock (> 0, finite).</summary>
+		public float SwayPeriod;
+
 		/// <summary>The caller's clock, in seconds (finite). Drops move by the change in time since the previous update, so a slower clock gives slow-motion rain.</summary>
 		public double Time;
 
@@ -58,6 +66,7 @@ public sealed partial class View3d
 					Opacity = 0.25f,
 					StreakTime = 0.02f,
 					DropWidth = 0.0015f,
+					SwayPeriod = 3f,
 				};
 			}
 		}
@@ -130,12 +139,13 @@ public class RainTests
 	[Test]
 	public void SettingsLayout()
 	{
-		Assert.Equal(104, Marshal.SizeOf<View3d.RainSettings>());
+		Assert.Equal(112, Marshal.SizeOf<View3d.RainSettings>());
 		Assert.Equal(48, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.Colour)).ToInt32());
 		Assert.Equal(64, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.ClipPlane)).ToInt32());
 		Assert.Equal(80, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.Intensity)).ToInt32());
 		Assert.Equal(92, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.DropWidth)).ToInt32());
-		Assert.Equal(96, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.Time)).ToInt32());
+		Assert.Equal(96, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.Sway)).ToInt32());
+		Assert.Equal(104, Marshal.OffsetOf<View3d.RainSettings>(nameof(View3d.RainSettings.Time)).ToInt32());
 	}
 }
 #endif

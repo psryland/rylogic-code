@@ -1668,7 +1668,6 @@ namespace render_tests
 				.m_vertices_per_side = 129,
 				.m_radius_m = 400,
 				.m_half_height_m = 20,
-				.m_floor_height_m = -200,
 				.m_detail_map = detail.data(),
 			};
 			m_ocean = View3D_OceanCreate(options, "TestOcean", &m_object);

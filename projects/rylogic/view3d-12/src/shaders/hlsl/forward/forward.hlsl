@@ -561,13 +561,18 @@ static const float WetAlbedoScale = 0.35f;
 static const float WetRoughness = 0.5f;
 static const float WetReflectivity = 0.05f;
 
-// Return how wet a surface with the world-space unit 'normal' is, in [0,1], from the frame's wetness. Surfaces facing the wetness up direction are
-// fully wet, vertical surfaces are partly wet because water runs off them, and surfaces facing down stay dry.
-float SurfaceWetness(float3 normal)
+// Return how wet a surface at world-space position 'ws_pos' with the world-space unit 'normal' is, in [0,1], from the frame's wetness. Surfaces facing
+// the wetness up direction are fully wet, vertical surfaces are partly wet because water runs off them, and surfaces facing down stay dry. Surfaces
+// above the wetness ceiling stay dry.
+float SurfaceWetness(float3 ws_pos, float3 normal)
 {
 	// 'facing' is 1 facing up, 0 vertical, and -1 facing down. Wetness reaches zero a little below vertical.
 	float facing = dot(normal, g_frame.wetness.xyz);
-	return g_frame.wetness.w * saturate(0.4f + 0.6f * facing);
+	float wet = g_frame.wetness.w * saturate(0.4f + 0.6f * facing);
+
+	// Fade to dry over the blend distance above the ceiling height, both measured along the wetness up direction.
+	float height = dot(ws_pos, g_frame.wetness.xyz);
+	return wet * (1.0f - smoothstep(0.0f, 1.0f, (height - g_frame.wetness_ceiling.x) / g_frame.wetness_ceiling.y));
 }
 
 // Return 'albedo' darkened by the water that a surface with wetness 'wet' (see SurfaceWetness) holds. Metals do not absorb water, so they keep their colour.
@@ -668,7 +673,7 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 		normal = ProceduralWorldNormal(normal, detail.procedural_strength * procedural.gradient + detail.height_gradient);
 
 	// Wet the surface. Water filling the pores of a non-metal darkens it, and the water film over any surface makes it smoother.
-	float wet = SurfaceWetness(normal);
+	float wet = SurfaceWetness(In.ws_vert.xyz, normal);
 	albedo = WetAlbedo(albedo, metallic, wet);
 	roughness = lerp(roughness, min(roughness, WetRoughness), wet);
 

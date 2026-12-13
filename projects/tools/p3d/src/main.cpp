@@ -536,14 +536,14 @@ struct Main
 
 		if (m_verbosity >= 3)
 		{
-			for (auto& mesh : m_model->m_scene.m_meshes)
+			p3d::ForEachMesh(m_model->m_scene.m_meshes, [](p3d::Mesh const& mesh)
 			{
 				std::cout
 					<< "  Mesh: " << mesh.m_name.c_str() << "\n"
 					<< "    V Count: " << mesh.vcount() << "\n"
 					<< "    I Count: " << mesh.icount() << "\n"
 					<< "    N Count: " << mesh.ncount() << "\n";
-			}
+			});
 		}
 		if (m_verbosity >= 1)
 			std::cout << "'" << outpath << "' saved." << std::endl;
@@ -615,42 +615,27 @@ struct Main
 		GenerateVertNormals(*m_model, smoothing_angle, m_verbosity);
 	}
 
-	// Apply a transform to the model
+	// Apply a model-space transform without changing mesh-local geometry or child transforms.
 	void Transform(script::Reader& reader) const
 	{
+		// A transform command before loading a model has no target.
 		if (m_model == nullptr)
 			return;
 
-		// Read the object to world transform
+		// Read the transform applied outside the existing mesh hierarchy.
 		auto o2w = m4x4::Identity();
 		reader.TransformS(o2w);
 		
-		// Create a normals to world transform
-		auto n2w = o2w;
-		n2w.x = Normalise(n2w.x);
-		n2w.y = Normalise(n2w.y);
-		n2w.z = Normalise(n2w.z);
-
 		if (m_verbosity >= 2)
 			std::cout << "  Applying transform to model" << std::endl;
+
 		if (m_verbosity >= 3)
 			std::cout << "    Position transform: " << o2w << std::endl;
-		if (m_verbosity >= 3)
-			std::cout << "    Normal transform: " << n2w << std::endl;
 
+		// Composing only the roots preserves local bounds, normals, and every parent-child relationship.
 		for (auto& mesh : m_model->m_scene.m_meshes)
 		{
-			auto bbox = BBox::Reset();
-			for (auto& pos : mesh.m_vert)
-			{
-				pos = o2w * static_cast<v4>(pos);
-				Grow(bbox, pos);
-			}
-			for (auto& norm : mesh.m_norm)
-			{
-				norm = n2w * static_cast<v4>(norm);
-			}
-			mesh.m_bbox = bbox;
+			mesh.m_o2p = o2w * mesh.m_o2p;
 		}
 	}
 

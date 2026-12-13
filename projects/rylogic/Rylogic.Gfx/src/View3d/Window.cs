@@ -857,6 +857,16 @@ namespace Rylogic.Gfx
 			}
 
 			/// <summary>
+			/// The height limit of the wetness: x = the height along <see cref="WetnessUp"/> at and below which surfaces are fully wet, y = the distance
+			/// above it (> 0) over which wetness fades to dry. The default has no limit.
+			/// </summary>
+			public v2 WetnessCeiling
+			{
+				get => View3D_WindowWetnessCeilingGet(Handle);
+				set => View3D_WindowWetnessCeilingSet(Handle, value);
+			}
+
+			/// <summary>
 			/// The world-space plane whose surfaces reflect the rendered scene, as (unit normal xyz, distance w along the normal). Shaders that opt in
 			/// reflect the opaque scene visible on screen and fall back to the environment map where it has no data. v4.Zero (the default) disables it.
 			/// </summary>

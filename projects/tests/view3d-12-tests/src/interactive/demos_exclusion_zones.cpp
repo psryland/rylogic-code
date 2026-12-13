@@ -143,7 +143,6 @@ namespace view3d_test
 					.m_vertices_per_side = 513,
 					.m_radius_m = 450,
 					.m_half_height_m = 20,
-					.m_floor_height_m = -200,
 					.m_detail_map = detail.data(),
 				};
 				m_ocean = View3D_OceanCreate(options, "DemoExclusionOcean", &m_ocean_object);

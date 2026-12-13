@@ -44,6 +44,11 @@ namespace pr::game_systems
 		// The width of a drop at full intensity, in world units (> 0).
 		float m_drop_width = 0.0015f;
 
+		// How far each drop sways from its path, in world units (>= 0), and the time for one sway, in seconds of the caller's clock (> 0).
+		// Each drop circles in an ellipse across the fall direction with its own phase, like a snowflake in still air. 0 is no sway.
+		float m_sway = 0.0f;
+		float m_sway_period = 3.0f;
+
 		// The caller's clock, in seconds. Drops move by the change in time since the previous update, so a slower clock gives slow-motion rain.
 		// Any finite time is valid. A step back in time moves the drops back.
 		double m_time = 0.0;

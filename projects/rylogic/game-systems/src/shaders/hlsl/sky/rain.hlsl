@@ -4,7 +4,7 @@
 //************************************
 // Rain shaders. They replace the vertex and pixel stages of the forward pass.
 // VS: Places each drop in its repeating tile around the camera, and expands it into a screen-facing streak along its motion relative to the camera.
-// PS: Draws the streak with soft sides, brighter toward its head. The streaks are transparent, so they draw in the forward pass's weighted
+// PS: Draws the streak as a soft capsule, brighter toward its head, so a streak with almost no length is a soft round dot. The streaks are transparent, so they draw in the forward pass's weighted
 //     transparency sub-pass (PSRainWeighted), where they blend with other transparent surfaces such as water. PSRain is used when the window
 //     has no transparency buffers, and outputs straight (not premultiplied) colour for the stock alpha blend.
 #include "pr/hlsl/interop.hlsli"
@@ -18,6 +18,23 @@ static const float NearDepth = 0.05;
 
 // The range of intensity over which each drop fades in, so changing the intensity does not make drops pop in or out.
 static const float IntensityFade = 0.05;
+
+// The integral of RainShade's shape over a streak with a body of length 'len' and half width 'hw', in the same units squared.
+// The body contributes 4/3 of its length times 'hw', and the two round caps together a disc's (pi/2) * hw^2.
+float CapsuleArea(float len, float hw)
+{
+	return hw * (len * (4.0 / 3.0) + hw * (3.14159265 / 2.0));
+}
+
+// Three random numbers in [0,1) for a drop, from its place in its tile, so all four corners of the drop agree.
+float3 DropRandom(float3 tile_pos)
+{
+	// Mix the bits of the position with an integer hash, which has no visible pattern unlike hashes built on sin().
+	uint3 v = asuint(tile_pos);
+	uint h = v.x * 0x9E3779B1u ^ v.y * 0x85EBCA77u ^ v.z * 0xC2B2AE3Du;
+	h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+	return float3(h & 0x3FF, (h >> 10) & 0x3FF, (h >> 20) & 0x3FF) / 1024.0;
+}
 
 // A vertex that the rasteriser discards.
 PSIn Culled()
@@ -48,6 +65,21 @@ PSIn VSRain(VSIn In)
 	float tile = lay.x;
 	float3 rel = (frac(In.vert.xyz + g_rain.offset[slot].xyz) - 0.5) * tile;
 
+	// Each drop sways around its place on its own ellipse across the fall: its own phase, between half and all of the sway distance, and
+	// an ellipse between a line and a circle. Its sway velocity joins its streak below.
+	float3 sway_velocity = float3(0, 0, 0);
+	if (any(g_rain.sway_x.xyz != 0))
+	{
+		float3 r = DropRandom(In.vert.xyz);
+		float angle = g_rain.sway_angle + r.x * 6.2831853;
+		float scale = lerp(0.5, 1.0, r.y);
+		float ellipse = lerp(0.2, 1.0, r.z);
+		float s, c;
+		sincos(angle, s, c);
+		rel += scale * (g_rain.sway_x.xyz * c + g_rain.sway_y.xyz * (s * ellipse));
+		sway_velocity = scale * g_rain.sway_rate * (g_rain.sway_y.xyz * (c * ellipse) - g_rain.sway_x.xyz * s);
+	}
+
 	// Each layer fills a shell around the camera. It fades in where the next smaller layer fades out, so the drop density changes smoothly with distance.
 	float dist = length(rel);
 	float weight = smoothstep(lay.z, lay.w, dist) * (1 - smoothstep(0.35 * tile, 0.5 * tile, dist));
@@ -55,15 +87,16 @@ PSIn VSRain(VSIn In)
 		return Culled();
 
 	// The streak is the path of the drop over the exposure time, relative to the camera. Fast streaks are capped in length, and spread the same
-	// light over a longer streak, so a drop gets fainter as its streak gets longer.
-	float3 trail = g_rain.velocity[speed_class].xyz * g_rain.streak_time;
+	// light over a larger area, so a drop gets fainter as its streak gets longer. The light is that of the drop's streak with a still camera, and
+	// both areas include the drop's own width, so a drop wider than its still streak (a snowflake) dims gradually rather than vanishing.
+	float3 trail = (g_rain.velocity[speed_class].xyz + sway_velocity) * g_rain.streak_time;
 	float trail_len = length(trail);
 	if (trail_len > g_rain.max_length)
 	{
 		trail *= g_rain.max_length / trail_len;
 		trail_len = g_rain.max_length;
 	}
-	float energy = min(1.0, g_rain.ref_length / max(trail_len, 1e-6));
+	float energy = min(1.0, CapsuleArea(g_rain.ref_length, g_rain.half_width) / CapsuleArea(trail_len, g_rain.half_width));
 
 	// Find the ends in camera space. Drops place relative to the camera, so only the rotation is needed. Cut the streak where it passes too near.
 	float3 head = mul(float4(rel, 0), g_rain.w2c).xyz;
@@ -90,10 +123,11 @@ PSIn VSRain(VSIn In)
 
 	// Drops are much thinner than a pixel at most distances. They are drawn at a minimum width, with their opacity lowered so that each covers
 	// the screen as much as its true size would. One drop of a larger layer stands for many drops of the smallest layer, so it covers that much more.
+	// The covered area is that of the capsule that RainShade draws: a body of length 'len_px' with round caps.
 	float min_hw = 0.5 * g_rain.min_pixels;
 	float true_hw = 0.5 * g_rain.half_width * g_rain.screen_dim.z * (1.0 / head_ss.w + 1.0 / tail_ss.w);
 	float drawn_hw = max(true_hw, min_hw);
-	float coverage = ((len_px + 2 * true_hw) * true_hw) / ((len_px + 2 * drawn_hw) * drawn_hw);
+	float coverage = CapsuleArea(len_px, true_hw) / CapsuleArea(len_px, drawn_hw);
 	float alpha = g_rain.colour.a * weight * min(1.0, coverage * lay.y) * energy * shown;
 	if (alpha <= 1.0 / 1024.0)
 		return Culled();
@@ -115,16 +149,27 @@ PSIn VSRain(VSIn In)
 	Out.ss_vert = float4(corner / half_screen * end_ss.w, end_ss.z, end_ss.w);
 	Out.ws_vert = float4(is_head ? head_ws : tail_ws, 1);
 	Out.diff = float4(g_rain.colour.rgb, alpha);
-	Out.tex0 = float2(along, across);
+	// The corner's position in half widths: along the streak from its tail end (the tail cap reaches -1), and across it. 'idx0.x' is the streak's length.
+	float body = len_px / drawn_hw;
+	Out.tex0 = float2(is_head ? body + 1 : -1, across);
+	Out.idx0 = float2(body, 0);
 	return Out;
 }
 
-// Soft sides, and a tail that is fainter than the head. Returns straight (not premultiplied) colour.
+// A soft capsule around the streak, with a tail that is fainter than the head. Returns straight (not premultiplied) colour.
 float4 RainShade(PSIn In)
 {
+	// The opacity falls with the square of the distance from the streak's centre line, measured in half widths, so the ends are round.
+	float along = In.tex0.x;
 	float across = In.tex0.y;
-	float alpha = In.diff.a * saturate(1 - across * across) * lerp(0.5, 1.0, saturate(In.tex0.x));
-	return float4(In.diff.rgb, alpha);
+	float body = In.idx0.x;
+	float beyond = max(0, max(-along, along - body));
+	float shape = saturate(1 - beyond * beyond - across * across);
+
+	// The tail fades along the streak. A streak shorter than its half width is a dot, which has no tail.
+	float fade = lerp(0.5, 1.0, saturate(along / max(body, 1e-3)));
+	fade = lerp(1.0, fade, saturate(body));
+	return float4(In.diff.rgb, In.diff.a * shape * fade);
 }
 
 // Discard the parts of a streak below the clip plane, e.g. under a water surface, where the water would otherwise show them dimly.

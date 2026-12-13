@@ -731,6 +731,7 @@ namespace pr
 		// 'm_clip_plane' (finite) is a world plane (xyz = normal, w = offset); drops where dot(xyz, p) + w < 0 are not drawn. A zero plane hides none.
 		// 'm_intensity' in [0,1] is how hard it rains (0 = none, 1 = a heavy downpour). 'm_opacity' in [0,1] is the most a single streak covers.
 		// 'm_streak_time' (> 0, seconds) is the streak exposure time. 'm_drop_width' (> 0) is a drop's width in world units at full intensity.
+		// 'm_sway' (>= 0) is how far each drop sways across its fall, in world units, and 'm_sway_period' (> 0, seconds) is the time for one sway.
 		// 'm_time' (finite, seconds) is the caller's clock; drops move by its change between updates, so a slow clock gives slow-motion rain.
 		struct RainSettings
 		{
@@ -743,6 +744,8 @@ namespace pr
 			float m_opacity = 0.25f;
 			float m_streak_time = 0.02f;
 			float m_drop_width = 0.0015f;
+			float m_sway = 0.0f;
+			float m_sway_period = 3.0f;
 			double m_time = 0.0;
 		};
 
@@ -1183,10 +1186,6 @@ namespace pr
 
 			// Half the vertical extent of the culling bounds, about z = 0. It must cover every water level plus the highest wave.
 			double m_half_height_m;
-
-			// Height of the domain floor. An opaque curtain hangs from the surface's edge down to this height, so the water meets the domain wall
-			// without showing what lies beyond it.
-			double m_floor_height_m;
 
 			// The detail map baked by View3D_OceanDetailMapBake: OceanDetailMapSize x OceanDetailMapSize RGBA8 pixels, row-major. Required.
 			uint32_t const* m_detail_map;
@@ -2087,6 +2086,11 @@ extern "C"
 	VIEW3D_API pr::view3d::Vec4 __stdcall View3D_WindowWetnessUpGet(pr::view3d::Window window);
 	VIEW3D_API void __stdcall View3D_WindowWetnessUpSet(pr::view3d::Window window, pr::view3d::Vec4 up);
 
+	// Get/Set the height limit of the window's wetness: x = the height along the wetness up direction at and below which surfaces are fully wet,
+	// y = the distance above it (> 0) over which wetness fades to dry. The default has no limit.
+	VIEW3D_API pr::view3d::Vec2 __stdcall View3D_WindowWetnessCeilingGet(pr::view3d::Window window);
+	VIEW3D_API void __stdcall View3D_WindowWetnessCeilingSet(pr::view3d::Window window, pr::view3d::Vec2 ceiling);
+
 	// Get/Set the world-space plane whose surfaces reflect the rendered scene, as (unit normal xyz, distance w along the normal). Shaders that opt in
 	// reflect the opaque scene visible on screen and fall back to the environment map where it has no data. Zero (the default) disables it.
 	VIEW3D_API pr::view3d::Vec4 __stdcall View3D_WindowReflectionPlaneGet(pr::view3d::Window window);
@@ -2847,6 +2851,13 @@ extern "C"
 	// starts as a PBR copy of nugget 'index's material. The override replaces the material of every nugget of the object's model, and population
 	// prototypes created from the object use it too.
 	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideNormalMapSet(pr::view3d::Object object, pr::view3d::Texture tex, pr::view3d::Sampler sam, pr::view3d::ENormalMapSpace space, float scale, char const* name, int index);
+
+	// Replace the shader overlays for 'step' in an object's instance material override with 'shader', or remove them when 'shader' is null.
+	// The override is created and shared as described for View3D_ObjectMaterialOverrideNormalMapSet. A procedural shader must be created for 'step'
+	// and may only replace the PBR forward pixel shaders. Buffered models, including GPU-generated vertex buffers, are supported.
+	// ProceduralVertexId models are rejected before their material changes. View3D_ObjectProceduralConstantsSet and the other procedural
+	// setters on the object also reach this shader.
+	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(pr::view3d::Object object, pr::view3d::ERenderStep step, pr::view3d::Shader shader, char const* name, int index);
 
 	// Set or remove the tint mask of a nugget, promoting the nugget to a PBR material if needed. The mask is sampled with the nugget's first
 	// texture coordinate. Its red channel is a linear weight that limits where the tint colours the surface: 1 = the base colour is multiplied

@@ -245,6 +245,8 @@ namespace pr::game_systems
 			throw std::invalid_argument("Rain requires a finite clip plane");
 		if (!(settings.m_streak_time > 0) || !std::isfinite(settings.m_streak_time) || !(settings.m_drop_width > 0) || !std::isfinite(settings.m_drop_width))
 			throw std::invalid_argument("Rain requires a finite positive streak time and drop width");
+		if (!(settings.m_sway >= 0) || !std::isfinite(settings.m_sway) || !(settings.m_sway_period > 0) || !std::isfinite(settings.m_sway_period))
+			throw std::invalid_argument("Rain requires a finite nonnegative sway and a finite positive sway period");
 		if (!std::isfinite(settings.m_time))
 			throw std::invalid_argument("Rain requires a finite time");
 
@@ -272,6 +274,18 @@ namespace pr::game_systems
 		cbuf.streak_time = settings.m_streak_time;
 		cbuf.half_width = 0.5f * settings.m_drop_width * Lerp(0.6f, 1.0f, settings.m_intensity);
 		cbuf.ref_length = std::sqrt(fall_sq) * settings.m_streak_time;
+
+		// The sway circles across the fall direction. Its angle comes from the caller's clock in double, wrapped to one period, so a large time keeps its precision.
+		constexpr auto tau = pr::math::constants<double>::tau;
+		auto down = fall / std::sqrt(fall_sq);
+		auto side = Perpendicular(down);
+		auto ahead = Cross(down, side);
+		auto period = s_cast<double>(settings.m_sway_period);
+		auto turns = std::fmod(settings.m_time, period) / period;
+		cbuf.sway_x = side * settings.m_sway;
+		cbuf.sway_y = ahead * settings.m_sway;
+		cbuf.sway_angle = s_cast<float>((turns < 0 ? turns + 1 : turns) * tau);
+		cbuf.sway_rate = s_cast<float>(tau / period);
 	}
 
 	// Each layer's tile is 'TileRatio' times larger than the one before.

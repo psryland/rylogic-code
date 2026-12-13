@@ -1654,6 +1654,30 @@ VIEW3D_API void __stdcall View3D_WindowWetnessUpSet(view3d::Window window, view3
 	CatchAndReport(View3D_WindowWetnessUpSet, window, );
 }
 
+// Get/Set the height limit of the window's wetness
+VIEW3D_API view3d::Vec2 __stdcall View3D_WindowWetnessCeilingGet(view3d::Window window)
+{
+	try
+	{
+		Validate(window);
+
+		DllLockGuard;
+		return To<view3d::Vec2>(window->WetnessCeiling());
+	}
+	CatchAndReport(View3D_WindowWetnessCeilingGet, window, view3d::Vec2{});
+}
+VIEW3D_API void __stdcall View3D_WindowWetnessCeilingSet(view3d::Window window, view3d::Vec2 ceiling)
+{
+	try
+	{
+		Validate(window);
+
+		DllLockGuard;
+		window->WetnessCeiling(To<pr::v2>(ceiling));
+	}
+	CatchAndReport(View3D_WindowWetnessCeilingSet, window, );
+}
+
 // Get/Set the world-space plane whose surfaces reflect the rendered scene
 VIEW3D_API view3d::Vec4 __stdcall View3D_WindowReflectionPlaneGet(view3d::Window window)
 {
@@ -4399,7 +4423,7 @@ VIEW3D_API BOOL __stdcall View3D_ObjectBlendProceduralSky(view3d::Object object,
 static game_systems::RainSettings ToRainSettings(view3d::RainSettings const& s)
 {
 	// Copy field by field because the DLL vector types differ from the renderer's
-	static_assert(sizeof(view3d::RainSettings) == 104, "Must match the managed View3d.RainSettings layout");
+	static_assert(sizeof(view3d::RainSettings) == 112, "Must match the managed View3d.RainSettings layout");
 	return game_systems::RainSettings{
 		.m_intensity = s.m_intensity,
 		.m_wind = To<v4>(s.m_wind),
@@ -4410,6 +4434,8 @@ static game_systems::RainSettings ToRainSettings(view3d::RainSettings const& s)
 		.m_opacity = s.m_opacity,
 		.m_streak_time = s.m_streak_time,
 		.m_drop_width = s.m_drop_width,
+		.m_sway = s.m_sway,
+		.m_sway_period = s.m_sway_period,
 		.m_time = s.m_time,
 	};
 }
@@ -5602,6 +5628,33 @@ VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideNormalMapSet(view3d::Obje
 		object->MaterialOverrideNormalMap(tex, sam, map_space, scale, name, index);
 	}
 	CatchAndReport(View3D_ObjectMaterialOverrideNormalMapSet, ,);
+}
+
+// Set or remove the shader overlay for one render step of an object's instance material override.
+VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(view3d::Object object, view3d::ERenderStep step, view3d::Shader shader, char const* name, int index)
+{
+	// Validate the public values before replacing the instance material.
+	try
+	{
+		Validate(object);
+		switch (step)
+		{
+			case view3d::ERenderStep::ForwardRender:
+			case view3d::ERenderStep::RayCast:
+			case view3d::ERenderStep::ShadowMap:
+			{
+				break;
+			}
+			default:
+			{
+				throw std::invalid_argument("Material override shaders support only Forward, RayCast, and ShadowMap render steps");
+			}
+		}
+
+		DllLockGuard;
+		object->MaterialOverrideShader(static_cast<rdr12::ERenderStep>(step), shader, name, index);
+	}
+	CatchAndReport(View3D_ObjectMaterialOverrideShaderSet, ,);
 }
 
 // Set or remove the tint mask of a model nugget.

@@ -61,6 +61,10 @@ struct CBufFrame// :reg(b0)
 	// Scene-wide surface wetness. xyz = the world-space unit up direction, w = how wet surfaces are, in [0,1]. 0 leaves PBR surfaces unchanged.
 	float4 wetness;
 
+	// The height limit of the wetness. x = the height along the wetness up direction at and below which surfaces are fully wet, y = the distance
+	// above it over which wetness fades to dry (> 0). zw are unused.
+	float4 wetness_ceiling;
+
 	// EnvMap
 	EnvMap env_map;
 
