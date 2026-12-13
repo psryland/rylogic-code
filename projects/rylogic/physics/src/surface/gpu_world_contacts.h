@@ -65,7 +65,7 @@ namespace pr::physics
 			uint32_t m_body, m_shape, m_child;
 			uint32_t m_candidate_offset[2];
 			uint32_t m_chunk_first[2];
-			uint32_t m_pad;
+			uint32_t m_plan[2]; // Each source's plan range for the physical size of this leaf.
 		};
 
 		// A run of consecutive instances whose candidate slots for one mode fit the shared candidate storage together. Each mode has its own batches
@@ -95,6 +95,8 @@ namespace pr::physics
 			surface::Plan m_plan;
 			std::vector<BlockBound> m_blocks;
 			uint64_t m_generation;
+			uint64_t m_resident_generation;
+			Range m_range;
 		};
 
 		Gpu& m_gpu;
@@ -103,7 +105,6 @@ namespace pr::physics
 		std::optional<CylindricalBoundaryConfig> m_boundary;
 		surface::SamplePolicy m_terrain_policy;           // How bodies are sampled against the terrain; see surface::SamplePolicy.
 		surface::SamplePolicy m_primary_policy;           // The policy of the plans at offset zero: the terrain's, or the wall's when there is no terrain.
-		uint32_t m_boundary_plan_offset = 0;
 		float m_height_upper;
 		RigidBody m_endpoint;
 		std::vector<surface::SurfacePatch> m_patches;
@@ -117,7 +118,14 @@ namespace pr::physics
 		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Each body's instances are consecutive.
 		std::vector<uint32_t> m_body_order;               // Order in which Upload emits bodies' instances: awake bodies first, then sleepers by island.
 		std::vector<Shape const*> m_sources;
-		std::vector<bool> m_planned;
+		std::unordered_map<uint64_t, std::array<uint32_t, 2>> m_planned; // First leaf range per mode, keyed by packed root and instance scale.
+		// One owned content key per distinct prototype leaf; sampling variants reference its ID without copying its geometry.
+		struct GeometryId
+		{
+			uint64_t m_id, m_generation;
+		};
+		std::unordered_map<std::string, GeometryId> m_geometry_keys;
+		uint64_t m_next_geometry_id = 0;
 		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and sample request (see PlanFor).
 		uint64_t m_plan_generation = 0;                            // Incremented on every full replan; entries not used by the latest one are dropped.
 		uint64_t m_layout = 0;                                     // ShapeCache layout that the packed-index plan state matches, or zero for none.
@@ -182,7 +190,10 @@ namespace pr::physics
 		double GpuTimeMs() const;
 
 		// Return the plan and block bounds for a primitive leaf built from 'request', building them only when no leaf with the same geometry has them.
-		CachedPlan const& PlanFor(Shape const& shape, surface::SampleRequest const& request);
+		CachedPlan& PlanFor(Shape const& shape, surface::SampleRequest const& request);
+
+		// Identify the density of one primitive without copying its topology into every sampling variant's key.
+		std::string PlanKey(Shape const& shape, surface::Plan const& plan);
 
 		// Build, in parallel, every plan that this frame's Upload of 'bodies' will request but the cache lacks. The resulting cache is the same as
 		// when Upload builds the plans one at a time. Must be called after Upload has prepared the shape slots for the current layout.

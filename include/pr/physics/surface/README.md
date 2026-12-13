@@ -31,7 +31,14 @@ for every body; `BuildPlan`'s default request is `SampleRequest::Fixed(surface::
 In exact arithmetic, every surface cell has diameter at most the larger spacing of its two directions, and every surface point is
 within half of that of an emitted node. With a fixed request every cell diameter is at most `spacing`. Distances are planar on flat faces and **geodesic on spheres**.
 Single-precision construction/emission adds ordinary coordinate-scale rounding error. Rigid
-shape-to-root and root-to-world transforms preserve these bounds; non-rigid scaling is not supported.
+shape-to-root and root-to-world transforms preserve these bounds. For uniformly scaled rigid bodies, `policy.Request(extent, scale)` chooses
+the tolerance from the physical size, then converts it, the counterpart curvature radius, and both spacing limits into prototype units.
+Terrain, cylinder and water therefore use the same physical lattice as a directly sized hull. Sampling variants share the immutable collision
+geometry; only sample descriptors, cull bounds and visibility masks depend on density. On emission, positions and primitive offsets scale by
+the body's multiplier, normals are unchanged, and each patch's area weights scale by its square. The body's world pose remains rigid.
+World-contact variants reuse a lattice when the prototype and patch division counts match. Water can also share the lattice of an adjacent
+scale when its patch descriptors and sibling masks agree. Both pipelines compact their resident streams when sizes leave the active population;
+GPU allocation capacity is a high-water mark, not a record of historical scales. Dispatch limits never coarsen the requested spacing.
 The contract concerns primitive surfaces before application-specific wet/union filtering.
 
 Every non-degenerate face includes its real vertices and covers its edges as well as its interior.
@@ -120,7 +127,7 @@ Allocation/device resource failures propagate normally. Extremely large valid sa
 can still be expensive and are not a real-time latency guarantee.
 
 `WaterConfig::m_surface` (a `surface::SamplePolicy`) is part of the immutable shape-cache key: a changed policy invalidates every cached shape,
-and each shape's request comes from the policy and the size of its whole hull, so an unchanged shape's entry stays valid while the policy is
+and each sampling variant's request comes from the policy and the physical size of its whole hull, so a shape/scale entry stays valid while the policy is
 unchanged. It defaults to `SamplePolicy::Fixed(buoyancy::DefaultSurfaceSpacing)` (0.25 m). Its `m_finest_detail` is the smallest radius of
 curvature of the water surface; the water field does not supply one, so the application chooses it.
 Buoyancy has no volume samples: the water pressure (lift), added mass, damping and drag are all integrated over the surface samples.

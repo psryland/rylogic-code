@@ -120,15 +120,15 @@ odr float4 SupportVertex_Line(in_(GpuShape) shape, float4 dir)
 }
 odr float4 SupportVertex_Triangle(in_(GpuShape) shape, float4 dir, in_(StructuredBuffer<float4>) verts)
 {
-	float4 v0 = verts[shape.vert_offset + 0];
-	float4 v1 = verts[shape.vert_offset + 1];
-	float4 v2 = verts[shape.vert_offset + 2];
+	float4 v0 = ShapeVertex(shape, 0, verts);
+	float4 v1 = ShapeVertex(shape, 1, verts);
+	float4 v2 = ShapeVertex(shape, 2, verts);
 	float d0 = dot(dir.xyz, v0.xyz);
 	float d1 = dot(dir.xyz, v1.xyz);
 	float d2 = dot(dir.xyz, v2.xyz);
-	if (d0 >= d1 && d0 >= d2) return float4(v0.xyz, 1);
-	if (d1 >= d0 && d1 >= d2) return float4(v1.xyz, 1);
-	return float4(v2.xyz, 1);
+	if (d0 >= d1 && d0 >= d2) return v0;
+	if (d1 >= d0 && d1 >= d2) return v1;
+	return v2;
 }
 odr float4 SupportVertex_Polytope(in_(GpuShape) shape, float4 dir, in_(StructuredBuffer<float4>) verts)
 {
@@ -136,7 +136,7 @@ odr float4 SupportVertex_Polytope(in_(GpuShape) shape, float4 dir, in_(Structure
 	float4 best_vert = float4(0, 0, 0, 1);
 	for (int i = 0; i < shape.vert_count; ++i)
 	{
-		float4 v = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 v = ShapeVertex(shape, i, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d > best_dot)
 		{
@@ -366,9 +366,9 @@ odr void SupportFeature_Line(in_(GpuShape) shape, float4 axis, out_(GpuFeature) 
 odr void SupportFeature_Triangle(in_(GpuShape) shape, float4 axis, in_(StructuredBuffer<float4>) verts, out_(GpuFeature) feature)
 {
 	FeatureClear(feature);
-	float4 v0 = float4(verts[shape.vert_offset + 0].xyz, 1);
-	float4 v1 = float4(verts[shape.vert_offset + 1].xyz, 1);
-	float4 v2 = float4(verts[shape.vert_offset + 2].xyz, 1);
+	float4 v0 = ShapeVertex(shape, 0, verts);
+	float4 v1 = ShapeVertex(shape, 1, verts);
+	float4 v2 = ShapeVertex(shape, 2, verts);
 	float d0 = dot(axis.xyz, v0.xyz);
 	float d1 = dot(axis.xyz, v1.xyz);
 	float d2 = dot(axis.xyz, v2.xyz);
@@ -399,12 +399,12 @@ odr void SupportFeature_Polytope(in_(GpuShape) shape, float4 axis, in_(Structure
 	float best_dist = -1e30f;
 	for (int i = 0; i != shape.vert_count; ++i)
 	{
-		float4 pt = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 pt = ShapeVertex(shape, i, verts);
 		best_dist = max(best_dist, dot(axis.xyz, pt.xyz));
 	}
 	for (int j = 0; j != shape.vert_count; ++j)
 	{
-		float4 pt = float4(verts[shape.vert_offset + j].xyz, 1);
+		float4 pt = ShapeVertex(shape, j, verts);
 		if (dot(axis.xyz, pt.xyz) >= best_dist - 1e-4f)
 			FeatureAddUnique(feature, pt);
 	}
@@ -910,7 +910,7 @@ odr bool PolytopeVsFlatBoxFaceFallback(
 
 	for (int i = 0; i != poly.vert_count; ++i)
 	{
-		float4 p = float4(verts[poly.vert_offset + i].xyz, 1);
+		float4 p = ShapeVertex(poly, i, verts);
 		float4 p_box = mul(mul(p, poly2w), w2box);
 		poly_min = min(poly_min, p_box.xyz);
 		poly_max = max(poly_max, p_box.xyz);
@@ -994,7 +994,7 @@ odr float4 SupportFaceCentre_Polytope(in_(GpuShape) shape, float4 dir, in_(Struc
 	float best_dot = -1e30f;
 	for (int i = 0; i < shape.vert_count; ++i)
 	{
-		float4 v = float4(verts[shape.vert_offset + i].xyz, 1);
+		float4 v = ShapeVertex(shape, i, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d > best_dot) best_dot = d;
 	}
@@ -1002,7 +1002,7 @@ odr float4 SupportFaceCentre_Polytope(in_(GpuShape) shape, float4 dir, in_(Struc
 	int count = 0;
 	for (int j = 0; j < shape.vert_count; ++j)
 	{
-		float4 v = float4(verts[shape.vert_offset + j].xyz, 1);
+		float4 v = ShapeVertex(shape, j, verts);
 		float d = dot(dir.xyz, v.xyz);
 		if (d >= best_dot - TieEps)
 		{

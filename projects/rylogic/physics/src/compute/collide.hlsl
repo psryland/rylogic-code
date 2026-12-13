@@ -183,8 +183,8 @@ void CanonicalisePair(
 void LoadPair(uint pair_index, out_(GpuCollisionPair) pair, out_(GpuShape) shape_a, out_(GpuShape) shape_b, out_(float4x4) a2w, out_(float4x4) b2w)
 {
 	pair = g_pairs[pair_index];
-	shape_a = g_shapes[pair.shape_idx_a];
-	shape_b = g_shapes[pair.shape_idx_b];
+	shape_a = ShapeInstance(g_shapes[pair.shape_idx_a], pair.scale_a);
+	shape_b = ShapeInstance(g_shapes[pair.shape_idx_b], pair.scale_b);
 	a2w = Identity4x4();
 	b2w = pair.b2a;
 }

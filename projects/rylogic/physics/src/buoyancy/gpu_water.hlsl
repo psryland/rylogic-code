@@ -119,12 +119,12 @@ RWStructuredBuffer<BuoyancySums> resource(g_partials, u1);
 RWStructuredBuffer<GpuWaterDiagnostic> resource(g_diagnostics, u2);
 
 // --- Sampled-composite bindings ---
-// Per-hull header: one record per hull in the dispatch. It locates the hull's primitive block in g_prims / g_surf_prim_records and its
+// Per-hull header: one record per hull in the dispatch. It locates the hull's plan variant in g_surf_prim_records and its
 // local water elements in g_water_field.
 struct BuoySurfHeader
 {
 	int body_index;             // index into g_bodies
-	int prim_base;              // start of this hull's primitives in g_prims / g_surf_prim_records
+	int prim_base;              // start of this hull's sampling variant in g_surf_prim_records
 	int prim_count;             // number of convex primitives in this hull
 	int total_surface_samples;  // actual emitted surface sample count (sum of per-primitive counts)
 	int element_base;           // start of this hull's water elements in g_water_field
@@ -132,14 +132,9 @@ struct BuoySurfHeader
 	float water_max_height;     // conservative upper bound of the water surface the hull can reach this frame
 	int group_base;             // first of this hull's sample groups, and of its partials in g_partials
 	int group_count;            // number of sample groups (and partials) of this hull
-	int pad0;
-	int pad1;
-	int pad2;
-	float4 bbox_centre_os;      // centre of the hull's object-space bounding box (xyz)
-	float4 bbox_radius_os;      // half extents of the hull's object-space bounding box (xyz)
 };
 
-// Per-primitive cumulative counts and compact patch ranges, parallel to g_prims. 'half_cell_height' is half the largest surface cell
+// Per-primitive cumulative counts and compact patch ranges, in collision leaf order. 'half_cell_height' is half the largest surface cell
 // height of the primitive; a cell can be partly wet while its sample is up to this far above the water. 'visible_base' is the
 // first word of the primitive's sample visibility mask in g_surf_visible.
 struct BuoySurfPrimRecord
@@ -151,7 +146,7 @@ struct BuoySurfPrimRecord
 	int visible_base;
 };
 
-StructuredBuffer<BuoyPrimitive> resource(g_prims, t3);
+StructuredBuffer<GpuShape> resource(g_shapes, t3);
 StructuredBuffer<uint> resource(g_surf_visible, t6);
 StructuredBuffer<BuoySurfHeader> resource(g_surf_headers, t8);
 StructuredBuffer<SurfacePatch> resource(g_surface_patches, t9);
@@ -473,8 +468,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 
 			// The highest point of the hull's bounding box along the water's up in its current pose. The water columns end there (see the column terms below).
 			float3 up = WaterUp;
-			float3 centre_ws = mul(float4(header.bbox_centre_os.xyz, 1.0f), body.o2w).xyz;
-			float3 extent = abs(mul((float3x3)body.o2w, up)) * header.bbox_radius_os.xyz;
+			float3 centre_ws = mul(body.os_bbox.centre, body.o2w).xyz;
+			float3 extent = abs(mul((float3x3)body.o2w, up)) * body.os_bbox.radius.xyz;
 			s_hull_top = dot(centre_ws, up) + extent.x + extent.y + extent.z;
 		}
 	}
@@ -509,14 +504,19 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 				int local_i = sample_index - (k == 0 ? 0 : g_surf_prim_records[header.prim_base + k - 1].sample_end);
 				int patch_begin = rec.patch_begin;
 				int patch_count = rec.patch_count;
-				float half_cell_height = rec.half_cell_height;
+				float half_cell_height = rec.half_cell_height * body.shape_scale;
 				int visible_base = rec.visible_base;
 
 				// Only samples on the hull's union boundary contribute; samples that a sibling primitive hides are interior and never wetted.
 				// The classification depends only on the shape, so it was made once when the shape was cached (see buoyancy::HullPrimitivePlan).
 				if (((g_surf_visible[visible_base + (local_i >> 5)] >> (local_i & 31)) & 1) != 0)
 				{
-					BuoyPrimitive prim = g_prims[header.prim_base + k];
+					// The plan identifies a leaf ordinal, not a second copy of the collision geometry.
+					GpuShape prim = g_shapes[body.shape_id];
+					if (prim.child_count != 0)
+						prim = g_shapes[prim.child_offset + k];
+
+					prim = ShapeInstance(prim, body.shape_scale);
 
 					// Fully-dry early-out. A per-sample skip, not an early return, so every thread still reaches ReduceGroup below.
 					// Every sample of the primitive lies at or above its lowest support point, and a cell can only be wet while its
@@ -524,7 +524,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 					// water_max_height is entirely dry.
 					bool fully_dry = false;
 					{
-						float4x4 s2w = mul(prim.m_s2r, body.o2w);
+						float4x4 s2w = mul(prim.s2rb, body.o2w);
 						float lo, hi;
 						fully_dry = BuoySupportAlongUp(prim, s2w, WaterUp, lo, hi) && lo >= header.water_max_height + half_cell_height;
 					}
@@ -532,7 +532,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 					if (!fully_dry)
 					{
 						// Emit a surface sample (point + outward normal) in shape-local space, then lift to
-						// COM-root and world. The normal is rotated by m_s2r (w=0) and renormalised.
+						// COM-root and world. The normal is rotated by s2rb (w=0) and renormalised.
 						int lo_patch = 0;
 						int hi_patch = patch_count;
 						while (lo_patch < hi_patch)
@@ -545,11 +545,11 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 						}
 						uint ordinal_begin = lo_patch == 0 ? 0 : g_surface_patches[patch_begin + lo_patch - 1].m_sample_end;
 						SurfaceSample sample = EmitSurfaceSample(g_surface_patches[patch_begin + lo_patch], (uint) local_i - ordinal_begin);
-						float4 pos_local = sample.m_pos_local;
+						float4 pos_local = float4(sample.m_pos_local.xyz * body.shape_scale, 1);
 						float4 normal_local = sample.m_normal_local;
-						float weight = sample.m_darea;
-						float3 p_root = mul(float4(pos_local.xyz, 1.0f), prim.m_s2r).xyz;
-						float3 n_root = BuoyNormaliseOrZero(mul(float4(normal_local.xyz, 0.0f), prim.m_s2r).xyz);
+						float weight = sample.m_darea * body.shape_scale * body.shape_scale;
+						float3 p_root = mul(float4(pos_local.xyz, 1.0f), prim.s2rb).xyz;
+						float3 n_root = BuoyNormaliseOrZero(mul(float4(normal_local.xyz, 0.0f), prim.s2rb).xyz);
 
 						float3 up = WaterUp;
 						float3 sample_ws = mul(float4(p_root, 1.0f), body.o2w).xyz;
@@ -615,7 +615,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							float wet_depth = wet_fraction < 1.0f ? 0.5f * (depth + 0.5f * cell_height) : depth;
 
 							// A zero-thickness triangle carries surface drag only. It cannot supply pressure, water columns, or waterline stiffness.
-							float pressure_weight = prim.m_type != BUOY_PRIM_TRIANGLE ? wet_weight : 0.0f;
+							float pressure_weight = prim.type != SHAPE_TRIANGLE ? wet_weight : 0.0f;
 							float depth_area = pressure_weight * wet_depth;
 
 							// The vertical water column between this sample and the surface has signed volume depth_area*(-n.up).

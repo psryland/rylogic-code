@@ -391,6 +391,7 @@ public sealed class Engine :IDisposable
 			m_flags = options.Flags,
 			m_collision_layer = options.CollisionLayer,
 			m_collision_mask = options.CollisionMask,
+			m_shape_scale = options.ShapeScale,
 		};
 		Native.Check(Native.Physics_BodyCreate(Handle, &desc, out var handle));
 		var body = new RigidBody(this, shape, new BodyHandle(handle));

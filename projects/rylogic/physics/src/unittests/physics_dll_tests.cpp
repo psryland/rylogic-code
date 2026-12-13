@@ -54,6 +54,7 @@ namespace pr::unittests
 			decltype(&Physics_ShapeCreateCompound) ShapeCreateCompound;
 			decltype(&Physics_ShapeDestroy) ShapeDestroy;
 			decltype(&Physics_ShapeSetTransform) ShapeSetTransform;
+			decltype(&Physics_ShapeMaterialInertia) ShapeMaterialInertia;
 			decltype(&Physics_BodyCreate) BodyCreate;
 			decltype(&Physics_BodyDestroy) BodyDestroy;
 			decltype(&Physics_BodyStateGet) BodyStateGet;
@@ -138,6 +139,7 @@ namespace pr::unittests
 				, ShapeCreateCompound(m_module.Proc<decltype(ShapeCreateCompound)>("Physics_ShapeCreateCompound"))
 				, ShapeDestroy(m_module.Proc<decltype(ShapeDestroy)>("Physics_ShapeDestroy"))
 				, ShapeSetTransform(m_module.Proc<decltype(ShapeSetTransform)>("Physics_ShapeSetTransform"))
+				, ShapeMaterialInertia(m_module.Proc<decltype(ShapeMaterialInertia)>("Physics_ShapeMaterialInertia"))
 				, BodyCreate(m_module.Proc<decltype(BodyCreate)>("Physics_BodyCreate"))
 				, BodyDestroy(m_module.Proc<decltype(BodyDestroy)>("Physics_BodyDestroy"))
 				, BodyStateGet(m_module.Proc<decltype(BodyStateGet)>("Physics_BodyStateGet"))
@@ -502,8 +504,8 @@ namespace pr::unittests
 			return checkpoint;
 		}
 
-		// Test-only mirror of the version-four checkpoint prefix used to construct semantically invalid but checksummed input.
-		struct CheckpointHeaderV4
+		// Test-only mirror of the checkpoint prefix used to construct semantically invalid but checksummed input.
+		struct CheckpointHeader
 		{
 			std::uint64_t m_magic;
 			std::uint32_t m_version;
@@ -520,18 +522,19 @@ namespace pr::unittests
 			pr::physics::Config m_config;
 		};
 
-		// Test-only mirror of each variable-width shape prefix in a version-four checkpoint.
-		struct CheckpointShapeV4
+		// Test-only mirror of each variable-width shape prefix.
+		struct CheckpointShape
 		{
 			ShapeHandle m_handle;
 			std::uint32_t m_size;
 			std::uint32_t m_child_count;
 		};
 
-		// Test-only mirror of each body entry in a version-four checkpoint.
-		struct CheckpointBodyV4
+		// Test-only mirror of each body entry in the current checkpoint.
+		struct CheckpointBody
 		{
 			BodyState m_state;
+			float m_shape_scale;
 		};
 
 		// Replace the namespace component of one stable child handle without changing its slot or generation.
@@ -543,7 +546,7 @@ namespace pr::unittests
 		// Recompute the payload checksum after a test deliberately changes semantically meaningful fields.
 		void UpdateCheckpointChecksum(std::vector<std::byte>& checkpoint)
 		{
-			auto header = CheckpointHeaderV4{};
+			auto header = CheckpointHeader{};
 			memcpy(&header, checkpoint.data(), sizeof(header));
 
 			auto hash = std::uint64_t{14695981039346656037ULL};
@@ -559,10 +562,10 @@ namespace pr::unittests
 		// Rewrite an otherwise valid checkpoint so it claims an in-flight step while retaining a valid payload checksum.
 		void SetCheckpointPending(std::vector<std::byte>& checkpoint)
 		{
-			if (checkpoint.size() < sizeof(CheckpointHeaderV4))
-				throw std::runtime_error("Checkpoint is too small for its version-four header");
+			if (checkpoint.size() < sizeof(CheckpointHeader))
+				throw std::runtime_error("Checkpoint is too small for its header");
 
-			auto header = CheckpointHeaderV4{};
+			auto header = CheckpointHeader{};
 			memcpy(&header, checkpoint.data(), sizeof(header));
 			if (header.m_submitted_step == 0)
 				throw std::runtime_error("Checkpoint must contain a completed step");
@@ -575,16 +578,16 @@ namespace pr::unittests
 		// Rewrite every serialized child identity so a restored engine can claim a selected namespace.
 		void SetCheckpointCookie(std::vector<std::byte>& checkpoint, std::uint16_t cookie)
 		{
-			constexpr auto checkpoint_material_count_v4 = std::size_t{32};
-			auto header = CheckpointHeaderV4{};
+			constexpr auto checkpoint_material_count = std::size_t{32};
+			auto header = CheckpointHeader{};
 			memcpy(&header, checkpoint.data(), sizeof(header));
 			header.m_engine_cookie = cookie;
 			memcpy(checkpoint.data(), &header, sizeof(header));
 
-			auto offset = sizeof(header) + checkpoint_material_count_v4 * sizeof(MaterialProperties);
+			auto offset = sizeof(header) + checkpoint_material_count * sizeof(MaterialProperties);
 			for (auto shape_index = std::uint32_t{}; shape_index != header.m_shape_count; ++shape_index)
 			{
-				auto shape = CheckpointShapeV4{};
+				auto shape = CheckpointShape{};
 				memcpy(&shape, checkpoint.data() + offset, sizeof(shape));
 				shape.m_handle = WithCheckpointCookie(shape.m_handle, cookie);
 				memcpy(checkpoint.data() + offset, &shape, sizeof(shape));
@@ -600,7 +603,7 @@ namespace pr::unittests
 			}
 			for (auto body_index = std::uint32_t{}; body_index != header.m_body_count; ++body_index)
 			{
-				auto entry = CheckpointBodyV4{};
+				auto entry = CheckpointBody{};
 				memcpy(&entry, checkpoint.data() + offset, sizeof(entry));
 				entry.m_state.body = WithCheckpointCookie(entry.m_state.body, cookie);
 				entry.m_state.shape = WithCheckpointCookie(entry.m_state.shape, cookie);
@@ -623,6 +626,93 @@ namespace pr::unittests
 			UpdateCheckpointChecksum(checkpoint);
 		}
 	}
+
+	// Verify the physical properties and lifetime of scaled instances through the native ABI.
+	PRUnitTestClass(PhysicsDllUniformScaleTests)
+	{
+		// Native checkpoints retain instance scale separately from the already scaled inertia.
+		PRUnitTestMethod(CheckpointRetainsScaledGeometry, Extended)
+		{
+			auto fix = PhysicsFixture{};
+			auto shape = MakeBox(fix.m_api, fix.m_engine, {2, 2, 2, 0});
+			auto desc = BodyDesc{.header = {sizeof(BodyDesc), PHYSICS_STRUCT_VERSION}, .shape = shape, .object_to_world = Identity(), .motion_type = EMotionType::Dynamic,
+				.mass_mode = EMassMode::Density, .mass_or_density = 1, .flags = EBodyFlags::Enabled, .collision_layer = 1, .collision_mask = ~0U};
+			auto body = BodyHandle{};
+			for (auto invalid : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+			{
+				// Reject unsupported transforms at creation, not after a step begins.
+				desc.shape_scale = invalid;
+				PR_EXPECT(fix.m_api.BodyCreate(fix.m_engine, &desc, &body) == EStatus::InvalidArgument);
+			}
+			desc.shape_scale = 3;
+			PR_EXPECT(fix.m_api.BodyCreate(fix.m_engine, &desc, &body) == EStatus::Success);
+			auto checkpoint = WriteCheckpoint(fix.m_api, fix.m_engine);
+			PR_EXPECT(fix.m_api.EngineDestroy(fix.m_engine, INFINITE) == EStatus::Success);
+			fix.m_engine = 0;
+			PR_EXPECT(fix.m_api.EngineCreate(fix.m_context, nullptr, fix.m_external_device, &fix.m_engine) == EStatus::Success);
+			PR_EXPECT(fix.m_api.CheckpointRead(fix.m_engine, checkpoint.data(), checkpoint.size()) == EStatus::Success);
+
+			// Restoring the prototype at unit scale would give a 2 m box; scaling mass twice would give 5832 kg.
+			auto state = BodyState{};
+			PR_EXPECT(fix.m_api.BodyStateGet(fix.m_engine, body, &state) == EStatus::Success);
+			PR_EXPECT(std::abs(state.inertia.centre_of_mass_and_mass.w - 216) < 0.001f);
+			std::array<DebugLine, 12> lines;
+			std::uint32_t count = 0;
+			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::All, lines.data(), static_cast<std::uint32_t>(lines.size()), &count) == EStatus::Success);
+			PR_EXPECT(count == 12);
+			PR_EXPECT(std::abs(lines[0].a.x) == 3);
+		}
+
+		// A shared off-centre box must scale about its root in both the collision outline and the derived or prepared inertia.
+		PRUnitTestMethod(ScaledInstancesShareShapeAndMatchPhysicalDimensions, Extended)
+		{
+			auto fix = PhysicsFixture{};
+			auto shape = MakeBox(fix.m_api, fix.m_engine, {2, 4, 6, 0}, Translation(2, 0, 0));
+			auto material = MaterialProperties{};
+			PR_EXPECT(fix.m_api.MaterialGet(fix.m_engine, 0, &material) == EStatus::Success);
+			material.density = 3;
+			PR_EXPECT(fix.m_api.MaterialSet(fix.m_engine, &material) == EStatus::Success);
+			for (auto distribution : {EBodyMassDistribution::Solid, EBodyMassDistribution::Shell})
+			{
+				// Precompute once; compare each instance against the independent geometry and density laws.
+				auto basis = InertiaProperties{};
+				PR_EXPECT(fix.m_api.ShapeMaterialInertia(fix.m_engine, shape, distribution, &basis) == EStatus::Success);
+				// Around X the solid spans a 4-by-6 rectangle. For the skin, average the six plates' moments by their areas.
+				auto const unit_x = distribution == EBodyMassDistribution::Solid ? 13.0f / 3.0f : 203.0f / 33.0f;
+				PR_EXPECT(std::abs(basis.diagonal.x - unit_x) < 0.0001f);
+				for (auto scale : {0.5f, 2.0f})
+				{
+					for (auto mode : {EMassMode::ExplicitInertia, EMassMode::MaterialDensity, EMassMode::Density, EMassMode::Mass})
+					{
+						auto desc = BodyDesc{.header = {sizeof(BodyDesc), PHYSICS_STRUCT_VERSION}, .shape = shape, .object_to_world = Translation(10, 0, 0),
+							.inertia = basis, .motion_type = EMotionType::Dynamic, .mass_mode = mode, .mass_distribution = distribution, .mass_or_density = 3,
+							.flags = EBodyFlags::Enabled, .collision_layer = 1, .collision_mask = ~0U, .shape_scale = scale};
+						auto body = BodyHandle{};
+						PR_EXPECT(fix.m_api.BodyCreate(fix.m_engine, &desc, &body) == EStatus::Success);
+						auto state = BodyState{};
+						PR_EXPECT(fix.m_api.BodyStateGet(fix.m_engine, body, &state) == EStatus::Success);
+						auto expected_mass = distribution == EBodyMassDistribution::Solid ? 144 * scale * scale * scale : 264 * scale * scale;
+						PR_EXPECT(state.shape == shape);
+						PR_EXPECT(std::abs(state.inertia.centre_of_mass_and_mass.w - (mode == EMassMode::Mass ? 3 : expected_mass)) < 0.001f);
+						PR_EXPECT(std::abs(state.inertia.centre_of_mass_and_mass.x - 2 * scale) < 0.0001f);
+						PR_EXPECT(std::abs(state.inertia.diagonal.x - unit_x * scale * scale) < 0.0001f);
+
+						// The root-relative centre and half-width scale; the world translation does not.
+						std::array<DebugLine, 12> lines;
+						std::uint32_t count = 0;
+						PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::All, lines.data(), static_cast<std::uint32_t>(lines.size()), &count) == EStatus::Success);
+						PR_EXPECT(count == 12);
+						for (auto const& line : lines)
+						{
+							for (auto x : {line.a.x, line.b.x})
+								PR_EXPECT(x == 10 + scale || x == 10 + 3 * scale);
+						}
+						PR_EXPECT(fix.m_api.BodyDestroy(fix.m_engine, body) == EStatus::Success);
+					}
+				}
+			}
+		}
+	};
 
 	// Verify ABI discovery, fixed layouts, exception containment, and every required export.
 	PRUnitTestClass(PhysicsDllCoreTests)

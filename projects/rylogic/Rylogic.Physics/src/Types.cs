@@ -395,6 +395,9 @@ public readonly struct Material
 /// <summary>Configuration and initial state for a new rigid body.</summary>
 public sealed class BodyOptions
 {
+	/// <summary>Positive, finite uniform scale about the shape origin, fixed at creation. Explicit inertia is supplied at scale one;
+	/// density is preserved for solid and shell bodies. Mass mode instead specifies the final mass. ObjectToWorld remains a rigid pose.</summary>
+	public float ShapeScale { get; set; } = 1;
 	public m4x4 ObjectToWorld { get; set; } = m4x4.Identity;
 	public BodyInertia Inertia { get; set; }
 	public SpatialVector Momentum { get; set; } = SpatialVector.Zero;

@@ -207,8 +207,8 @@ struct GpuRigidBody
 	// The CoM offset is needed to convert CoM velocity to model-origin position changes.
 	float4 os_com_and_invmass;    // {com_x, com_y, com_z, inv_mass}
 	
-	// Object-space bounding box
-	BBox os_bbox; // object-space AABB (centre + half-extents)
+	// Physical object-space bounds, including the body's shape scale.
+	BBox os_bbox;
 
 	// State flags (ERigidBodyStateFlags)
 	int state_flags;
@@ -229,7 +229,7 @@ struct GpuRigidBody
 	// Collision filter: the layer bits this body is in, and the layer bits it can collide with (see CollisionFilterPasses).
 	uint collision_layer;
 	uint collision_mask;
-	uint pad_filter0;
+	float shape_scale; // Positive uniform scale about the prototype's root origin; o2w remains rigid.
 	uint pad_filter1;
 };
 
@@ -287,14 +287,53 @@ struct GpuShape
 	// Shape flags (collision::Shape::EFlags), carried per leaf so child shapes keep their own behaviour.
 	int flags;
 
-	// Explicit padding keeps the structured-buffer stride a 16-byte multiple to match C++ alignment.
-	int pad0;
+	// Shared shapes have unit scale. An instance carries its scale here for reads from the shared vertex stream.
+	float vertex_scale;
 
 	float4 data;            // type-specific: sphere(r), box(half_xyz), line(half_len,radius)
 };
+
+// Return the physical body-local bounds of a prototype box, scaling its offset as well as its extents about the root origin.
+inline BBox ShapeInstanceBounds(BBox bounds, float scale)
+{
+	// The host and shader boxes have the same layout but different member names.
+	#ifdef __cplusplus
+	return BBox{float4(bounds.m_centre.xyz * scale, 1), bounds.m_radius * scale};
+	#else
+	bounds.centre.xyz *= scale;
+	bounds.radius *= scale;
+	return bounds;
+	#endif
+}
+
+// Return a leaf's rigid placement in a scaled instance. Its rotation is unchanged so normals, axes and rigid inverses retain their meaning.
+inline float4x4 ShapeInstancePlacement(float4x4 placement, float scale)
+{
+	// The translation is a vector from the shared root origin to the leaf origin.
+	placement[3] = float4(placement[3].xyz * scale, 1);
+	return placement;
+}
+
+// Resolve one immutable prototype descriptor into physical body-local geometry; never write the result back to the shape buffer.
+inline GpuShape ShapeInstance(GpuShape shape, float scale)
+{
+	// Primitive dimensions live in the descriptor; indexed vertices keep their prototype coordinates until loaded.
+	shape.s2rb = ShapeInstancePlacement(shape.s2rb, scale);
+	shape.rb_bbox = ShapeInstanceBounds(shape.rb_bbox, scale);
+	shape.data *= scale;
+	shape.vertex_scale = scale;
+	return shape;
+}
+
+// Read a triangle or polytope vertex as a physical shape-local point.
+inline float4 ShapeVertex(in_(GpuShape) shape, int index, in_(StructuredBuffer<float4>) verts)
+{
+	// Triangle offsets and polytope points have different stored w values, but every collision query needs a point.
+	return float4(verts[shape.vert_offset + index].xyz * shape.vertex_scale, 1);
+}
 struct GpuPolytopeFace
 {
-	float4 plane; // xyz = local outward unit normal, w matches Plane3 convention
+	float4 normal; // Local outward unit direction (w=0). Scaled face positions come from the indexed vertices.
 	int index0;
 	int index1;
 	int index2;
@@ -325,8 +364,9 @@ struct GpuCollisionPair
 	// half is the body index.
 	int child_idx_a;
 	int child_idx_b;
-	int pad0;
-	int pad1;
+	// Narrow phase binds geometry and pairs, not bodies. Preserve the instance scales in canonical body index order.
+	float scale_a;
+	float scale_b;
 };
 struct GpuContact
 {

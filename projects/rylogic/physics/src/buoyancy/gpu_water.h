@@ -11,7 +11,7 @@
 namespace pr::physics
 {
 	// Sampled water forces for the engine's dynamic shaped bodies and articulation links. See WaterConfig for the force model.
-	// Shape geometry is uploaded once, when a shape is first seen, and stays resident on the GPU.
+	// Water reads the engine's resident collision shapes. Only sampling plans and visibility masks are water-specific.
 	// Once per frame the host selects the hulls that may touch the water and stages their headers and local water elements. Each internal
 	// substep then evaluates every selected hull's surface cells on the GPU from the hull's current pose, so the forces follow the body between
 	// substeps. Frames without wet hulls record no GPU work.
@@ -39,8 +39,8 @@ namespace pr::physics
 			// The collision shape that bounds the displaced water. Must outlive the step.
 			collision::Shape const* m_shape;
 
-			// Transform from the shape's root frame to world space.
-			m4x4 m_o2w;
+			// Length of one prototype unit in physical body space.
+			float m_shape_scale;
 
 			// World-space bounds of the shape, centre of mass, and linear speed of the centre of mass.
 			BBox m_bbox_ws;
@@ -80,11 +80,13 @@ namespace pr::physics
 			int m_uploaded = 0;
 		};
 
-		// Per-shape values used to select and stage a hull, shared by every hull that uses the same collision shape. The shape's geometry and surface
-		// sample plans live in the resident arrays (see CacheShapes).
+		// Sampling variant of an immutable hull: the same shape can need different lattices at different physical sizes.
+		using PlanKey = std::pair<collision::Shape const*, float>;
+
+		// Values used to stage the hulls that share a sampling variant. Only the sample records depend on the variant.
 		struct CompositeShape
 		{
-			// The shape's block of primitives and records in the resident arrays, and the total surface samples over those primitives.
+			// The variant's block of plan records and its total sample count, in collision leaf order.
 			int m_prim_base = 0;
 			int m_prim_count = 0;
 			int m_total_surface_samples = 0;
@@ -95,9 +97,6 @@ namespace pr::physics
 
 			// Scale-relative slack for the host-side dry cull.
 			float m_eps = 0.0f;
-
-			// Shape-root-space bounds enclosing every primitive, for the host-side dry cull.
-			BBox m_bbox_os = BBox::Reset();
 		};
 
 		// A shape's data and geometry built from the shape alone, before its geometry is placed in the resident arrays.
@@ -106,8 +105,7 @@ namespace pr::physics
 			// The per-shape values. The block offsets are set when the geometry is appended.
 			CompositeShape m_data;
 
-			// The flattened primitives, their surface plans in the same order, and the half height of each primitive's largest surface cell.
-			buoyancy::CompositeHull m_hull;
+			// Surface plans in collision leaf order, and the half height of each primitive's largest surface cell.
 			std::vector<buoyancy::HullPrimitivePlan> m_plans;
 			std::vector<float> m_half_cell_heights;
 
@@ -141,13 +139,12 @@ namespace pr::physics
 
 		// Shape-derived data keyed by the caller-owned shape. Entries are removed before their shape is destroyed (see Engine::ForgetShape), and all are
 		// cleared whenever caller shapes may have changed or been destroyed (see Engine::ResetCaches).
-		std::unordered_map<collision::Shape const*, std::unique_ptr<CompositeShape>> m_shapes;
+		std::map<PlanKey, CompositeShape> m_shapes;
 
-		// The geometry of every cached shape, resident on the GPU. Each shape is appended once when it is first built, with its patch and
+		// The sample plans of every cached variant, resident on the GPU. Each is appended once when it is first built, with its patch and
 		// visibility-mask offsets already rebased into these arrays, so frames only upload the per-hull headers and water elements. A forgotten
 		// shape's blocks are erased and later entries move down (see ForgetShape), so the arrays hold only the shapes in 'm_shapes'.
 		ResidentArray<uint32_t> m_visible;
-		ResidentArray<buoyancy::GpuPrimitive> m_prims;
 		ResidentArray<PrimRecord> m_records;
 		ResidentArray<surface::SurfacePatch> m_patches;
 
@@ -199,9 +196,6 @@ namespace pr::physics
 		// Forget all cached shape data and diagnostics. Call when caller-owned shapes may have changed or been destroyed.
 		void Reset();
 
-		// Update the cached data of a leaf shape after its 'm_s2r' changed in place. Shapes not in the cache need nothing.
-		void RefreshTransform(collision::Shape const& shape);
-
 		// Forget the cached data of 'shape' before its caller destroys it. Shapes not in the cache need nothing. Other cached shapes stay
 		// valid; entries after the removed geometry are uploaded again at the next sync. Call only between steps.
 		void ForgetShape(collision::Shape const& shape);
@@ -212,7 +206,7 @@ namespace pr::physics
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,
 		// because the implicit response treats them as part of the body's load. Records nothing when the frame has no wet hulls.
-		void Apply(GpuJob& job, ID3D12Resource* bodies, float dt, double time_s, bool final_substep);
+		void Apply(GpuJob& job, ID3D12Resource* bodies, ID3D12Resource* shapes, float dt, double time_s, bool final_substep);
 
 		// Publish the diagnostics and GPU time read back by the completed step.
 		void CompleteStep();
@@ -241,12 +235,14 @@ namespace pr::physics
 
 	private:
 
-		// Return the shape data for every shape in 'shapes', building it in parallel and appending its geometry to the resident arrays for shapes
-		// not yet cached. Shapes are appended in their first-use order in 'shapes', so the resident arrays match caching the shapes one at a time.
-		void CacheShapes(std::span<collision::Shape const* const> shapes);
+		// Prepare missing densities in parallel and retire unused variants. New lattices are appended in first-use order.
+		void CacheShapes(std::span<Hull const* const> hulls);
 
 		// Build the data and geometry of 'shape' with 'policy'. Depends only on its arguments, so it can run concurrently for different shapes.
-		static PreparedShape PrepareShape(collision::Shape const& shape, surface::SamplePolicy const& policy);
+		static PreparedShape PrepareShape(PlanKey key, surface::SamplePolicy const& policy);
+
+		// Remove unreferenced lattice blocks and rebase surviving variants in their original resident order.
+		void CompactPlans();
 
 		// Forget every cached shape and its resident geometry. The GPU buffers are kept for reuse.
 		void ClearShapes();

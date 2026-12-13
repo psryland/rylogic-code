@@ -178,8 +178,8 @@ namespace pr::physics::tests
 			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, CylindricalBoundaryConfig{});
 			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			auto terrain_count = world.m_ranges[index].m_sample_count;
-			auto wall_count = world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count;
+			auto terrain_count = world.m_ranges[world.m_instances[0].m_plan[0]].m_sample_count;
+			auto wall_count = world.m_ranges[world.m_instances[0].m_plan[1]].m_sample_count;
 			PR_EXPECT(terrain_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(0.16f)).m_count);
 			PR_EXPECT(wall_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(0.05f)).m_count);
 			PR_EXPECT(terrain_count < wall_count);
@@ -198,26 +198,26 @@ namespace pr::physics::tests
 			PR_EXPECT(world.m_plans.get() == plans && world.m_patch_buffer.get() == patches && world.m_patches.data() == patch_data);
 			PR_EXPECT(world.m_plan_generation == generation);
 
-			// Appending a shape plans only the new slot and keeps the existing ranges and boundary offset.
+			// Appending a shape plans only the new slot and preserves both ranges of the existing instance.
 			auto patch_count = world.m_patches.size();
-			auto offset = world.m_boundary_plan_offset;
+			auto wall_range = world.m_instances[0].m_plan[1];
 			auto other_shape = collision::ShapeSphere(0.25f);
 			auto other_index = cache.GetOrAdd(other_shape);
 			auto other_body = RigidBody(&other_shape, m4x4::Translation(-10, 0, 20), Inertia::Sphere(0.25f, 1));
 			auto two_bodies = std::array{PackDynamics(body, index), PackDynamics(other_body, other_index)};
 			world.Upload(gpu.m_job, cache, two_bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			PR_EXPECT(world.m_plan_generation == generation && world.m_boundary_plan_offset == offset);
-			PR_EXPECT(world.m_ranges[index].m_sample_count == terrain_count && world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count == wall_count);
-			PR_EXPECT(world.m_ranges[other_index].m_begin >= patch_count);
-			PR_EXPECT(world.m_ranges[other_index].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.16f)).m_count);
-			PR_EXPECT(world.m_ranges[other_index + world.m_boundary_plan_offset].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.05f)).m_count);
+			PR_EXPECT(world.m_plan_generation == generation && world.m_instances[0].m_plan[1] == wall_range);
+			PR_EXPECT(world.m_ranges[world.m_instances[0].m_plan[0]].m_sample_count == terrain_count && world.m_ranges[wall_range].m_sample_count == wall_count);
+			PR_EXPECT(world.m_ranges[world.m_instances[1].m_plan[0]].m_begin >= patch_count);
+			PR_EXPECT(world.m_ranges[world.m_instances[1].m_plan[0]].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.16f)).m_count);
+			PR_EXPECT(world.m_ranges[world.m_instances[1].m_plan[1]].m_sample_count == surface::BuildPlan(other_shape, surface::SampleRequest::Fixed(0.05f)).m_count);
 
 			// A terrain-only source replans against the same cache from scratch.
 			auto terrain_only = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
 			terrain_only.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			PR_EXPECT(terrain_only.m_ranges[index].m_sample_count == terrain_count);
+			PR_EXPECT(terrain_only.m_ranges[terrain_only.m_instances[0].m_plan[0]].m_sample_count == terrain_count);
 			log_stream() << std::format("Cylinder density 1m sphere: terrain_spacing=0.16 samples={} wall_spacing=0.05 samples={}; cache reused\n", terrain_count, wall_count);
 		}
 
@@ -235,7 +235,7 @@ namespace pr::physics::tests
 			auto world = GpuWorldContacts(gpu, pipeline, std::nullopt, surface::SamplePolicy{}, CylindricalBoundaryConfig{});
 			world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			auto const samples = world.m_ranges[index].m_sample_count;
+			auto const samples = world.m_ranges[world.m_instances[0].m_plan[1]].m_sample_count;
 			log_stream() << std::format("Boundary-only 25m cube: wall samples={}\n", samples);
 			PR_EXPECT(samples > 32767u * 64u && samples <= 65535u * 64u);
 			PR_EXPECT(world.m_batches[0].empty());
@@ -1124,6 +1124,93 @@ namespace pr::physics::tests
 	// Verify shared surface coverage and terrain contacts through the engine's GPU path.
 	PRUnitTestClass(TerrainCollisionTests)
 	{
+		// Terrain and wall sample counts must follow physical dimensions, including the curvature of an adaptively sampled primitive.
+		PRUnitTestMethod(ScaledInstancesUsePhysicalSamplingDensity, Extended)
+		{
+			// Two sizes of one curved prototype share a single collision descriptor.
+			auto shape = collision::ShapeSphere(0.5f);
+			auto cache = ShapeCache{};
+			auto const index = cache.GetOrAdd(shape);
+			auto packed = std::vector<GpuRigidBody>{};
+			for (auto scale : {0.5f, 8.0f})
+			{
+				// Neither pose nor inertia determines the requested density.
+				auto body = RigidBody(&shape, m4x4::Identity(), Inertia::Sphere(1, 1), scale);
+				packed.push_back(PackDynamics(body, index));
+			}
+
+			// Terrain uses a fixed physical spacing; the wall also accounts for the hull and counterpart curvature.
+			auto& gpu = SharedTestGpu();
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto boundary = CylindricalBoundaryConfig{.m_radius = 0.5f, .m_min_spacing = 0.05f, .m_max_spacing = 0.7f};
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, boundary);
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			PR_EXPECT(cache.m_shapes.size() == 1 && world.m_instances.size() == 2);
+			for (auto const& leaf : world.m_instances)
+			{
+				// Build an independent, directly sized sphere: neither reference plan goes through an instance-scale conversion.
+				auto sized = collision::ShapeSphere(0.5f * packed[leaf.m_body].shape_scale);
+				auto const extent = surface::BodyExtent(sized);
+				auto const fixed = surface::BuildPlan(sized, world.m_primary_policy.Request(extent));
+				auto const adaptive = surface::BuildPlan(sized, boundary.Policy().Request(extent));
+				PR_EXPECT(leaf.m_shape == s_cast<uint32_t>(index));
+				PR_EXPECT(world.m_ranges[leaf.m_plan[0]].m_sample_count == fixed.m_count);
+				PR_EXPECT(world.m_ranges[leaf.m_plan[1]].m_sample_count == adaptive.m_count);
+			}
+
+			// A nearly equal replacement scale rounds to the same grid in both modes. Keep both active and require one patch stream per lattice.
+			auto replacement = RigidBody(&shape, m4x4::Identity(), Inertia::Sphere(1, 1), std::nextafter(8.0f, 9.0f));
+			packed[0] = PackDynamics(replacement, index);
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			for (int mode = 0; mode != 2; ++mode)
+			{
+				// The old small variant must also have left the plan and block streams.
+				auto const& lhs = world.m_ranges[world.m_instances[0].m_plan[mode]];
+				auto const& rhs = world.m_ranges[world.m_instances[1].m_plan[mode]];
+				PR_EXPECT(lhs.m_begin == rhs.m_begin && lhs.m_block_first == rhs.m_block_first);
+			}
+			PR_EXPECT(world.m_plan_cache.size() == 2 && world.m_patches.size() == 12);
+		}
+
+		// A sampling variant and its cull boxes must follow the scaled primitive as well as its scaled offset.
+		PRUnitTestMethod(ScaledLeafSamplesReachTerrain, Extended)
+		{
+			// The large box's bottom is 2 cm below the plane. At the same height the small box is completely clear.
+			auto shape = collision::ShapeBox(v4{1, 1, 1, 0}, m4x4::Translation(0, 0, -0.5f));
+			auto large = RigidBody(&shape, m4x4::Translation(0, 0, 1.98f), Inertia::Sphere(1, 1), 2);
+			auto small_body = RigidBody(&shape, m4x4::Translation(5, 0, 1.98f), Inertia::Sphere(1, 1), 0.5f);
+			auto bodies = std::array{&small_body, &large};
+			auto& gpu = SharedTestGpu();
+			auto engine = Engine(EngineConfig{.solver_iterations = 0, .push_out_iterations = 0, .selective_refresh_passes = 0}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
+			engine.Terrain(FlatTerrain());
+
+			// The exhaustive and block-culled paths must see the same physical sample heights.
+			auto hits = 0;
+			auto subscription = engine.Collisions += [&](Engine&, std::span<RbContact const> contacts)
+			{
+				// Only the large box can touch and every retained bottom sample has the same depth.
+				for (auto const& contact : contacts)
+				{
+					// Observe narrow-phase geometry, not solver motion.
+					PR_EXPECT(contact.m_objA == &large);
+					PR_EXPECT(FEqlAbsolute(contact.m_depth, 0.02f, 1e-4f));
+					++hits;
+				}
+			};
+			for (bool cull : {false, true})
+			{
+				// Keep the plan and physical poses fixed while switching sample dispatches.
+				auto config = engine.Config();
+				config.terrain_block_culling = cull;
+				engine.Config(config);
+				hits = 0;
+				engine.Step(0.00001f, bodies);
+				PR_EXPECT(hits != 0);
+			}
+		}
+
 		// Capsule samples cover the rounded surface with balanced area; thin lines retain both endpoints.
 		PRUnitTestMethod(LineSurfaceCoverage, Extended)
 		{
@@ -1379,7 +1466,7 @@ namespace pr::physics::tests
 			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
 			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			log_stream() << std::format("Candidate batches: samples_per_box={} batches={}\n", world.m_ranges[index].m_sample_count, world.m_batches[0].size());
+			log_stream() << std::format("Candidate batches: samples_per_box={} batches={}\n", world.m_ranges[world.m_instances[0].m_plan[0]].m_sample_count, world.m_batches[0].size());
 			PR_EXPECT(world.m_batches[0].size() > 1);
 			for (auto const& batch : world.m_batches[0])
 				PR_EXPECT(world.m_instances[batch.m_first].m_candidate_offset[0] == 0);
@@ -1423,10 +1510,10 @@ namespace pr::physics::tests
 			gpu.m_job.Run();
 
 			// Limit storage to one box's terrain slots. Each box then needs a terrain batch of its own, but all four cylinder plans fit in one.
-			auto const terrain_slots = (world.m_ranges[index].m_sample_count + 63) & ~63u;
-			auto const boundary_slots = (world.m_ranges[index + world.m_boundary_plan_offset].m_sample_count + 63) & ~63u;
+			auto const terrain_slots = (world.m_ranges[world.m_instances[0].m_plan[0]].m_sample_count + 63) & ~63u;
+			auto const boundary_slots = (world.m_ranges[world.m_instances[0].m_plan[1]].m_sample_count + 63) & ~63u;
 			log_stream() << std::format("Per-mode batches: terrain_slots={} boundary_slots={}\n", terrain_slots, boundary_slots);
-			PR_EXPECT(world.m_boundary_plan_offset != 0 && 4 * boundary_slots <= terrain_slots);
+			PR_EXPECT(world.m_instances[0].m_plan[0] != world.m_instances[0].m_plan[1] && 4 * boundary_slots <= terrain_slots);
 			world.m_candidate_budget = terrain_slots;
 			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
@@ -1611,11 +1698,11 @@ namespace pr::physics::tests
 			PR_EXPECT(&small_plan == &large_plan && world.m_plan_cache.size() == 1);
 			PR_EXPECT(small_plan.m_plan.m_count == surface::BuildPlan(shape, surface::SampleRequest::Fixed(policy.m_min_spacing)).m_count);
 
-			// Adaptive tolerances still identify distinct plans.
+			// A clamped adaptive request shares the fixed lattice; a larger tolerance that changes the lattice needs another plan.
 			policy.m_max_spacing = 1.0f;
 			auto const& adaptive_small = world.PlanFor(shape, policy.Request(1));
 			auto const& adaptive_large = world.PlanFor(shape, policy.Request(100));
-			PR_EXPECT(&adaptive_small != &adaptive_large && world.m_plan_cache.size() == 3);
+			PR_EXPECT(&adaptive_small == &small_plan && &adaptive_small != &adaptive_large && world.m_plan_cache.size() == 2);
 		}
 
 		// Plans built in parallel before planning give the same plan streams as planning each leaf in turn, and no plan that planning does not use.
@@ -1671,13 +1758,14 @@ namespace pr::physics::tests
 			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, boundary);
 			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
 			gpu.m_job.Run();
-			PR_EXPECT(world.m_boundary_plan_offset != 0);
+			PR_EXPECT(world.m_instances[0].m_plan[0] != world.m_instances[0].m_plan[1]);
 
 			// Build the expected streams one leaf at a time in planning order: each shape once, its primary plans then its boundary plans.
 			auto reference = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, boundary);
 			auto expected_patches = std::vector<surface::SurfacePatch>{};
 			auto expected_blocks = std::vector<GpuWorldContacts::BlockBound>{};
 			auto planned = std::unordered_set<Shape const*>{};
+			auto resident = std::unordered_set<GpuWorldContacts::CachedPlan const*>{};
 			for (size_t i = 0; i != packed.size() - 2; ++i)
 			{
 				// Shapes used by more than one body are planned once.
@@ -1703,6 +1791,9 @@ namespace pr::physics::tests
 					for (auto leaf : leaves)
 					{
 						auto const& cached = reference.PlanFor(*leaf, request);
+						if (!resident.insert(&cached).second)
+							continue;
+
 						expected_patches.insert(expected_patches.end(), cached.m_plan.m_patches.begin(), cached.m_plan.m_patches.end());
 						expected_blocks.insert(expected_blocks.end(), cached.m_blocks.begin(), cached.m_blocks.end());
 					}

@@ -73,7 +73,7 @@ struct WorldInstance
 	uint body, shape, child;
 	uint candidate_offset[2];
 	uint chunk_first[2];
-	uint pad;
+	uint plan[2];
 };
 
 // A sampled world-space position and its surface normal and contact depth. Depth is negative only for a drift-clamp candidate, which is
@@ -86,15 +86,14 @@ struct WorldCandidate
 };
 
 // Dispatch constants; layout must match GpuWorldContacts::Constants.
-// height_upper bounds the entire terrain recipe, not just the current patch. wall_max_spacing is the largest spacing of any cylinder plan, and so
-// the cylinder's sample coverage margin; terrain and cylinder can select different cached plans through plan_offset.
+// height_upper bounds the entire terrain recipe, not just the current patch. wall_max_spacing bounds physical sample spacing in metres.
 // dt is the time (seconds) until the next integration drift that the drift clamps must cover; zero writes empty clamps.
 // speculative_only is nonzero when only the drift clamps are refreshed and no contacts are appended.
 // instance_base and instance_count give the instances of the batch being dispatched. Selection indexes them with group.x; the sample stage
 // launches one group per sample chunk and finds the chunk's leaf from chunk_first. batch_index selects the batch's indirect arguments in cull_args.
 cbuffer Params : register(b0)
 {
-	uint endpoint, max_contacts, plan_offset;
+	uint endpoint, max_contacts, pad;
 	float height_upper;
 	int sleeping_enabled, island_count;
 	uint mode, boundary_material;
@@ -225,7 +224,7 @@ bool LeafParticipates(WorldInstance instance, GpuRigidBody body, BBox bounds, Ba
 
 // Evaluate one plan sample against the selected world surface. Returns an invalid candidate when the sample is clear of the surface and cannot reach it
 // within 'dt' at its current velocity. 'twist' and 'com_ws' give the velocity of the sample's body.
-WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordinal, float4x4 s2w, BaselineRecipe recipe, BodyTwist twist, float3 com_ws)
+WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordinal, float shape_scale, float4x4 s2w, BaselineRecipe recipe, BodyTwist twist, float3 com_ws)
 {
 	// Each compact patch describes a consecutive range of sample ordinals. Binary-search its exclusive end, then ask
 	// EmitSurfaceSample to reconstruct just this sample's shape-local point.
@@ -241,7 +240,7 @@ WorldCandidate EvaluateSample(WorldInstance instance, WorldRange plan, uint ordi
 	// Evaluate the selected world surface at the fully transformed shape sample.
 	uint first = lo == 0 ? 0 : patches[plan.begin + lo - 1].m_sample_end;
 	SurfaceSample sample = EmitSurfaceSample(patches[plan.begin + lo], ordinal - first);
-	float4 position = mul(sample.m_pos_local, s2w);
+	float4 position = mul(float4(sample.m_pos_local.xyz * shape_scale, 1), s2w);
 	float3 normal = float3(0, 0, 1);
 	float depth = 0;
 	if (mode != 0)
@@ -352,11 +351,11 @@ float CellSlopeBound(int ix, int iy)
 // Return true if no sample in the block bounded by 'bound' can be on or near the terrain at the current pose, or reach it within 'dt'.
 // 'reach' is how far any point of the leaf can move within 'dt'. Such a block would store no candidate, so it can be skipped.
 // Returns false when the bounds needed to prove this are missing, so the block is sampled as usual.
-bool TerrainAbsent(WorldBlockBound bound, float4x4 s2w, float reach)
+bool TerrainAbsent(WorldBlockBound bound, float shape_scale, float4x4 s2w, float reach)
 {
 	// Place the shape-local block bound in world space. The world box contains the rotated box; the slack covers the rounding of the transform.
-	float3 c = mul(float4(bound.centre.xyz, 1), s2w).xyz;
-	float3 ext = abs(bound.extent.x * s2w[0].xyz) + abs(bound.extent.y * s2w[1].xyz) + abs(bound.extent.z * s2w[2].xyz);
+	float3 c = mul(float4(bound.centre.xyz * shape_scale, 1), s2w).xyz;
+	float3 ext = shape_scale * (abs(bound.extent.x * s2w[0].xyz) + abs(bound.extent.y * s2w[1].xyz) + abs(bound.extent.z * s2w[2].xyz));
 	ext += 1e-4f + 1e-6f * (abs(c) + ext);
 	if (!all(isfinite(c)) || !all(isfinite(ext)))
 		return false;
@@ -410,7 +409,7 @@ void SampleChunk(uint chunk_index, uint lane)
 	WorldInstance instance = instances[instance_index];
 	uint chunk = chunk_index - instance.chunk_first[mode];
 	GpuRigidBody body = bodies[instance.body];
-	GpuShape shape = shapes[instance.shape];
+	GpuShape shape = ShapeInstance(shapes[instance.shape], body.shape_scale);
 	float4x4 s2w = mul(shape.s2rb, body.o2w);
 	BBox bounds = shape.rb_bbox.Transform(body.o2w);
 	BaselineRecipe recipe = recipes[0];
@@ -424,7 +423,7 @@ void SampleChunk(uint chunk_index, uint lane)
 	// Blocks beyond this leaf's sample count exist only because another leaf has more samples. Store only valid candidates, at the sample's ordinal,
 	// so selection sees the same order as a serial walk of the plan. Each block also publishes a 64-bit mask of its valid lanes, which lets
 	// selection skip blocks with no candidates and read only the stored slots. The block loop is uniform across the group, so it may hold barriers.
-	WorldRange plan = plans[instance.shape + plan_offset];
+	WorldRange plan = plans[instance.plan[mode]];
 	BodyTwist twist = BodyTwistWS(body);
 	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
 	uint offset = instance.candidate_offset[mode];
@@ -436,7 +435,7 @@ void SampleChunk(uint chunk_index, uint lane)
 		uint ordinal = block * 64 + lane;
 		WorldCandidate candidate = (WorldCandidate)0;
 		if (ordinal < plan.sample_count)
-			candidate = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+			candidate = EvaluateSample(instance, plan, ordinal, body.shape_scale, s2w, recipe, twist, com_ws);
 		if (candidate.valid)
 		{
 			candidates[offset + ordinal] = candidate;
@@ -473,7 +472,7 @@ void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	uint chunk_index = unit_index >> 1;
 	uint instance_index = instance_base + FindChunkLeaf(chunk_index);
 	WorldInstance instance = instances[instance_index];
-	WorldRange plan = plans[instance.shape + plan_offset];
+	WorldRange plan = plans[instance.plan[mode]];
 	uint block = chunk_index - instance.chunk_first[mode];
 	uint unit = block * 2 + (unit_index & 1);
 	uint block_count = (plan.sample_count + 63) / 64;
@@ -487,7 +486,7 @@ void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 		// Keep the unit unless the terrain is provably out of reach of all its samples. The second half of a leaf's last block can hold no samples;
 		// it is not tested, but still publishes the empty mask word that sampling the block would have written.
 		GpuRigidBody body = bodies[instance.body];
-		GpuShape shape = shapes[instance.shape];
+		GpuShape shape = ShapeInstance(shapes[instance.shape], body.shape_scale);
 		BBox bounds = shape.rb_bbox.Transform(body.o2w);
 		BaselineRecipe recipe = recipes[0];
 		if (LeafParticipates(instance, body, bounds, recipe, unit == 0))
@@ -498,7 +497,7 @@ void CSWorldCull(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 				float4x4 s2w = mul(shape.s2rb, body.o2w);
 				float reach = dt > 0 ? LeafSpeedBound(body, bounds) * dt : 0;
 				tested = true;
-				survive = !TerrainAbsent(block_bounds[plan.block_first + unit], s2w, reach);
+				survive = !TerrainAbsent(block_bounds[plan.block_first + unit], body.shape_scale, s2w, reach);
 			}
 			if (!survive)
 				masks[instance.candidate_offset[mode] / 32 + unit] = 0;
@@ -536,7 +535,7 @@ void SampleUnit(uint unit_index, uint lane)
 	WorldInstance instance = instances[instance_index];
 	uint unit = (chunk_index - instance.chunk_first[mode]) * 2 + (unit_index & 1);
 	GpuRigidBody body = bodies[instance.body];
-	GpuShape shape = shapes[instance.shape];
+	GpuShape shape = ShapeInstance(shapes[instance.shape], body.shape_scale);
 	float4x4 s2w = mul(shape.s2rb, body.o2w);
 	BBox bounds = shape.rb_bbox.Transform(body.o2w);
 	BaselineRecipe recipe = recipes[0];
@@ -548,14 +547,14 @@ void SampleUnit(uint unit_index, uint lane)
 	GroupMemoryBarrierWithGroupSync();
 
 	// Evaluate this lane's sample and store it at its ordinal only when selection may use it, exactly as SampleChunk would.
-	WorldRange plan = plans[instance.shape + plan_offset];
+	WorldRange plan = plans[instance.plan[mode]];
 	BodyTwist twist = BodyTwistWS(body);
 	float3 com_ws = mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz;
 	uint offset = instance.candidate_offset[mode];
 	uint ordinal = unit * 32 + lane;
 	WorldCandidate candidate = (WorldCandidate)0;
 	if (ordinal < plan.sample_count)
-		candidate = EvaluateSample(instance, plan, ordinal, s2w, recipe, twist, com_ws);
+		candidate = EvaluateSample(instance, plan, ordinal, body.shape_scale, s2w, recipe, twist, com_ws);
 	if (candidate.valid)
 	{
 		candidates[offset + ordinal] = candidate;
@@ -660,7 +659,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	uint instance_index = instance_base + group.x;
 	WorldInstance instance = instances[instance_index];
 	GpuRigidBody body = bodies[instance.body];
-	GpuShape shape = shapes[instance.shape];
+	GpuShape shape = ShapeInstance(shapes[instance.shape], body.shape_scale);
 	BBox bounds = shape.rb_bbox.Transform(body.o2w);
 	BaselineRecipe recipe = recipes[0];
 	float4x4 w2a = InvertOrthonormal(body.o2w);
@@ -678,7 +677,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 	if (lane < DriftClampSlotsPerMode) speculative[lane] = (WorldCandidate)0;
 	if (lane == 0) cluster_count = 0;
 	GroupMemoryBarrierWithGroupSync();
-	WorldRange plan = plans[instance.shape + plan_offset];
+	WorldRange plan = plans[instance.plan[mode]];
 	uint offset = instance.candidate_offset[mode];
 	uint block_count = (plan.sample_count + 63) / 64;
 	for (uint chunk = 0; chunk < block_count; chunk += 32)

@@ -127,7 +127,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = v4(shape.m_radius, 0, 0, 0),
 		};		
 	}
@@ -148,7 +148,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = shape.m_radius, // half-extents (xyz), w=0
 		};
 	}
@@ -169,7 +169,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = v4(shape.m_hlength, shape.m_radius, 0, 0),
 		};
 	}
@@ -190,7 +190,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = v4(shape.m_hlength, shape.m_radius, 0, 0),
 		};
 	}
@@ -211,7 +211,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = v4::Zero(),
 		};
 	}
@@ -232,7 +232,7 @@ namespace pr::physics
 			.child_offset = 0,
 			.child_count = 0,
 			.flags = static_cast<int>(shape.m_base.m_flags),
-			.pad0 = 0,
+			.vertex_scale = 1,
 			.data = v4::Zero(),
 		};
 	}
@@ -262,7 +262,7 @@ namespace pr::physics
 					.child_offset = 0,
 					.child_count = 0,
 					.flags = static_cast<int>(shape.m_flags),
-					.pad0 = 0,
+					.vertex_scale = 1,
 					.data = v4::Zero(),
 				};
 			}
@@ -310,7 +310,7 @@ namespace pr::physics
 					for (auto const& face : poly.faces())
 					{
 						face_buffer->push_back(GpuPolytopeFace{
-							.plane = face.m_plane,
+							.normal = face.m_plane.direction(),
 							.index0 = face.m_index[0],
 							.index1 = face.m_index[1],
 							.index2 = face.m_index[2],
@@ -362,7 +362,7 @@ namespace pr::physics
 					.child_offset = 0,
 					.child_count = 0,
 					.flags = static_cast<int>(shape.m_flags),
-					.pad0 = 0,
+					.vertex_scale = 1,
 					.data = v4::Zero(),
 				};
 			}
@@ -435,7 +435,7 @@ namespace pr::physics
 			.inertia_inv_diagonal = rb.m_os_inertia_inv.m_diagonal,
 			.inertia_inv_products = rb.m_os_inertia_inv.m_products,
 			.os_com_and_invmass = v4{rb.CentreOfMassOS().xyz, rb.m_os_inertia_inv.InvMass()},
-			.os_bbox = rb.Shape().m_s2r * rb.Shape().m_bbox,
+			.os_bbox = ShapeInstanceBounds(rb.Shape().m_s2r * rb.Shape().m_bbox, rb.ShapeScale()),
 			.state_flags = static_cast<int>(rb.m_state_flags),
 			.shape_id = shape_id,
 			.colour_used = 0,
@@ -448,6 +448,7 @@ namespace pr::physics
 			},
 			.collision_layer = rb.m_collision_layer,
 			.collision_mask = rb.m_collision_mask,
+			.shape_scale = rb.ShapeScale(),
 		};
 	}
 	inline void UnpackDynamics(GpuRigidBody const& dyn, RigidBody& rb)

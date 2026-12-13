@@ -48,9 +48,9 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000D0000U;
-	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 5U;
-	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 5U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0000U;
+	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
+	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 
 	// Reported in place of a compound child index when the shape involved has no child identity.
 	inline constexpr std::uint32_t PHYSICS_NO_CHILD = 0xFFFFFFFFU;
@@ -351,7 +351,7 @@ namespace pr::physics
 		MaterialDensity = 3,
 	};
 
-	// How mass derived from the shape is spread (ignored for ExplicitInertia). 'Shell' places the mass in a thin skin on the shape surface,
+	// How mass is spread within the shape, including how a scaled prototype's explicit mass changes. 'Shell' places the mass in a thin skin on the shape surface,
 	// so a Density 'mass_or_density', or a MaterialDensity material density, is in kg/m². Shell requires shapes that enclose a volume (sphere, box, capsule, polytope, or compounds of them).
 	enum class EBodyMassDistribution : std::int32_t
 	{
@@ -418,6 +418,9 @@ namespace pr::physics
 		// Bodies normally use layer 1 and mask 0xFFFFFFFF.
 		std::uint32_t collision_layer;
 		std::uint32_t collision_mask;
+		// Positive, finite uniform scale about the shared shape's root. Explicit inertia describes the prototype at scale one;
+		// density is preserved, while EMassMode::Mass supplies the final mass. Object-to-world remains rigid.
+		float shape_scale = 1;
 	};
 
 	// Full body state. 'inertia' is always the body's own mass properties, which kinematic bodies keep for a later switch to Dynamic.
@@ -1242,6 +1245,8 @@ extern "C"
 	// do not change; use Physics_BodySetInertiaAndWake if they should follow the shape. Sleeping bodies stay asleep
 	// until woken, so wake them if the move should take effect immediately.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShapeSetTransform(pr::physics::EngineHandle engine, pr::physics::ShapeHandle shape, pr::physics::Matrix4 const* shape_to_root);
+	// Compute prototype mass, centre and unit inertia about the centre, using each leaf's current material density.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_ShapeMaterialInertia(pr::physics::EngineHandle engine, pr::physics::ShapeHandle shape, pr::physics::EBodyMassDistribution distribution, pr::physics::InertiaProperties* inertia);
 
 	// Rigid-body creation, lifetime, and state.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyCreate(pr::physics::EngineHandle engine, pr::physics::BodyDesc const* desc, pr::physics::BodyHandle* body);

@@ -1289,6 +1289,32 @@ namespace pr::physics::tests
 			}
 		}
 
+		// Different sizes of one compound must use the scaled child boxes both in the sweep and in the exact collision.
+		PRUnitTestMethod(ScaledCompoundInstancesMeetAtOuterLeaves, Extended)
+		{
+			// The outer ends are 1.5 m and 0.375 m from the two body origins. At 1.85 m separation only the facing children meet.
+			CompoundShape dumbbell;
+			BuildDumbbell(dumbbell);
+			RigidBody bodies[] = {
+				RigidBody(dumbbell.shape(), m4x4::Identity(), Inertia::Sphere(1, 1), 2),
+				RigidBody(dumbbell.shape(), m4x4::Translation(1.85f, 0, 0), Inertia::Infinite(), 0.5f),
+			};
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.Config(EngineConfig{.solver_iterations = 0, .push_out_iterations = 0, .selective_refresh_passes = 0});
+			auto contacts = StepAndCollectContacts(engine, bodies);
+
+			// Incorrect whole-body bounds drop the body pair; incorrect leaf bounds drop or misidentify this sole child pair.
+			PR_EXPECT(engine.LastCollisionStats().m_pair_count == 1);
+			PR_EXPECT(!contacts.empty());
+			for (auto const& contact : contacts)
+			{
+				// The child indices remain prototype indices and the contact depth is in metres.
+				PR_EXPECT(contact.m_child_idA == 1 && contact.m_child_idB == 0);
+				PR_EXPECT(FEqlAbsolute(contact.m_depth, 0.025f, 1e-4f));
+			}
+		}
+
 		// A child's shape-to-root transform and material must reach the narrowphase, so a body that can
 		// only touch one child must report that child's index, material and position.
 		PRUnitTestMethod(ChildTransformsAndMaterialsAreHonoured, Extended)

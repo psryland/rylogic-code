@@ -35,7 +35,7 @@ namespace pr::ldraw
 		{
 			m_rb = rb;
 			if (m_rb.HasShape())
-				Add<LdrCollisionShape>("shape").shape(m_rb.Shape());
+				Add<LdrCollisionShape>("shape").shape(m_rb.Shape()).o2w([&](seri::O2W& transform) { transform.scale(m_rb.ShapeScale()); });
 
 			return *this;
 		}

@@ -45,5 +45,24 @@ namespace pr::physics
 			,m_centre_of_mass(centre_of_mass)
 			,m_mass(mass)
 		{}
+
+		// Mass multiplier at fixed density: solids fill volume, shells cover area.
+		static float MassFactor(float scale, EMassDistribution distribution)
+		{
+			auto area = scale * scale;
+			switch (distribution)
+			{
+				case EMassDistribution::Solid: { return area * scale; }
+				case EMassDistribution::Shell: { return area; }
+				default: { throw std::invalid_argument("Unknown mass distribution"); }
+			}
+		}
+
+		// Properties after uniformly scaling about the model origin at constant volume or surface density.
+		MassProperties Scaled(float scale, EMassDistribution distribution) const
+		{
+			// Unit inertia is a squared length even for an off-centre shape.
+			return {m_os_unit_inertia * (scale * scale), m_centre_of_mass * scale, m_mass * MassFactor(scale, distribution)};
+		}
 	};
 }

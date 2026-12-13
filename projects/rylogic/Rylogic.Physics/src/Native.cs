@@ -10,8 +10,8 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000D0000U;
-	internal const uint StructVersion = 5U;
+	internal const uint ApiVersion = 0x000E0000U;
+	internal const uint StructVersion = 6U;
 	private static IntPtr m_module;
 
 	/// <summary>Load the configuration-appropriate native runtime before the first P/Invoke.</summary>
@@ -376,6 +376,7 @@ internal static unsafe partial class Native
 		internal EBodyFlags m_flags;
 		internal uint m_collision_layer;
 		internal uint m_collision_mask;
+		internal float m_shape_scale;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -537,6 +538,7 @@ internal static unsafe partial class Native
 	[DllImport(Dll)] internal static extern EStatus Physics_ShapeCreateCompound(ulong engine, ShapeCommon* common, ShapeHandle* children, uint child_count, out ulong shape);
 	[DllImport(Dll)] internal static extern EStatus Physics_ShapeDestroy(ulong engine, ulong shape);
 	[DllImport(Dll)] internal static extern EStatus Physics_ShapeSetTransform(ulong engine, ulong shape, m4x4* shape_to_root);
+	[DllImport(Dll)] internal static extern EStatus Physics_ShapeMaterialInertia(ulong engine, ulong shape, EMassDistribution distribution, out BodyInertia inertia);
 
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyCreate(ulong engine, BodyDesc* desc, out ulong body);
 	[DllImport(Dll)] internal static extern EStatus Physics_BodyDestroy(ulong engine, ulong body);

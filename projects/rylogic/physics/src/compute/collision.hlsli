@@ -71,9 +71,9 @@ static const float ContactParallelFaceTol = 1.0f - 0.5f * ContactFaceFeatureTol 
 // Get the world-space vertices of a triangle shape
 odr void GetTriangleVerts(in_(GpuShape) tri, float4x4 tri_w, in_(StructuredBuffer<float4>) verts, out_(float4) v0, out_(float4) v1, out_(float4) v2)
 {
-	v0 = mul(float4(verts[tri.vert_offset + 0].xyz, 1), tri_w);
-	v1 = mul(float4(verts[tri.vert_offset + 1].xyz, 1), tri_w);
-	v2 = mul(float4(verts[tri.vert_offset + 2].xyz, 1), tri_w);
+	v0 = mul(ShapeVertex(tri, 0, verts), tri_w);
+	v1 = mul(ShapeVertex(tri, 1, verts), tri_w);
+	v2 = mul(ShapeVertex(tri, 2, verts), tri_w);
 }
 
 // Clip a line segment's parametric range [t0,t1] against a half-plane.
@@ -951,7 +951,7 @@ odr bool LineVsBox(
 odr float4 PolytopeFaceNormal(in_(GpuShape) shape, float4x4 s2w, uint face_index, in_(StructuredBuffer<GpuPolytopeFace>) faces)
 {
 	GpuPolytopeFace face = faces[shape.face_offset + face_index];
-	return NormaliseSafe(float4(mul(float4(face.plane.xyz, 0), s2w).xyz, 0), float4(1, 0, 0, 0));
+	return NormaliseSafe(mul(face.normal, s2w), float4(1, 0, 0, 0));
 }
 
 // Return the vertex index of the triangle 'face' that is not an end of its edge 'v0'-'v1'
@@ -978,10 +978,10 @@ odr void PolytopeProject(in_(GpuShape) shape, float4x4 s2w, float4 axis, in_(Str
 {
 	// dot(axis, v*M + t) == dot(v, transpose(M)*axis) + dot(axis, t) for any linear M, so map the axis once instead of transforming every vertex.
 	// This identity holds for any 's2w', not only rigid ones.
-	float3 axis_s = PolytopeTransposeRotate(s2w, axis.xyz);
+	float3 axis_s = PolytopeTransposeRotate(s2w, axis.xyz) * shape.vertex_scale;
 	float ofs = dot(axis.xyz, s2w[3].xyz);
 
-	// Find the extent of the vertices along the shape-space axis
+	// The scaled axis already measures physical distances, so each projection reads the original vertex without expanding it.
 	float lo = +1e30f;
 	float hi = -1e30f;
 	for (int i = 0; i != shape.vert_count; ++i)
@@ -1229,7 +1229,7 @@ odr void PolytopeSatFaces(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), s2p);
+		float4 axis = mul(face.normal, s2p);
 		PolytopeSatTestAxis(shape_a, a2p, shape_b, b2p, axis, k, verts, sat);
 	}
 }
@@ -1281,7 +1281,7 @@ odr void PolytopeSatEdges(
 			if (!in_a_pos && !in_a_neg)
 				continue;
 
-			PolytopeEdgeCone cone_b = PolytopeEdgeConeMake(faces[shape_b.face_offset + edge_b.face0].plane.xyz, faces[shape_b.face_offset + edge_b.face1].plane.xyz);
+			PolytopeEdgeCone cone_b = PolytopeEdgeConeMake(faces[shape_b.face_offset + edge_b.face0].normal.xyz, faces[shape_b.face_offset + edge_b.face1].normal.xyz);
 			PolytopeEdgeConeContains(cone_b, axis, in_b_pos, in_b_neg);
 			if (!(in_a_pos && in_b_neg) && !(in_a_neg && in_b_pos))
 				continue;
@@ -1351,7 +1351,7 @@ odr bool PolytopeVsBox(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), poly2p);
+		float4 axis = mul(face.normal, poly2p);
 		if (!PolytopeBoxTestAxis(poly, poly2p, box, box2p, axis, verts, best_depth, best_axis))
 			return false;
 	}
@@ -1424,7 +1424,7 @@ odr bool PolytopeVsTriangle(
 		if (AnySet(face.flags, POLY_FACE_IGNORE_AXIS))
 			continue;
 
-		float4 axis = mul(float4(face.plane.xyz, 0), poly2p);
+		float4 axis = mul(face.normal, poly2p);
 		if (!PolytopeTriangleTestAxis(poly, poly2p, v0, v1, v2, axis, verts, best_depth, best_axis))
 			return false;
 	}
@@ -1856,8 +1856,8 @@ odr bool CylinderVsPolytope(
 	for (int i = 0; i != poly.face_count; ++i)
 	{
 		GpuPolytopeFace face = faces[poly.face_offset + i];
-		float3 n = mul(float4(face.plane.xyz, 0), p2c).xyz;
-		float3 v = mul(float4(verts[poly.vert_offset + face.index0].xyz, 1), p2c).xyz;
+		float3 n = mul(face.normal, p2c).xyz;
+		float3 v = mul(ShapeVertex(poly, face.index0, verts), p2c).xyz;
 		CylinderSatTestFace(h, r, n, dot(n, v), sat);
 		if (sat.separated)
 			return false;
@@ -1869,7 +1869,7 @@ odr bool CylinderVsPolytope(
 		CylinderSatVerts acc;
 		CylinderSatVertsBegin(acc);
 		for (int i = 0; i != poly.vert_count; ++i)
-			CylinderSatVertsAdd(h, r, mul(float4(verts[poly.vert_offset + i].xyz, 1), p2c).xyz, acc);
+			CylinderSatVertsAdd(h, r, mul(ShapeVertex(poly, i, verts), p2c).xyz, acc);
 
 
 		bool has_radial, has_gradient;
@@ -1901,15 +1901,15 @@ odr bool CylinderVsPolytope(
 			GpuPolytopeEdge edge = edges[poly.edge_offset + i];
 			GpuPolytopeFace face0 = faces[poly.face_offset + edge.face0];
 			GpuPolytopeFace face1 = faces[poly.face_offset + edge.face1];
-			float3 p0 = mul(float4(verts[poly.vert_offset + edge.v0].xyz, 1), p2c).xyz;
-			float3 p1 = mul(float4(verts[poly.vert_offset + edge.v1].xyz, 1), p2c).xyz;
-			float3 w0 = mul(float4(verts[poly.vert_offset + PolytopeFaceVertNotOnEdge(face0, edge.v0, edge.v1)].xyz, 1), p2c).xyz;
-			float3 w1 = mul(float4(verts[poly.vert_offset + PolytopeFaceVertNotOnEdge(face1, edge.v0, edge.v1)].xyz, 1), p2c).xyz;
+			float3 p0 = mul(ShapeVertex(poly, edge.v0, verts), p2c).xyz;
+			float3 p1 = mul(ShapeVertex(poly, edge.v1, verts), p2c).xyz;
+			float3 w0 = mul(ShapeVertex(poly, PolytopeFaceVertNotOnEdge(face0, edge.v0, edge.v1), verts), p2c).xyz;
+			float3 w1 = mul(ShapeVertex(poly, PolytopeFaceVertNotOnEdge(face1, edge.v0, edge.v1), verts), p2c).xyz;
 
 			CylinderSatEdgeCone cone;
 			cone.wing0 = w0 - p0;
 			cone.wing1 = w1 - p0;
-			cone.outward = mul(float4(face0.plane.xyz + face1.plane.xyz, 0), p2c).xyz;
+			cone.outward = mul(face0.normal + face1.normal, p2c).xyz;
 			CylinderSatTestEdge(h, r, p0, p1, cone, acc.sdf_min, sat);
 			if (sat.separated)
 				return false;

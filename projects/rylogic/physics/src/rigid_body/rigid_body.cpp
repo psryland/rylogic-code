@@ -31,7 +31,7 @@ namespace pr::physics
 
 	// Construct the rigid body with a collision shape
 	// Inertia is not automatically derived from the collision shape, that is left to the caller.
-	RigidBody::RigidBody(collision::Shape const* shape, m4x4 const& o2w, Inertia const& inertia)
+	RigidBody::RigidBody(collision::Shape const* shape, m4x4 const& o2w, Inertia const& inertia, float shape_scale)
 		:m_o2w(o2w)
 		,m_id(NextBodyId())
 		,m_os_com()
@@ -42,11 +42,14 @@ namespace pr::physics
 		,m_dynamic_inertia_inv()
 		,m_motion(ERigidBodyMotion::Dynamic)
 		,m_shape(collision::shape_cast(shape))
+		,m_shape_scale(shape_scale)
 		,m_state_flags(ERigidBodyStateFlags::None)
 		,m_sleep()
 		,m_collision_layer(DefaultCollisionLayer)
 		,m_collision_mask(DefaultCollisionMask)
 	{
+		// Native callers supply final body-space inertia; the scale affects shared shape coordinates only.
+		assert(shape_scale > 0 && std::isfinite(shape_scale));
 		SetMassProperties(inertia);
 	}
 
@@ -69,6 +72,15 @@ namespace pr::physics
 	{
 		return m_shape != nullptr;
 	}
+	float RigidBody::ShapeScale() const
+	{
+		return m_shape_scale;
+	}
+	m4x4 RigidBody::ShapeRootToWorld() const
+	{
+		// Scale the basis but leave the body's world position untouched.
+		return m4x4{O2W().rot * m_shape_scale, O2W().pos};
+	}
 		
 	// Set the shape only, leave the mass properties unchanged
 	void RigidBody::Shape(collision::Shape const* shape)
@@ -90,7 +102,7 @@ namespace pr::physics
 		if (mass > 0 && mass < InfiniteMass)
 		{
 			// Derive the mass properties from the shape
-			auto mp = CalcMassProperties(*m_shape, mass_is_actually_density ? mass : 1.0f, distribution);
+			auto mp = CalcMassProperties(*m_shape, mass_is_actually_density ? mass : 1.0f, distribution).Scaled(m_shape_scale, distribution);
 			if (!mass_is_actually_density) mp.m_mass = mass;
 			SetMassProperties(Inertia{ mp }, mp.m_centre_of_mass);
 		}
@@ -140,7 +152,7 @@ namespace pr::physics
 	BBox RigidBody::BBoxWS() const
 	{
 		auto const& shape = Shape();
-		return O2W() * (shape.m_s2r * shape.m_bbox);
+		return ShapeRootToWorld() * (shape.m_s2r * shape.m_bbox);
 	}
 
 	// The mass of the rigid body
@@ -599,8 +611,14 @@ namespace pr::physics
 		if (LengthSq(os_model_to_com) != 0)
 			inertia = Translate(inertia, os_model_to_com, ETranslateInertia::TowardCoM);
 
-		// Object space inverse inertia, measured at the CoM
-		auto inertia_inv = Invert(inertia);
+		SetCentralMassProperties(inertia, os_model_to_com);
+	}
+
+	void RigidBody::SetCentralMassProperties(Inertia const& central_inertia, v4 os_model_to_com)
+	{
+		// Keep the centre offset separate so the solver can invert the central tensor without translating through the model origin.
+		assert(os_model_to_com.w == 0);
+		auto inertia_inv = Invert(central_inertia);
 		auto changed = !FEql(m_dynamic_inertia_inv, inertia_inv) || !FEql(m_os_com, os_model_to_com);
 		if (changed)
 			Wake();
