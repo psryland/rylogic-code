@@ -351,6 +351,10 @@ namespace pr::physics
 		if (Kinematic())
 			return KinematicTwistWS();
 
+		// Sleeping bodies hold zero momentum (see Sleep), so skip forming the world-space inverse inertia
+		if (Sleeping())
+			return v8motion{};
+
 		auto ws_velocity = InertiaInvWS() * MomentumWS();
 		return ws_velocity;
 	}
@@ -489,6 +493,20 @@ namespace pr::physics
 		m_state_flags = SetBits(m_state_flags, ERigidBodyStateFlags::NeverSleep, never_sleep);
 	}
 
+	// True if the body takes no buoyancy or drag from the water
+	bool RigidBody::IgnoreWater() const
+	{
+		return AllSet(m_state_flags, ERigidBodyStateFlags::IgnoreWater);
+	}
+	void RigidBody::IgnoreWater(bool ignore_water)
+	{
+		// The water's forces on the body change, so a resting body must be re-evaluated
+		if (ignore_water != IgnoreWater())
+			Wake();
+
+		m_state_flags = SetBits(m_state_flags, ERigidBodyStateFlags::IgnoreWater, ignore_water);
+	}
+
 	// Get/Set the collision filter.
 	uint32_t RigidBody::CollisionLayer() const
 	{
@@ -553,7 +571,9 @@ namespace pr::physics
 	}
 	void RigidBody::ApplyForceWS(v8force ws_force)
 	{
-		if (!FEql(ws_force, v8force{}))
+		// A force wakes a sleeping body. An awake body keeps its sleep timer, because the timer measures how long the body has moved slowly,
+		// and a steady force that the body resists (e.g. a support or a balancing load) does not move it.
+		if (Sleeping() && !FEql(ws_force, v8force{}))
 			Wake();
 
 		AccumulateForceWS(ws_force);

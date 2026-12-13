@@ -342,6 +342,117 @@ namespace pr::physics::tests
 			PR_EXPECT(All(dry.VelocityWS().lin == wet_world.VelocityWS().lin));
 		}
 
+		PRUnitTestMethod(IgnoreWaterBodyFeelsNoWater, Quick)
+		{
+			// A submerged body that ignores water follows exactly the same trajectory as without water, and waves never wake it.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto make = [&]
+			{
+				// Identical starting state for each run, part way through the surface.
+				auto body = RigidBody{};
+				body.Shape(collision::shape_cast(&sphere), 1.0f);
+				body.O2W(m4x4::Translation(0, 0, 0.2f));
+				body.VelocityWS(v4{ 0.5f, 0, 0, 0 }, v4{ 1, 0, 0, 0 });
+				body.IgnoreWater(true);
+				return body;
+			};
+
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			auto dry = make();
+			Run(engine, dry, 10, 4);
+
+			engine.Water(FlatWater(0.0));
+			auto wet_world = make();
+			Run(engine, wet_world, 10, 4);
+
+			// A sleeper in the band the waves reach keeps sleeping.
+			auto sleeper = make();
+			sleeper.Sleep();
+			auto waves = FlatWater(0.0);
+			auto const wave = terrain::water::GerstnerWave(v2{ 1.0f, 0.0f }, 0.5f, 20.0f, 5.6f, 0.0f);
+			waves.m_field.Elements(std::span{ &wave, 1 });
+			engine.Water(waves);
+			auto bodies = std::array<RigidBody*, 1>{ &sleeper };
+			engine.BeginStep(Engine::StepInput{
+				.m_bodies = std::span<RigidBody*>{ bodies },
+				.m_elapsed_seconds = FrameTime,
+				.m_substep_count = 1,
+				.m_time_s = 0.0,
+			});
+			engine.CompleteStep();
+			ClearWater(engine);
+
+			PR_EXPECT(All(dry.O2W().pos == wet_world.O2W().pos));
+			PR_EXPECT(All(dry.VelocityWS().lin == wet_world.VelocityWS().lin));
+			PR_EXPECT(sleeper.Sleeping());
+		}
+
+		// Water-only changes preserve ignored sleepers; terrain and boundary changes still wake them.
+		PRUnitTestMethod(IgnoreWaterBodySkipsWaterOnlyWakes, Quick)
+		{
+			// Keep both bodies outside the moving surface band so only explicit environment changes can wake them.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto ignored = RigidBody{};
+			auto responsive = RigidBody{};
+			ignored.Shape(collision::shape_cast(&sphere), 1.0f);
+			responsive.Shape(collision::shape_cast(&sphere), 1.0f);
+			ignored.O2W(m4x4::Translation(0, 0, 100));
+			responsive.O2W(m4x4::Translation(10, 0, 100));
+			ignored.IgnoreWater(true);
+			auto bodies = std::array{&ignored, &responsive};
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.CylindricalBoundary(std::nullopt);
+			Run(engine, bodies, 1, 1, 0, v4::Zero());
+
+			// Observe the CPU wake decision before integration can alter either body's sleep state.
+			auto check_wake = [&](bool ignored_wakes)
+			{
+				// Each change starts with identical sleeping bodies and no gravity.
+				ignored.Sleep();
+				responsive.Sleep();
+				engine.BeginStep(Engine::StepInput{
+					.m_bodies = bodies,
+					.m_elapsed_seconds = FrameTime,
+					.m_substep_count = 1,
+				});
+				auto const ignored_awake = !ignored.Sleeping();
+				auto const responsive_awake = !responsive.Sleeping();
+				engine.CompleteStep();
+				PR_EXPECT(ignored_awake == ignored_wakes);
+				PR_EXPECT(responsive_awake);
+			};
+
+			// Enabling, reconfiguring, and removing water only wake bodies that use it.
+			auto water = FlatWater(0.0);
+			engine.Water(water);
+			check_wake(false);
+			water.m_density *= 2.0f;
+			engine.Water(water);
+			check_wake(false);
+			engine.Water(std::nullopt);
+			check_wake(false);
+
+			// Both bodies overlap the exclusion, so its wake region cannot hide a missing IgnoreWater check.
+			auto const box = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {5, 0, 100}, .m_half_extents = {10, 2, 2}};
+			engine.WaterExclusions(std::span{&box, 1});
+			check_wake(false);
+			engine.WaterExclusions({});
+			check_wake(false);
+			engine.DynamicWaterExclusions(std::span{&box, 1});
+			check_wake(false);
+			engine.DynamicWaterExclusions({});
+			check_wake(false);
+
+			// A genuine world-support change still wakes the ignored body, even when water changes in the same frame.
+			engine.Water(water);
+			engine.CylindricalBoundary(CylindricalBoundaryConfig{});
+			check_wake(true);
+			engine.CylindricalBoundary(std::nullopt);
+			ClearWater(engine);
+		}
+
 		PRUnitTestMethod(ForgottenShapeLeavesOtherShapesExact, Quick)
 		{
 			// Forgetting one cached shape removes only its resident geometry. Shapes cached after it move down in the resident arrays, and

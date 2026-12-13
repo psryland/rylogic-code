@@ -629,6 +629,9 @@ namespace pr::rdr12
 		m_draw_counts = {};
 		++m_frame_number;
 
+		// Release skinned geometry that no window has drawn recently
+		rdr().SkinnedGeometry().NewFrame();
+
 		// The swap chain buffer that this frame is output to
 		auto& bb_swap = BBCount() != 0 ? m_swap_bb[BBIndex()] : BackBuffer::Null();
 

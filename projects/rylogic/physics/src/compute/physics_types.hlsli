@@ -104,6 +104,7 @@ static const int ERigidBodyStateFlags_NeverSleep = 1 << 2;
 static const int ERigidBodyStateFlags_Collided = 1 << 3;
 static const int ERigidBodyStateFlags_Kinematic = 1 << 4;
 static const int ERigidBodyStateFlags_ResetWarmStart = 1 << 5;
+static const int ERigidBodyStateFlags_IgnoreWater = 1 << 6;
 
 // Collision shape types:
 static const int SHAPE_SPHERE   = 0;

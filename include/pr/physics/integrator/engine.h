@@ -232,6 +232,8 @@ namespace pr::physics
 		// Lazily created water pipeline, retained while water is disabled so re-enabling it does not recompile.
 		std::unique_ptr<struct GpuWater, Deleter<struct GpuWater>> m_gpu_water;
 		bool m_water_active = false;
+		// Water-only support changes do not wake bodies that ignore water.
+		bool m_water_surfaces_changed = false;
 
 		// One set of water exclusion volumes and its single-precision blob around the world origin. 'm_staging' validates a replacement so a
 		// rejected one leaves the current set unchanged; the two sets swap on success, so repeated updates reuse both sets' storage.
@@ -338,7 +340,7 @@ namespace pr::physics
 		void CylindricalBoundary(std::optional<CylindricalBoundaryConfig> boundary);
 
 		// Replace or disable the water environment between completed frames. See WaterConfig. Changing its body response or depth correction wakes
-		// sleeping bodies on the next step; changing only the waves or the still-water level wakes only sleepers that the moving surface can reach.
+		// sleeping bodies that respond to water on the next step; changing only the waves or the still-water level wakes only sleepers that the moving surface can reach.
 		void Water(std::optional<WaterConfig> water);
 
 		// Return the active water environment, or null when there is none.
@@ -347,12 +349,12 @@ namespace pr::physics
 		// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes terrain::shared::ExclusionMaskWater are kept.
 		// Water inside a volume is absent: body surface cells there are dry, so they get no buoyancy, water drag or added mass (air drag still acts).
 		// The volumes persist across Water() replacement and removal. Throws invalid_argument for an invalid volume (see ExclusionSet::Assign) and
-		// then keeps the current volumes. A change wakes sleeping bodies on the next step.
+		// then keeps the current volumes. A change wakes sleeping bodies that respond to water on the next step.
 		void WaterExclusions(std::span<geometry::ExclusionVolume const> volumes);
 
 		// Replace the dynamic water exclusion volumes between completed frames, for volumes that move, such as hulls of boats. This set is separate
 		// from the static set, so updating it does not rebuild the static data, and it reuses its storage, so a per-frame update stops allocating once
-		// its capacity is reached. Semantics and validation are as for the static set. Only sleeping bodies that overlap the old or new volumes wake.
+		// its capacity is reached. Semantics and validation are as for the static set. Only sleeping bodies that respond to water and overlap the old or new volumes wake.
 		void DynamicWaterExclusions(std::span<geometry::ExclusionVolume const> volumes);
 
 		// Return the static or dynamic water exclusion set.

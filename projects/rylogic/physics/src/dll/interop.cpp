@@ -1274,8 +1274,16 @@ namespace pr::physics
 			if (record.m_enabled) flags = static_cast<PhysicsBodyFlags>(static_cast<std::uint32_t>(flags) | static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled));
 			if (record.m_body->Sleeping()) flags = static_cast<PhysicsBodyFlags>(static_cast<std::uint32_t>(flags) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping));
 			if (record.m_body->NeverSleep()) flags = static_cast<PhysicsBodyFlags>(static_cast<std::uint32_t>(flags) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep));
+			if (record.m_body->IgnoreWater()) flags = static_cast<PhysicsBodyFlags>(static_cast<std::uint32_t>(flags) | static_cast<std::uint32_t>(PhysicsBodyFlags::IgnoreWater));
 			return flags;
 		}
+
+		// Every body flag that callers may set.
+		constexpr std::uint32_t KnownBodyFlags =
+			static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) |
+			static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) |
+			static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep) |
+			static_cast<std::uint32_t>(PhysicsBodyFlags::IgnoreWater);
 		// Test one strongly typed ABI flag without relying on enum arithmetic operators.
 		template <typename TEnum>
 		bool HasFlag(TEnum flags, TEnum bit)
@@ -1789,6 +1797,7 @@ namespace pr::physics
 			body.GravityWS(ToNative(state.gravity));
 			body.CollisionFilter(state.collision_layer, state.collision_mask);
 			body.NeverSleep(HasFlag(state.flags, PhysicsBodyFlags::NeverSleep));
+			body.IgnoreWater(HasFlag(state.flags, PhysicsBodyFlags::IgnoreWater));
 			body.Sleeping(HasFlag(state.flags, PhysicsBodyFlags::Sleeping));
 			record.m_enabled = HasFlag(state.flags, PhysicsBodyFlags::Enabled);
 			record.m_user_tag = state.user_tag;
@@ -3732,7 +3741,7 @@ extern "C"
 			auto const& value = pr::physics::RequireStruct(desc);
 			if (body == nullptr)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body output pointer is null");
-			pr::physics::RequireKnownFlags(value.flags, static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep), "Body flags");
+			pr::physics::RequireKnownFlags(value.flags, pr::physics::KnownBodyFlags, "Body flags");
 			pr::physics::RequireConsistentSleepFlags(value.flags, PhysicsBodyFlags::Sleeping, PhysicsBodyFlags::NeverSleep, "Body flags");
 			auto const motion = pr::physics::RequireMotionType(value.motion_type);
 			if (motion != pr::physics::ERigidBodyMotion::Dynamic && !(value.momentum.angular.x == 0 && value.momentum.angular.y == 0 && value.momentum.angular.z == 0 && value.momentum.linear.x == 0 && value.momentum.linear.y == 0 && value.momentum.linear.z == 0))
@@ -3879,6 +3888,7 @@ extern "C"
 			body_record->m_body->GravityWS(pr::physics::ToNative(value.gravity));
 			body_record->m_body->CollisionFilter(value.collision_layer, value.collision_mask);
 			body_record->m_body->NeverSleep(pr::physics::HasFlag(value.flags, PhysicsBodyFlags::NeverSleep));
+			body_record->m_body->IgnoreWater(pr::physics::HasFlag(value.flags, PhysicsBodyFlags::IgnoreWater));
 			body_record->m_body->Sleeping(pr::physics::HasFlag(value.flags, PhysicsBodyFlags::Sleeping));
 			body_record->m_shape = value.shape;
 			body_record->m_user_tag = value.user_tag;
@@ -4000,7 +4010,7 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body state identifies a different body");
 			if (value.shape != body_record.m_shape)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body shape cannot be changed through BodyStateSet");
-			pr::physics::RequireKnownFlags(value.flags, static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep), "Body state flags");
+			pr::physics::RequireKnownFlags(value.flags, pr::physics::KnownBodyFlags, "Body state flags");
 			pr::physics::RequireConsistentSleepFlags(value.flags, PhysicsBodyFlags::Sleeping, PhysicsBodyFlags::NeverSleep, "Body state flags");
 			pr::physics::RequireBodyMass(pr::physics::RequireMotionType(value.motion_type), value.inertia);
 
@@ -4851,7 +4861,7 @@ extern "C"
 				pr::physics::RequireStruct(&entry.m_state);
 				if (pr::physics::ChildCookie(entry.m_state.body) != header.m_engine_cookie)
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Checkpoint body cookie is invalid");
-				pr::physics::RequireKnownFlags(entry.m_state.flags, static_cast<std::uint32_t>(PhysicsBodyFlags::Enabled) | static_cast<std::uint32_t>(PhysicsBodyFlags::Sleeping) | static_cast<std::uint32_t>(PhysicsBodyFlags::NeverSleep), "Checkpoint body flags");
+				pr::physics::RequireKnownFlags(entry.m_state.flags, pr::physics::KnownBodyFlags, "Checkpoint body flags");
 				pr::physics::RequireConsistentSleepFlags(entry.m_state.flags, PhysicsBodyFlags::Sleeping, PhysicsBodyFlags::NeverSleep, "Checkpoint body flags");
 				pr::physics::RequireBodyMass(pr::physics::RequireMotionType(entry.m_state.motion_type), entry.m_state.inertia);
 

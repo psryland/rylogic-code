@@ -315,6 +315,9 @@ namespace pr::physics::tests
 				engine.Step(dt, body_ptrs);
 
 			PR_EXPECT(body.Sleeping());
+
+			// A sleeping body does not move, so it reports no motion
+			PR_EXPECT(body.VelocityWS() == v8motion{});
 		}
 
 		// Rotation only keeps a body awake when it moves the surface. A thin rod spinning about its long axis hardly moves its surface, so it can sleep,
@@ -397,6 +400,42 @@ namespace pr::physics::tests
 				bodies[0].ZeroForces();
 				bodies[1].ZeroForces();
 				bodies[0].GravityWS(gravity);
+				engine.Step(dt, bodies);
+			}
+
+			PR_EXPECT(bodies[0].Sleeping());
+		}
+
+		// Check that a steady force applied every step to an awake, resting body does not keep resetting its sleep timer.
+		PRUnitTestMethod(SteadyAppliedForcesDoNotPreventSleep, Extended)
+		{
+			auto box = MakeBox();
+			auto ground_shape = MakeGround();
+			auto& engine = SharedEngine();
+			auto const dt = 1.0f / 60.0f;
+			auto const gravity = v4{ 0, 0, -9.81f, 0 };
+
+			RigidBody bodies[2];
+			bodies[0].Shape(collision::shape_cast(&box), 1.0f);
+			bodies[0].O2W(m4x4::Translation(0, 0, 0.5f));
+			bodies[1].Shape(collision::shape_cast(&ground_shape), physics::Inertia::Infinite());
+			bodies[1].O2W(m4x4::Translation(0, 0, -0.5f));
+
+			ResetEngineForNextTest(engine);
+			engine.Material(physics::Material{
+				.m_id = physics::Material::DefaultID,
+				.m_friction_static = 0.0f,
+				.m_elasticity_norm = 0.0f,
+			});
+
+			// Press the body into the ground with an applied force while it is awake. A sleeping body gets no force, as a caller that lets it rest would do.
+			for (int step = 0; step != 180; ++step)
+			{
+				bodies[0].ZeroForces();
+				bodies[1].ZeroForces();
+				if (!bodies[0].Sleeping())
+					bodies[0].ApplyForceWS(v8force{v4::Zero(), bodies[0].Mass() * gravity});
+
 				engine.Step(dt, bodies);
 			}
 
