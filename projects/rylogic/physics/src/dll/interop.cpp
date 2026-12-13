@@ -4491,7 +4491,7 @@ extern "C"
 		});
 	}
 
-	PhysicsStatus __stdcall Physics_DebugLinesCopy(PhysicsEngineHandle engine, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required)
+	PhysicsStatus __stdcall Physics_DebugLinesCopy(PhysicsEngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required)
 	{
 		return pr::physics::ApiCall([&]
 		{
@@ -4501,42 +4501,48 @@ extern "C"
 			pr::physics::RequireIdle(record);
 			if (required == nullptr)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Debug line required-count pointer is null");
+			if (lines == nullptr && capacity != 0)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Debug line buffer is null");
 
-			// Visit each segment of every enabled body's outline. Counting and filling use the same walk so they always agree.
-			auto visit = [&](auto&& emit)
-			{
-				// 'emit(handle, body, a, b)' receives one world-space segment.
-				for (auto i = std::size_t{}; i != record.m_bodies.size(); ++i)
-				{
-					auto const& slot = record.m_bodies[i];
-					if (!slot.m_object || !slot.m_object->m_enabled || !slot.m_object->m_body->HasShape())
-						continue;
-
-					auto const& body = *slot.m_object->m_body;
-					auto handle = pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation);
-					pr::collision::ShapeWireframe(body.Shape(), body.O2W(), [&](pr::v4 const& a, pr::v4 const& b) { emit(handle, *slot.m_object, a, b); });
-				}
-			};
-
-			// Report the required size before checking the caller's buffer.
+			// Outline each selected body in one walk. Segments are written while they fit and always counted, so a buffer that is large enough
+			// is filled by a single call, and a small one still learns the full size.
 			auto count = std::uint32_t{};
-			visit([&](auto, auto const&, pr::v4 const&, pr::v4 const&) { ++count; });
-			*required = count;
-			if (capacity < count || (count != 0 && lines == nullptr))
-				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Debug line buffer is too small");
-
-			// Fill the caller's buffer, tagging each segment with its body's motion state for colouring.
-			auto output = std::uint32_t{};
-			visit([&](PhysicsBodyHandle handle, pr::physics::BodyRecord const& body, pr::v4 const& a, pr::v4 const& b)
+			for (auto i = std::size_t{}; i != record.m_bodies.size(); ++i)
 			{
-				// Copy one segment.
-				auto& line = lines[output++];
-				line.a = {a.x, a.y, a.z, 1.0f};
-				line.b = {b.x, b.y, b.z, 1.0f};
-				line.body = handle;
-				line.motion_type = pr::physics::ToAbi(body.m_body->Motion());
-				line.flags = pr::physics::BodyFlags(body);
-			});
+				// Skip empty slots, disabled bodies, shapeless bodies and motion types outside the mask.
+				auto const& slot = record.m_bodies[i];
+				if (!slot.m_object || !slot.m_object->m_enabled || !slot.m_object->m_body->HasShape())
+					continue;
+
+				auto const& body = *slot.m_object->m_body;
+				auto motion_type = pr::physics::ToAbi(body.Motion());
+				auto motion_bit = std::uint32_t{1} << static_cast<std::uint32_t>(motion_type);
+				if ((static_cast<std::uint32_t>(motion_mask) & motion_bit) == 0)
+					continue;
+
+				// Tag each segment with its body's motion state for colouring.
+				auto handle = pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation);
+				auto flags = pr::physics::BodyFlags(*slot.m_object);
+				pr::collision::ShapeWireframe(body.Shape(), body.O2W(), [&](pr::v4 const& a, pr::v4 const& b)
+				{
+					// Write the segment if it fits, and count it either way.
+					if (count < capacity)
+					{
+						auto& line = lines[count];
+						line.a = {a.x, a.y, a.z, 1.0f};
+						line.b = {b.x, b.y, b.z, 1.0f};
+						line.body = handle;
+						line.motion_type = motion_type;
+						line.flags = flags;
+					}
+					++count;
+				});
+			}
+
+			// Report the full size, and fail when the buffer could not hold it.
+			*required = count;
+			if (capacity < count)
+				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Debug line buffer is too small");
 		});
 	}
 

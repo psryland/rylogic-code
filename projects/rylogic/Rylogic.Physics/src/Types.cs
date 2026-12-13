@@ -12,6 +12,17 @@ public enum EMotionType
 	Kinematic = 2,
 }
 
+/// <summary>A set of motion types, for selecting bodies by how they move. The bit for each motion type is '1 &lt;&lt; EMotionType'.</summary>
+[Flags]
+public enum EMotionMask :uint
+{
+	None = 0,
+	Static = 1U << 0,
+	Dynamic = 1U << 1,
+	Kinematic = 1U << 2,
+	All = Static | Dynamic | Kinematic,
+}
+
 /// <summary>Selects how a dynamic body's mass properties are established. Mass scales the shape's uniform-density mass properties to
 /// BodyOptions.MassOrDensity. Density uses MassOrDensity as the density of every leaf shape. MaterialDensity uses the density of each leaf
 /// shape's material, so the leaves of a compound can have different densities, and ignores MassOrDensity.</summary>

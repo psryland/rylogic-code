@@ -619,22 +619,19 @@ public sealed class Engine :IDisposable
 		}
 	}
 
-	/// <summary>Return the number of collision outline segments for all enabled bodies. Costly; for debug views only.</summary>
-	public unsafe int DebugLineCount()
-	{
-		var status = Native.Physics_DebugLinesCopy(Handle, null, 0, out var required);
-		if (status != EStatus.Success && status != EStatus.BufferTooSmall)
-			Native.Check(status);
-
-		return checked((int)required);
-	}
-
-	/// <summary>Copy world-space collision outline segments for all enabled bodies without partial writes. Terrain and articulations are not included.</summary>
-	public unsafe int CopyDebugLines(Span<DebugLine> lines)
+	/// <summary>
+	/// Outline the collision shapes of the enabled bodies whose motion type is in 'motion_mask' as world-space segments, for debug views only.
+	/// Terrain and articulations are not included. Returns the full segment count. When it is larger than 'lines', the contents of 'lines' are
+	/// unspecified; grow the buffer to at least the returned count and call again.
+	/// </summary>
+	public unsafe int CopyDebugLines(EMotionMask motion_mask, Span<DebugLine> lines)
 	{
 		fixed (DebugLine* line_ptr = lines)
 		{
-			Native.Check(Native.Physics_DebugLinesCopy(Handle, line_ptr, (uint)lines.Length, out var required));
+			var status = Native.Physics_DebugLinesCopy(Handle, motion_mask, line_ptr, (uint)lines.Length, out var required);
+			if (status != EStatus.Success && status != EStatus.BufferTooSmall)
+				Native.Check(status);
+
 			return checked((int)required);
 		}
 	}

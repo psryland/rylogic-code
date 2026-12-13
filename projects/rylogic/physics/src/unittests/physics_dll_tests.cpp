@@ -876,12 +876,22 @@ namespace pr::unittests
 
 			// The size probe reports the twelve box edges
 			auto required = std::uint32_t{};
-			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, nullptr, 0, &required) == EStatus::BufferTooSmall);
+			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::All, nullptr, 0, &required) == EStatus::BufferTooSmall);
+			PR_EXPECT(required == 12U);
+
+			// A mask without static bodies selects nothing
+			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::Dynamic, nullptr, 0, &required) == EStatus::Success);
+			PR_EXPECT(required == 0U);
+
+			// A buffer that is too small still reports the full count
+			auto lines = std::vector<DebugLine>(4);
+			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::Static, lines.data(), 4, &required) == EStatus::BufferTooSmall);
 			PR_EXPECT(required == 12U);
 
 			// Every segment belongs to the body, and the edges are centred on the body position
-			auto lines = std::vector<DebugLine>(required);
-			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, lines.data(), required, &required) == EStatus::Success);
+			lines.resize(required);
+			PR_EXPECT(fix.m_api.DebugLinesCopy(fix.m_engine, EMotionMask::Static, lines.data(), required, &required) == EStatus::Success);
+			PR_EXPECT(required == 12U);
 			auto sum = Vector4{};
 			for (auto const& line : lines)
 			{

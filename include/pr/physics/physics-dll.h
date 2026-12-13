@@ -330,6 +330,16 @@ namespace pr::physics
 		Kinematic = 2,
 	};
 
+	// A set of motion types, for selecting bodies by how they move. The bit for each motion type is '1 << EMotionType'.
+	enum class EMotionMask : std::uint32_t
+	{
+		None = 0,
+		Static = 1U << 0,
+		Dynamic = 1U << 1,
+		Kinematic = 1U << 2,
+		All = Static | Dynamic | Kinematic,
+	};
+
 	// How a dynamic body's mass properties are established. 'Mass' scales the shape's uniform-density mass properties to 'mass_or_density'.
 	// 'Density' uses 'mass_or_density' as the density of every leaf shape. 'MaterialDensity' uses the density of each leaf shape's material,
 	// so the leaves of a compound can have different densities; 'mass_or_density' is ignored. Densities follow 'EBodyMassDistribution'.
@@ -1282,8 +1292,10 @@ extern "C"
 
 	// Completed immutable state, buffered events, and diagnostics.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_SnapshotCopy(pr::physics::EngineHandle engine, pr::physics::BodySnapshot* snapshots, std::uint32_t capacity, std::uint32_t* required);
-	// Outline the collision shapes of all enabled bodies as world-space line segments. Costly; intended for debug views only. Terrain and articulations are not included.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_DebugLinesCopy(pr::physics::EngineHandle engine, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required);
+	// Outline the collision shapes of the enabled bodies whose motion type is in 'motion_mask' as world-space line segments. Intended for debug views only.
+	// Terrain and articulations are not included. '*required' is always set to the full segment count. When it exceeds 'capacity' the call returns
+	// BufferTooSmall and the contents of 'lines' are unspecified; a caller that keeps its buffer between calls usually needs only one call.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_DebugLinesCopy(pr::physics::EngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EventsCopy(pr::physics::EngineHandle engine, pr::physics::Event* events, std::uint32_t capacity, std::uint32_t* required);
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_DiagnosticsGet(pr::physics::EngineHandle engine, pr::physics::Diagnostics* diagnostics);
 
