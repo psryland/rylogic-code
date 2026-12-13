@@ -494,6 +494,24 @@ namespace pr::physics
 		// Build this frame's missing plans in parallel, so the serial planning below only looks them up.
 		PrebuildPlans(bodies, world_layer, world_mask);
 
+		// Emit awake bodies first and sleepers last, grouped by island. Every stage skips the leaves of an undisturbed sleeper, so batches that hold
+		// only sleepers do almost no work, while the awake leaves are packed into as few batches as possible. A disturbed island touches few batches.
+		m_body_order.resize(bodies.size());
+		std::iota(m_body_order.begin(), m_body_order.end(), 0u);
+		auto const is_sleeping = [&](uint32_t i)
+		{
+			return (bodies[i].state_flags & ERigidBodyStateFlags_Sleeping) != 0;
+		};
+		auto const sleepers_begin = std::stable_partition(m_body_order.begin(), m_body_order.end(), [&](uint32_t i) { return !is_sleeping(i); });
+		std::stable_sort(sleepers_begin, m_body_order.end(), [&](uint32_t lhs, uint32_t rhs)
+		{
+			// Sleepers without an island never take part, so they go last.
+			auto const l = static_cast<uint32_t>(bodies[lhs].sleep.island_id);
+			auto const r = static_cast<uint32_t>(bodies[rhs].sleep.island_id);
+			return l < r;
+		});
+		auto const first_sleeper = static_cast<size_t>(sleepers_begin - m_body_order.begin());
+
 		// Skip infinite-mass bodies and bodies whose collision filter rejects the world. Generate missing plans only when a shape first becomes dynamic.
 		m_instances.clear();
 		m_clamp_ranges.assign(bodies.size(), GpuDriftClampRange{});
@@ -501,11 +519,17 @@ namespace pr::physics
 		m_batches[1].clear();
 		uint32_t batch_candidates[2] = {0, 0};
 		bool const mode_active[2] = {m_surface.has_value(), m_boundary.has_value()};
+		bool split_batch[2] = {false, false};
 		auto candidate_count = uint32_t{64};
 		auto max_samples = uint32_t{0};
-		for (uint32_t i = 0; i != bodies.size(); ++i)
+		for (size_t order = 0; order != m_body_order.size(); ++order)
 		{
+			// The first sleeper starts new batches, so no batch mixes awake leaves with sleeping ones.
+			auto const i = m_body_order[order];
 			auto const& body = bodies[i];
+			if (order == first_sleeper)
+				split_batch[0] = split_batch[1] = true;
+
 			m_clamp_ranges[i].first = s_cast<uint32_t>(m_instances.size());
 			if (body.os_com_and_invmass.w == 0 || body.shape_id < 0)
 				continue;
@@ -564,12 +588,13 @@ namespace pr::physics
 						auto const culled = mode == 0 && m_cull_terrain && leaf_chunks <= MaxGroups / 2;
 						auto const max_chunks = culled ? MaxGroups / 2 : MaxGroups;
 
-						// Start a new batch when the leaf does not fit the current one, or needs the other sampling path.
+						// Start a new batch when the leaf does not fit the current one, needs the other sampling path, or is the first sleeper.
 						auto& batches = m_batches[mode];
-						if (batches.empty() || batches.back().m_culled != culled || uint64_t(batch_candidates[mode]) + leaf_candidates > m_candidate_budget || batches.back().m_chunks + leaf_chunks > max_chunks)
+						if (batches.empty() || split_batch[mode] || batches.back().m_culled != culled || uint64_t(batch_candidates[mode]) + leaf_candidates > m_candidate_budget || batches.back().m_chunks + leaf_chunks > max_chunks)
 						{
 							batches.push_back(Batch{s_cast<uint32_t>(m_instances.size()), 0, 0, culled});
 							batch_candidates[mode] = 0;
+							split_batch[mode] = false;
 						}
 
 						// Claim this mode's slots and chunks and widen its batch to include the leaf.

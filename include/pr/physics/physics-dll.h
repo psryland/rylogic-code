@@ -265,7 +265,8 @@ namespace pr::physics
 		float density;
 
 		// Dimensionless rolling and spin resistance coefficients, both finite and >= 0. The resisting angular impulse is limited to
-		// 'coefficient * normal_impulse * r', where 'r' is the contact-to-centre-of-mass distance along the contact normal. 0 disables the resistance.
+		// 'coefficient * normal_impulse * r'. Rolling uses the curved support radius, spin uses the normal distance to the centre of mass;
+		// each uses the larger dynamic-body contribution. See Material for supported features. 0 disables that resistance.
 		float rolling_resistance;
 		float spin_resistance;
 	};

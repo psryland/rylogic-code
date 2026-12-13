@@ -33,7 +33,7 @@ namespace pr::physics
 				.colour_capacity = max_contacts,
 				.shock_iterations = config.contact_sort_shock_iterations,
 				.max_position_speed = config.constraint_max_position_speed,
-				.shock_padding1 = 0,
+				.sleep_speed_lin = config.sleep_velocity_threshold_lin,
 				.shock_alignment = config.contact_sort_shock_alignment,
 				.shock_min_strength = config.contact_sort_shock_min_strength,
 				.dt = dt,

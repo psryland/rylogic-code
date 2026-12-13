@@ -71,7 +71,7 @@ struct cbResolve
 
 	int shock_iterations;  // Number of contact-priority propagation sweeps
 	float max_position_speed; // Maximum target speed for shared detached position correction.
-	int shock_padding1;
+	float sleep_speed_lin;    // Linear sleep threshold; position correction only moves a sleeping body faster than this, and wakes it
 	float shock_alignment; // Minimum directed impulse influence needed to create a propagation edge
 
 	float shock_min_strength; // Minimum priority delta worth propagating/storing
@@ -216,6 +216,16 @@ float ContactSlop(float configured_slop, GpuRigidBody bodyA, GpuRigidBody bodyB,
 	float min_thickness = min(BodyMinThickness(bodyA), BodyMinThickness(bodyB));
 	float scaled_slop = slop_scale * min_thickness;
 	return min(configured_slop, max(scaled_slop, 0.0f));
+}
+
+// Return the penetration to correct, independently of the contact depth reported to the caller.
+float ContactCorrectionDepth(GpuResolveContact c, GpuRigidBody a, GpuRigidBody b)
+{
+	// If neither endpoint advanced, this is overlap the bodies already had at rest. A broadphase near miss can resubmit that support but must not
+	// turn it into new motion. Keep the physical contact row: it can still transmit an impulse from another contact in this solve.
+	bool active_a = (a.os_com_and_invmass.w > 0.0f && !AllSet(a.state_flags, ERigidBodyStateFlags_Sleeping)) || MovingKinematicBody(a);
+	bool active_b = (b.os_com_and_invmass.w > 0.0f && !AllSet(b.state_flags, ERigidBodyStateFlags_Sleeping)) || MovingKinematicBody(b);
+	return active_a || active_b ? c.depth : 0.0f;
 }
 
 // Compute kinetic energy from momentum and inverse inertia (world space).
@@ -407,30 +417,12 @@ float3 ApplyImpulseWithEnergyGuard(
 }
 
 // Apply an equal and opposite pure angular impulse (in A's space) to the two bodies: A receives '-impulse' and B receives '+impulse'.
-// Returns the part of the impulse that survived the energy guard. The guard scales the impulse down if it would increase kinetic energy.
-float3 ApplyAngularImpulseWithEnergyGuard(
-	inout_(GpuRigidBody) bodyA, inout_(GpuRigidBody) bodyB,
-	float3 impulse, float3x3 rot_a, float3x3 ws_iinv_a, float3x3 ws_iinv_b)
+void ApplyAngularImpulse(inout_(GpuRigidBody) bodyA, inout_(GpuRigidBody) bodyB, float3 impulse, float3x3 rot_a)
 {
 	// Rigid body state stores world-space momentum, so convert the A-space torque impulse to world space first
 	float3 impulse_ws = mul(impulse, rot_a);
-
-	// Quadratic kinetic energy coefficient for this impulse direction. It gives the fraction to remove if the trial impulse adds energy.
-	float A = 0.5f * (dot(mul(ws_iinv_a, impulse_ws), impulse_ws) + dot(mul(ws_iinv_b, impulse_ws), impulse_ws));
-	float ke_before = KineticEnergy(bodyA) + KineticEnergy(bodyB);
 	AddBodyMomentumWS(bodyA, -impulse_ws, float3(0, 0, 0));
 	AddBodyMomentumWS(bodyB, +impulse_ws, float3(0, 0, 0));
-
-	// A moving kinematic body may correctly add energy, so the guard only applies between non-kinematic bodies
-	float delta = KineticEnergy(bodyA) + KineticEnergy(bodyB) - ke_before;
-	if (!KinematicBody(bodyA) && !KinematicBody(bodyB) && delta > 0 && A > 1e-12f)
-	{
-		float correction = 1.0f - clamp((A - delta) / A, 0.0f, 1.0f);
-		AddBodyMomentumWS(bodyA, +correction * impulse_ws, float3(0, 0, 0));
-		AddBodyMomentumWS(bodyB, -correction * impulse_ws, float3(0, 0, 0));
-		return (1.0f - correction) * impulse;
-	}
-	return impulse;
 }
 
 // Return the change to the accumulated angular impulse 'old_impulse' (A space) that opposes the relative angular velocity 'w_rel' (B relative to A)
@@ -708,7 +700,7 @@ float ContactNormalDemand(GpuResolveContact c, GpuRigidBody bodyA, GpuRigidBody 
 	float closing_speed = max(0.0f, -dot(v_rel, c.axis.xyz));
 	bool support_contact = SupportContact(c, bodyA);
 	float bias_speed = (g.velocity_baumgarte / max(g.dt, 1e-6f)) *
-		max(c.depth - ContactSlop(g.penetration_slop, bodyA, bodyB, support_contact), 0.0f);
+		max(ContactCorrectionDepth(c, bodyA, bodyB) - ContactSlop(g.penetration_slop, bodyA, bodyB, support_contact), 0.0f);
 	return closing_speed + bias_speed;
 }
 
@@ -775,6 +767,24 @@ float PositionCorrectionDistance(float depth, float position_slop)
 	return g.bias_scale * g.position_correction_scale * max(position_correction, deep_correction);
 }
 
+// Return the inverse mass that position correction may use for one endpoint, given the full-step separation speed shared by both endpoints.
+// A sleeping body must stay inert, so it acts as immovable unless its share of the speed is above the linear sleep threshold. A larger share moves it,
+// and the body is marked 'Displaced' so that the sleep pass wakes its island. Without this, a sleeper could be moved while it is still asleep,
+// and its island bounds would become stale.
+float PositionCorrectionInvMass(int body_idx, GpuRigidBody body, float inv_mass, float total_inv, float separation_speed)
+{
+	// Awake and static endpoints keep their inverse mass.
+	if (inv_mass <= 0.0f || !AllSet(body.state_flags, ERigidBodyStateFlags_Sleeping))
+		return inv_mass;
+
+	// Hold slow sleepers in place, and flag fast ones. Colouring makes this body write exclusive within each dispatch.
+	if (separation_speed * (inv_mass / total_inv) <= g.sleep_speed_lin)
+		return 0.0f;
+
+	g_bodies[body_idx].sleep.flags |= GpuBodySleepFlags_Displaced;
+	return inv_mass;
+}
+
 // Add contact separation to shared detached state while respecting corrections already contributed by connected constraints.
 void ApplySharedPositionCorrection(GpuResolveContact contact, GpuRigidBody body_a, GpuRigidBody body_b, float3 axis_ws, float correction, float inv_mass_a, float inv_mass_b)
 {
@@ -797,6 +807,14 @@ void ApplySharedPositionCorrection(GpuResolveContact contact, GpuRigidBody body_
 	float3 velocity_b = pseudo_b.linear_velocity.xyz + cross(pseudo_b.angular_velocity.xyz, point_ws - com_b_ws);
 	float target_speed = min(g.max_position_speed, correction / (g.dt * g.position_correction_scale));
 	float correction_speed = max(target_speed - dot(velocity_b - velocity_a, axis_ws), 0.0f);
+
+	// Sleeping endpoints only take part when their share of the correction is fast enough to wake them.
+	float total_inv = inv_mass_a + inv_mass_b;
+	inv_mass_a = PositionCorrectionInvMass(contact.body_idx_a, body_a, inv_mass_a, total_inv, correction_speed);
+	inv_mass_b = PositionCorrectionInvMass(contact.body_idx_b, body_b, inv_mass_b, total_inv, correction_speed);
+	if (inv_mass_a + inv_mass_b <= 0.0f)
+		return;
+
 	float3 impulse = (correction_speed / (inv_mass_a + inv_mass_b)) * axis_ws;
 
 	// Colouring makes these dynamic-body updates exclusive within each dispatch.
@@ -823,7 +841,7 @@ void ApplyPositionCorrection(GpuResolveContact c)
 	float inv_mass_b = bodyB.os_com_and_invmass.w;
 	float total_inv = inv_mass_a + inv_mass_b;
 	bool support_contact = SupportContact(c, bodyA);
-	float correction = PositionCorrectionDistance(c.depth, ContactSlop(g.position_slop, bodyA, bodyB, support_contact));
+	float correction = PositionCorrectionDistance(ContactCorrectionDepth(c, bodyA, bodyB), ContactSlop(g.position_slop, bodyA, bodyB, support_contact));
 	if ((correction <= 0.0f && g.shared_position_state == 0) || total_inv <= 0.0f)
 		return;
 
@@ -836,6 +854,14 @@ void ApplyPositionCorrection(GpuResolveContact c)
 	}
 
 	// Contact-only frames retain direct transform correction without allocating optional pseudo storage.
+	// Sleeping endpoints only take part when their share of the full-step separation speed is fast enough to wake them.
+	float separation_speed = correction / (g.dt * g.position_correction_scale);
+	inv_mass_a = PositionCorrectionInvMass(c.body_idx_a, bodyA, inv_mass_a, total_inv, separation_speed);
+	inv_mass_b = PositionCorrectionInvMass(c.body_idx_b, bodyB, inv_mass_b, total_inv, separation_speed);
+	total_inv = inv_mass_a + inv_mass_b;
+	if (total_inv <= 0.0f)
+		return;
+
 	float lift_a = correction * (inv_mass_a / total_inv);
 	float lift_b = correction * (inv_mass_b / total_inv);
 	float4 posA = bodyA.o2w[3];
@@ -845,8 +871,11 @@ void ApplyPositionCorrection(GpuResolveContact c)
 	bodyA.o2w[3] = posA;
 	bodyB.o2w[3] = posB;
 
-	g_bodies[c.body_idx_a] = bodyA;
-	g_bodies[c.body_idx_b] = bodyB;
+	// Only moved endpoints are written, so a held sleeper keeps its transform and any 'Displaced' flag set above.
+	if (inv_mass_a > 0.0f)
+		g_bodies[c.body_idx_a].o2w = bodyA.o2w;
+	if (inv_mass_b > 0.0f)
+		g_bodies[c.body_idx_b].o2w = bodyB.o2w;
 }
 
 // Adds a contact to one dynamic body's intrusive adjacency list used by shock-priority propagation.
@@ -1468,7 +1497,7 @@ void ResolveContact(uint idx)
 	// point because the contact carries a single penetration depth covering the manifold.
 	bool support_contact = SupportContact(c, bodyA);
 	float bias = g.bias_scale * (g.velocity_baumgarte / g.dt) *
-		max(c.depth - ContactSlop(g.penetration_slop, bodyA, bodyB, support_contact), 0.0f);
+		max(ContactCorrectionDepth(c, bodyA, bodyB) - ContactSlop(g.penetration_slop, bodyA, bodyB, support_contact), 0.0f);
 
 	// Number of manifold points to process (1 = no manifold, fall back to centroid).
 	// Clamped to GpuContactMaxPoints to keep the [unroll] bounds well-defined.
@@ -1603,10 +1632,13 @@ void ResolveContact(uint idx)
 			float3 friction_impulse = ComputeFrictionImpulse(Invert(col_I_pt), V_rel, axis, friction, Jn_per_point, c.friction_impulses[pi].xyz);
 			if (any(friction_impulse != float3(0, 0, 0)))
 			{
-				// Retain only the passive delta that was actually applied, keeping the solver accumulator consistent with body momentum.
+				// The energy guard is off for friction. The disc projection already keeps the accumulated impulse within the Coulomb limit. When the normal
+				// budget shrinks between iterations, the projection must release friction that was applied against the larger budget. Releasing it raises
+				// kinetic energy relative to the over-braked state, so a per-delta guard would block it. Friction would then stay saturated against a stale
+				// normal impulse, and the per-point rejections would differ, giving too much braking and a spurious spin about the normal.
 				float3 applied_friction_impulse = ApplyImpulseWithEnergyGuard(bodyA, bodyB, friction_impulse, pt,
 					com_a_in_a, com_b_in_a, rot_a, ws_iinv_a, ws_iinv_b,
-					inv_mass_a, inv_mass_b, true);
+					inv_mass_a, inv_mass_b, false);
 				c.friction_impulses[pi].xyz += applied_friction_impulse;
 				c.warmstart_impulse.xyz += applied_friction_impulse;
 				any_impulse = any_impulse || any(applied_friction_impulse != float3(0, 0, 0));
@@ -1616,31 +1648,32 @@ void ResolveContact(uint idx)
 
 	// ===== Phase 4: Rolling and spin resistance =====
 	// A round body touches at a single point, so the point friction above cannot stop it rolling or spinning. Apply an accumulated pure angular impulse
-	// that opposes the relative angular velocity. The rolling and spin parts are limited to 'coefficient * Jn * r', where Jn is this solve's physical normal
-	// impulse and r is the larger dynamic-body distance from the contact point to the centre of mass along the normal. For a ball, r is its radius, so the
-	// coefficient behaves like a rolling friction coefficient: a round body rests on a slope whose tangent is less than the coefficient.
+	// that opposes the relative angular velocity. Rolling uses the curved support feature of a dynamic leaf, so a tall body tipping over a sharp edge
+	// cannot borrow a rolling lever arm from its centre-of-mass height. Spin about the normal keeps its separate material and lever arm.
 	float rolling_resistance = max(mat_a.rolling_resistance, mat_b.rolling_resistance);
 	float spin_resistance = max(mat_a.spin_resistance, mat_b.spin_resistance);
 	float Jn_total = max(dot(c.warmstart_impulse.xyz, axis), 0.0f);
+	float roll_radius = max(inv_mass_a > 0.0f ? c.rolling_radius_a : 0.0f, inv_mass_b > 0.0f ? c.rolling_radius_b : 0.0f);
 	PR_HLSL_BRANCH
-	if ((rolling_resistance > 0.0f || spin_resistance > 0.0f) && Jn_total > 0.0f)
+	if ((rolling_resistance * roll_radius > 0.0f || spin_resistance > 0.0f) && Jn_total > 0.0f)
 	{
 		// Static and kinematic bodies have no lever arm of their own; their motion is still included through the relative angular velocity
 		float3 pt = c.contact_point.xyz;
 		float r_a = inv_mass_a > 0.0f ? abs(dot(pt - com_a_in_a, axis)) : 0.0f;
 		float r_b = inv_mass_b > 0.0f ? abs(dot(pt - com_b_in_a, axis)) : 0.0f;
-		float r = max(r_a, r_b);
+		float spin_radius = max(r_a, r_b);
 
 		// Relative angular velocity of B with respect to A, and the angular response of both bodies, in A space
 		float3 w_rel = mul(rot_a, BodyTwistWS(bodyB).ang - BodyTwistWS(bodyA).ang);
 		float3x3 K = os_iinv_a + b2a_iinv_b;
-		float3 angular_impulse = ComputeRollingResistanceImpulse(K, w_rel, axis, rolling_resistance * Jn_total * r, spin_resistance * Jn_total * r, c.angular_impulse.xyz);
+		float3 angular_impulse = ComputeRollingResistanceImpulse(K, w_rel, axis, rolling_resistance * Jn_total * roll_radius, spin_resistance * Jn_total * spin_radius, c.angular_impulse);
 		if (any(angular_impulse != float3(0, 0, 0)))
 		{
-			// Keep the accumulator equal to what the energy guard accepted
-			float3 applied_angular_impulse = ApplyAngularImpulseWithEnergyGuard(bodyA, bodyB, angular_impulse, rot_a, ws_iinv_a, ws_iinv_b);
-			c.angular_impulse.xyz += applied_angular_impulse;
-			any_impulse = any_impulse || any(applied_angular_impulse != float3(0, 0, 0));
+			// No energy guard, for the same reason as the point friction above: the projection bounds the accumulator, and a release when Jn_total shrinks
+			// must not be blocked.
+			ApplyAngularImpulse(bodyA, bodyB, angular_impulse, rot_a);
+			c.angular_impulse += angular_impulse;
+			any_impulse = true;
 		}
 	}
 

@@ -46,7 +46,7 @@ namespace pr::physics::tests
 
 	// Common shapes used across tests
 	auto MakeSphere(float r = 0.5f) { return collision::ShapeSphere(r); }
-	auto MakeBox(v4 half = v4{0.5f, 0.5f, 0.5f, 0}) { return collision::ShapeBox(half); }
+	auto MakeBox(v4 dim = v4{0.5f, 0.5f, 0.5f, 0}) { return collision::ShapeBox(dim); }
 	auto MakeLine(float len = 1.0f, float thick = 0.1f) { return collision::ShapeLine(len, thick); }
 	auto MakeTetra()
 	{
@@ -322,8 +322,9 @@ namespace pr::physics::tests
 		PRUnitTestMethod(SleepUsesSurfaceSpeedOfRotation, Extended)
 		{
 			// Compare slow axial rotation, fast transverse rotation, and a slender body whose squared-length subtraction loses its surface speed.
+			// The thin rod's corners are 0.001 from its long axis, so spinning at 200 rad/s moves them at about 0.28 m/s, above the 0.25 m/s sleep threshold.
 			auto rod = MakeBox(v4{0.02f, 0.02f, 0.5f, 0});
-			auto thin_rod = MakeBox(v4{0.001f, 0.001f, 10.0f, 0});
+			auto thin_rod = MakeBox(v4{0.002f, 0.002f, 20.0f, 0});
 			auto& engine = SharedEngine();
 			auto const dt = 1.0f / 60.0f;
 			auto const ang_speed = 2.0f * engine.Config().sleep_velocity_threshold_ang;
@@ -502,6 +503,47 @@ namespace pr::physics::tests
 			PR_EXPECT(!bodies[0].Sleeping());
 			PR_EXPECT(!bodies[1].Sleeping());
 			PR_EXPECT(!bodies[2].Sleeping());
+		}
+
+		// A sleeping island is disturbed only by an awake body that overlaps one of its members, not one that overlaps only the island's combined bounds.
+		PRUnitTestMethod(IslandDisturbedOnlyByMemberOverlap, Extended)
+		{
+			auto box = MakeBox();
+			auto const dt = 1.0f / 60.0f;
+			auto& engine = SharedEngine();
+
+			// Run one step with an L-shaped sleeping island of three overlapping boxes and an awake box at 'awake_pos'.
+			// Returns the broadphase pair count. A disturbed island lets its sleeping members pair with each other, so the count shows disturbance.
+			auto run = [&](v4 awake_pos, bool& island_asleep)
+			{
+				// The boxes are 0.5 wide, so a 0.45 spacing makes neighbours overlap. The L shape leaves its corner near (0, 0.45) empty,
+				// but that corner is inside the island's combined bounds.
+				RigidBody bodies[4];
+				v4 const member_pos[] = { v4{0, 0, 0, 1}, v4{0.45f, 0, 0, 1}, v4{0.45f, 0.45f, 0, 1} };
+				for (int i = 0; i != 3; ++i)
+				{
+					bodies[i].Shape(collision::shape_cast(&box), 1.0f);
+					bodies[i].O2W(m4x4::Translation(member_pos[i]));
+					bodies[i].Sleep();
+				}
+				bodies[3].Shape(collision::shape_cast(&box), 1.0f);
+				bodies[3].O2W(m4x4::Translation(awake_pos));
+
+				ResetEngineForNextTest(engine);
+				engine.UpdateSleepIslands(bodies);
+				engine.Step(dt, bodies);
+
+				island_asleep = bodies[0].Sleeping() && bodies[1].Sleeping() && bodies[2].Sleeping();
+				return engine.LastCollisionStats().m_pair_count;
+			};
+
+			// In the empty corner the awake box overlaps the island bounds but no member, so nothing pairs and the island stays asleep.
+			auto asleep = false;
+			PR_EXPECT(run(v4{-0.1f, 0.8f, 0, 1}, asleep) == 0);
+			PR_EXPECT(asleep);
+
+			// Overlapping the corner member disturbs the island, so the members pair with each other as well as with the awake box.
+			PR_EXPECT(run(v4{0.1f, 0.8f, 0, 1}, asleep) > 1);
 		}
 	};
 

@@ -271,61 +271,11 @@ namespace pr::collision
 			return false;
 		}
 
-		// Project the origin onto the closest point of a triangle in Minkowski space.
-		// Uses Voronoi-region barycentric projection (Christer Ericke's "Real-Time Collision
-		// Detection" §5.1.5). Robust to degenerate triangles — falls through to a vertex
-		// or edge if the triangle is near-degenerate.
-		inline v4 ClosestPointToTriangle(v4 p, v4 a, v4 b, v4 c)
+		// Project the origin onto a point, segment or triangle in Minkowski space, including its boundary.
+		inline v4 SimplexClosestPoint(Simplex const& sx, v4& weights)
 		{
-			auto ab = b - a, ac = c - a, ap = p - a;
-			auto d1 = Dot3(ab, ap), d2 = Dot3(ac, ap);
-			if (d1 <= 0 && d2 <= 0)
-				return a;
-
-			auto bp = p - b;
-			auto d3 = Dot3(ab, bp), d4 = Dot3(ac, bp);
-			if (d3 >= 0 && d4 <= d3)
-				return b;
-
-			auto cp = p - c;
-			auto d5 = Dot3(ab, cp), d6 = Dot3(ac, cp);
-			if (d6 >= 0 && d5 <= d6)
-				return c;
-
-			auto vc = d1 * d4 - d3 * d2;
-			if (vc <= 0 && d1 >= 0 && d3 <= 0)
-			{
-				auto v = d1 / (d1 - d3);
-				return a + v * ab;
-			}
-
-			auto vb = d5 * d2 - d1 * d6;
-			if (vb <= 0 && d2 >= 0 && d6 <= 0)
-			{
-				auto w = d2 / (d2 - d6);
-				return a + w * ac;
-			}
-
-			auto va = d3 * d6 - d5 * d4;
-			if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
-			{
-				auto w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-				return b + w * (c - b);
-			}
-
-			auto denom = 1.0f / (va + vb + vc);
-			auto v = vb * denom;
-			auto w = vc * denom;
-			return a + ab * v + ac * w;
-		}
-
-		// Project the origin onto the (Voronoi-reduced) simplex, returning the closest
-		// point in Minkowski space. Caller must have just run DoSimplex so the simplex
-		// has been pruned to the closest sub-feature; this means the origin's projection
-		// onto that sub-feature lies inside it (up to FP noise). Robust to degenerate
-		// simplices: line/triangle helpers fall back to a vertex on degeneracy.
-		inline v4 SimplexClosestPoint(Simplex const& sx)
-		{
+			// A single vertex also handles a line whose endpoints coincide.
+			weights = v4::XAxis();
 			if (sx.n == 1)
 				return sx.s[0].w;
 
@@ -337,14 +287,74 @@ namespace pr::collision
 				if (ab_sq < Eps)
 					return a;
 				auto t = std::clamp(-Dot3(a, ab) / ab_sq, 0.0f, 1.0f);
+				weights = v4{1 - t, t, 0, 0};
 				return a + t * ab;
 			}
 
 			if (sx.n == 3)
-				return ClosestPointToTriangle(v4::Origin().w0(), sx.s[0].w, sx.s[1].w, sx.s[2].w).w0();
+				return geometry::closest_point::PointToTriangle(v4::Origin(), sx.s[0].w.w1(), sx.s[1].w.w1(), sx.s[2].w.w1(), weights).w0();
 
-			// Tetrahedron — origin is enclosed if DoSimplex returned true.
+			// A tetrahedron is handled by ProjectDistanceSimplex.
 			return v4::Zero();
+		}
+
+		// In a distance query, keep the simplex face closest to the origin. Return false if the origin is enclosed.
+		inline bool ProjectDistanceSimplex(Simplex& sx, v4& closest, v4& weights)
+		{
+			// A tetrahedron can have several faces visible from the origin. Taking the first one can increase the distance and cycle.
+			if (sx.n == 4)
+			{
+				// Face order does not depend on winding. The opposite vertex identifies the interior side of each face.
+				auto best_sq = std::numeric_limits<float>::max();
+				int best = -1;
+				for (int i = 0; i != 4; ++i)
+				{
+					// Include coplanar faces so a flat simplex still has a surface projection.
+					auto a = sx.s[i].w, b = sx.s[(i+1)&3].w, c = sx.s[(i+2)&3].w;
+					auto n = Cross(b-a, c-a);
+					auto side = Dot3(n, sx.s[(i+3)&3].w - a);
+					auto origin_side = Dot3(n, -a);
+					if ((side > 0 && origin_side > 0) || (side < 0 && origin_side < 0))
+						continue;
+
+					// All faces use the same distance units and retain the weights belonging to the selected projection.
+					v4 bary;
+					auto p = geometry::closest_point::PointToTriangle(v4::Origin(), a.w1(), b.w1(), c.w1(), bary).w0();
+					auto sq = LengthSq(p);
+					if (sq < best_sq)
+					{
+						// Retain the face as well as its point; the support vertices supply the original shape witnesses.
+						best = i;
+						best_sq = sq;
+						closest = p;
+						weights = bary;
+					}
+				}
+				if (best == -1)
+					return false;
+
+				// Copy before writing because the three face indices wrap around the source array.
+				auto a = sx.s[best], b = sx.s[(best+1)&3], c = sx.s[(best+2)&3];
+				sx.s[0] = a; sx.s[1] = b; sx.s[2] = c; sx.n = 3;
+			}
+			else
+			{
+				// Vertices, segments and triangles directly supply their closest point and weights.
+				closest = SimplexClosestPoint(sx, weights);
+			}
+
+			// A zero-weight vertex is not part of the closest feature. Remove it before adding another support point.
+			int count = 0;
+			for (int i = 0; i != sx.n; ++i)
+			{
+				if (weights[i] <= 0)
+					continue;
+
+				sx.s[count] = sx.s[i];
+				weights[count++] = weights[i];
+			}
+			sx.n = count;
+			return true;
 		}
 
 		// ---- EPA (Expanding Polytope Algorithm) ----
@@ -622,11 +632,13 @@ namespace pr::collision
 	// fallback). On success, 'out_w_closest' is the closest Minkowski-space
 	// point to the origin (whose magnitude is the core-to-core distance).
 	template <typename MkSupportFn>
-	inline bool GjkClosestPointLoop(MkSupportFn mk_support, v4 init_dir, v4& out_w_closest)
+	inline bool GjkClosestPointLoop(MkSupportFn mk_support, v4 init_dir, v4& out_w_closest, v4& out_point_b)
 	{
 		using namespace gjk;
 
 		out_w_closest = v4::Zero();
+		out_point_b = v4::Origin();
+		auto weights = v4::XAxis();
 		Simplex sx;
 		auto sup = mk_support(init_dir);
 		sx.Push(sup);
@@ -670,18 +682,19 @@ namespace pr::collision
 
 			sx.Push(sup);
 
-			// Voronoi reduction. Returns true only if a tetrahedron encloses the
-			// origin (the two "shapes" overlap). The dummy_dir output is unused
-			// here because we recompute the closest point from the simplex directly.
-			auto dummy_dir = dir;
-			if (DoSimplex(sx, dummy_dir))
+			// Distance queries need the nearest feature, not just a face on the origin's side of the simplex.
+			if (!ProjectDistanceSimplex(sx, w_closest, weights))
 				return false;
 
-			w_closest = SimplexClosestPoint(sx);
 			closest_dist_sq = Dot3(w_closest, w_closest);
 		}
 
 		out_w_closest = w_closest;
+		// The same weights locate both surface points whose difference gave the closest point.
+		out_point_b = sx.s[0].b;
+		for (int i = 1; i != sx.n; ++i)
+			out_point_b += weights[i] * (sx.s[i].b - sx.s[0].b);
+
 		return true;
 	}
 
@@ -704,13 +717,14 @@ namespace pr::collision
 
 		int ha = 0;
 		auto mk = [&](v4 d) { return MkSupportPoint(shape_a, a2w, w2a, point_b, d, ha); };
-		return GjkClosestPointLoop(mk, dir, out_w_closest);
+		v4 unused_point_b;
+		return GjkClosestPointLoop(mk, dir, out_w_closest, unused_point_b);
 	}
 
 	// Closest-point GJK between two arbitrary convex shapes. Returns false if
 	// the shapes overlap (origin enclosed in the Minkowski difference) — the
 	// caller is responsible for the deep-penetration fallback. On success,
-	// |out_w_closest| equals the distance between the shapes.
+	// |out_w_closest| equals the distance between the shapes, and out_point_b is the corresponding point on shape B in world space.
 	//
 	// Note: this operates on the shapes as defined by their SupportVertex
 	// functions, including any intrinsic margin (e.g. ShapeLine::m_radius).
@@ -719,7 +733,7 @@ namespace pr::collision
 	inline bool pr_vectorcall GjkClosestPointShapeToShape(
 		Shape const& shape_a, m4x4 const& a2w, m4x4 const& w2a,
 		Shape const& shape_b, m4x4 const& b2w, m4x4 const& w2b,
-		v4& out_w_closest)
+		v4& out_w_closest, v4& out_point_b)
 	{
 		using namespace gjk;
 
@@ -729,7 +743,7 @@ namespace pr::collision
 
 		int ha = 0, hb = 0;
 		auto mk = [&](v4 d) { return MkSupport(shape_a, a2w, w2a, shape_b, b2w, w2b, d, ha, hb); };
-		return GjkClosestPointLoop(mk, dir, out_w_closest);
+		return GjkClosestPointLoop(mk, dir, out_w_closest, out_point_b);
 	}
 
 	// Convex-vs-Sphere collision via "GJK with margins": run closest-point GJK on
@@ -844,8 +858,8 @@ namespace pr::collision
 		// Run closest-point GJK on (convex, line_core). Returns false if the
 		// line core is fully inside the convex (deep penetration) — fall back to
 		// full GJK+EPA on the inflated shapes for that case.
-		v4 w_closest;
-		if (!GjkClosestPointShapeToShape(lhs, a2w, w2a, line_core, b2w, w2b, w_closest))
+		v4 w_closest, core_point;
+		if (!GjkClosestPointShapeToShape(lhs, a2w, w2a, line_core, b2w, w2b, w_closest, core_point))
 			return GjkCollide(lhs, l2w, rhs, r2w, contact);
 
 		auto dist_sq = Dot3(w_closest, w_closest);
@@ -876,6 +890,11 @@ namespace pr::collision
 		// line direction, so a parallel-edge contact correctly reduces to a 2-point
 		// edge manifold via the existing FindContactManifold edge-edge case.
 		auto [manifold, feature] = FindContactManifold(lhs, l2w, rhs, r2w, axis, depth);
+		if (feature == EFeature::Vert && dist > Eps)
+		{
+			// A support direction can select a distant end of a long edge. The GJK witness lies on the contacting part of the capsule.
+			manifold[0] = core_point - axis * (line_radius - 0.5f * depth);
+		}
 
 		contact.m_axis = axis;
 		contact.m_depth = depth;

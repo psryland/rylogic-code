@@ -25,7 +25,7 @@ namespace pr::physics
 
 		int shock_iterations;
 		float max_position_speed;
-		int shock_padding1;
+		float sleep_speed_lin;
 		float shock_alignment;
 
 		float shock_min_strength;
@@ -334,7 +334,7 @@ namespace pr::physics
 			.colour_capacity = m_max_contacts,
 			.shock_iterations = m_config.contact_sort_shock_iterations,
 			.max_position_speed = m_config.constraint_max_position_speed,
-			.shock_padding1 = 0,
+			.sleep_speed_lin = m_config.sleep_velocity_threshold_lin,
 			.shock_alignment = m_config.contact_sort_shock_alignment,
 			.shock_min_strength = m_config.contact_sort_shock_min_strength,
 			.dt = dt,

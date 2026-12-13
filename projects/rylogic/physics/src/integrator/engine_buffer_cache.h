@@ -52,7 +52,11 @@ namespace pr::physics
 		std::vector<RbContact> m_contacts_cpu;
 
 		// Staging buffer for sleeping islands and the frame-local dense-id mapping.
+		// 'm_sleep_island_members' holds the body indices of each island's members in contiguous per-island ranges (see GpuSleepIsland::member_offset).
+		// 'm_sleep_island_member_staging' records (gpu island id, body index) as bodies are packed, before the ranges are known.
 		std::vector<GpuSleepIsland> m_sleep_islands;
+		std::vector<int> m_sleep_island_members;
+		std::vector<std::pair<int, int>> m_sleep_island_member_staging;
 		std::vector<int> m_sleep_gpu_to_cpu_island_id;
 		std::unordered_map<int, int> m_sleep_cpu_to_gpu_island_id;
 		int m_next_sleep_island_id;
@@ -72,6 +76,8 @@ namespace pr::physics
 			, m_rigid_body_count()
 			, m_contacts_cpu()
 			, m_sleep_islands()
+			, m_sleep_island_members()
+			, m_sleep_island_member_staging()
 			, m_sleep_gpu_to_cpu_island_id()
 			, m_sleep_cpu_to_gpu_island_id()
 			, m_next_sleep_island_id()
@@ -106,6 +112,8 @@ namespace pr::physics
 
 			// Reset per-frame sleeping-island staging.
 			m_sleep_islands.resize(0);
+			m_sleep_island_members.resize(0);
+			m_sleep_island_member_staging.resize(0);
 			m_sleep_gpu_to_cpu_island_id.resize(0);
 			m_sleep_cpu_to_gpu_island_id.clear();
 		}
@@ -119,6 +127,8 @@ namespace pr::physics
 			m_rigid_body_count = 0;
 			m_contacts_cpu.clear();
 			m_sleep_islands.clear();
+			m_sleep_island_members.clear();
+			m_sleep_island_member_staging.clear();
 			m_sleep_gpu_to_cpu_island_id.clear();
 			m_sleep_cpu_to_gpu_island_id.clear();
 			m_next_sleep_island_id = 0;
@@ -250,8 +260,9 @@ namespace pr::physics
 			}
 		}
 
-		// Map a sleeping dynamic body onto a dense GPU island and grow that island's bounds.
-		void PackSleepIsland(RigidBody& body, GpuRigidBody& dyn)
+		// Map a sleeping dynamic body onto a dense GPU island, grow that island's bounds, and record 'body_idx' as one of its members.
+		// 'body_idx' is the GPU index that 'dyn' will have. Call 'FinaliseSleepIslands' after all bodies are packed.
+		void PackSleepIsland(RigidBody& body, GpuRigidBody& dyn, int body_idx)
 		{
 			dyn.sleep.island_id = -1;
 			if (!body.Sleeping() || body.NeverSleep() || body.InvMass() <= 0.0f || AllSet(body.m_state_flags, ERigidBodyStateFlags::Static))
@@ -273,7 +284,7 @@ namespace pr::physics
 					.flags = GpuSleepIslandFlags_Valid | GpuSleepIslandFlags_Sleeping,
 					.body_count = 1,
 					.generation = body.m_sleep.m_generation,
-					.pad0 = 0,
+					.member_offset = 0,
 				});
 			}
 			else
@@ -284,7 +295,32 @@ namespace pr::physics
 				island.generation = std::max(island.generation, body.m_sleep.m_generation);
 			}
 
+			m_sleep_island_member_staging.push_back({gpu_id, body_idx});
 			dyn.sleep.island_id = gpu_id;
+		}
+
+		// Build the island member list from the members recorded by 'PackSleepIsland'.
+		void FinaliseSleepIslands()
+		{
+			// Give each island a contiguous range of the member list.
+			auto offset = 0u;
+			for (auto& island : m_sleep_islands)
+			{
+				island.member_offset = offset;
+				offset += island.body_count;
+			}
+
+			// Scatter the members into their island's range. 'body_count' is reused as the fill cursor, so it ends at its packed value.
+			m_sleep_island_members.resize(offset);
+			for (auto& island : m_sleep_islands)
+				island.body_count = 0;
+
+			for (auto [island_id, body_idx] : m_sleep_island_member_staging)
+			{
+				auto& island = m_sleep_islands[island_id];
+				m_sleep_island_members[island.member_offset + island.body_count] = body_idx;
+				island.body_count += 1;
+			}
 		}
 
 		// Convert frame-local GPU island ids back to persistent CPU ids before unpacking.

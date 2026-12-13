@@ -6,6 +6,7 @@
 #include "pr/hlsl/vector.hlsli"
 #include "pr/hlsl/spatial_algebra.hlsli"
 #include "src/compute/physics_types.hlsli"
+#include "physics/src/compute/shape_contact_feature.hlsli"
 #include "physics/src/compute/body_twist.hlsli"
 #include "pr/physics/surface/surface_sampling.hlsli"
 #include "pr/physics/terrain/landscape/baseline_surface.hlsli"
@@ -739,6 +740,7 @@ void CSWorldContacts(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 			float4 normal = float4(candidate.normal_depth.xyz, 0);
 			float depth = candidate.normal_depth.w;
 			contact.axis = mul(-normal, w2a);
+			contact.rolling_radius_a = ContactRollingRadius(shape, contact.axis.xyz);
 			contact.contact_point = mul(candidate.position + normal * (0.5f * depth), w2a);
 			contact.manifold[0] = contact.contact_point;
 			contact.b2a = w2a;

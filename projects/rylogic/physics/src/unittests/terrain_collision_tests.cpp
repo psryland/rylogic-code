@@ -85,6 +85,53 @@ namespace pr::physics::tests
 	// Verify that ordinary rigid contacts use the completed motion to decide whether a sleeper wakes.
 	PRUnitTestClass(RigidContactSleepTests)
 	{
+		// A near miss must not turn a sleeper's existing overlap into motion, but the same support must still carry a real impact.
+		PRUnitTestMethod(NearMissDoesNotReactivateRestingOverlap, Extended)
+		{
+			// The probe overlaps the sleeper's bounding box in two dimensions but is more than two radii from its centre.
+			auto shape = collision::ShapeSphere(1.0f);
+			auto sleeper = RigidBody(&shape, m4x4::Identity(), Inertia::Sphere(1.0f, 1));
+			auto support = RigidBody(&shape, m4x4::Translation(1.94f, 0, 0), Inertia::Infinite());
+			auto probe = RigidBody(&shape, m4x4::Translation(-1.5f, 1.5f, 0), Inertia::Sphere(1.0f, 1));
+			auto bodies = std::array{&sleeper, &support, &probe};
+			auto& gpu = SharedTestGpu();
+			auto engine = Engine(EngineConfig{.velocity_baumgarte = 0.2f, .selective_refresh_passes = 0}, &SharedTestShaderCache(), gpu, gpu.m_job.m_queue.get());
+			engine.Material(Material{.m_friction_static = 0, .m_elasticity_norm = 0});
+			sleeper.Sleep();
+			engine.UpdateSleepIslands(bodies);
+
+			// Observe the actual narrowphase pairs and transmitted impulse, not just the final sleep flag.
+			int supports = 0, hits = 0;
+			float support_impulse = 0;
+			auto subscription = engine.Collisions += [&](Engine&, std::span<RbContact const> contacts)
+			{
+				// Bodies are submitted in fixed order; only the sleeper can touch the support or probe.
+				for (auto const& c : contacts)
+				{
+					// Record both contacts separately so dropping the support row cannot pass the impact control.
+					if (c.m_objB == &support)
+					{
+						// Preserve the reported depth even when the solver has no new penetration to correct.
+						++supports;
+						PR_EXPECT(c.m_depth > 0.05f);
+						support_impulse += c.m_impulse.x;
+					}
+					else if (c.m_objB == &probe)
+						++hits;
+				}
+			};
+			engine.Step(1.0f / 60, bodies);
+			PR_EXPECT(supports == 1 && hits == 0 && support_impulse == 0);
+			PR_EXPECT(sleeper.Sleeping() && LengthSq(sleeper.O2W().pos - m4x4::Identity().pos) == 0.0f);
+
+			// Strike the sleeper against the same support. Both contacts must participate during this substep.
+			probe.O2W(m4x4::Translation(-1.99f, 0, 0));
+			probe.VelocityWS(v4::Zero(), v4(3, 0, 0, 0));
+			engine.Step(1.0f / 60, bodies);
+			PR_EXPECT(supports == 2 && hits == 1 && support_impulse > 1);
+			PR_EXPECT(!sleeper.Sleeping());
+		}
+
 		// A contact below the existing sleep threshold preserves rest; a faster impact transfers motion and wakes.
 		PRUnitTestMethod(ResolvedMotionControlsWake, Extended)
 		{

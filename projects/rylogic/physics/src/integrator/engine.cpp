@@ -1628,10 +1628,11 @@ namespace pr::physics
 			auto dyn = PackDynamics(*body, shape_id);
 			dyn.state_flags = static_cast<uint32_t>(SetBits(static_cast<ERigidBodyStateFlags>(dyn.state_flags), ERigidBodyStateFlags::Collided, false));
 			m_cache->CountMovingBody(*body);
-			m_cache->PackSleepIsland(*body, dyn);
+			m_cache->PackSleepIsland(*body, dyn, m_cache->BodyCount());
 			m_cache->AddBroadphaseSortSample(dyn);
 			m_cache->m_rb_dynamics.push_back(dyn);
 		}
+		m_cache->FinaliseSleepIslands();
 		m_cache->FinaliseBroadphaseSortAxis();
 		m_cache->FinaliseRigidBodyPack();
 	}
@@ -1640,7 +1641,7 @@ namespace pr::physics
 	void Engine::Upload(bool retain_frame_forces)
 	{
 		m_gpu_integrator->Upload(m_gpu->m_job, m_cache->m_rb_dynamics, retain_frame_forces);
-		m_gpu_sleep_manager->Upload(m_gpu->m_job, m_cache->m_sleep_islands);
+		m_gpu_sleep_manager->Upload(m_gpu->m_job, m_cache->m_sleep_islands, m_cache->m_sleep_island_members);
 
 		// Prepare world-surface plans and terrain timestamps against the packed shape indices.
 		if (m_gpu_world_contacts)
@@ -1723,7 +1724,8 @@ namespace pr::physics
 		auto body_count = m_cache->RigidBodyCount();
 		auto island_count = m_cache->SleepIslandCount();
 		auto bodies = m_gpu_integrator->Bodies();
-		m_gpu_sleep_manager->SleepWake(m_gpu->m_job, body_count, island_count, bodies);
+		auto aabb_box = m_gpu_integrator->AABBBoxes();
+		m_gpu_sleep_manager->SleepWake(m_gpu->m_job, body_count, island_count, bodies, aabb_box);
 	}
 
 	// Broadphase collision detection with optional connected-body pair suppression.

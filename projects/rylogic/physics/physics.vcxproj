@@ -283,6 +283,7 @@
     <None Include="src\compute\body_twist.hlsli" />
     <None Include="src\compute\constraint_algebra.hlsli" />
     <None Include="src\compute\gjk.hlsli" />
+    <None Include="src\compute\shape_contact_feature.hlsli" />
     <None Include="src\buoyancy\buoyancy_sampler.hlsli" />
   </ItemGroup>
   <ItemGroup>

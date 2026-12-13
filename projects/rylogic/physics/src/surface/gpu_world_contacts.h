@@ -114,7 +114,8 @@ namespace pr::physics
 		std::vector<uint32_t> m_page_blob;                // Page hash table and pool in the layout read by gpu_world_contacts.hlsl.
 		std::vector<Range> m_ranges;
 		std::vector<Instance> m_instances;
-		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Instances are pushed in body order.
+		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Each body's instances are consecutive.
+		std::vector<uint32_t> m_body_order;               // Order in which Upload emits bodies' instances: awake bodies first, then sleepers by island.
 		std::vector<Shape const*> m_sources;
 		std::vector<bool> m_planned;
 		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and sample request (see PlanFor).

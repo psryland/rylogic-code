@@ -153,6 +153,10 @@ static const int FEATURE_QUAD = 4;
 static const uint POLY_FACE_IGNORE_AXIS = 1 << 0;
 static const uint POLY_EDGE_IGNORE_AXES = 1 << 0;
 
+// Per-body sleep flags (GpuSleepData::flags):
+// 'Displaced' means position correction moved a sleeping body faster than the linear sleep threshold this step. The sleep pass treats it as motion.
+static const uint GpuBodySleepFlags_Displaced = 1 << 0;
+
 // Sleep island flags:
 static const uint GpuSleepIslandFlags_None = 0;
 static const uint GpuSleepIslandFlags_Valid = 1 << 0;
@@ -241,11 +245,14 @@ inline bool CollisionFilterPasses(uint layer_a, uint mask_a, uint layer_b, uint 
 
 struct GpuSleepIsland
 {
+	// World-space bounds of all members. A cheap conservative cull before the per-member tests.
 	BBox bbox_ws;
 	uint flags;
+
+	// The island's members are 'body_count' body indices starting at 'member_offset' in the frame's island member list.
 	uint body_count;
 	uint generation;
-	uint pad0;
+	uint member_offset;
 };
 struct GpuSleepIslandStats
 {
@@ -348,9 +355,10 @@ struct GpuResolveContact
 	int child_idx_b;        // Leaf index within body B's compound shape (0 for a single-shape body)
 	float approach_speed;   // Pre-solve normal relative speed at the centroid (negative = closing). Written by CSComputeCollisionTimes; drives restitution.
 	float bias_impulse;     // Accumulated normal Baumgarte bias impulse on B for this solve. It changes momentum but is never cached for warm starting.
-	int pad3;
+	float rolling_radius_a; // Radius of A's curved support feature in metres, or zero when tipping on a flat or sharp feature.
 	float4 friction_impulses[GpuContactMaxPoints]; // Per-point physical tangent accumulators for this solve; not replayed across contact frames.
-	float4 angular_impulse; // Accumulated rolling and spin resistance angular impulse on B (A gets the negative) for this solve, in body A space; not replayed.
+	float3 angular_impulse; // Accumulated rolling and spin resistance angular impulse on B (A gets the negative) for this solve, in body A space; not replayed.
+	float rolling_radius_b; // Same convention as A; a shapeless world endpoint contributes zero.
 };
 struct GpuWarmStartEntry
 {
