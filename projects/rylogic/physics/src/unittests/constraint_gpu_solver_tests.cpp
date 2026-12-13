@@ -944,7 +944,7 @@ namespace pr::physics::tests
 			m_upload.m_endpoints[2].break_force = 100.0f;
 			Check("threshold", false, {2});
 			++m_upload.m_endpoints[3].generation;
-			Check("generation", false, {3});
+			Check("generation", false, {3}, {3});
 			m_upload.m_endpoints[4].flags |= GpuConstraintEndpointFlags_CollideConnected;
 			Check("collision-flag", false, {4});
 			m_upload.m_endpoints[5].flags |= GpuConstraintEndpointFlags_ResetWarmStart;
@@ -970,10 +970,12 @@ namespace pr::physics::tests
 				}
 			}
 			Check("packed-reorder", true);
+
+			// New slot generations represent new occupants, so both warm starts and retained runtime must reset.
 			std::swap(m_upload.m_endpoints[0], m_upload.m_endpoints[3]);
 			++m_upload.m_endpoints[0].generation;
 			++m_upload.m_endpoints[3].generation;
-			Check("slot-reorder", true, {0, 3});
+			Check("slot-reorder", true, {0, 3}, {0, 3});
 			m_upload.m_endpoints[2].flags &= ~GpuConstraintEndpointFlags_Enabled;
 			Check("disabled", true, {2});
 			m_upload.m_endpoints[2].body_idx_a = 5;
