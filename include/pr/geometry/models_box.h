@@ -3,6 +3,7 @@
 //  Copyright (c) Rylogic Ltd 2013
 //********************************
 #pragma once
+#include "pr/container/vector.h"
 #include "pr/geometry/common.h"
 
 namespace pr::geometry
