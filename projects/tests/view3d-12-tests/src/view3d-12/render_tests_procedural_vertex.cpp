@@ -639,17 +639,27 @@ namespace render_tests
 		fixture.m_errors.clear();
 
 		// Regenerate asynchronously with new input and colour, then clear the caller's copy: the new triangle can only come from the copied input.
-		positions = {
-			api::Vec4{-25, -25, -10, 1},
-			api::Vec4{+25, -25, -10, 1},
-			api::Vec4{0, +25, -10, 1},
+		auto const regenerated_positions = std::array{
+			api::Vec4{-10, -10, -10, 1},
+			api::Vec4{+10, -10, -10, 1},
+			api::Vec4{0, +10, -10, 1},
 		};
+		positions.assign(regenerated_positions.begin(), regenerated_positions.end());
 		constants.m_colour = api::Vec4{1, 0, 0, 1};
 		View3D_ObjectGpuGenerate(object, compiled::generated_vertex_input, sizeof(compiled::generated_vertex_input), &constants, sizeof(constants), positions.data(), positions.size() * sizeof(api::Vec4), 64);
 		std::fill(positions.begin(), positions.end(), api::Vec4{});
 		fixture.CheckErrors();
 		Expect(fixture.Image(), 1, 0, 0);
 		fixture.CheckErrors();
+
+		// Read back every generated position so stale creation input cannot satisfy the colour-only rendering check.
+		auto const vertices = PhysicalVertices(fixture, object);
+		Require(vertices.size() == regenerated_positions.size(), "Regenerated vertex count changed");
+		for (auto i = 0; i != static_cast<int>(regenerated_positions.size()); ++i)
+		{
+			// The dispatch must use the replacement input, not the creation input or the caller's cleared copy.
+			Require(pr::All(vertices[i].m_vert == pr::To<pr::v4>(regenerated_positions[i])), "Regeneration reused stale input positions");
+		}
 		fixture.CheckDebugLayer();
 		std::cout << "PASS generated vertex input\n";
 	}
