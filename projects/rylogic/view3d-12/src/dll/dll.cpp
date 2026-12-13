@@ -2783,7 +2783,7 @@ VIEW3D_API view3d::Object __stdcall View3D_ObjectCreateU32(char const* name, vie
 }
 
 // Re-run a compute vertex generator in place over the generated vertex buffer of an existing object.
-VIEW3D_API void __stdcall View3D_ObjectGpuGenerate(view3d::Object object, void const* compute_bytecode, size_t compute_bytecode_size, void const* constants, size_t constants_size, int thread_group_size_x)
+VIEW3D_API void __stdcall View3D_ObjectGpuGenerate(view3d::Object object, void const* compute_bytecode, size_t compute_bytecode_size, void const* constants, size_t constants_size, void const* input, size_t input_size, int thread_group_size_x)
 {
 	try
 	{
@@ -2792,10 +2792,13 @@ VIEW3D_API void __stdcall View3D_ObjectGpuGenerate(view3d::Object object, void c
 		DllLockGuard;
 		if (compute_bytecode == nullptr || constants == nullptr)
 			throw std::invalid_argument("Vertex generator bytecode and constants are required");
+		if ((input == nullptr) != (input_size == 0))
+			throw std::invalid_argument("Vertex generator input must be null with zero size, or non-null with a nonzero size");
 
 		auto const bytecode = std::span(static_cast<uint8_t const*>(compute_bytecode), compute_bytecode_size);
 		auto const cbuf = std::span(static_cast<std::byte const*>(constants), constants_size);
-		Dll().ObjectGpuGenerate(object, bytecode, cbuf, thread_group_size_x);
+		auto const input_bytes = std::span(static_cast<std::byte const*>(input), input_size);
+		Dll().ObjectGpuGenerate(object, bytecode, cbuf, input_bytes, thread_group_size_x);
 	}
 	CatchAndReport(View3D_ObjectGpuGenerate, , );
 }

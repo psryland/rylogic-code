@@ -54,9 +54,9 @@ namespace pr::rdr12
 
 		// Record a caller-compiled vertex generator over every record of a UAV-capable canonical vertex buffer. The caller submits the work.
 		// The b0 constants are copied for the dispatch, and the u0 RWStructuredBuffer<View3DVertex> retains its previous contents, so shaders may update records in place.
-		// When 'input' is nonempty it is copied to a GPU buffer and bound as a root SRV at t0; otherwise the root signature has no t0.
-		// The returned input buffer must be kept alive until the GPU has completed the work. The buffer rests in the vertex-buffer state afterwards.
-		D3DPtr<ID3D12Resource> DispatchVertexGenerator(ResourceFactory& factory, VertexGenerators& generators, ID3D12Resource* vertex_buffer, int64_t vertex_count, std::span<uint8_t const> bytecode, std::span<std::byte const> constants, std::span<std::byte const> input, int thread_group_size_x)
+		// When 'input' is nonempty it is copied for the dispatch and bound as a root SRV at t0; otherwise the root signature has no t0.
+		// The buffer rests in the vertex-buffer state afterwards.
+		void DispatchVertexGenerator(ResourceFactory& factory, VertexGenerators& generators, ID3D12Resource* vertex_buffer, int64_t vertex_count, std::span<uint8_t const> bytecode, std::span<std::byte const> constants, std::span<std::byte const> input, int thread_group_size_x)
 		{
 			// Validate the dispatch contract before recording GPU work.
 			if (bytecode.empty())
@@ -75,19 +75,14 @@ namespace pr::rdr12
 			if (!AllSet(vertex_buffer->GetDesc().Flags, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
 				throw std::invalid_argument("Vertex generator requires a GPU-generated vertex buffer");
 
-			// Use the cached pipeline. The constants live in the factory's upload memory, which is recycled only after the GPU passes this work.
+			// Use the cached pipeline. The constants and input live in the factory's upload memory, which is recycled only after the GPU passes this work,
+			// so an asynchronous submission needs no other lifetime handling.
 			auto& pipeline = GetVertexGeneratorPipeline(generators, factory.d3d(), bytecode, !input.empty());
 			auto cbuf = factory.UploadBuffer().Alloc(s_cast<int>(constants.size()), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 			std::memcpy(cbuf.m_mem + cbuf.m_ofs, constants.data(), constants.size());
-
-			// Copy the input into a default-heap buffer. The caller keeps it alive until the dispatch completes.
-			D3DPtr<ID3D12Resource> input_buffer;
-			if (!input.empty())
-			{
-				auto input_desc = ResDesc::Buf(s_cast<int64_t>(input.size() / 4), 4, input, 4)
-					.def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				input_buffer = factory.CreateResource(input_desc, "Vertex generator input");
-			}
+			auto const input_alloc = !input.empty() ? std::optional(factory.UploadBuffer().Alloc(s_cast<int64_t>(input.size()), 16)) : std::nullopt;
+			if (input_alloc)
+				std::memcpy(input_alloc->m_mem + input_alloc->m_ofs, input.data(), input.size());
 
 			// Expose the buffer for writing. Earlier frames that draw from it were submitted to the same queue, so they complete first.
 			auto& command_list = factory.CmdList();
@@ -99,15 +94,14 @@ namespace pr::rdr12
 			command_list.SetComputeRootSignature(pipeline.m_root_signature.get());
 			command_list.SetComputeRootConstantBufferView(0, cbuf);
 			command_list.SetComputeRootUnorderedAccessView(1, vertex_buffer);
-			if (input_buffer != nullptr)
-				command_list.SetComputeRootShaderResourceView(2, input_buffer);
+			if (input_alloc)
+				command_list.SetComputeRootShaderResourceView(2, *input_alloc);
 			command_list.Dispatch(s_cast<UINT>(group_count), 1, 1);
 
 			// Make all generated records visible to the input assembler and retain that as the resting state.
 			barriers.Transition(vertex_buffer, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
 			barriers.Commit();
 			compute::DefaultResState(vertex_buffer, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-			return input_buffer;
 		}
 
 		// Temporarily detach an object from exactly the windows that currently contain it.
@@ -596,11 +590,11 @@ namespace pr::rdr12
 			model->CreateNugget(factory, nugget);
 		}
 
-		// Fill every canonical vertex exactly once before publishing the model. Waiting here keeps the input buffer alive until the GPU has read it.
+		// Fill every canonical vertex exactly once, and wait so the model is complete before it is published.
 		auto const bytecode = std::span(static_cast<uint8_t const*>(options.m_compute_bytecode), options.m_compute_bytecode_size);
 		auto const constants = std::span(static_cast<std::byte const*>(options.m_constants), options.m_constants_size);
 		auto const input = std::span(static_cast<std::byte const*>(options.m_input), options.m_input_size);
-		auto input_buffer = DispatchVertexGenerator(factory, m_vertex_generators, vertex_buffer.get(), vertex_count, bytecode, constants, input, options.m_thread_group_size_x);
+		DispatchVertexGenerator(factory, m_vertex_generators, vertex_buffer.get(), vertex_count, bytecode, constants, input, options.m_thread_group_size_x);
 		factory.Wait(factory.FlushToGpu(EGpuFlush::Async));
 
 		// Publish an ordinary object only after the generated buffer is complete.
@@ -613,7 +607,7 @@ namespace pr::rdr12
 	}
 
 	// Re-run a vertex generator over the existing generated vertex buffer of 'object'.
-	void Context::ObjectGpuGenerate(ldraw::LdrObject* object, std::span<uint8_t const> bytecode, std::span<std::byte const> constants, int thread_group_size_x)
+	void Context::ObjectGpuGenerate(ldraw::LdrObject* object, std::span<uint8_t const> bytecode, std::span<std::byte const> constants, std::span<std::byte const> input, int thread_group_size_x)
 	{
 		// Only the object's own model is updated; children keep their own geometry.
 		auto& model = object->m_model;
@@ -621,9 +615,9 @@ namespace pr::rdr12
 			throw std::invalid_argument("Object has no model to regenerate");
 
 		// Record into the retained factory and submit without waiting. Graphics queue order makes earlier frames finish reading the
-		// buffer before the dispatch writes it, and later frames draw the new vertices. The factory recycles the constants memory once the GPU passes it.
+		// buffer before the dispatch writes it, and later frames draw the new vertices. The factory recycles the constants and input memory once the GPU passes it.
 		auto& factory = UpdateFactory();
-		DispatchVertexGenerator(factory, m_vertex_generators, model->m_vb.get(), model->m_vcount, bytecode, constants, {}, thread_group_size_x);
+		DispatchVertexGenerator(factory, m_vertex_generators, model->m_vb.get(), model->m_vcount, bytecode, constants, input, thread_group_size_x);
 		factory.FlushToGpu(EGpuFlush::Async);
 
 		// Caches keyed on the model revision (e.g. shadow maps) and structures built from the previous vertex contents are now stale.
