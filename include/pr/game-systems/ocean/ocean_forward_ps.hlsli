@@ -12,7 +12,7 @@
 //   float OceanShoreHeight(float2 world_xy, uint4 shore_source[3])
 // It returns the ground height (m) below 'world_xy', or NaN where none is known. 'shore_source' is OceanConstants.shore_source, which the
 // caller sets with the ocean's shore source. The source may read its own resources, such as a buffer in VIEW3D_PROCEDURAL_BUFFER1_REGISTER.
-// This file expands the forward pixel entry points 'PSWaterOpaque...' and 'PSWater...'. Both discard pixels inside the ocean's water exclusion volumes
+// This file expands the forward pixel entry points 'PSWater...'. They discard pixels inside the ocean's water exclusion volumes
 // (see OceanWaterExcluded), so a wrapping shader that calls RippleShade or WaterShade inherits the exclusions.
 //
 // All foam is one foam texture, revealed by a foam amount in [0, 1]. The texture's alpha channel is a foam pattern in which the values are spread
@@ -425,7 +425,7 @@ void ApplyRainRings(inout PSIn In, float footprint)
 	In.ws_norm = float4(normalize(normal - tilt), 0.0f);
 }
 
-// Shade the opaque curtain at the domain wall: the stock shading with the ripples, and no foam or lip.
+// Shade the water with the stock shading and the ripples, and no foam or lip.
 float4 RippleShade(inout PSIn In, bool is_front_face)
 {
 	// No water is drawn inside water exclusion volumes.
@@ -549,7 +549,5 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	return Darken(ForwardShade(In, is_front_face).diff, darkness);
 }
 
-// The opaque entry points draw the curtain at the domain wall, where there is no opaque depth to measure the water against. The alpha entry points
-// draw the transparent surface.
-VIEW3D_FORWARD_PIXEL_ENTRY_POINTS(WaterOpaque, RippleShade)
+// The water is drawn only by the alpha entry points; the opaque entry points exist because a procedural forward family needs them.
 VIEW3D_FORWARD_PIXEL_ENTRY_POINTS(Water, WaterShade)

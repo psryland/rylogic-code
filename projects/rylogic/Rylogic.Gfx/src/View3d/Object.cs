@@ -794,6 +794,31 @@ namespace Rylogic.Gfx
 			}
 
 			/// <summary>
+			/// Replace the shader overlays for 'step' in this object's instance material override with 'shader'. Only this object changes, as for
+			/// MaterialOverrideNormalMapSet. A procedural shader must be created for 'step' and may only replace the PBR forward pixel shaders.
+			/// Buffered models, including GPU-generated vertex buffers, are supported. ProceduralVertexId models are rejected without changing their material.
+			/// ProceduralConstantsSet and the other procedural setters on this object also reach the shader.
+			/// </summary>
+			public void MaterialOverrideShaderSet(ERenderStep step, IntPtr shader, string? name = null, int index = 0)
+			{
+				// The override holds its own reference to the shader.
+				if (shader == IntPtr.Zero)
+					throw new ArgumentNullException(nameof(shader), "Use MaterialOverrideShaderClear to remove the shader");
+
+				View3D_ObjectMaterialOverrideShaderSet(Handle, step, shader, name, index);
+			}
+
+			/// <summary>
+			/// Remove the shader overlays for 'step' from this object's instance material override. Only this object changes.
+			/// The vertex-source restrictions of MaterialOverrideShaderSet also apply.
+			/// </summary>
+			public void MaterialOverrideShaderClear(ERenderStep step, string? name = null, int index = 0)
+			{
+				// A null shader removes the step's overlays.
+				View3D_ObjectMaterialOverrideShaderSet(Handle, step, IntPtr.Zero, name, index);
+			}
+
+			/// <summary>
 			/// Assign a tint mask to a selected nugget, promoting it to a PBR material if needed. The mask uses the nugget's first texture coordinate.
 			/// Red is a linear weight: 1 = the object and population instance tint colours the base colour, 0 = the base colour is kept.
 			/// The tint alpha still applies everywhere. The nugget tint (material base colour) is not masked.

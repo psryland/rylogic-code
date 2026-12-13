@@ -3,6 +3,48 @@
 
 namespace render_tests
 {
+	// Preserve child-local transforms under a valid zero-scale mesh parent, including intervening non-mesh nodes.
+	void GltfSingularParentTests()
+	{
+		// Copy the mesh tree before the reader releases its source data.
+		struct Output : pr::geometry::gltf::IReadOutput
+		{
+			std::vector<pr::geometry::gltf::MeshTree> m_tree;
+
+			// Retain transforms and depths for independent comparison with the authored local path.
+			void CreateModel(std::span<pr::geometry::gltf::MeshTree const> tree) override
+			{
+				// Names are source views and are not used after the scene is released.
+				m_tree.assign(tree.begin(), tree.end());
+			}
+		} output;
+
+		// A non-mesh root and intermediate node surround two instances of one valid triangle mesh.
+		auto source = std::istringstream(R"({
+			"asset":{"version":"2.0"},
+			"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+			"bufferViews":[{"buffer":0,"byteLength":36}],
+			"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],
+			"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+			"nodes":[
+				{"translation":[10,20,30],"children":[1]},
+				{"mesh":0,"translation":[7,8,9],"scale":[0,2,3],"children":[2]},
+				{"translation":[4,5,6],"scale":[2,3,4],"children":[3]},
+				{"mesh":0,"translation":[1,2,3]}
+			],
+			"scenes":[{"nodes":[0]}],"scene":0
+		})");
+		auto scene = pr::geometry::gltf::Scene(source);
+		scene.Read(output, {});
+
+		// The child's path excludes its singular mesh parent, while the root includes the unlisted world ancestor.
+		Require(output.m_tree.size() == 2 && output.m_tree[0].m_level == 0 && output.m_tree[1].m_level == 1, "glTF mesh hierarchy depths changed");
+		auto root = pr::m4x4{{0,0,0,0}, {0,2,0,0}, {0,0,3,0}, {17,28,39,1}};
+		auto child = pr::m4x4{{2,0,0,0}, {0,3,0,0}, {0,0,4,0}, {6,11,18,1}};
+		Require(FEql(output.m_tree[0].m_o2p, root), "glTF root omitted its non-mesh ancestor transform");
+		Require(FEql(output.m_tree[1].m_o2p, child), "glTF child transform depended on its singular mesh parent");
+	}
+
 	// Verify authored BC4 blocks on the GPU and skipped DDS levels across array slices on the CPU.
 	void AuthoredBlockMipTests()
 	{
@@ -219,6 +261,12 @@ namespace render_tests
 
 namespace pr::unittests::view3d12
 {
+	PRUnitTest(View3d12_GltfSingularParent, Quick)
+	{
+		// Exercise the glTF reader through its public dynamic-library boundary.
+		render_tests::GltfSingularParentTests();
+	}
+
 	PRUnitTest(View3d12_AuthoredBlockMips, Extended | Serial)
 	{
 		// Require the public upload and authored subresource selection to agree.

@@ -41,10 +41,6 @@ static const uint OceanFlagFoam = 4;
 // Draw the ripple strength as colour instead of the shaded water: blue for calm, green for a fresh breeze (8 m/s), and red for twice its roughness or more.
 static const uint OceanFlagShowRippleStrength = 8;
 
-// Number of quads in the opaque curtain that closes the water against the domain wall, from the wave surface down to the domain floor.
-// Curtain vertex IDs follow the lattice's, as top and bottom pairs ordered anticlockwise from above.
-static const uint OceanCurtainSegments = 8192;
-
 // The exclusion volume selection bit that hides the drawn water. No water is drawn inside a volume whose mask has this bit (see
 // pr/geometry/exclusion_volumes.hlsli for the meaning of the mask).
 static const uint OceanExclusionMaskWater = 2;
@@ -65,7 +61,7 @@ struct OceanConstants
 {
 	float4 camera_time;     // Camera world position (xyz) and the wave clock in seconds (w).
 	float4 level_radii;     // Still-water level, domain radius, mesh outer radius, and the radius beyond which the surface is flat.
-	float4 mesh;            // Minimum vertex spacing (m), radial warp power, breaking height/depth ratio, and the domain floor height (m) where the curtain ends.
+	float4 mesh;            // Minimum vertex spacing (m), radial warp power, and breaking height/depth ratio. w is unused.
 	uint4 layout;           // Lattice vertices per side, OceanFlag* bits, wave element count, and the bathymetry byte offset.
 	float4 bathymetry;      // Bathymetry grid origin (xy) and node spacing (z).
 	uint4 bathymetry_dims;  // Bathymetry node counts along x and y.
@@ -141,9 +137,8 @@ odr float OceanRingSpacing(float unit_radius, float central_extent, float outer_
 	return (central_extent + (outer_radius - central_extent) * warp_power * pow(max(unit_radius, 1.0e-6f), warp_power - 1.0f)) / half_cells;
 }
 
-// Return the ring spacing (m) at 'distance' metres from the camera. Rings beyond the outer radius take the outermost ring's spacing.
-// Points on the domain wall use this, so they get the same waves whether they are on the curtain or on the surface's edge.
-odr float OceanSpacingAtDistance(float distance, float central_extent, float outer_radius, float warp_power, float half_cells)
+// Return the unit radius of the ring at 'distance' metres from the camera. Distances beyond the outer radius give the outermost ring, 1.
+odr float OceanUnitRadiusAtDistance(float distance, float central_extent, float outer_radius, float warp_power)
 {
 	// The ring radius grows steadily with the unit radius, so halving the bracket each step finds the ring at 'distance'.
 	float lo = 0.0f;
@@ -157,7 +152,16 @@ odr float OceanSpacingAtDistance(float distance, float central_extent, float out
 		else
 			hi = mid;
 	}
-	return OceanRingSpacing(0.5f * (lo + hi), central_extent, outer_radius, warp_power, half_cells);
+	return 0.5f * (lo + hi);
+}
+
+// Return the ring spacing (m) at 'distance' metres from the camera. Rings beyond the outer radius take the outermost ring's spacing.
+// Surface vertices collapsed onto the domain wall use this, so neighbouring wall vertices get the same waves.
+odr float OceanSpacingAtDistance(float distance, float central_extent, float outer_radius, float warp_power, float half_cells)
+{
+	// Find the ring at 'distance' and use its spacing.
+	float unit_radius = OceanUnitRadiusAtDistance(distance, central_extent, outer_radius, warp_power);
+	return OceanRingSpacing(unit_radius, central_extent, outer_radius, warp_power, half_cells);
 }
 
 // Return the wave weight at 'radius' metres from the camera. Waves fade out over the last 30% of the wave radius, so the far surface is flat.

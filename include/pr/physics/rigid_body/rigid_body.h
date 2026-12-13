@@ -229,6 +229,10 @@ namespace pr::physics
 		bool NeverSleep() const;
 		void NeverSleep(bool never_sleep);
 
+		// True if the body takes no buoyancy or drag from the water, and the water never wakes it. Changing it wakes the body.
+		bool IgnoreWater() const;
+		void IgnoreWater(bool ignore_water);
+
 		// Get/Set the collision filter. Two bodies collide only when each is in a layer that the other's mask accepts; world surfaces use the
 		// engine's world filter in the same way. The default is layer 1 with a mask of all layers. Changing the filter wakes the body.
 		uint32_t CollisionLayer() const;

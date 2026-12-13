@@ -365,6 +365,9 @@ namespace pr::physics
 		Enabled = 1U << 0,
 		Sleeping = 1U << 1,
 		NeverSleep = 1U << 2,
+
+		// The body takes no buoyancy or drag from the water, and the water never wakes it.
+		IgnoreWater = 1U << 3,
 	};
 
 	enum class ECommand : std::int32_t

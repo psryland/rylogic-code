@@ -662,10 +662,10 @@ namespace pr::physics
 			return bottom < field.MaxHeight(lo, hi) + swept_above && top > field.MinHeight(lo, hi) - swept_below;
 		};
 
-		// Only sleeping dynamic bodies need testing; awake bodies are handled by hull selection.
+		// Only sleeping dynamic bodies need testing; awake bodies are handled by hull selection. Bodies that ignore water are never woken by it.
 		for (auto body : bodies)
 		{
-			if (!body->Sleeping() || body->InvMass() == 0.0f || !body->HasShape())
+			if (!body->Sleeping() || body->InvMass() == 0.0f || !body->HasShape() || body->IgnoreWater())
 				continue;
 			if (in_band(body->BBoxWS()))
 				body->Wake();
@@ -697,8 +697,8 @@ namespace pr::physics
 	// Make the water hull of a rigid body.
 	bool GpuWater::MakeHull(RigidBody const& body, int step_index, Hull& hull)
 	{
-		// Static bodies do not move, and sleeping bodies are woken by WakeInSurfaceBand when the water can reach them.
-		if (body.InvMass() == 0.0f || body.Sleeping() || !body.HasShape())
+		// Static bodies do not move, sleeping bodies are woken by WakeInSurfaceBand when the water can reach them, and some bodies ignore water.
+		if (body.InvMass() == 0.0f || body.Sleeping() || !body.HasShape() || body.IgnoreWater())
 			return false;
 
 		// The centre of mass moves at the linear momentum over the mass, which avoids forming the world-space inverse inertia.

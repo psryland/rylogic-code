@@ -6649,10 +6649,15 @@ namespace pr::rdr12::ldraw
 		obj->m_additive = existing->m_additive;
 		obj->m_shadow_model = existing->m_shadow_model;
 
-		// Recursively create instances of the child objects
+		// Recursively create instances of the child objects. Children keep their position relative to their parent;
+		// the root's transform belongs to the caller of this function.
 		for (auto& child : existing->m_child)
-			obj->m_child.push_back(CreateInstance(child.get()));
-
+		{
+			auto inst = CreateInstance(child.get());
+			inst->m_parent = obj.get();
+			inst->m_o2p = child->m_o2p;
+			obj->m_child.push_back(inst);
+		}
 		return obj;
 	}
 

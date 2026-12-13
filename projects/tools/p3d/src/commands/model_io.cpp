@@ -515,6 +515,15 @@ namespace
 		};
 		std::unordered_map<uint32_t, SkeletonRef> m_skeletons;
 
+		// The mesh node hierarchy in depth-first order (see 'gltf::MeshTree')
+		struct TreeNode
+		{
+			m4x4 m_o2p;
+			uint32_t m_mesh_id;
+			int m_level;
+		};
+		std::vector<TreeNode> m_tree;
+
 		GltfToP3d(p3d::File& out, path source_dir, path texture_dir)
 			:m_p3d(out)
 			,m_images(std::move(source_dir), std::move(texture_dir))
@@ -522,6 +531,7 @@ namespace
 			,m_mat_ids()
 			,m_skins()
 			,m_skeletons()
+			,m_tree()
 		{}
 
 		// Return the p3d id for a glTF material, adding the material to the scene the first time it is seen.
@@ -626,24 +636,45 @@ namespace
 			}
 		}
 
-		// Apply the node transforms from the scene graph to the meshes they instance.
+		// Record the mesh node hierarchy. The meshes are nested by 'BuildHierarchy' once the skins have been resolved.
 		void CreateModel(std::span<gltf::MeshTree const> mesh_tree) override
 		{
-			// Node transforms are relative to the parent node, so accumulate down the hierarchy
-			// using the level of each node to know which parent it belongs to.
-			pr::vector<m4x4> parent = { m4x4::Identity() };
+			// The names are views into the reader's data, so copy what is needed
+			m_tree.clear();
 			for (auto const& node : mesh_tree)
+				m_tree.push_back(TreeNode{ .m_o2p = node.m_o2p, .m_mesh_id = node.m_mesh_id, .m_level = node.m_level });
+		}
+
+		// Replace the flat list of created meshes with one mesh per node instance, nested like the glTF mesh nodes.
+		// A mesh used by several nodes is copied for each. Meshes used by no node are not part of the scene and are dropped.
+		void BuildHierarchy()
+		{
+			// Without a node hierarchy the meshes stay as roots with identity transforms
+			if (m_tree.empty())
+				return;
+
+			// Take the meshes, which are indexed by 'm_mesh_index', and build the nested meshes from the depth-first node list
+			auto flat = std::move(m_p3d.m_scene.m_meshes);
+			auto i = size_t(0);
+			m_p3d.m_scene.m_meshes = BuildLevel(flat, i, 0);
+			if (i != m_tree.size())
+				throw std::runtime_error("The glTF mesh hierarchy is not in depth-first order");
+		}
+
+		// Build the meshes for the consecutive nodes at 'level' starting at 'm_tree[i]', advancing 'i' past them and their descendants.
+		p3d::MeshCont BuildLevel(p3d::MeshCont const& flat, size_t& i, int level) const
+		{
+			// Each node's descendants immediately follow it at deeper levels
+			p3d::MeshCont meshes;
+			while (i != m_tree.size() && m_tree[i].m_level == level)
 			{
-				auto level = s_cast<size_t>(node.m_level);
-				parent.resize(level + 1, m4x4::Identity());
-
-				auto n2r = parent[level] * node.m_o2p;
-				parent.push_back(n2r);
-
-				auto it = m_mesh_index.find(node.m_mesh_id);
-				if (it != m_mesh_index.end())
-					m_p3d.m_scene.m_meshes[it->second].m_o2p = n2r;
+				auto const& node = m_tree[i++];
+				auto mesh = flat[m_mesh_index.at(node.m_mesh_id)];
+				mesh.m_o2p = node.m_o2p;
+				mesh.m_children = BuildLevel(flat, i, level + 1);
+				meshes.push_back(std::move(mesh));
 			}
+			return meshes;
 		}
 
 		// Convert a glTF skeleton into a p3d skeleton
@@ -720,6 +751,7 @@ std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath,
 	GltfToP3d out(p3d, filepath.parent_path(), texture_dir);
 	scene.Read(out, opts);
 	out.ResolveSkins();
+	out.BuildHierarchy();
 
 	return std::make_unique<p3d::File>(std::move(p3d));
 }

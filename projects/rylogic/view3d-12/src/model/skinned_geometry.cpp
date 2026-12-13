@@ -71,6 +71,7 @@ namespace pr::rdr12
 		: m_rdr(rdr)
 		, m_model_deleted(rdr.store().ModelDeleted += std::bind(&SkinnedGeometryCache::OnModelDeleted, this, _1, _2))
 		, m_cache()
+		, m_frame()
 		, m_signature()
 		, m_pso()
 		, m_mutex()
@@ -127,6 +128,7 @@ namespace pr::rdr12
 		auto key = Key{ &model, pose.get() };
 		auto [iter, added] = m_cache.try_emplace(key);
 		auto& entry = iter->second;
+		entry.m_last_used = m_frame;
 
 		// If the entry is new, or the vertex count has changed (e.g. because the model's geometry was updated), create a new entry.
 		if (added || entry.m_vcount != model.m_vcount)
@@ -219,6 +221,25 @@ namespace pr::rdr12
 		for (auto iter = begin(m_cache); iter != end(m_cache); )
 		{
 			if (iter->first.m_model != &model)
+			{
+				++iter;
+				continue;
+			}
+
+			ReleaseEntry(iter->second);
+			iter = m_cache.erase(iter);
+		}
+	}
+
+	// Start a new frame: release the pairs that have not been drawn for 'EvictAfterFrames' frames.
+	void SkinnedGeometryCache::NewFrame()
+	{
+		// Released buffers are deferred until the GPU has finished with them, so a pair drawn in a frame still in flight stays valid.
+		std::lock_guard lock(m_mutex);
+		++m_frame;
+		for (auto iter = begin(m_cache); iter != end(m_cache); )
+		{
+			if (m_frame - iter->second.m_last_used <= EvictAfterFrames)
 			{
 				++iter;
 				continue;

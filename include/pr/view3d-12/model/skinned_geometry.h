@@ -11,8 +11,14 @@ namespace pr::rdr12
 	struct PoseUpdatedArgs;
 
 	// Shared GPU-computed current-pose vertex buffers for skinned models.
+	// Each model/pose pair that is drawn gets a vertex buffer as large as the model's own. Pairs that have not been drawn for 'EvictAfterFrames' frames,
+	// counted over every window, are released, so the memory used follows the skinned instances that are being drawn rather than every instance that
+	// ever was. A released pair is created and skinned again when it is next drawn.
 	struct SkinnedGeometryCache
 	{
+		// The number of frames, over every window, that a pair may go undrawn before its vertex buffer is released
+		static constexpr int64_t EvictAfterFrames = 120;
+
 	private:
 
 		using GfxCmdList = ::pr::compute::GfxCmdList;
@@ -39,6 +45,7 @@ namespace pr::rdr12
 			uint64_t m_pose_revision;
 			uint64_t m_bbox_revision;
 			int64_t m_vcount;
+			int64_t m_last_used;
 		};
 		struct CBufSkinning
 		{
@@ -63,6 +70,7 @@ namespace pr::rdr12
 		Renderer& m_rdr;
 		AutoSub m_model_deleted;
 		std::unordered_map<Key, Entry, KeyHash> m_cache;
+		int64_t m_frame;
 		D3DPtr<ID3D12RootSignature> m_signature;
 		D3DPtr<ID3D12PipelineState> m_pso;
 		mutable std::mutex m_mutex;
@@ -94,6 +102,9 @@ namespace pr::rdr12
 
 		// Remove cached geometry for 'model' because its rest-pose geometry or skinning data has changed.
 		void Invalidate(Model const& model);
+
+		// Start a new frame: release the pairs that have not been drawn for 'EvictAfterFrames' frames. Call once at the start of each window's frame.
+		void NewFrame();
 
 	private:
 

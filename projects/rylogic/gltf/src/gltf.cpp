@@ -104,12 +104,6 @@ namespace pr
 		cgltf_node_transform_local(node, mat);
 		return ToM4x4(mat);
 	}
-	inline m4x4 NodeWorldTransform(cgltf_node const* node)
-	{
-		cgltf_float mat[16];
-		cgltf_node_transform_world(node, mat);
-		return ToM4x4(mat);
-	}
 	inline geometry::ETopo ToETopo(cgltf_primitive_type type)
 	{
 		using namespace pr::geometry;
@@ -603,25 +597,43 @@ namespace pr::geometry::gltf
 			vector<MeshTree> mesh_tree;
 			mesh_tree.reserve(m_data.nodes_count);
 
+			// Only nodes that instance a read mesh appear in the tree. Other nodes contribute only their transforms.
+			auto is_mesh_node = [this](cgltf_node const* node)
+			{
+				return node->mesh != nullptr && (!m_opts.m_mesh_filter || m_opts.m_mesh_filter(std::string_view(node->name ? node->name : "")));
+			};
+
 			for (cgltf_size ni = 0; ni != scene->nodes_count; ++ni)
 			{
 				Progress(1LL + ni, scene->nodes_count, "Reading models...");
-				WalkHierarchy(scene->nodes[ni], 0, [this, &mesh_tree](cgltf_node const* node, int level) -> bool
+				WalkHierarchy(scene->nodes[ni], 0, [this, &mesh_tree, &is_mesh_node](cgltf_node const* node, int) -> bool
 				{
-					if (node->mesh == nullptr)
-						return true; // continue walking children
-
-					auto name = std::string_view(node->name ? node->name : "");
-					if (m_opts.m_mesh_filter && !m_opts.m_mesh_filter(name))
+					// Non-mesh nodes are skipped, but their children are still walked
+					if (!is_mesh_node(node))
 						return true;
 
-					auto mesh_id = MeshIndex(m_data, node->mesh);
-					auto o2p = level == 0 ? NodeWorldTransform(node) : NodeLocalTransform(node);
+					// Find the nearest mesh node ancestor and the depth of this node among mesh nodes. Intermediate nodes without
+					// meshes are folded into the transform, so 'm_o2p' is relative to the mesh parent, as 'MeshTree' requires.
+					auto level = 0;
+					cgltf_node const* mesh_parent = nullptr;
+					for (auto p = node->parent; p != nullptr; p = p->parent)
+					{
+						if (!is_mesh_node(p)) continue;
+						if (mesh_parent == nullptr) mesh_parent = p;
+						++level;
+					}
+					// Compose only the local path to the mesh parent; its world transform can be singular for a valid zero scale.
+					auto o2p = NodeLocalTransform(node);
+					for (auto p = node->parent; p != mesh_parent; p = p->parent)
+					{
+						// Intermediate non-mesh nodes contribute their transforms without including the mesh parent's own transform.
+						o2p = NodeLocalTransform(p) * o2p;
+					}
 
 					mesh_tree.push_back(MeshTree{
 						.m_o2p = o2p,
-						.m_name = name,
-						.m_mesh_id = mesh_id,
+						.m_name = std::string_view(node->name ? node->name : ""),
+						.m_mesh_id = MeshIndex(m_data, node->mesh),
 						.m_level = level,
 					});
 					return true;

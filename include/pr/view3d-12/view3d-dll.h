@@ -1187,10 +1187,6 @@ namespace pr
 			// Half the vertical extent of the culling bounds, about z = 0. It must cover every water level plus the highest wave.
 			double m_half_height_m;
 
-			// Height of the domain floor. An opaque curtain hangs from the surface's edge down to this height, so the water meets the domain wall
-			// without showing what lies beyond it.
-			double m_floor_height_m;
-
 			// The detail map baked by View3D_OceanDetailMapBake: OceanDetailMapSize x OceanDetailMapSize RGBA8 pixels, row-major. Required.
 			uint32_t const* m_detail_map;
 
@@ -2305,9 +2301,11 @@ extern "C"
 	VIEW3D_API pr::view3d::Object __stdcall View3D_ObjectCreateU32(char const* name, pr::view3d::Colour colour, int vcount, int icount, int ncount, pr::view3d::Vertex const* verts, UINT32 const* indices, pr::view3d::Nugget const* nuggets, pr::view3d::ObjectCreateOptions const& options, GUID const& context_id);
 
 	// Re-run a compute vertex generator over the vertex buffer of an object created with EVertexSource::GpuGeneratedBuffer (the object's own model only).
-	// Uses the same b0/u0 contract as creation. u0 holds the current vertices, so the shader may update records in place.
+	// Uses the same b0/u0 contract as creation, plus an optional t0 input: when 'input' is non-null it holds 'input_size' bytes (a nonzero multiple of 4)
+	// that are copied for the dispatch and bound as a StructuredBuffer/ByteAddressBuffer SRV at t0. Pass null and 0 for a generator without t0.
+	// u0 holds the current vertices, so the shader may update records in place.
 	// The work is submitted to the graphics queue without waiting, so later rendering and readbacks on that queue see the new vertices.
-	VIEW3D_API void __stdcall View3D_ObjectGpuGenerate(pr::view3d::Object object, void const* compute_bytecode, size_t compute_bytecode_size, void const* constants, size_t constants_size, int thread_group_size_x);
+	VIEW3D_API void __stdcall View3D_ObjectGpuGenerate(pr::view3d::Object object, void const* compute_bytecode, size_t compute_bytecode_size, void const* constants, size_t constants_size, void const* input, size_t input_size, int thread_group_size_x);
 
 	// Replace the ProceduralBinding::ConstantsSize constants of every procedural shader on the object's own nuggets. Later frames use the new values.
 	// Shaders are shared by reference, so other objects that use the same shader handles also see the change.
@@ -2855,6 +2853,13 @@ extern "C"
 	// starts as a PBR copy of nugget 'index's material. The override replaces the material of every nugget of the object's model, and population
 	// prototypes created from the object use it too.
 	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideNormalMapSet(pr::view3d::Object object, pr::view3d::Texture tex, pr::view3d::Sampler sam, pr::view3d::ENormalMapSpace space, float scale, char const* name, int index);
+
+	// Replace the shader overlays for 'step' in an object's instance material override with 'shader', or remove them when 'shader' is null.
+	// The override is created and shared as described for View3D_ObjectMaterialOverrideNormalMapSet. A procedural shader must be created for 'step'
+	// and may only replace the PBR forward pixel shaders. Buffered models, including GPU-generated vertex buffers, are supported.
+	// ProceduralVertexId models are rejected before their material changes. View3D_ObjectProceduralConstantsSet and the other procedural
+	// setters on the object also reach this shader.
+	VIEW3D_API void __stdcall View3D_ObjectMaterialOverrideShaderSet(pr::view3d::Object object, pr::view3d::ERenderStep step, pr::view3d::Shader shader, char const* name, int index);
 
 	// Set or remove the tint mask of a nugget, promoting the nugget to a PBR material if needed. The mask is sampled with the nugget's first
 	// texture coordinate. Its red channel is a linear weight that limits where the tint colours the surface: 1 = the base colour is multiplied

@@ -348,7 +348,7 @@ namespace pr::physics
 
 		// Resting bodies must re-evaluate their support against the new water.
 		m_water_active = water.has_value();
-		m_world_surfaces_changed = m_world_surfaces_changed || changed;
+		m_water_surfaces_changed = m_water_surfaces_changed || changed;
 	}
 	WaterConfig const* Engine::Water() const
 	{
@@ -388,7 +388,7 @@ namespace pr::physics
 
 		// A change of the static water can remove or restore the support of any resting body, as for a water replacement.
 		AssignWaterExclusions(m_water_exclusions_static, volumes);
-		m_world_surfaces_changed = true;
+		m_water_surfaces_changed = true;
 	}
 
 	// Replace the dynamic water exclusion volumes.
@@ -468,8 +468,10 @@ namespace pr::physics
 		// Only sleeping dynamic shaped bodies can change their water response.
 		for (auto body : bodies)
 		{
-			if (!body->Sleeping() || body->InvMass() == 0.0f || !body->HasShape())
+			// A water-only change cannot affect a body that ignores water.
+			if (!body->Sleeping() || body->InvMass() == 0.0f || !body->HasShape() || body->IgnoreWater())
 				continue;
+
 			if (overlaps(body->BBoxWS()))
 				body->Wake();
 		}
@@ -940,11 +942,15 @@ namespace pr::physics
 		m_last_feature_stats = {};
 		m_pending_step.Begin(input.m_bodies, input.m_articulations, input.m_constraints, dt, input.m_elapsed_seconds, m_config.sleeping_enabled);
 		m_pending_step.m_buffers->pix_time_s = input.m_time_s;
-		if (m_world_surfaces_changed && (!input.m_bodies.empty() || !input.m_articulations.empty()))
+		if ((m_world_surfaces_changed || m_water_surfaces_changed) && (!input.m_bodies.empty() || !input.m_articulations.empty()))
 		{
-			// Changing the static environment invalidates resting support, but ordinary frames preserve sleep timers.
+			// Terrain and boundaries affect every body; water-only changes affect only bodies that respond to water.
 			for (auto body : input.m_bodies)
-				body->Wake();
+			{
+				// Preserve sleep for bodies that are unaffected by the changed support.
+				if (m_world_surfaces_changed || !body->IgnoreWater())
+					body->Wake();
+			}
 
 			// Articulation support belongs to the whole tree rather than individual link proxies.
 			for (auto articulation : input.m_articulations)
@@ -952,6 +958,7 @@ namespace pr::physics
 
 			// Consume the environment change once nonempty input has observed it.
 			m_world_surfaces_changed = false;
+			m_water_surfaces_changed = false;
 		}
 
 		// A body that changed motion type may have been the support of a sleeping island, so the rest of that island must re-check its contacts.

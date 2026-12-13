@@ -215,9 +215,6 @@ public sealed partial class View3d
 		/// <summary>Half the vertical extent (m) of the culling bounds, about z = 0. It must cover every water level plus the highest wave.</summary>
 		public double HalfHeightMetres;
 
-		/// <summary>Height (m) of the domain floor. An opaque curtain hangs from the surface's edge down to this height.</summary>
-		public double FloorHeightMetres;
-
 		/// <summary>The detail map from <see cref="Ocean.BakeDetailMap"/>: DetailMapSize^2 RGBA8 pixels, row-major. Required.</summary>
 		public ReadOnlySpan<uint> DetailMap;
 
@@ -301,7 +298,6 @@ public sealed partial class View3d
 					m_vertices_per_side = options.VerticesPerSide,
 					m_radius_m = options.RadiusMetres,
 					m_half_height_m = options.HalfHeightMetres,
-					m_floor_height_m = options.FloorHeightMetres,
 					m_detail_map = detail,
 					m_ps0 = new NativeShaderByteCode { m_bytecode = ps0, m_size = (nuint)options.PixelOpaque.Length },
 					m_ps1 = new NativeShaderByteCode { m_bytecode = ps1, m_size = (nuint)options.PixelOpaqueReflectionAttrs.Length },
@@ -561,7 +557,6 @@ public sealed partial class View3d
 		public int m_vertices_per_side;
 		public double m_radius_m;
 		public double m_half_height_m;
-		public double m_floor_height_m;
 		public uint* m_detail_map;
 		public NativeShaderByteCode m_ps0;
 		public NativeShaderByteCode m_ps1;

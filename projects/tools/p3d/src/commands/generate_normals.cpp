@@ -84,7 +84,9 @@ void GenerateVertNormals(p3d::Mesh& mesh, float smoothing_angle, int verbosity)
 // Generate normals for the p3d file
 void GenerateVertNormals(p3d::File& p3d, float smoothing_angle, int verbosity)
 {
-	// Generate normals for each mesh
-	for (auto& mesh : p3d.m_scene.m_meshes)
+	// Generate normals for each mesh, including child meshes
+	p3d::ForEachMesh(p3d.m_scene.m_meshes, [&](p3d::Mesh& mesh)
+	{
 		GenerateVertNormals(mesh, smoothing_angle, verbosity);
+	});
 }

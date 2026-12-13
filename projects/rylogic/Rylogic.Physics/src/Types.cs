@@ -110,6 +110,9 @@ public enum EBodyFlags :uint
 	Enabled = 1U << 0,
 	Sleeping = 1U << 1,
 	NeverSleep = 1U << 2,
+
+	/// <summary>The body takes no buoyancy or drag from the water, and the water never wakes it.</summary>
+	IgnoreWater = 1U << 3,
 }
 
 /// <summary>An immutable generation-aware shape identity with no native pointer semantics.</summary>
