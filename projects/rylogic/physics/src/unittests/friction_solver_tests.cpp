@@ -346,6 +346,49 @@ namespace pr::physics::tests
 			PR_EXPECT(ContactRollingSupport(PackShape(cylinder), v4::ZAxis().xyz).w == 0);
 		}
 
+		// A rotated cap must not supply a degenerate rolling axis that removes the other body's spherical rolling support.
+		PRUnitTestMethod(RotatedCapRetainsSphereRollingResistance, Quick)
+		{
+			// Equal diagonal axes expose cancellation in a dot-product projection even though their angle is exactly zero.
+			auto const normal = Normalise(v4{1, 0, 1, 0});
+			auto cylinder = collision::ShapeCylinder{4.0f, 0.3f, m4x4{v4{normal.z, 0, -normal.x, 0}, v4::YAxis(), normal, v4::Origin()}};
+			auto sphere = collision::ShapeSphere{0.5f};
+			auto const cap_support = ContactRollingSupport(PackShape(cylinder), normal.xyz);
+			PR_EXPECT(All(cap_support == v4::Zero()));
+
+			// A centre contact without point friction isolates the sphere's rolling allowance from linear contact leverage.
+			auto config = EngineConfig{};
+			config.push_out_iterations = 0;
+			config.velocity_baumgarte = 0;
+			auto body_a = RigidBody{}, body_b = RigidBody{};
+			body_a.Shape(collision::shape_cast(&cylinder), 1.0f, false);
+			body_b.Shape(collision::shape_cast(&sphere), 1.0f, false);
+			body_a.VelocityWS(0.2f * v4::YAxis(), v4::Zero());
+			auto bodies = std::array{PackDynamics(body_a, 0), PackDynamics(body_b, 1)};
+			auto contacts = std::array{GpuResolveContact{
+				.axis = normal,
+				.contact_point = v4::Origin(),
+				.b2a = m4x4::Identity(),
+				.body_idx_a = 0, .body_idx_b = 1,
+				.warmstart_impulse = 0.1f * normal,
+				.rolling_support_a = cap_support,
+				.rolling_support_b = ContactRollingSupport(PackShape(sphere), -normal.xyz),
+			}};
+			auto materials = std::array{GpuMaterial{.rolling_resistance = 0.4f}};
+			auto const energy_before = body_a.KineticEnergy() + body_b.KineticEnergy();
+			auto runner = ResolveInteropRunner{config};
+			runner.Run({.m_dt = 1.0f / 60, .m_bodies = bodies, .m_contacts = contacts, .m_materials = materials});
+			UnpackDynamics(bodies[0], body_a);
+			UnpackDynamics(bodies[1], body_b);
+
+			// The sphere must brake relative tangent rotation without adding normal spin or exceeding its one normal-load budget.
+			PR_EXPECT(Abs(body_a.VelocityWS().ang.y - body_b.VelocityWS().ang.y) < 0.2f);
+			PR_EXPECT(Length(contacts[0].angular_impulse) > 0);
+			PR_EXPECT(Length(contacts[0].angular_impulse) <= 0.4f * 0.1f * 0.5f + 1e-6f);
+			PR_EXPECT(Abs(Dot3(contacts[0].angular_impulse, normal.xyz)) < 1e-6f);
+			PR_EXPECT(body_a.KineticEnergy() + body_b.KineticEnergy() < energy_before);
+		}
+
 		// Curved rim resistance brakes axial rolling without applying a torque about the independent tipping axis.
 		PRUnitTestMethod(CylinderRimBrakesRollingButNotTipping, Quick)
 		{

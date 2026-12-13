@@ -30,8 +30,9 @@ odr float4 ContactRollingSupport(in_(GpuShape) shape, float3 normal_rb)
 		case SHAPE_LINE: return float4(0, 0, 0, shape.data.y); // Capsule side and hemispherical ends have the same radius.
 		case SHAPE_CYLINDER:
 		{
-			// Project the cylinder axis into the contact plane. Its radial support vanishes on a cap and reaches the cylinder radius on its side.
-			float3 direction = shape.s2rb[2].xyz - dot(shape.s2rb[2].xyz, normal_rb) * normal_rb;
+			// Cross products keep the projected axis tangent and exactly zero for parallel cap normals, even when unit lengths round down.
+			// Its radial support vanishes on a cap and reaches the cylinder radius on its side.
+			float3 direction = cross(normal_rb, cross(shape.s2rb[2].xyz, normal_rb));
 			float radial = length(direction);
 			return radial > 0.0f ? float4(direction / radial, shape.data.y * radial) : float4(0, 0, 0, 0);
 		}
