@@ -631,6 +631,25 @@ namespace render_tests
 		// The triangle covers the image centre only if the generator read the input positions.
 		Expect(fixture.Image(), 0, 1, 0);
 		fixture.CheckErrors();
+
+		// A mismatched regenerate input descriptor is rejected.
+		fixture.m_errors.clear();
+		View3D_ObjectGpuGenerate(object, compiled::generated_vertex_input, sizeof(compiled::generated_vertex_input), &constants, sizeof(constants), nullptr, 16, 64);
+		Require(!fixture.m_errors.empty() && fixture.m_errors.back().find("input") != std::string::npos, "Malformed regenerate input was not reported");
+		fixture.m_errors.clear();
+
+		// Regenerate asynchronously with new input and colour, then clear the caller's copy: the new triangle can only come from the copied input.
+		positions = {
+			api::Vec4{-25, -25, -10, 1},
+			api::Vec4{+25, -25, -10, 1},
+			api::Vec4{0, +25, -10, 1},
+		};
+		constants.m_colour = api::Vec4{1, 0, 0, 1};
+		View3D_ObjectGpuGenerate(object, compiled::generated_vertex_input, sizeof(compiled::generated_vertex_input), &constants, sizeof(constants), positions.data(), positions.size() * sizeof(api::Vec4), 64);
+		std::fill(positions.begin(), positions.end(), api::Vec4{});
+		fixture.CheckErrors();
+		Expect(fixture.Image(), 1, 0, 0);
+		fixture.CheckErrors();
 		fixture.CheckDebugLayer();
 		std::cout << "PASS generated vertex input\n";
 	}
