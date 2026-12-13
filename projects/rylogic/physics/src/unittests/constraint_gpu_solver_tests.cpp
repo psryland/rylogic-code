@@ -604,7 +604,7 @@ namespace pr::physics::tests
 			auto& job = ConstraintTestGpu().m_job;
 			job.m_barriers.Transition(resource, D3D12_RESOURCE_STATE_COPY_DEST).Commit();
 			auto allocation = job.m_upload.Alloc<T>(isize(values));
-			memcpy(allocation.ptr<T>(), values.data(), values.size() * sizeof(T));
+			memcpy(allocation.template ptr<T>(), values.data(), values.size() * sizeof(T));
 			job.m_cmd_list.CopyBufferRegion(resource, 0, allocation);
 		}
 

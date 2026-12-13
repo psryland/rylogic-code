@@ -20,16 +20,22 @@ odr bool CylinderSideFeature(float axial, float direction_length)
 	return abs(axial) <= GpuCylinderFeatureTol * direction_length;
 }
 
-// Rolling lever arm in metres for a leaf's support feature. The unit contact normal is in the owning rigid body's space.
-odr float ContactRollingRadius(in_(GpuShape) shape, float3 normal_rb)
+// Rolling support in the owning body's frame: xyz is the allowed unit rolling axis, or zero for unrestricted rolling; w is the lever arm in metres.
+odr float4 ContactRollingSupport(in_(GpuShape) shape, float3 normal_rb)
 {
-	// Curved leaves supply their own radius, independent of how far the leaf sits from its body's centre of mass.
+	// A cylinder can roll around its curved rim even when its axis is not exactly tangent to the ground, but tipping across that rim stays unbraked.
 	switch (shape.type)
 	{
-		case SHAPE_SPHERE: return shape.data.x;
-		case SHAPE_LINE: return shape.data.y; // Capsule side and hemispherical ends have the same radius.
-		case SHAPE_CYLINDER: return CylinderSideFeature(dot(shape.s2rb[2].xyz, normal_rb), 1.0f) ? shape.data.y : 0.0f;
-		default: return 0.0f; // Flat faces, edges and vertices tip through ordinary normal contacts.
+		case SHAPE_SPHERE: return float4(0, 0, 0, shape.data.x);
+		case SHAPE_LINE: return float4(0, 0, 0, shape.data.y); // Capsule side and hemispherical ends have the same radius.
+		case SHAPE_CYLINDER:
+		{
+			// Project the cylinder axis into the contact plane. Its radial support vanishes on a cap and reaches the cylinder radius on its side.
+			float3 direction = shape.s2rb[2].xyz - dot(shape.s2rb[2].xyz, normal_rb) * normal_rb;
+			float radial = length(direction);
+			return radial > 0.0f ? float4(direction / radial, shape.data.y * radial) : float4(0, 0, 0, 0);
+		}
+		default: return float4(0, 0, 0, 0); // Flat faces, edges and vertices tip through ordinary normal contacts.
 	}
 }
 

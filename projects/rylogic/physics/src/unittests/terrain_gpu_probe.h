@@ -86,7 +86,7 @@ namespace pr::physics::tests::terrain_probe
 		Check(gpu->CreateQueryHeap(&heap_desc, __uuidof(ID3D12QueryHeap), (void**)heap.address_of()));
 		uint64_t frequency = 0;
 		Check(job.m_queue->GetTimestampFrequency(&frequency));
-		*recipe_upload.ptr<Recipe>() = recipe;
+		*recipe_upload.template ptr<Recipe>() = recipe;
 		std::copy(positions.begin(), positions.end(), positions_upload.ptr<v2d>());
 
 		// The decal blob is a whole number of 32-bit words, read as raw bytes by the probe.
