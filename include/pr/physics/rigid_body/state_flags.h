@@ -32,6 +32,9 @@ namespace pr::physics
 		// The engine clears it after that step.
 		ResetWarmStart = 1 << 5,
 
+		// True if the body takes no buoyancy or drag from the water, and the water never wakes it.
+		IgnoreWater = 1 << 6,
+
 		_flags_enum = 0,
 	};
 

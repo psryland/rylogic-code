@@ -342,6 +342,52 @@ namespace pr::physics::tests
 			PR_EXPECT(All(dry.VelocityWS().lin == wet_world.VelocityWS().lin));
 		}
 
+		PRUnitTestMethod(IgnoreWaterBodyFeelsNoWater, Quick)
+		{
+			// A submerged body that ignores water follows exactly the same trajectory as without water, and waves never wake it.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto make = [&]
+			{
+				// Identical starting state for each run, part way through the surface.
+				auto body = RigidBody{};
+				body.Shape(collision::shape_cast(&sphere), 1.0f);
+				body.O2W(m4x4::Translation(0, 0, 0.2f));
+				body.VelocityWS(v4{ 0.5f, 0, 0, 0 }, v4{ 1, 0, 0, 0 });
+				body.IgnoreWater(true);
+				return body;
+			};
+
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			auto dry = make();
+			Run(engine, dry, 10, 4);
+
+			engine.Water(FlatWater(0.0));
+			auto wet_world = make();
+			Run(engine, wet_world, 10, 4);
+
+			// A sleeper in the band the waves reach keeps sleeping.
+			auto sleeper = make();
+			sleeper.Sleep();
+			auto waves = FlatWater(0.0);
+			auto const wave = terrain::water::GerstnerWave(v2{ 1.0f, 0.0f }, 0.5f, 20.0f, 5.6f, 0.0f);
+			waves.m_field.Elements(std::span{ &wave, 1 });
+			engine.Water(waves);
+			auto bodies = std::array<RigidBody*, 1>{ &sleeper };
+			engine.BeginStep(Engine::StepInput{
+				.m_bodies = std::span<RigidBody*>{ bodies },
+				.m_elapsed_seconds = FrameTime,
+				.m_substep_count = 1,
+				.m_time_s = 0.0,
+			});
+			engine.CompleteStep();
+			ClearWater(engine);
+
+			PR_EXPECT(All(dry.O2W().pos == wet_world.O2W().pos));
+			PR_EXPECT(All(dry.VelocityWS().lin == wet_world.VelocityWS().lin));
+			PR_EXPECT(sleeper.Sleeping());
+		}
+
 		PRUnitTestMethod(ForgottenShapeLeavesOtherShapesExact, Quick)
 		{
 			// Forgetting one cached shape removes only its resident geometry. Shapes cached after it move down in the resident arrays, and
