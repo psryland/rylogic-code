@@ -6,6 +6,7 @@
 #include "pr/common/unittests.h"
 #include "pr/physics/physics.h"
 #include "src/compute/interop/resolve_runner.h"
+#include "src/compute/shape_contact_feature.hlsli"
 #include "src/unittests/shared_engine.h"
 
 namespace pr::physics::tests
@@ -327,6 +328,147 @@ namespace pr::physics::tests
 	// Rolling and spin resistance must stop round bodies without preventing tall bodies from tipping.
 	PRUnitTestClass(RollingResistanceTests)
 	{
+		// A slightly oblique cylinder still has curved rolling support, while a cap has none; uniform shape scale changes only the lever arm.
+		PRUnitTestMethod(CylinderRimKeepsDirectionalRollingSupport, Quick)
+		{
+			// A terrain normal need not be exactly perpendicular to a resting cylinder's axis.
+			auto cylinder = collision::ShapeCylinder{4.0f, 0.3f};
+			auto normal = Normalise(v4{1, 0, 0.01f, 0});
+			auto support = ContactRollingSupport(PackShape(cylinder), normal.xyz);
+			PR_EXPECT(support.w > 0.299f);
+			PR_EXPECT(Abs(Dot3(support, normal)) < 1e-6f);
+			PR_EXPECT(Abs(Length(support.xyz) - 1.0f) < 1e-6f);
+
+			// The same model used at another size retains its allowed axis, not its unit-scale torque limit.
+			auto scaled = ContactRollingSupport(ShapeInstance(PackShape(cylinder), 12.0f), normal.xyz);
+			PR_EXPECT(FEqlAbsolute(scaled.xyz, support.xyz, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(scaled.w, 12 * support.w, 1e-6f));
+			PR_EXPECT(ContactRollingSupport(PackShape(cylinder), v4::ZAxis().xyz).w == 0);
+		}
+
+		// A rotated cap must not supply a degenerate rolling axis that removes the other body's spherical rolling support.
+		PRUnitTestMethod(RotatedCapRetainsSphereRollingResistance, Quick)
+		{
+			// Equal diagonal axes expose cancellation in a dot-product projection even though their angle is exactly zero.
+			auto const normal = Normalise(v4{1, 0, 1, 0});
+			auto cylinder = collision::ShapeCylinder{4.0f, 0.3f, m4x4{v4{normal.z, 0, -normal.x, 0}, v4::YAxis(), normal, v4::Origin()}};
+			auto sphere = collision::ShapeSphere{0.5f};
+			auto const cap_support = ContactRollingSupport(PackShape(cylinder), normal.xyz);
+			PR_EXPECT(All(cap_support == v4::Zero()));
+
+			// A centre contact without point friction isolates the sphere's rolling allowance from linear contact leverage.
+			auto config = EngineConfig{};
+			config.push_out_iterations = 0;
+			config.velocity_baumgarte = 0;
+			auto body_a = RigidBody{}, body_b = RigidBody{};
+			body_a.Shape(collision::shape_cast(&cylinder), 1.0f, false);
+			body_b.Shape(collision::shape_cast(&sphere), 1.0f, false);
+			body_a.VelocityWS(0.2f * v4::YAxis(), v4::Zero());
+			auto bodies = std::array{PackDynamics(body_a, 0), PackDynamics(body_b, 1)};
+			auto contacts = std::array{GpuResolveContact{
+				.axis = normal,
+				.contact_point = v4::Origin(),
+				.b2a = m4x4::Identity(),
+				.body_idx_a = 0, .body_idx_b = 1,
+				.warmstart_impulse = 0.1f * normal,
+				.rolling_support_a = cap_support,
+				.rolling_support_b = ContactRollingSupport(PackShape(sphere), -normal.xyz),
+			}};
+			auto materials = std::array{GpuMaterial{.rolling_resistance = 0.4f}};
+			auto const energy_before = body_a.KineticEnergy() + body_b.KineticEnergy();
+			auto runner = ResolveInteropRunner{config};
+			runner.Run({.m_dt = 1.0f / 60, .m_bodies = bodies, .m_contacts = contacts, .m_materials = materials});
+			UnpackDynamics(bodies[0], body_a);
+			UnpackDynamics(bodies[1], body_b);
+
+			// The sphere must brake relative tangent rotation without adding normal spin or exceeding its one normal-load budget.
+			PR_EXPECT(Abs(body_a.VelocityWS().ang.y - body_b.VelocityWS().ang.y) < 0.2f);
+			PR_EXPECT(Length(contacts[0].angular_impulse) > 0);
+			PR_EXPECT(Length(contacts[0].angular_impulse) <= 0.4f * 0.1f * 0.5f + 1e-6f);
+			PR_EXPECT(Abs(Dot3(contacts[0].angular_impulse, normal.xyz)) < 1e-6f);
+			PR_EXPECT(body_a.KineticEnergy() + body_b.KineticEnergy() < energy_before);
+		}
+
+		// Curved rim resistance brakes axial rolling without applying a torque about the independent tipping axis.
+		PRUnitTestMethod(CylinderRimBrakesRollingButNotTipping, Quick)
+		{
+			// Place the solver point at the mass centre and disable point friction to isolate the angular constraint from contact leverage.
+			auto config = EngineConfig{};
+			config.push_out_iterations = 0;
+			config.velocity_baumgarte = 0;
+			auto cylinder = collision::ShapeCylinder{4.0f, 0.3f};
+			auto body = RigidBody{};
+			body.Shape(collision::shape_cast(&cylinder), 10.0f, false);
+			auto ground = RigidBody{&cylinder, m4x4::Identity(), Inertia::Infinite()};
+			auto normal = Normalise(v4{1, 0, 0.01f, 0});
+			auto support = ContactRollingSupport(PackShape(cylinder), normal.xyz);
+			auto rolling = v4{support.xyz, 0};
+			auto tipping = Normalise(Cross(v4::ZAxis(), normal));
+			body.VelocityWS(0.2f * rolling + 0.02f * tipping, v4::Zero());
+			auto bodies = std::array{PackDynamics(body, 0), PackDynamics(ground, 1)};
+			auto contacts = std::array{GpuResolveContact{
+				.axis = normal,
+				.contact_point = v4::Origin(),
+				.b2a = m4x4::Identity(),
+				.body_idx_a = 0, .body_idx_b = 1,
+				.warmstart_impulse = normal,
+				.rolling_support_a = support,
+			}};
+			auto materials = std::array{GpuMaterial{.rolling_resistance = 0.4f}};
+			auto const energy_before = body.KineticEnergy();
+			auto runner = ResolveInteropRunner{config};
+			runner.Run({.m_dt = 1.0f / 60, .m_bodies = bodies, .m_contacts = contacts, .m_materials = materials});
+			UnpackDynamics(bodies[0], body);
+
+			// Rolling may induce a coupled normal spin through the inertia, but the unresisted tipping component must remain unchanged.
+			PR_EXPECT(Abs(Dot3(body.VelocityWS().ang, rolling)) < 1e-5f);
+			PR_EXPECT(FEqlAbsolute(Dot3(body.VelocityWS().ang, tipping), 0.02f, 1e-5f));
+			PR_EXPECT(Abs(Dot3(contacts[0].angular_impulse, tipping.xyz)) < 1e-6f);
+			PR_EXPECT(body.KineticEnergy() < energy_before);
+		}
+
+		// Parallel and skew cylinder axes share one finite angular allowance, without creating energy or a normal spin impulse.
+		PRUnitTestMethod(TwoCurvedBodiesShareOneRollingBudget, Quick)
+		{
+			// Include nearly parallel axes so a small relative tilt cannot unlock an unbounded perpendicular braking direction.
+			for (auto const angle : {0.0f, 0.0001f, 0.5f, constants<float>::tau_by_4})
+			{
+				// With the point at both mass centres and no tangent friction, only the curved support directions can change angular momentum.
+				auto config = EngineConfig{};
+				config.push_out_iterations = 0;
+				config.velocity_baumgarte = 0;
+				auto cylinder_a = collision::ShapeCylinder{4.0f, 0.5f};
+				auto cylinder_b = collision::ShapeCylinder{4.0f, 0.3f, m4x4::Transform(v4::XAxis(), angle, v4::Origin())};
+				auto body_a = RigidBody{}, body_b = RigidBody{};
+				body_a.Shape(collision::shape_cast(&cylinder_a), 2.0f, false);
+				body_b.Shape(collision::shape_cast(&cylinder_b), 1.0f, false);
+				body_a.VelocityWS(v4{0, 30, 30, 0}, v4::Zero());
+				auto bodies = std::array{PackDynamics(body_a, 0), PackDynamics(body_b, 1)};
+				auto contacts = std::array{GpuResolveContact{
+					.axis = v4::XAxis(),
+					.contact_point = v4::Origin(),
+					.b2a = m4x4::Identity(),
+					.body_idx_a = 0, .body_idx_b = 1,
+					.warmstart_impulse = v4{0.1f, 0, 0, 0},
+					.rolling_support_a = ContactRollingSupport(PackShape(cylinder_a), v4::XAxis().xyz),
+					.rolling_support_b = ContactRollingSupport(PackShape(cylinder_b), v4::XAxis().xyz),
+				}};
+				auto materials = std::array{GpuMaterial{.rolling_resistance = 0.4f}};
+				auto const energy_before = body_a.KineticEnergy() + body_b.KineticEnergy();
+				auto runner = ResolveInteropRunner{config};
+				runner.Run({.m_dt = 1.0f / 60, .m_bodies = bodies, .m_contacts = contacts, .m_materials = materials});
+				UnpackDynamics(bodies[0], body_a);
+				UnpackDynamics(bodies[1], body_b);
+
+				// Neither another solver sweep nor the second curved surface grants a second full coefficient-times-load-times-radius budget.
+				auto const impulse = contacts[0].angular_impulse;
+				PR_EXPECT(Length(impulse) > 0);
+				PR_EXPECT(Length(impulse) <= 0.4f * 0.1f * 0.5f + 1e-6f);
+				PR_EXPECT(Abs(impulse.x) < 1e-6f);
+				PR_EXPECT(body_a.KineticEnergy() + body_b.KineticEnergy() < energy_before);
+			}
+		}
+
 		// The accumulated angular impulse must oppose rolling and spin, and stay within 'coefficient * Jn * r'. Zero coefficients must change nothing.
 		PRUnitTestMethod(AngularImpulseRespectsLimit, Quick)
 		{
@@ -350,7 +492,7 @@ namespace pr::physics::tests
 					.b2a = InvertOrthonormal(body.O2W()) * fixed.O2W(),
 					.body_idx_a = 0, .body_idx_b = 1,
 					.warmstart_impulse = v4{0, 0, -support, 0},
-					.rolling_radius_a = radius,
+					.rolling_support_a = v4{0, 0, 0, radius},
 				}};
 				auto materials = std::array{GpuMaterial{.friction_static = 0.6f, .rolling_resistance = coefficient, .spin_resistance = coefficient}};
 				auto const energy_before = body.KineticEnergy();

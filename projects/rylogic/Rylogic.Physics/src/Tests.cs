@@ -754,10 +754,12 @@ public sealed class TestPhysics
 		Assert.Equal(target_x, k.GetState().m_object_to_world.pos.x, 1e-4);
 		Assert.Equal(0.1 / dt, k.GetState().m_velocity.m_linear.x, 1e-2);
 
-		// Removing the ignore pair restores the contact, and its event reports a positive normal impulse.
+		// Removing the ignore pair restores contact. Closing motion requires an impulse; overlap alone can use split-position correction.
 		a.SetCollisionIgnored(b, false);
 		Assert.Equal(0, engine.GetCollisionIgnoredPairs().Length);
-		engine.Step(dt);
+		commands[0] = BodyCommand.SetVelocity(a.Handle, new SpatialVector(v4.Zero, new v4(1.0f, 0.0f, 0.0f, 0.0f)));
+		engine.Step(dt, commands: commands);
+		Assert.True(CountContacts(engine, a.Handle, b.Handle) > 0);
 		Assert.True(MaxNormalImpulse(engine, a.Handle, b.Handle) > 0.0f);
 
 		// The ignore pair and the filter survive a checkpoint into a new engine.

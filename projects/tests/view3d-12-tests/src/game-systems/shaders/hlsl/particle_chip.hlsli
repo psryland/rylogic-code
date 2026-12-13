@@ -51,15 +51,15 @@ struct ParticleChipState
 	uint pad1;
 };
 
-// The render record of one chip.
+// The render record of one chip, also accepted by the stock mesh batch for a single mesh variant.
 struct ParticleChipRecord
 {
 	float4 pos_size;     // xyz = Centre. w = Length.
 	float4 orientation;  // Unit quaternion (xyz, w).
 	uint colour;         // 0xAARRGGBB.
+	uint mesh_variant;   // The only mesh variant is 0.
+	uint mesh_variants;  // A single shared shape uses a vertex stride of one variant.
 	uint pad0;
-	uint pad1;
-	uint pad2;
 };
 
 // The constants of a chip batch, seen by the chip vertex shader.

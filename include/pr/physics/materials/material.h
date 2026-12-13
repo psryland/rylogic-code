@@ -24,8 +24,10 @@ namespace pr::physics
 		float m_density = 1000.0f;      // Material density in kg/m^3
 
 		// Rolling resistance: dimensionless, >= 0. Limits the angular impulse that opposes relative rolling (rotation about axes perpendicular
-		// to the contact normal) to 'm_rolling_resistance * normal_impulse * r'. Use the larger curved support radius of the dynamic leaves:
-		// a sphere, capsule or cylinder side contributes its own radius; a cap, rim or polyhedral feature contributes zero.
+		// to the contact normal) to 'm_rolling_resistance * normal_impulse * r'. Use the larger curved support radius of the dynamic leaves.
+		// Spheres and capsules allow every rolling direction. A cylinder resists rolling only around its axis projected into the contact plane, with
+		// its radius scaled by that projection's length; tipping across a rim remains free. A cap or polyhedral feature contributes zero.
+		// Two dynamic leaves share the allowance in proportion to their curved radii; see ProjectRollingImpulse for the directional bound.
 		// It acts like a rolling friction coefficient: a round body rests on a slope whose tangent is less than this value. 0 = no rolling resistance.
 		float m_rolling_resistance = 0.0f;
 

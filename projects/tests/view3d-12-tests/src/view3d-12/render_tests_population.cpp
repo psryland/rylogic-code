@@ -149,7 +149,7 @@ namespace render_tests
 		object->m_model->m_skin = pr::rdr12::Skin(factory, { &influence, 1 }, skeleton, 0, 0);
 
 		// Deliberately offset the frame-major storage by one float relative to SIMD alignment. In-place conversion must work as well as a separate output.
-		struct alignas(16) Storage { float pad; api::Mat4x4 poses[4]; } storage = {};
+		struct alignas(16) Storage { float pad; api::Mat4x4 poses[4]; float tail_pad[3]; } storage = {};
 		for (auto& m : storage.poses)
 			m = pr::To<api::Mat4x4>(pr::m4x4::Identity());
 
@@ -839,7 +839,7 @@ namespace render_tests
 		Require(stats.m_views == 1, "Population diagnostics did not complete for the camera view");
 		Require(stats.m_blocks_rejected == 1 && stats.m_blocks_overflow == 0, "Population block rejection count is wrong");
 		Require(stats.m_instances_tested == 4 && stats.m_entries_emitted == 3 && stats.m_entries_per_lod[0] == 3, "Population classification counters are wrong");
-		Require(stats.m_indirect_draws == 1 && stats.m_live_count_violations == 0, "Population draw or contract counters are wrong");
+		Require(stats.m_indirect_draws == 2 && stats.m_live_count_violations == 0, "Opaque population steady and dithered draw or contract counters are wrong");
 
 		// A producer that publishes a live count beyond the block capacity is clamped and reported, and producer work is counted
 		PopulationProduce(population.get(), PopulationProducerConstants{ .m_count = 4, .m_live = 10, .m_columns = 2, .m_tint = 0xFFFFFFFF, .m_x = -30, .m_y = -30, .m_z = -50, .m_spacing = 60 });
@@ -1012,7 +1012,7 @@ namespace render_tests
 			Require(stats.m_entries_per_lod[lod] == expected_lod[lod], "Population LOD classification differs from the CPU reference");
 		}
 		Require(stats.m_entries_emitted == expected_lod[0] + expected_lod[1] + expected_lod[2], "Population emitted count differs from the CPU reference");
-		Require(stats.m_indirect_draws == 3, "Population draws one indirect draw per (prototype, LOD, nugget)");
+		Require(stats.m_indirect_draws == 6, "Opaque population nuggets have separate steady and dithered draws for each LOD");
 
 		fixture.CheckDebugLayer();
 		std::cout << "PASS population visibility and LOD selection match the CPU reference (" << stats.m_entries_emitted << " entries)\n";
@@ -1065,7 +1065,7 @@ namespace render_tests
 		auto stats = PopulationStats(fixture, population.get());
 		Require(stats.m_instances_tested == 4 && stats.m_entries_emitted == 2, "Multi-prototype classification counters are wrong");
 		Require(stats.m_entries_per_lod[0] == 1 && stats.m_entries_per_lod[1] == 1, "Multi-prototype LOD counters are wrong");
-		Require(stats.m_indirect_draws == 4, "Population draws one indirect draw per (prototype, LOD, nugget)");
+		Require(stats.m_indirect_draws == 8, "Opaque population nuggets have separate steady and dithered draws for each prototype and LOD");
 
 		// Changing an instance's prototype index moves it to that prototype's lists. The blue instance draws with prototype 0, which has no draw distance.
 		instances[2].m_prototype = 0;

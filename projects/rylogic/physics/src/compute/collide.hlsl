@@ -198,7 +198,7 @@ void StoreContact(in_(GpuCollisionPair) pair, in_(GpuShape) shape_a, in_(GpuShap
 	if (slot >= g.max_contacts)
 		return;
 
-	GpuResolveContact contact;
+	GpuResolveContact contact = (GpuResolveContact)0;
 	contact.axis = col.axis;
 	contact.contact_point = ContactCentroid(col);
 	for (int i = 0; i != GpuContactMaxPoints; ++i)
@@ -220,9 +220,10 @@ void StoreContact(in_(GpuCollisionPair) pair, in_(GpuShape) shape_a, in_(GpuShap
 	contact.child_idx_b = pair.child_idx_b;
 	contact.approach_speed = 0;
 	contact.bias_impulse = 0;
-	// The normal is stored in A's body frame. Transform it back to B before testing that leaf's support direction.
-	contact.rolling_radius_a = ContactRollingRadius(shape_a, col.axis.xyz);
-	contact.rolling_radius_b = ContactRollingRadius(shape_b, mul((float3x3)pair.b2a, -col.axis.xyz));
+	// Measure each curved support in its owning frame, then express both rolling axes in A space for the resolver.
+	contact.rolling_support_a = ContactRollingSupport(shape_a, col.axis.xyz);
+	contact.rolling_support_b = ContactRollingSupport(shape_b, mul((float3x3)pair.b2a, -col.axis.xyz));
+	contact.rolling_support_b.xyz = mul(contact.rolling_support_b.xyz, (float3x3)pair.b2a);
 	g_contacts[slot] = contact;
 }
 
