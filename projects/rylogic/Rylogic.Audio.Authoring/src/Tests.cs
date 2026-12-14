@@ -785,8 +785,9 @@ public sealed class TestAuthoring
 			Assert.Equal(expected[i].Item2, clip.Recipe[2].End);
 		}
 
-		// A loop region cannot be followed by the generated trims, so reject it before any candidate is saved
+		// A loop region cannot be followed by the generated trims, so reject both the preview and split before any candidate is saved
 		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v1","recipe":[{"step":"loop","start":0.2,"duration":0.01}]}""")!.AsObject());
+		Assert.Throws<InvalidOperationException>(() => workspace.SplitPreviewAsync(new JsonObject { ["id"] = "a", ["variant"] = "v1" }, CancellationToken.None).GetAwaiter().GetResult());
 		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" }));
 		Assert.Equal(3, PrepFile.Load(config.PrepFolder, "a").Variants.Count);
 		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));

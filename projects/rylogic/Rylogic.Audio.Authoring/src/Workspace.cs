@@ -805,7 +805,7 @@ public sealed partial class Workspace : IDisposable
 	/// Preview how 'request' would split the processed audio of a variant into clips, without changing anything. 'request' names the sound ('id'),
 	/// the variant ('variant') and optional 'settings' (see <see cref="ClipSplitSettings"/>). The reply holds the 'render_url' of the processed audio,
 	/// its length in 'seconds', the loudness in decibels of each 'window' in 'levels', the 'peak', 'floor' and 'threshold' levels, and the start and
-	/// end of each of the 'clips'. Throws <see cref="InvalidOperationException"/> when the variant cannot be split.
+	/// end of each of the 'clips'. Throws <see cref="InvalidOperationException"/> when the variant cannot be split, including an enabled loop start.
 	/// </summary>
 	public async Task<JsonObject> SplitPreviewAsync(JsonObject request, CancellationToken cancel)
 	{
@@ -817,6 +817,10 @@ public sealed partial class Workspace : IDisposable
 			var (_, variant) = VariantOf(request);
 			if (variant.Source == null)
 				throw new InvalidOperationException("Import the original before splitting it.");
+
+			// A preview must not offer clips whose generated trims would follow a loop region
+			if (variant.Recipe.Any(x => !x.Bypass && x.Step == ERecipeStep.Loop && x.Start != null))
+				throw new InvalidOperationException("Remove the loop start before splitting: clip trims cannot follow a loop region.");
 
 			render = RenderJob(variant.Origin, variant.Source, CopyOf(variant.Recipe));
 		}
