@@ -148,7 +148,7 @@ def test_collider_hull_rejects_degenerate_volume_at_native_tolerance(vertices):
 		physics_desc.DescribePhysicsShape(obj, _MATERIALS)
 
 
-@pytest.mark.parametrize("vertices", [_Tetrahedron(), _Tetrahedron() + [(0.1, 0.1, 0.1)]])
+@pytest.mark.parametrize("vertices", [_Tetrahedron(), _Tetrahedron() + [(0.1, 0.1, 0.1)], [(0, 0, 0), (1, 0, 1), (0.5, 0.0001, 0.5), (0.5, 0, 0.5001)]])
 def test_collider_hull_accepts_volume(vertices):
 	"""A volume-spanning seed must remain valid in the presence of interior points."""
 	# The collider check needs only a volume seed, not exclusion face-plane validation
