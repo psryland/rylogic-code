@@ -7,7 +7,8 @@ This module owns the authoring conventions for Rylogic physics in Blender:
 	- An exclusion volume is a mesh named 'EXC_*' with Rigid Body settings for its shape and an 'exclude' custom property of 'terrain', 'water' or
 	  'both'. It removes those surfaces inside it and is never a collider, so it has no material. Cylinders are not exclusion shapes.
 	- Primitive shapes are centred on the object's origin. A capsule or cylinder lies along its local Z axis. Hull points bake the world linear
-	  transform into the exported rotation frame, including scale and parent-induced shear. Objects must have no modifiers.
+	  transform into the exported rotation frame, including scale and parent-induced shear. Primitive sizes cannot represent shear, so a sheared
+	  primitive is rejected and must become a convex hull. Objects must have no modifiers.
 	- Mass comes from each shape's volume and its material's density, not from Blender's Rigid Body mass. A 'shell_thickness_mm' custom property on
 	  the collection that holds a body's shapes makes the body a shell: its mass lies in a skin of that thickness over the shapes.
 
@@ -287,7 +288,7 @@ def DescribeShellThickness(collection: Any) -> float | None:
 def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 	"""Describe the runtime shape of a mesh from its Rigid Body collision shape, with its placement in world space and its size parameters.
 
-	Raises ValueError for an unsupported shape, an off-centre primitive, invalid rounded sizes, a capsule shorter than its diameter or a hull with fewer than four points.
+	Raises ValueError for an unsupported shape, an off-centre or sheared primitive, invalid rounded sizes, a capsule shorter than its diameter or a hull with fewer than four points.
 	"""
 	# Only the Rigid Body shapes with a matching runtime shape can be described
 	collision_shape = obj.rigid_body.collision_shape
@@ -304,6 +305,15 @@ def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 
 	# Placement retains translation and rotation; dimensions or hull points carry the remaining linear transform
 	location, rotation, _ = obj.matrix_world.decompose()
+	to_shape = rotation.to_matrix().transposed() @ obj.matrix_world.to_3x3()
+
+	# Primitive sizes only stretch a shape along its own axes, so they cannot represent shear, such as a rotated child of a non-uniformly scaled parent.
+	# The relative tolerance accepts float error in Blender's transforms but rejects any shear large enough to change the shape.
+	if kind != "convex_hull":
+		scale = max(abs(to_shape[axis][axis]) for axis in range(3))
+		if any(abs(to_shape[row][column]) > 1e-5 * scale for row in range(3) for column in range(3) if row != column):
+			raise ValueError(f"Physics object '{obj.name}' has a sheared world transform that a {kind} cannot represent; use a convex hull, or remove the non-uniform parent scale.")
+
 	shape: dict[str, Any] = {
 		"name": obj.name,
 		"kind": kind,
@@ -330,9 +340,7 @@ def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 			shape["radius"] = round(max(dimensions[0], dimensions[1]) / 2.0, 6)
 			shape["length"] = round(dimensions[2], 6)
 		case "convex_hull":
-			# Bake scale and shear into the exported rotation frame so placement reconstructs the full world-space mesh
-			to_shape = rotation.to_matrix().transposed() @ obj.matrix_world.to_3x3()
-
+			# Bake scale and shear into the exported rotation frame so placement reconstructs the full world-space mesh.
 			# Duplicate points are removed and the order is fixed, so the description does not depend on the mesh's vertex order
 			points = {
 				tuple(RoundedVector(to_shape @ vertex.co))

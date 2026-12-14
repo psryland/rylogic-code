@@ -24,6 +24,11 @@ class _IdentityMatrix:
 		"""Leave a vector or another identity matrix unchanged."""
 		return value
 
+	def __getitem__(self, row):
+		"""A row of the identity matrix."""
+		# Primitive shear validation reads the residual linear transform by element
+		return [1.0 if column == row else 0.0 for column in range(3)]
+
 	def transposed(self):
 		"""The transpose of the identity is unchanged."""
 		return self

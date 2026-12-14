@@ -126,6 +126,69 @@ class PhysicsOperatorTests(unittest.TestCase):
 			# Leave subsequent Blender operations in their expected mode even on failure
 			bpy.ops.object.mode_set(mode="OBJECT")
 
+	def test_mutating_operators_require_object_mode(self):
+		"""Edit Mode must disable operators that change mesh data or transforms, while the live-edit check stays available."""
+		# A primitive collider with Rigid Body settings would be recentred by the mutating operators
+		bpy.ops.object.select_all(action="DESELECT")
+		bpy.ops.mesh.primitive_cube_add()
+		obj = bpy.context.object
+		obj.name = "COL_EditModeBox"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		obj.rigid_body.collision_shape = "BOX"
+		obj["physics_material"] = "wood"
+		materials = {"wood": {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2}}
+		with patch.object(physics, "Materials", return_value=materials):
+			self.assertTrue(physics.RYLOGIC_OT_make_collider.poll(bpy.context))
+			bpy.ops.object.mode_set(mode="EDIT")
+			try:
+				# Only the read-only check may run against the live edit mesh
+				self.assertFalse(physics.RYLOGIC_OT_make_collider.poll(bpy.context))
+				self.assertFalse(physics.RYLOGIC_OT_make_exclusion.poll(bpy.context))
+				self.assertFalse(physics.RYLOGIC_OT_clear_physics.poll(bpy.context))
+				self.assertTrue(physics.RYLOGIC_OT_check_physics.poll(bpy.context))
+				self.assertEqual(bpy.ops.rylogic.check_physics(), {"FINISHED"})
+			finally:
+				# Leave subsequent Blender operations in their expected mode even on failure
+				bpy.ops.object.mode_set(mode="OBJECT")
+
+	def test_sheared_primitives_are_rejected_and_orthogonal_placement_is_accepted(self):
+		"""A primitive under a sheared world transform must be refused, while rotation with non-uniform scale is still described."""
+		# A rotated child of an anisotropically scaled parent has shear that primitive sizes cannot represent
+		materials = {"wood": {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2}}
+		parent = bpy.data.objects.new("ShearParent", None)
+		bpy.context.collection.objects.link(parent)
+		parent.scale = (2.0, 0.75, 1.5)
+		bpy.ops.mesh.primitive_cube_add()
+		collider = bpy.context.object
+		collider.name = "COL_ShearedBox"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		collider.rigid_body.collision_shape = "BOX"
+		collider["physics_material"] = "wood"
+		bpy.ops.mesh.primitive_cube_add()
+		exclusion = bpy.context.object
+		exclusion.name = "EXC_ShearedBox"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		exclusion.rigid_body.collision_shape = "BOX"
+		exclusion["exclude"] = "both"
+		for obj in (collider, exclusion):
+			obj.parent = parent
+			obj.rotation_euler = (0.4, 0.6, 0.2)
+		bpy.context.view_layer.update()
+		with self.assertRaisesRegex(ValueError, "sheared.*convex hull"):
+			physics.physics_desc.DescribePhysicsShape(collider, materials)
+		with self.assertRaisesRegex(ValueError, "sheared.*convex hull"):
+			physics.physics_desc.DescribeExclusionVolume(exclusion)
+
+		# Rotating the scaled parent instead keeps the world axes orthogonal, so the box keeps its scaled sizes
+		for obj in (collider, exclusion):
+			obj.rotation_euler = (0.0, 0.0, 0.0)
+		parent.rotation_euler = (0.4, 0.6, 0.2)
+		bpy.context.view_layer.update()
+		shape = physics.physics_desc.DescribePhysicsShape(collider, materials)
+		for actual, expected in zip(shape["dimensions"], (4.0, 1.5, 3.0)):
+			self.assertAlmostEqual(actual, expected, places=5)
+		self.assertEqual(physics.physics_desc.DescribeExclusionVolume(exclusion)["kind"], "box")
+
 	def test_material_items_retain_strings_across_redraws_and_reloads(self):
 		"""Every previously returned enum table must stay alive while Blender can reference its strings."""
 		# Changing a material tooltip must not release the tuples used by either dropdown

@@ -236,6 +236,12 @@ def SelectedMeshes(context: bpy.types.Context) -> list[bpy.types.Object]:
 	return [obj for obj in context.selected_objects if obj.type == "MESH"]
 
 
+def ObjectModeMeshesSelected(context: bpy.types.Context) -> bool:
+	"""True when meshes are selected in Object Mode, where operators may change mesh data and object transforms."""
+	# In Edit Mode the live edit mesh replaces obj.data when the mode ends, discarding or displacing changes made to the stored mesh
+	return context.mode == "OBJECT" and bool(SelectedMeshes(context))
+
+
 def ObjectOverride(context: bpy.types.Context, obj: bpy.types.Object):
 	"""A context override that makes 'obj' the only selected and active object, for operators that act on the selection."""
 	# Rigid Body operators act on the selection, so limit them to one object
@@ -295,7 +301,7 @@ class RYLOGIC_OT_make_collider(bpy.types.Operator):
 	@classmethod
 	def poll(cls, context):
 		# A collider needs a mesh and a material to be made of
-		return bool(SelectedMeshes(context)) and bool(Materials())
+		return ObjectModeMeshesSelected(context) and bool(Materials())
 
 	def execute(self, context):
 		# Refuse a removed or unavailable selection before changing any selected mesh
@@ -318,7 +324,7 @@ class RYLOGIC_OT_make_exclusion(bpy.types.Operator):
 	@classmethod
 	def poll(cls, context):
 		# An exclusion volume needs a mesh
-		return bool(SelectedMeshes(context))
+		return ObjectModeMeshesSelected(context)
 
 	def execute(self, context):
 		# There is no cylinder exclusion shape, so refuse it here rather than at export
@@ -341,7 +347,7 @@ class RYLOGIC_OT_clear_physics(bpy.types.Operator):
 	@classmethod
 	def poll(cls, context):
 		# Only meshes carry physics settings
-		return bool(SelectedMeshes(context))
+		return ObjectModeMeshesSelected(context)
 
 	def execute(self, context):
 		# Remove the Rigid Body, the role properties and the role prefix
