@@ -485,8 +485,15 @@ public sealed class TestAuthoring
 		}, delivered.Add, ex => delivered.Add("error"));
 		Assert.Equal(1, jobs.Pending.Count);
 
-		var second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), delivered.Add, ex => delivered.Add("error"));
+		// The newest job is still pending while its result is delivered, so an observer never sees it finished without its result
+		var pending_in_delivery = false;
+		var second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), r =>
+		{
+			delivered.Add(r);
+			pending_in_delivery = jobs.Pending.ContainsKey("slot");
+		}, ex => delivered.Add("error"));
 		Assert.Equal(EJobOutcome.Completed, second.GetAwaiter().GetResult());
+		Assert.True(pending_in_delivery);
 		release_first.SetResult();
 		Assert.Equal(EJobOutcome.Superseded, first.GetAwaiter().GetResult());
 		Assert.Equal(new[] { "second" }, delivered);
@@ -634,6 +641,96 @@ public sealed class TestAuthoring
 			var actual = WavFile.Read(resolved["a"][i]);
 			Assert.True(WavFile.Encode(expected).AsSpan().SequenceEqual(WavFile.Encode(actual)));
 			Assert.Equal(new[] { 0.5, 0.75 }[i], actual.Seconds);
+		}
+	}
+
+	/// <summary>A mono recording of 'seconds' of faint noise, with a tone burst at amplitude 'amplitude' over each 'start' to 'end' region.</summary>
+	private static AudioBuffer Bursts(double seconds, params (double start, double end, double amplitude)[] bursts)
+	{
+		// The noise gives the recording a realistic background level rather than digital silence
+		var rng = new Random(1);
+		var samples = new float[(int)(seconds * AudioBuffer.SampleRate)];
+		for (int i = 0; i != samples.Length; ++i)
+			samples[i] = (float)(0.0005 * (rng.NextDouble() * 2 - 1));
+
+		foreach (var (start, end, amplitude) in bursts)
+		{
+			// Each burst replaces the noise over its region
+			for (int i = (int)Math.Round(start * AudioBuffer.SampleRate); i != (int)Math.Round(end * AudioBuffer.SampleRate); ++i)
+				samples[i] = (float)(amplitude * Math.Sin(2 * Math.PI * 300 * i / AudioBuffer.SampleRate));
+		}
+		return new AudioBuffer(samples, 1);
+	}
+
+	/// <summary>Splitting joins close sounds, keeps quiet ones, ignores clicks, and pads each clip without overlapping the next one.</summary>
+	[Test]
+	public void ClipSplitterFindsSeparateSounds()
+	{
+		// Two loud hits 0.2 s apart, a quiet hit, a hit just over the tail after it, and a 5 ms click
+		var audio = Bursts(4,
+			(0.5, 0.6, 0.5),
+			(0.8, 0.85, 0.5),
+			(2.0, 2.1, 0.02),
+			(2.61, 2.75, 0.5),
+			(3.5, 3.505, 0.5));
+
+		// The close hits are one clip; the quiet hit's tail stops at the next clip's lead; the click is dropped
+		var clips = ClipSplitter.Find(audio);
+		var expected = new[] { (0.49, 1.35), (1.99, 2.60), (2.60, 3.25) };
+		Assert.Equal(expected.Length, clips.Count);
+		for (int i = 0; i != expected.Length; ++i)
+		{
+			Assert.True(Math.Abs(clips[i].start - expected[i].Item1) < 1e-6);
+			Assert.True(Math.Abs(clips[i].end - expected[i].Item2) < 1e-6);
+		}
+
+		// A recording without anything clearly louder than its background has no clips
+		Assert.Equal(0, ClipSplitter.Find(Bursts(1)).Count);
+	}
+
+	/// <summary>Splitting a variant's original adds a trimmed candidate clip per sound, and leaves the variant unchanged.</summary>
+	[Test]
+	public void SplitClipsAddsTrimmedCandidates()
+	{
+		// A sound whose only variant is an original with two separate hits
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
+		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
+		var ffmpeg = TestFfmpeg();
+		var store = new SourceStore(config.OriginalsFolder, null, ffmpeg);
+		var download = Path.Combine(temp.Path, "hits.wav");
+		File.WriteAllBytes(download, WavFile.Encode(Bursts(3, (0.5, 0.6, 0.5), (1.5, 1.6, 0.5))));
+		var sidecar = store.ImportAsync(download, new SourceSidecar { Kind = EOriginKind.Imported, Origin = "imported:test", Author = "Author", Licence = "CC0" }, CancellationToken.None).GetAwaiter().GetResult();
+		File.WriteAllText(config.OriginsPath, $"{{\"schema\":1,\"origins\":{{\"imported:test\":{{\"source\":\"{sidecar.Id}\",\"user\":\"Author\",\"licence\":\"CC0\"}}}}}}");
+		var prep = new PrepFile { Id = "a" };
+		var original = prep.AddVariant("imported:test", sidecar.Id, EVariantStatus.Accepted);
+		original.Recipe.Add(new RecipeStep { Step = ERecipeStep.Gain, Db = -12 });
+		prep.Save(config.PrepFolder);
+		using var http = new System.Net.Http.HttpClient();
+		using var workspace = new Workspace(config, ffmpeg, http);
+
+		// The split runs in the background, is pending as soon as it is requested, and reports how many clips it added
+		workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" });
+		Assert.True(workspace.Snapshot()["preps"]!["a"]![0]!["split"]?["pending"]?.GetValue<bool>() == true);
+		Assert.True(WaitFor(() => workspace.Snapshot()["preps"]!["a"]![0]!["split"]?["notice"] != null, 30));
+		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
+
+		// Each hit is a new candidate of the same original, trimmed to it and faded out; the source variant keeps its recipe and status
+		var a = PrepFile.Load(config.PrepFolder, "a");
+		Assert.Equal(3, a.Variants.Count);
+		Assert.Equal(EVariantStatus.Accepted, a.Variants[0].Status);
+		Assert.Equal(-12.0, a.Variants[0].Recipe.Single().Db);
+		var expected = new[] { (0.49, 1.1), (1.49, 2.1) };
+		for (int i = 0; i != expected.Length; ++i)
+		{
+			var clip = a.Variants[i + 1];
+			Assert.Equal(sidecar.Id, clip.Source);
+			Assert.Equal(EVariantStatus.Candidate, clip.Status);
+			Assert.Equal(ERecipeStep.Trim, clip.Recipe[0].Step);
+			Assert.Equal(expected[i].Item1, clip.Recipe[0].Start);
+			Assert.Equal(expected[i].Item2, clip.Recipe[0].End);
+			Assert.Equal(ERecipeStep.FadeOut, clip.Recipe[1].Step);
 		}
 	}
 	/// <summary>Local files are found recursively, credited to their folder, and assigned to the folder's sound ID or else the one their path suggests.</summary>

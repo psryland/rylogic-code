@@ -44,14 +44,14 @@ public sealed partial class Workspace : IDisposable
 		public string? Error;
 	}
 
-	// Lock order: a job's result is published while LatestJobs holds its own lock, and the publisher then takes 'm_lock'. Code holding 'm_lock' must
-	// therefore never call into 'Jobs' directly; it queues jobs on the thread pool instead (see QueueJob).
+	// Lock order: code holding 'm_lock' may submit jobs, because LatestJobs never holds its own lock while a job's result is published under 'm_lock'.
 	private readonly object m_lock = new();
 	private readonly Dictionary<string, PrepFile> m_preps = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, RenderState> m_renders = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, string> m_import_errors = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, (string? notice, string? error)> m_finds = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, EditSession> m_edits = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, (string? notice, string? error)> m_splits = new(StringComparer.Ordinal);
 	private readonly CancellationTokenSource m_shutdown = new();
 	private Task? m_edit_poll;
 	private readonly OriginsFile m_origins;
@@ -98,6 +98,9 @@ public sealed partial class Workspace : IDisposable
 
 	/// <summary>How often the editor working copies are checked for a new export.</summary>
 	public static TimeSpan EditPollPeriod { get; } = TimeSpan.FromMilliseconds(500);
+
+	/// <summary>The fade-out, in seconds, at the end of each clip made by splitting an original, which avoids a click where a clip is cut short.</summary>
+	public const double SplitFadeOut = 0.1;
 
 	/// <summary>The project configuration.</summary>
 	public AuthoringConfig Config { get; }
@@ -187,6 +190,12 @@ public sealed partial class Workspace : IDisposable
 					var edit = m_edits.GetValueOrDefault(edit_slot);
 					if (edit != null || pending.ContainsKey(edit_slot))
 						node["edit"] = new JsonObject { ["pending"] = pending.ContainsKey(edit_slot), ["notice"] = edit?.Notice, ["error"] = edit?.Error, ["path"] = edit?.Path };
+
+					// The result of the latest split of the variant's original into clips
+					var split_slot = SplitSlot(sound.Id, variant.Id);
+					var (split_notice, split_error) = m_splits.GetValueOrDefault(split_slot);
+					if (pending.ContainsKey(split_slot) || split_notice != null || split_error != null)
+						node["split"] = new JsonObject { ["pending"] = pending.ContainsKey(split_slot), ["notice"] = split_notice, ["error"] = split_error };
 
 					variants.Add(node);
 				}
@@ -298,6 +307,11 @@ public sealed partial class Workspace : IDisposable
 					// A clip is another recording of the variant's original, in the same sound
 					var (prep, variant) = VariantOf(action);
 					return AddClip(prep, variant);
+				}
+				case "split_clips":
+				{
+					var (prep, variant) = VariantOf(action);
+					return SplitClips(prep.Id, variant);
 				}
 				case "find_candidates":
 				{
@@ -653,6 +667,69 @@ public sealed partial class Workspace : IDisposable
 		return $"Added {clip.Id}, a clip of the {variant.Id} original. Trim it with its recipe, then accept it to use it in the game.";
 	}
 
+	/// <summary>
+	/// Find the separate sounds in the original of 'variant' and add a clip of each: a new candidate variant of the same original whose recipe trims it
+	/// to that sound (see <see cref="ClipSplitter"/>). The original is read in the background; 'variant' itself is unchanged. Caller holds the lock.
+	/// </summary>
+	private string SplitClips(string sound_id, Variant variant)
+	{
+		// The split reads the unprocessed original, so the variant needs one
+		if (variant.Source == null)
+			throw new InvalidOperationException("Import the original before splitting it.");
+
+		// Capture the inputs, and clear the previous result so the new one is not confused with it
+		var slot = SplitSlot(sound_id, variant.Id);
+		var origin = variant.Origin;
+		var record = CopyOf(OriginRecordOf(origin));
+		var source = variant.Source;
+		var variant_id = variant.Id;
+		m_splits.Remove(slot);
+		QueueJob(slot, $"Split {sound_id} {variant_id} into clips", async cancel =>
+		{
+			// Read the original as 48 kHz float audio, fetching it again first if it is not kept locally
+			await Fetcher.EnsureAsync(origin, record, source, cancel);
+			var audio = await Ffmpeg.DecodeAsync(Sources.OriginalPath(source), cancel);
+			return ClipSplitter.Find(audio);
+		}, clips =>
+		{
+			// Add the clips at the end of the sound's variants; the source variant may have been removed while the original was read
+			lock (m_lock)
+			{
+				var prep = PrepOf(sound_id);
+				if (prep.Find(variant_id) == null)
+				{
+					m_splits[slot] = (null, $"{variant_id} was removed before its original was split.");
+					return;
+				}
+				if (clips.Count == 0)
+				{
+					m_splits[slot] = (null, "No separate sounds were found in the original.");
+					return;
+				}
+
+				// Each clip trims the original to its sound, and fades out briefly in case its end is cut short by the next sound
+				var added = new List<string>(clips.Count);
+				foreach (var (start, end) in clips)
+				{
+					var clip = prep.AddVariant(origin, source, EVariantStatus.Candidate);
+					clip.Recipe.Add(new RecipeStep { Step = ERecipeStep.Trim, Start = Math.Round(start, 3), End = Math.Round(end, 3) });
+					clip.Recipe.Add(new RecipeStep { Step = ERecipeStep.FadeOut, Duration = Math.Round(Math.Min(SplitFadeOut, (end - start) / 2), 3), Curve = EFadeCurve.Sine });
+					added.Add(clip.Id);
+				}
+				prep.Save(Config.PrepFolder);
+				foreach (var id in added)
+					Prepare(sound_id, prep.Find(id)!);
+
+				m_splits[slot] = ($"Added {added.Count} clips of the {variant_id} original: {string.Join(", ", added)}.", null);
+			}
+		}, error =>
+		{
+			lock (m_lock)
+				m_splits[slot] = (null, error.Message);
+		});
+		return $"Splitting the {sound_id} {variant_id} original into clips.";
+	}
+
 	/// <summary>Assign 'origin' to 'sound_id' and describe its other uses. Caller holds the lock.</summary>
 	private string Assign(string sound_id, string origin)
 	{
@@ -989,10 +1066,10 @@ public sealed partial class Workspace : IDisposable
 		});
 	}
 
-	/// <summary>Run a job on the thread pool, so that no caller lock is held when <see cref="LatestJobs"/> takes its own.</summary>
+	/// <summary>Run a job on the thread pool. It is pending before this returns, so a state snapshot taken after an action shows the job it started.</summary>
 	private void QueueJob<T>(string slot, string description, Func<CancellationToken, Task<T>> work, Action<T> on_completed, Action<Exception> on_failed)
 	{
-		_ = Task.Run(() => Jobs.Run(slot, description, work, on_completed, on_failed));
+		_ = Jobs.Run(slot, description, work, on_completed, on_failed);
 	}
 
 	/// <summary>The address that plays 'origin' for review. Caller holds the lock.</summary>
@@ -1189,6 +1266,12 @@ public sealed partial class Workspace : IDisposable
 	private static string EditSlot(string sound_id, string variant_id)
 	{
 		return $"edit:{sound_id}/{variant_id}";
+	}
+
+	/// <summary>The job slot that splits a variant's original into clips. It also keys the split's result.</summary>
+	private static string SplitSlot(string sound_id, string variant_id)
+	{
+		return $"split:{sound_id}/{variant_id}";
 	}
 
 	/// <summary>A required string argument of an action.</summary>

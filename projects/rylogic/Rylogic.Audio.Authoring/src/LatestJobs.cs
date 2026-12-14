@@ -21,7 +21,8 @@ public enum EJobOutcome
 
 /// <summary>
 /// Runs background work in named slots, where only the newest job of each slot may deliver a result. Submitting a job cancels the slot's previous job,
-/// and a superseded job can never replace a newer result, whatever order the jobs finish in.
+/// and a superseded job can never replace a newer result, whatever order the jobs finish in. A job is pending from the moment it is submitted until its
+/// result has been delivered. Delivery callbacks run without this object's bookkeeping lock, so callers may submit jobs while holding their own locks.
 /// </summary>
 public sealed class LatestJobs
 {
@@ -32,6 +33,9 @@ public sealed class LatestJobs
 		public CancellationTokenSource Cancel = new();
 		public string Description = string.Empty;
 		public bool Running;
+
+		// Held while a job of this slot delivers, so a newer job cannot deliver in between the newest-job check and the delivery
+		public readonly object Deliver = new();
 	}
 
 	private readonly Dictionary<string, Slot> m_slots = [];
@@ -55,8 +59,9 @@ public sealed class LatestJobs
 	}
 
 	/// <summary>
-	/// Run 'work' as the newest job in 'slot'. 'on_completed' or 'on_failed' is called only if no newer job has been submitted to the slot by then, and
-	/// is called while no other job of the slot can deliver, so callers can publish the result directly.
+	/// Run 'work' on the thread pool as the newest job in 'slot'. The job is registered, and appears in <see cref="Pending"/>, before this returns.
+	/// 'on_completed' or 'on_failed' is called only if no newer job has been submitted to the slot by then, and is called while no other job of the slot
+	/// can deliver, so callers can publish the result directly. The job stays pending until that call returns.
 	/// </summary>
 	public async Task<EJobOutcome> Run<T>(string slot, string description, Func<CancellationToken, Task<T>> work, Action<T> on_completed, Action<Exception> on_failed)
 	{
@@ -78,11 +83,12 @@ public sealed class LatestJobs
 			cancel = state.Cancel.Token;
 		}
 
-		// Do the work outside the lock; cancellation is how a superseded job stops early
+		// Do the work on the thread pool, outside the lock and away from the caller; cancellation is how a superseded job stops early
 		T result = default!;
 		Exception? error = null;
 		try
 		{
+			await Task.Yield();
 			await m_concurrency.WaitAsync(cancel);
 			try
 			{
@@ -98,20 +104,35 @@ public sealed class LatestJobs
 			error = ex;
 		}
 
-		// Deliver only if still newest; the check and the delivery share the lock so a newer job cannot deliver in between
-		lock (m_slots)
+		// Deliver only if still newest. The bookkeeping lock is not held during delivery, so a delivery callback may take caller locks that are
+		// also held while submitting jobs.
+		lock (state.Deliver)
 		{
-			if (state.Generation != generation)
-				return EJobOutcome.Superseded;
-
-			state.Running = false;
-			if (error != null)
+			lock (m_slots)
 			{
-				on_failed(error);
-				return EJobOutcome.Failed;
+				if (state.Generation != generation)
+					return EJobOutcome.Superseded;
 			}
-			on_completed(result);
-			return EJobOutcome.Completed;
+
+			// The job stays pending until its result is published, so an observer never sees it finished without its result
+			try
+			{
+				if (error != null)
+				{
+					on_failed(error);
+					return EJobOutcome.Failed;
+				}
+				on_completed(result);
+				return EJobOutcome.Completed;
+			}
+			finally
+			{
+				lock (m_slots)
+				{
+					if (state.Generation == generation)
+						state.Running = false;
+				}
+			}
 		}
 	}
 }
