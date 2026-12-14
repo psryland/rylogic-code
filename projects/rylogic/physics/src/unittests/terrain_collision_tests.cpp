@@ -1174,6 +1174,44 @@ namespace pr::physics::tests
 			PR_EXPECT(world.m_plan_cache.size() == 2 && world.m_patches.size() == 12);
 		}
 
+		// Retiring a few sampling variants must keep the other variants' resident streams instead of replanning every live variant.
+		PRUnitTestMethod(RetiredVariantsDoNotReplanLiveVariants, Extended)
+		{
+			// Four sizes of one prototype give four sampling variants.
+			auto shape = collision::ShapeSphere(0.5f);
+			auto cache = ShapeCache{};
+			auto const index = cache.GetOrAdd(shape);
+			auto packed = std::vector<GpuRigidBody>{};
+			for (auto scale : {1.0f, 2.0f, 4.0f, 8.0f})
+			{
+				// Each size is its own variant of the one packed shape.
+				auto body = RigidBody(&shape, m4x4::Identity(), Inertia::Sphere(1, 1), scale);
+				packed.push_back(PackDynamics(body, index));
+			}
+			auto& gpu = SharedTestGpu();
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{}, std::nullopt);
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			auto const generation = world.m_plan_generation;
+			auto const patches = world.m_patches.size();
+			auto const largest = world.m_ranges[world.m_instances[3].m_plan[0]];
+
+			// One retirement among four variants leaves the streams and the survivors' ranges as they were.
+			packed.erase(packed.begin());
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			auto const kept = world.m_ranges[world.m_instances[2].m_plan[0]];
+			PR_EXPECT(world.m_plan_generation == generation && world.m_patches.size() == patches);
+			PR_EXPECT(kept.m_begin == largest.m_begin && kept.m_sample_count == largest.m_sample_count);
+
+			// Once the orphans are as many as the live variants, the streams are compacted to the live variants only.
+			packed.erase(packed.begin());
+			world.Upload(gpu.m_job, cache, packed, 1, DefaultCollisionLayer, DefaultCollisionMask);
+			gpu.m_job.Run();
+			PR_EXPECT(world.m_plan_generation == generation + 1 && world.m_patches.size() < patches && world.m_instances.size() == 2);
+		}
+
 		// A sampling variant and its cull boxes must follow the scaled primitive as well as its scaled offset.
 		PRUnitTestMethod(ScaledLeafSamplesReachTerrain, Extended)
 		{
@@ -1844,6 +1882,7 @@ namespace pr::physics::tests
 			config.m_regional_base.m_wavelength_m = config.m_region_selector.m_wavelength_m = config.m_region_uplift.m_wavelength_m = 1e12;
 			config.m_plains.m_wavelength_m = config.m_hills.m_wavelength_m = config.m_mountains.m_wavelength_m = 1e12;
 			config.m_domain_warp.m_wavelength_m = config.m_basin_selector.m_wavelength_m = 1e12;
+			config.m_regional_base.m_amplitude = 100;
 			auto& gpu = SharedTestGpu();
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
 			auto world = GpuWorldContacts(gpu, pipeline, terrain::landscape::BaselineSurface(config), surface::SamplePolicy{});
@@ -1852,14 +1891,34 @@ namespace pr::physics::tests
 			auto index = cache.GetOrAdd(shape);
 			for (auto position : {-1e20f, 1e20f})
 			{
-				// Both signs must produce one representable edge page, not an overflowing conversion or loop increment.
+				// Both signs must produce one representable edge page, not an overflowing conversion or loop increment. A requested page is added
+				// by the first Upload after its build finishes.
 				auto body = RigidBody(&shape, m4x4::Translation(position, position, 20), Inertia::Sphere(0.5f, 1));
 				auto bodies = std::array{PackDynamics(body, index)};
-				world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
-				gpu.m_job.Run();
+				for (int i = 0; i != 2; ++i)
+				{
+					// Wait for the first Upload's build so the second Upload adds its page.
+					if (world.m_page_build.valid())
+						world.m_page_build.wait();
+
+					world.Upload(gpu.m_job, cache, bodies, 1, DefaultCollisionLayer, DefaultCollisionMask);
+					gpu.m_job.Run();
+				}
 				auto const page = position < 0 ? uint32_t(INT_MIN) : uint32_t(INT_MAX - 1);
 				auto const key = (uint64_t(page) << 32) | page;
 				PR_EXPECT(world.m_pages.contains(key));
+
+				// Compare actual cell bounds at the edge origin, not only its key: integer overflow can preserve the key but bound the wrong place.
+				auto const page_size = GpuWorldContacts::PageCells * GpuWorldContacts::CellSize;
+				auto const coordinate = position < 0 ? double(INT_MIN) : double(INT_MAX - 1);
+				auto const expected = terrain::landscape::SurfaceBounds(*world.m_surface, {coordinate * page_size, coordinate * page_size}, GpuWorldContacts::CellSize, GpuWorldContacts::PageCells);
+				auto cell_index = size_t{world.m_pages.at(key)} * GpuWorldContacts::PageCells * GpuWorldContacts::PageCells;
+				for (auto const& cell : expected.Cells())
+				{
+					// The upload pool rounds finite slopes outward to float.
+					auto const slope = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();
+					PR_EXPECT(world.m_page_pool[cell_index++] == slope);
+				}
 			}
 			PR_EXPECT(world.m_pages.size() == 2);
 		}

@@ -28,7 +28,6 @@ namespace pr::physics
 		ComputeStep m_cs_clear_shock_lists;       // Parallel: clear body->contact adjacency heads
 		ComputeStep m_cs_seed_shock_priority;     // Parallel: seed contact priority and build adjacency
 		ComputeStep m_cs_propagate_shock_priority;// Parallel: propagate shock priority over adjacency
-		ComputeStep m_cs_commit_shock_priority;   // Parallel: commit propagated priority for the next pass
 		ComputeStep m_cs_finalize_shock_priority; // Parallel: finalise shock-biased sort keys
 		ComputeStep m_cs_assign_colours;          // One group: greedy graph colouring on sorted contacts
 		ComputeStep m_cs_warm_start_clear;        // Parallel: clear current-frame warm-start cache

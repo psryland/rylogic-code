@@ -285,8 +285,8 @@ namespace pr::physics
 		m_shape_count = 0;
 	}
 
-	// Identify the density of one primitive without copying its topology into every sampling variant's key.
-	std::string GpuWorldContacts::PlanKey(Shape const& shape, surface::Plan const& plan)
+	// Return the ID of the plan-relevant content of one primitive, interning it on first use.
+	uint64_t GpuWorldContacts::GeometryKey(Shape const& shape)
 	{
 		// Only the type and the data after the shape header affect the primitive lattice. Identical immutable geometry shares an ID across repacks.
 		auto const data_size = static_cast<size_t>(shape.m_size) - sizeof(Shape);
@@ -297,10 +297,16 @@ namespace pr::physics
 		if (added)
 			++m_next_geometry_id;
 
+		entry->second.m_generation = m_plan_generation;
+		return entry->second.m_id;
+	}
+
+	// Identify the density of one primitive without copying its topology into every sampling variant's key.
+	std::string GpuWorldContacts::PlanKey(uint64_t geometry_id, surface::Plan const& plan)
+	{
 		// For fixed geometry, the effective grid (including the number of strips on triangular faces) determines the patches, weights and bounds.
 		// Distinct continuous scales that quantise to the same grid therefore share one resident stream.
-		entry->second.m_generation = m_plan_generation;
-		auto key = std::string(reinterpret_cast<char const*>(&entry->second.m_id), sizeof(entry->second.m_id));
+		auto key = std::string(reinterpret_cast<char const*>(&geometry_id), sizeof(geometry_id));
 		for (auto const& patch : plan.m_patches)
 		{
 			// Include both directions; equal population alone need not mean equal sample positions.
@@ -310,16 +316,42 @@ namespace pr::physics
 		return key;
 	}
 
+	// Identify one plan request by its geometry and the exact bits of its sampling request.
+	std::string GpuWorldContacts::RequestKey(uint64_t geometry_id, surface::SampleRequest const& request)
+	{
+		// The request is four floats with no padding, so its bytes identify it exactly.
+		static_assert(sizeof(surface::SampleRequest) == 4 * sizeof(float));
+		auto key = std::string(sizeof(geometry_id) + sizeof(request), '\0');
+		memcpy(key.data(), &geometry_id, sizeof(geometry_id));
+		memcpy(key.data() + sizeof(geometry_id), &request, sizeof(request));
+		return key;
+	}
+
 	// Return the plan for a primitive leaf, sharing it between every leaf with identical plan-relevant content.
 	GpuWorldContacts::CachedPlan& GpuWorldContacts::PlanFor(Shape const& shape, surface::SampleRequest const& request)
 	{
+		// A known request resolves to its plan without rebuilding the plan to find its key. BuildPlan is deterministic, so the memo cannot go stale.
+		auto const geometry_id = GeometryKey(shape);
+		auto request_key = RequestKey(geometry_id, request);
+		auto memo = m_request_keys.find(request_key);
+		if (memo != m_request_keys.end())
+		{
+			// The memo and the cache are evicted together, so a memoised key always has its plan.
+			auto it = m_plan_cache.find(memo->second.m_plan_key);
+			assert(it != m_plan_cache.end() && "A memoised plan key must have a cached plan");
+			memo->second.m_generation = m_plan_generation;
+			it->second.m_generation = m_plan_generation;
+			return it->second;
+		}
+
 		// Build missing plans once, inserting only after a successful build, and mark every lookup as used by the current replan generation.
 		auto plan = surface::BuildPlan(shape, request);
-		auto key = PlanKey(shape, plan);
+		auto key = PlanKey(geometry_id, plan);
 		auto it = m_plan_cache.find(key);
 		if (it == m_plan_cache.end())
-			it = m_plan_cache.emplace(std::move(key), BuildCachedPlan(std::move(plan))).first;
+			it = m_plan_cache.emplace(key, BuildCachedPlan(std::move(plan))).first;
 
+		m_request_keys.emplace(std::move(request_key), RequestPlan{std::move(key), m_plan_generation});
 		it->second.m_generation = m_plan_generation;
 		return it->second;
 	}
@@ -327,31 +359,33 @@ namespace pr::physics
 	// Build, in parallel, the missing plans of every shape that Upload will plan for 'bodies'.
 	void GpuWorldContacts::PrebuildPlans(std::span<GpuRigidBody const> bodies, uint32_t world_layer, uint32_t world_mask)
 	{
-		// One distinct missing plan, identified by its cache key.
+		// One distinct request that has no memoised plan.
 		struct Missing
 		{
-			std::string m_key;
-			surface::Plan m_plan;
+			Shape const* m_leaf;
+			surface::SampleRequest m_request;
+			uint64_t m_geometry_id;
+			std::string m_request_key;
 		};
 
-		// Queue each distinct missing plan of a shape's leaves for one request.
+		// Queue each distinct unknown request of a shape's leaves.
 		auto missing = std::vector<Missing>{};
 		auto queued = std::unordered_set<std::string>{};
 		auto queue = [&](Shape const& source, surface::SampleRequest const& request)
 		{
-			// Empty leaves have no plan, and cached or already queued plans need no build.
+			// Empty leaves have no plan, and memoised or already queued requests need no build.
 			ForEachLeaf(source, [&](Shape const* leaf)
 			{
-				// Only new plans are queued.
+				// Only new requests are queued.
 				if (leaf == nullptr)
 					return;
 
-				auto plan = surface::BuildPlan(*leaf, request);
-				auto key = PlanKey(*leaf, plan);
-				if (m_plan_cache.contains(key) || !queued.insert(key).second)
+				auto const geometry_id = GeometryKey(*leaf);
+				auto request_key = RequestKey(geometry_id, request);
+				if (m_request_keys.contains(request_key) || !queued.insert(request_key).second)
 					return;
 
-				missing.push_back(Missing{std::move(key), std::move(plan)});
+				missing.push_back(Missing{leaf, request, geometry_id, std::move(request_key)});
 			});
 		};
 
@@ -379,15 +413,36 @@ namespace pr::physics
 				queue(source, m_boundary->Policy().Request(extent, body.shape_scale));
 		}
 
-		// Each plan depends only on its leaf and request, so building them in parallel gives the same plans as building them one at a time.
-		// Insertion happens afterwards on this thread because the cache is not thread-safe.
+		// Resolve requests before bounding samples: distinct requests can produce an already cached lattice or the same new lattice.
 		auto plans = ParallelMap(std::span<Missing const>(missing), [](Missing const& item)
 		{
-			// Build one plan from its own inputs only.
-			return BuildCachedPlan(item.m_plan);
+			// Resolving a lattice depends only on the leaf and its request.
+			return surface::BuildPlan(*item.m_leaf, item.m_request);
 		});
+		auto keys = std::vector<std::string>{};
+		auto lattices = std::vector<size_t>{};
+		auto queued_plans = std::unordered_set<std::string>{};
 		for (size_t i = 0; i != missing.size(); ++i)
-			m_plan_cache.emplace(std::move(missing[i].m_key), std::move(plans[i]));
+		{
+			// Only the first request for a missing lattice needs its sample bounds built.
+			keys.push_back(PlanKey(missing[i].m_geometry_id, plans[i]));
+			if (!m_plan_cache.contains(keys.back()) && queued_plans.insert(keys.back()).second)
+				lattices.push_back(i);
+		}
+		auto cached = ParallelMap(std::span<size_t const>(lattices), [&](size_t i)
+		{
+			// Each worker owns a different lattice; the caches remain on this thread.
+			return BuildCachedPlan(std::move(plans[i]));
+		});
+		for (size_t i = 0; i != lattices.size(); ++i)
+			m_plan_cache.emplace(keys[lattices[i]], std::move(cached[i]));
+
+		// Publish request memos only after every required lattice has been cached successfully.
+		for (size_t i = 0; i != missing.size(); ++i)
+		{
+			// Equivalent requests share the same cached plan.
+			m_request_keys.emplace(std::move(missing[i].m_request_key), RequestPlan{std::move(keys[i]), m_plan_generation});
+		}
 	}
 
 	// Prepare cached primitive plans, this frame's instances, and timing capacity for the requested substeps.
@@ -424,14 +479,20 @@ namespace pr::physics
 			if (body.os_com_and_invmass.w != 0 && body.shape_id >= 0 && CollisionFilterPasses(body.collision_layer, body.collision_mask, world_layer, world_mask))
 				live.insert(InstancePlanKey(body));
 		}
-		auto const full_replan = shapes.m_layout != m_layout || std::ranges::any_of(m_planned, [&](auto const& variant) { return !live.contains(variant.first); });
+
+		// Retired variants leave orphaned patch and range data in the append-only streams, which is harmless because no instance references it.
+		// Compacting on every retirement would replan every live variant whenever any body stops being dynamic, so the streams are repacked only
+		// when shape identities move or the orphans are at least as many as the live variants. Compaction work is therefore amortised over the
+		// retirements.
+		m_retired_variants += std::erase_if(m_planned, [&](auto const& variant) { return !live.contains(variant.first); });
+		auto const full_replan = shapes.m_layout != m_layout || (m_retired_variants != 0 && m_retired_variants >= m_planned.size());
 		auto upload_plans = full_replan;
 		if (full_replan)
 		{
 			// Plans outlive packed indices, so a new generation only marks which cached plans the current bodies still use.
 			++m_plan_generation;
 
-			// Repack live sampling variants when shape identities move or any previously planned size retires.
+			// Repack live sampling variants when shape identities move or too many planned sizes have retired.
 			m_patches.clear();
 			m_uploaded_patch_count = 0;
 			m_block_bounds.clear();
@@ -439,6 +500,7 @@ namespace pr::physics
 			m_ranges.clear();
 			m_sources.assign(shape_count, nullptr);
 			m_planned.clear();
+			m_retired_variants = 0;
 			for (auto const& [shape, entry] : shapes.m_entries)
 				m_sources[entry.gpu_index] = shape;
 
@@ -627,8 +689,9 @@ namespace pr::physics
 		// Every current dynamic shape has now been planned, so cached plans that no current body uses belong to retired geometry.
 		if (full_replan)
 		{
-			// Forget plans and interned content for retired geometry; neither holds a pointer into caller-owned memory.
+			// Forget plans, memoised requests and interned content for retired geometry; none holds a pointer into caller-owned memory.
 			std::erase_if(m_plan_cache, [this](auto const& entry) { return entry.second.m_generation != m_plan_generation; });
+			std::erase_if(m_request_keys, [this](auto const& entry) { return entry.second.m_generation != m_plan_generation; });
 			std::erase_if(m_geometry_keys, [this](auto const& entry) { return entry.second.m_generation != m_plan_generation; });
 		}
 
@@ -716,61 +779,95 @@ namespace pr::physics
 		}
 	}
 
-	// Build the slope pages near every current leaf, at most 'MaxNewPagesPerUpload' per call, and upload the page blob when it changes.
+	// Add the previously requested slope pages, request the missing pages near every current leaf, and upload the page blob when it changes.
 	void GpuWorldContacts::UpdatePages(GpuJob& job, ShapeCache const& shapes, std::span<GpuRigidBody const> bodies)
 	{
 		// Pages describe the terrain only. A source without terrain still binds a valid empty blob.
 		auto changed = m_page_blob.empty();
 		if (m_surface)
 		{
-			// Pages are only built inside the supported range. Integer limits also leave room for the inclusive loops' final increment.
-			auto const page_size = PageCells * CellSize;
-			auto const limit = m_surface->Config().m_supported_coordinate_abs_m;
-			auto const page_min = std::max(std::floor(-limit / page_size), double(INT_MIN));
-			auto const page_max = std::min(std::floor(limit / page_size), double(INT_MAX - 1));
-
-			// Cover each leaf's current world bounds with a margin, so a leaf moving within a frame or two still finds its pages.
-			constexpr double Margin = 4.0;
-			auto built = 0;
-			for (auto const& instance : m_instances)
+			// Add the pages of a finished build without waiting for one still running. Culling only skips blocks that sampling would find empty, so
+			// the frame is the same whichever pages are ready, and the step never waits for terrain bounds.
+			if (m_page_build.valid() && m_page_build.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 			{
-				// Skip leaves whose bounds are not finite; the shader reports those itself.
-				auto const& body = bodies[instance.m_body];
-				auto const bounds = body.o2w * ShapeInstanceBounds(shapes.m_shapes[instance.m_shape].rb_bbox, body.shape_scale);
-				auto const lower = bounds.Lower();
-				auto const upper = bounds.Upper();
-				if (!std::isfinite(lower.x) || !std::isfinite(lower.y) || !std::isfinite(upper.x) || !std::isfinite(upper.y))
-					continue;
+				auto build = m_page_build.get();
+				for (auto const& key : build.m_keys)
+					m_pages.emplace(key, s_cast<uint32_t>(m_pages.size()));
 
-				// Clamp in floating point before conversion so distant finite bodies cannot overflow the page indices.
-				auto const px0 = static_cast<int>(std::clamp(std::floor((lower.x - Margin) / page_size), page_min, page_max));
-				auto const py0 = static_cast<int>(std::clamp(std::floor((lower.y - Margin) / page_size), page_min, page_max));
-				auto const px1 = static_cast<int>(std::clamp(std::floor((upper.x + Margin) / page_size), page_min, page_max));
-				auto const py1 = static_cast<int>(std::clamp(std::floor((upper.y + Margin) / page_size), page_min, page_max));
-				for (auto py = py0; py <= py1 && built != MaxNewPagesPerUpload; ++py)
+				m_page_pool.insert(m_page_pool.end(), build.m_pool.begin(), build.m_pool.end());
+				changed = true;
+			}
+
+			// Request missing pages only while no build is running, so each page is requested once.
+			if (!m_page_build.valid())
+			{
+				// Pages are only built inside the supported range. Integer limits also leave room for the inclusive loops' final increment.
+				auto const page_size = PageCells * CellSize;
+				auto const limit = m_surface->Config().m_supported_coordinate_abs_m;
+				auto const page_min = std::max(std::floor(-limit / page_size), double(INT_MIN));
+				auto const page_max = std::min(std::floor(limit / page_size), double(INT_MAX - 1));
+
+				// Cover each awake leaf's current world bounds with a margin, so a leaf moving within a frame or two still finds its pages. Sleeping
+				// leaves are never sampled, and they follow every awake leaf in 'm_instances', so the scan stops at the first one. A body that wakes
+				// requests its pages then and is sampled without culling until they are built.
+				constexpr double Margin = 4.0;
+				auto requested = std::vector<uint64_t>{};
+				for (auto const& instance : m_instances)
 				{
-					for (auto px = px0; px <= px1 && built != MaxNewPagesPerUpload; ++px)
-					{
-						// Build each missing page once. Built pages are kept, because the terrain does not change.
-						auto const key = (uint64_t(uint32_t(px)) << 32) | uint32_t(py);
-						if (m_pages.contains(key))
-							continue;
+					// Skip leaves whose bounds are not finite; the shader reports those itself.
+					auto const& body = bodies[instance.m_body];
+					if ((body.state_flags & ERigidBodyStateFlags_Sleeping) != 0 || isize(requested) == MaxNewPagesPerUpload)
+						break;
 
-						// Store each cell's slope bound rounded up to float. An unbounded cell stores infinity, which the shader never culls against.
-						auto const grid = terrain::landscape::SurfaceBounds(*m_surface, {px * page_size, py * page_size}, CellSize, PageCells);
-						m_pages.emplace(key, s_cast<uint32_t>(m_pages.size()));
-						for (auto const& cell : grid.Cells())
+					auto const bounds = body.o2w * ShapeInstanceBounds(shapes.m_shapes[instance.m_shape].rb_bbox, body.shape_scale);
+					auto const lower = bounds.Lower();
+					auto const upper = bounds.Upper();
+					if (!std::isfinite(lower.x) || !std::isfinite(lower.y) || !std::isfinite(upper.x) || !std::isfinite(upper.y))
+						continue;
+
+					// Clamp in floating point before conversion so distant finite bodies cannot overflow the page indices.
+					auto const px0 = static_cast<int>(std::clamp(std::floor((lower.x - Margin) / page_size), page_min, page_max));
+					auto const py0 = static_cast<int>(std::clamp(std::floor((lower.y - Margin) / page_size), page_min, page_max));
+					auto const px1 = static_cast<int>(std::clamp(std::floor((upper.x + Margin) / page_size), page_min, page_max));
+					auto const py1 = static_cast<int>(std::clamp(std::floor((upper.y + Margin) / page_size), page_min, page_max));
+					for (auto py = py0; py <= py1 && isize(requested) != MaxNewPagesPerUpload; ++py)
+					{
+						for (auto px = px0; px <= px1 && isize(requested) != MaxNewPagesPerUpload; ++px)
 						{
-							auto const slope = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();
-							m_page_pool.push_back(slope);
+							// Request each missing page once. Built pages are kept, because the terrain does not change.
+							auto const key = (uint64_t(uint32_t(px)) << 32) | uint32_t(py);
+							if (!m_pages.contains(key) && std::ranges::find(requested, key) == requested.end())
+								requested.push_back(key);
 						}
-						changed = true;
-						++built;
 					}
 				}
+
+				// Build the requested pages while the GPU step and the caller's frame run. 'm_surface' is immutable and outlives the build.
+				if (!requested.empty())
+				{
+					m_page_build = std::async(std::launch::async, [surface = &*m_surface, keys = std::move(requested)]() mutable
+					{
+						// Pages are independent, so they are built in parallel, each into its own run of the pool. Each cell stores its slope bound rounded
+						// up to float. An unbounded cell stores infinity, which the shader never culls against.
+						constexpr auto page_cells = size_t{PageCells} * PageCells;
+						auto build = PageBuild{.m_keys = std::move(keys), .m_pool = {}};
+						build.m_pool.resize(build.m_keys.size() * page_cells);
+						std::for_each(std::execution::par, build.m_keys.begin(), build.m_keys.end(), [&](uint64_t const& key)
+						{
+							// Fill this page's run of the pool.
+							auto const px = static_cast<int>(static_cast<uint32_t>(key >> 32));
+							auto const py = static_cast<int>(static_cast<uint32_t>(key));
+							auto const page_size = PageCells * CellSize;
+							auto const grid = terrain::landscape::SurfaceBounds(*surface, {px * page_size, py * page_size}, CellSize, PageCells);
+							auto out = build.m_pool.begin() + (&key - build.m_keys.data()) * page_cells;
+							for (auto const& cell : grid.Cells())
+								*out++ = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();
+						});
+						return build;
+					});
+				}
 			}
-		}
-		if (!changed)
+		}		if (!changed)
 			return;
 
 		// Lay out the blob as gpu_world_contacts.hlsl reads it: the table capacity, an open-addressed table of {page x, page y, pool index} entries

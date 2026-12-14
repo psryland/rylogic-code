@@ -195,12 +195,12 @@ namespace pr::physics
 			}
 			for (int iter = 0; iter != g.shock_iterations; ++iter)
 			{
-				hlsl::GpuEmulator emu_propagate(CSPropagateShockPriority, CSPropagateShockPriority_NumThreads);
-				emu_propagate.Dispatch({ThreadGroupCount(m_counters[0].contact_count, ResolveThreadCount), 1, 1});
-
-				hlsl::GpuEmulator emu_commit(CSCommitShockPriority, CSCommitShockPriority_NumThreads);
-				emu_commit.Dispatch({ThreadGroupCount(m_counters[0].contact_count, ResolveThreadCount), 1, 1});
+				// Mirror the GPU's ping-pong parity, which travels in the 'colour' constant.
+				g.colour = iter & 1;
+				hlsl::GpuEmulator emu(CSPropagateShockPriority, CSPropagateShockPriority_NumThreads);
+				emu.Dispatch({ThreadGroupCount(m_counters[0].contact_count, ResolveThreadCount), 1, 1});
 			}
+			g.colour = 0;
 			{
 				hlsl::GpuEmulator emu(CSFinalizeShockPriority, CSFinalizeShockPriority_NumThreads);
 				emu.Dispatch({ThreadGroupCount(m_counters[0].contact_count, ResolveThreadCount), 1, 1});

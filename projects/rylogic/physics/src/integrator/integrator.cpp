@@ -15,7 +15,8 @@ namespace pr::physics
 	{
 		constexpr int AngularDriftSubstepMax = 32;
 		constexpr float AngularDriftMaxRadians = 0.25f;
-		constexpr int AngularDriftIterationCount = 8;
+		constexpr int PrincipalAxesSweepCount = 4;
+		constexpr float PrincipalAxesTolerance = 1e-7f;
 
 		m3x3 RotateInertiaInvUnit(m3x3 const& os_iinv_unit, m3x3 const& rot)
 		{
@@ -96,6 +97,92 @@ namespace pr::physics
 					momentum_os = InvertOrthonormal(rot) * momentum_ang;
 			}
 		}
+
+		// Apply one Jacobi rotation that zeroes the (p,q) element of the symmetric matrix 'a' and accumulates the rotation into the eigenvectors 'v'.
+		// 'v[k]' is the k'th eigenvector. Mirrored exactly by 'JacobiRotate' in integrate.hlsl.
+		void JacobiRotate(float (&a)[3][3], float (&v)[3][3], int p, int q)
+		{
+			// Treat elements that are negligible relative to the diagonal as zero. This also bounds 'theta' so its square cannot overflow.
+			auto apq = a[p][q];
+			if (std::abs(apq) <= PrincipalAxesTolerance * (std::abs(a[p][p]) + std::abs(a[q][q])))
+			{
+				a[p][q] = a[q][p] = 0.0f;
+				return;
+			}
+
+			// Choose the smaller rotation angle that zeroes the element, expressed as t = tan(angle), c = cos(angle), s = sin(angle).
+			auto theta = (a[q][q] - a[p][p]) / (2.0f * apq);
+			auto t = (theta >= 0.0f ? 1.0f : -1.0f) / (std::abs(theta) + std::sqrt(theta * theta + 1.0f));
+			auto c = 1.0f / std::sqrt(t * t + 1.0f);
+			auto s = t * c;
+
+			// Rotate the matrix in the (p,q) plane. 'r' is the remaining index.
+			auto r = 3 - p - q;
+			auto arp = a[r][p];
+			auto arq = a[r][q];
+			a[p][p] -= t * apq;
+			a[q][q] += t * apq;
+			a[p][q] = a[q][p] = 0.0f;
+			a[r][p] = a[p][r] = c * arp - s * arq;
+			a[r][q] = a[q][r] = s * arp + c * arq;
+
+			// Accumulate the same rotation into the eigenvectors
+			for (int k = 0; k != 3; ++k)
+			{
+				auto vp = v[p][k];
+				auto vq = v[q][k];
+				v[p][k] = c * vp - s * vq;
+				v[q][k] = s * vp + c * vq;
+			}
+		}
+
+		// Find the principal axes of a symmetric object-space inverse inertia. Returns a proper rotation 'axes' whose columns are the principal axes
+		// in object space, and the inverse inertia about each axis in 'diag', with a largest inverse inertia on the final axis.
+		void PrincipalAxes(m3x3 const& iinv, m3x3& axes, v4& diag)
+		{
+			// Diagonalise with a fixed number of cyclic Jacobi sweeps. A 3x3 matrix converges to float precision well within this count, and the
+			// fixed count keeps the CPU and GPU results identical for the same input.
+			float a[3][3] =
+			{
+				{iinv.x.x, iinv.x.y, iinv.x.z},
+				{iinv.y.x, iinv.y.y, iinv.y.z},
+				{iinv.z.x, iinv.z.y, iinv.z.z},
+			};
+			float v[3][3] =
+			{
+				{1, 0, 0},
+				{0, 1, 0},
+				{0, 0, 1},
+			};
+			for (int sweep = 0; sweep != PrincipalAxesSweepCount; ++sweep)
+			{
+				JacobiRotate(a, v, 0, 1);
+				JacobiRotate(a, v, 0, 2);
+				JacobiRotate(a, v, 1, 2);
+			}
+
+			// Jacobi rotations preserve handedness, so the eigenvector basis is already a proper rotation
+			axes = m3x3
+			{
+				v4{v[0][0], v[0][1], v[0][2], 0},
+				v4{v[1][0], v[1][1], v[1][2], 0},
+				v4{v[2][0], v[2][1], v[2][2], 0},
+			};
+			diag = v4{a[0][0], a[1][1], a[2][2], 0};
+
+			// Put the fastest principal-axis flow at the centre of the symmetric split, avoiding large cancelling half-flows for slender bodies.
+			// Cyclic permutations preserve the basis handedness without changing the inertia or adding integration substeps.
+			if (diag.x > diag.y && diag.x > diag.z)
+			{
+				axes = m3x3{axes.y, axes.z, axes.x};
+				diag = v4{diag.y, diag.z, diag.x, 0};
+			}
+			else if (diag.y > diag.z)
+			{
+				axes = m3x3{axes.z, axes.x, axes.y};
+				diag = v4{diag.z, diag.x, diag.y, 0};
+			}
+		}
 	}
 
 	// Performs Störmer-Verlet kick-drift-kick on a GpuRigidBody.
@@ -125,10 +212,6 @@ namespace pr::physics
 			dyn.inertia_inv_products.z == 0.0f &&
 			dyn.inertia_inv_diagonal.x == dyn.inertia_inv_diagonal.y &&
 			dyn.inertia_inv_diagonal.x == dyn.inertia_inv_diagonal.z;
-		auto const diagonal_inertia =
-			dyn.inertia_inv_products.x == 0.0f &&
-			dyn.inertia_inv_products.y == 0.0f &&
-			dyn.inertia_inv_products.z == 0.0f;
 
 		// Build the object-space unit inverse inertia 3x3 from compact storage.
 		auto const& dia = dyn.inertia_inv_diagonal;
@@ -171,34 +254,18 @@ namespace pr::physics
 				auto dR = m3x3::Rotation(vel_ang.xyz * elapsed_seconds);
 				new_rot = Orthonorm(dR * new_rot);
 			}
-			else if (diagonal_inertia)
-			{
-				auto angular_steps = std::clamp(static_cast<int>(std::ceil(angular_speed * elapsed_seconds / AngularDriftMaxRadians)), 1, AngularDriftSubstepMax);
-				SymplecticAngularDrift(new_rot, dyn.momentum_ang, dyn.inertia_inv_diagonal, inv_mass, elapsed_seconds, angular_steps);
-			}
 			else
 			{
-				// Solve the midpoint orientation implicitly rather than using a one-shot predictor. The drift is torque-free, so world angular momentum
-				// remains fixed while the orientation-dependent inertia determines the midpoint angular velocity.
-				auto angular_steps = std::clamp(static_cast<int>(std::ceil(angular_speed * elapsed_seconds / AngularDriftMaxRadians)), 1, AngularDriftSubstepMax);
-				auto angular_dt = elapsed_seconds / static_cast<float>(angular_steps);
-				auto step_vel_ang = vel_ang.xyz;
-				for (int angular_step = 0; angular_step != angular_steps; ++angular_step)
-				{
-					auto mid_vel_ang = step_vel_ang;
-					auto mid_rot = m3x3::Rotation(mid_vel_ang * (angular_dt * 0.5f)) * new_rot;
-					for (int iteration = 0; iteration != AngularDriftIterationCount; ++iteration)
-					{
-						mid_vel_ang = AngularVelocityWS(os_iinv_unit, mid_rot, inv_mass, dyn.momentum_ang).xyz;
-						mid_rot = m3x3::Rotation(mid_vel_ang * (angular_dt * 0.5f)) * new_rot;
-					}
+				// Drift the body's principal frame with the exact principal-axis split. This stays stable for slender bodies at any spin rate,
+				// unlike an implicit midpoint solved by fixed-point iteration, which stops converging once the spin is fast relative to the step.
+				m3x3 axes;
+				v4 principal_iinv;
+				PrincipalAxes(os_iinv_unit, axes, principal_iinv);
 
-					auto dR = m3x3::Rotation(mid_vel_ang * angular_dt);
-					new_rot = dR * new_rot;
-					if (angular_step + 1 != angular_steps)
-						step_vel_ang = AngularVelocityWS(os_iinv_unit, new_rot, inv_mass, dyn.momentum_ang).xyz;
-				}
-				new_rot = Orthonorm(new_rot);
+				auto angular_steps = std::clamp(static_cast<int>(std::ceil(angular_speed * elapsed_seconds / AngularDriftMaxRadians)), 1, AngularDriftSubstepMax);
+				auto principal_rot = new_rot * axes;
+				SymplecticAngularDrift(principal_rot, dyn.momentum_ang, principal_iinv, inv_mass, elapsed_seconds, angular_steps);
+				new_rot = Orthonorm(principal_rot * InvertOrthonormal(axes));
 			}
 		}
 		auto new_com_pos = com_pos + vel_lin * elapsed_seconds;
