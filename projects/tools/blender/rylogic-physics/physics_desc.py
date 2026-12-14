@@ -176,7 +176,7 @@ def DescribeShellThickness(collection: Any) -> float | None:
 def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 	"""Describe the runtime shape of a mesh from its Rigid Body collision shape, with its placement in world space and its size parameters.
 
-	Raises ValueError for an unsupported shape, an off-centre primitive, a capsule shorter than its diameter or a hull with fewer than four points.
+	Raises ValueError for an unsupported shape, an off-centre primitive, invalid rounded sizes, a capsule shorter than its diameter or a hull with fewer than four points.
 	"""
 	# Only the Rigid Body shapes with a matching runtime shape can be described
 	collision_shape = obj.rigid_body.collision_shape
@@ -229,4 +229,21 @@ def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 			shape["points"] = [list(point) for point in sorted(points)]
 		case _:
 			raise ValueError(f"Unhandled physics shape kind '{kind}'.")
+
+	# Validate the exported sizes at the authoring boundary, after rounding can turn small positive dimensions into zero
+	match kind:
+		case "box":
+			sizes = shape["dimensions"]
+		case "sphere" | "capsule":
+			sizes = [shape["radius"]]
+		case "cylinder":
+			sizes = [shape["radius"], shape["length"]]
+		case "convex_hull":
+			return shape
+		case _:
+			raise ValueError(f"Unhandled physics shape kind '{kind}'.")
+	if any(not math.isfinite(value) or value <= 0.0 for value in sizes):
+		raise ValueError(f"Physics object '{obj.name}' must have finite positive rounded size parameters.")
+	if kind == "capsule" and (not math.isfinite(shape["length"]) or shape["length"] < 0.0):
+		raise ValueError(f"Physics object '{obj.name}' must have a finite non-negative rounded capsule length.")
 	return shape

@@ -158,9 +158,9 @@ def PhysicsRole(obj: bpy.types.Object) -> str | None:
 
 
 def BaseName(name: str) -> str:
-	"""The object name without a collider or exclusion prefix."""
-	# Strip only the prefixes that this add-on assigns, so that changing role does not stack prefixes
-	for prefix in (physics_desc.COLLISION_PREFIX, physics_desc.EXCLUSION_PREFIX):
+	"""The object name without a collider, ragdoll or exclusion prefix."""
+	# All recognised roles must be removed when clearing physics or changing role
+	for prefix in (physics_desc.COLLISION_PREFIX, physics_desc.RAGDOLL_PREFIX, physics_desc.EXCLUSION_PREFIX):
 		if name.startswith(prefix):
 			return name[len(prefix):]
 	return name
@@ -243,15 +243,18 @@ def EnsureRigidBody(context: bpy.types.Context, obj: bpy.types.Object, collision
 
 
 def CentreOriginOnBounds(obj: bpy.types.Object) -> bool:
-	"""Move the object's origin to the centre of its mesh bounds without moving the mesh in the world. Returns false for shared mesh data."""
+	"""Centre the mesh origin without moving its geometry or children in world space. Returns false for shared mesh data."""
 	# Moving shared mesh data would move every other object that uses it, so the author must fix those
 	if obj.data.users > 1:
 		return False
 
 	# Move the vertices against the offset and the object along it, so that the mesh stays where it was
+	child_transforms = [(child, child.matrix_world.copy()) for child in obj.children]
 	centre = sum((Vector(corner) for corner in obj.bound_box), Vector()) / 8.0
 	obj.data.transform(Matrix.Translation(-centre))
 	obj.matrix_world = obj.matrix_world @ Matrix.Translation(centre)
+	for child, matrix_world in child_transforms:
+		child.matrix_world = matrix_world
 	obj.data.update()
 	return True
 

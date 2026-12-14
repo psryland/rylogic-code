@@ -88,6 +88,32 @@ def test_describe_exclusion_volume_rejects_a_cylinder():
 		physics_desc.DescribeExclusionVolume(obj)
 
 
+@pytest.mark.parametrize(("shape", "dimensions"), [
+	("BOX", (2.0, 2.0, 0.0)),
+	("BOX", (1.0, 1.0, 0.0000001)),
+	("SPHERE", (0.0000001, 0.0000001, 0.0000001)),
+	("CAPSULE", (0.0000001, 0.0000001, 1.0)),
+	("CYLINDER", (1.0, 1.0, 0.0000001)),
+	("SPHERE", (float("inf"), 1.0, 1.0)),
+	("CAPSULE", (1.0, 1.0, float("nan"))),
+])
+def test_describe_shape_rejects_invalid_rounded_primitive_sizes(shape, dimensions):
+	# Export validation must reject the final parameters, including zero introduced by rounding
+	obj = _Object("COL_Body", shape, dimensions, properties={"physics_material": "wood"})
+	obj.bound_box = [(0.0, 0.0, 0.0)] * 8
+	with pytest.raises(ValueError, match="finite"):
+		physics_desc.DescribePhysicsShape(obj, _MATERIALS)
+
+
+def test_describe_exclusion_accepts_zero_capsule_length_but_rejects_flat_box():
+	# Coincident cap centres form a valid sphere, whereas a box needs three positive extents
+	capsule = _Object("EXC_Hole", "CAPSULE", (2.0, 2.0, 2.0), properties={"exclude": "both"})
+	assert physics_desc.DescribeExclusionVolume(capsule)["length"] == 0.0
+	box = _Object("EXC_Hole", "BOX", (2.0, 2.0, 0.0), properties={"exclude": "both"})
+	with pytest.raises(ValueError, match="positive"):
+		physics_desc.DescribeExclusionVolume(box)
+
+
 def test_describe_shell_thickness_converts_millimetres_and_rejects_zero():
 	# No property means a solid body, and a zero thickness is an error rather than a solid body
 	assert physics_desc.DescribeShellThickness(_Object("Physics", "BOX", (1, 1, 1))) is None
