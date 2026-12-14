@@ -361,7 +361,7 @@ void AddVolumeAngularDamping(inout BuoyancySums sums, float coefficient, float3 
 {
 	// A body with no net wet volume has no volume damping.
 	float volume = sums.volume;
-	if (coefficient <= 0.0f || volume <= BUOY_TINY)
+	if (coefficient <= 0.0f || volume <= 0.0f)
 		return;
 
 	// Second moment about the centre of mass: the centroid's part plus the valid central part.

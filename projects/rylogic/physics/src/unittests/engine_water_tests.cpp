@@ -858,6 +858,31 @@ namespace pr::physics::tests
 			PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
 		}
 
+		// Angular volume drag must damp small submerged bodies as well as larger bodies at the same density.
+		PRUnitTestMethod(SmallSubmergedSphereAngularDamping, Quick)
+		{
+			// These radii put displaced volumes on both sides of 1e-5 m^3 without changing the configured damping time.
+			for (auto const radius : { 0.005f, 0.01f, 0.02f })
+			{
+				// Neutral buoyancy keeps the sphere submerged while angular volume drag is the only source of torque.
+				auto sphere = collision::ShapeSphere(radius);
+				auto body = RigidBody{};
+				body.Shape(collision::shape_cast(&sphere), Density, true);
+				body.O2W(m4x4::Translation(0, 0, -0.1f));
+				body.VelocityWS(v4::ZAxis(), v4::Zero());
+				auto& engine = AwakeEngine();
+				auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
+				water.m_angular_drag_time_constant_s = 0.5f;
+				engine.Water(water);
+				Run(engine, body, 30, 1);
+				ClearWater(engine);
+
+				// Half a second of damping removes most of the initial spin regardless of the sphere's size.
+				auto const spin = body.VelocityWS().ang.z;
+				PR_EXPECT(spin > 0.0f && spin < 0.6f);
+			}
+		}
+
 		PRUnitTestMethod(SphereFloatsAtAnalyticDraft, Quick)
 		{
 			// A sphere of half the water's density settles with its centre on the surface. Wave-radiation damping settles the bob without tuned drag.
