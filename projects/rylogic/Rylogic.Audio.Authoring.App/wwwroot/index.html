@@ -451,8 +451,23 @@ function adopt_state(s, polled = false)
 	// Redraw now, or leave it for the focusout handler below
 	const json = JSON.stringify(s);
 	const changed = json !== state_json;
+	const previous_split = document.getElementById("splitdlg").open ? variant_of(split_dlg.id, split_dlg.variant) : null;
 	state = s;
 	state_json = json;
+
+	// An external edit can replace the original while the dialog is open; discard its old audio and clips before enabling another split.
+	if (previous_split)
+	{
+		const variant = variant_of(split_dlg.id, split_dlg.variant);
+		if (JSON.stringify([previous_split.origin, previous_split.source, previous_split.recipe]) !== JSON.stringify([variant?.origin, variant?.source, variant?.recipe]))
+		{
+			split_stop_voice();
+			split_dlg.preview = null;
+			draw_split();
+			split_request(0);
+		}
+	}
+
 	if (!polled)
 		render();
 	else if (changed && document.activeElement?.tagName === "SELECT")

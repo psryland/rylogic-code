@@ -153,3 +153,45 @@ test("closing the split dialog or starting another audition cancels a pending au
 	await closing;
 	assert.equal(voices, 1);
 });
+
+for (const input of ["source", "recipe"])
+{
+	test(`split preview refreshes after a polled ${input} change, but not a status change`, async () =>
+	{
+		const pending = Deferred();
+		const button = {};
+		const dialog = { open: true };
+		const canvas = { clientWidth: 100, clientHeight: 50, getContext: () => new Proxy({}, { get: () => () => {} }) };
+		const preview = { clips: [[0, 1]], seconds: 1, peak: 0, floor: -80, threshold: -40, levels: [-80, 0] };
+		const initial = { preps: { a: [{ id: "v1", origin: "original", source: "old", recipe: [], status: "candidate" }] }, pending: [], publish: { waiting: [], running: [] } };
+		let stops = 0;
+		const context = Context(["adopt_state", "variants_of", "variant_of", "split_request", "split_fetch", "split_stop_voice", "draw_split"], {
+			state: structuredClone(initial), state_json: JSON.stringify(initial), poll_timer: null, render_deferred: false,
+			split_dlg: { id: "a", variant: "v1", preview, sent: { range_db: 40 }, audition: 0, voice: { stop() { ++stops; } } },
+			SPLIT_DEFAULTS: { range_db: 40 }, split_settings: () => ({ range_db: 40 }),
+			document: { getElementById: id => id === "splitdlg" ? dialog : id === "sd_canvas" ? canvas : button },
+			window: { devicePixelRatio: 1 }, render() {}, follow_live_url() {}, show_split_status() {}, fetch: () => pending.promise,
+		});
+		const fetching = context.split_fetch();
+		const old_abort = context.split_dlg.abort;
+		const updated = structuredClone(initial);
+		updated.preps.a[0].status = "accepted";
+		context.adopt_state(updated, true);
+		assert.equal(context.split_dlg.preview, preview);
+		assert.equal(old_abort.signal.aborted, false);
+		const changed = structuredClone(updated);
+		changed.preps.a[0][input] = input === "source" ? "edited" : [{ step: "gain", db: -6 }];
+		context.adopt_state(changed, true);
+		clearTimeout(context.split_dlg.timer);
+		assert.equal(old_abort.signal.aborted, true);
+		assert.equal(context.split_dlg.preview, null);
+		assert.equal(button.disabled, true);
+		assert.equal(stops, 1);
+		pending.resolve({ json: async () => ({ ...preview, seconds: 2 }) });
+		await fetching;
+		assert.equal(context.split_dlg.preview, null);
+		await context.split_fetch();
+		assert.equal(context.split_dlg.preview.seconds, 2);
+		assert.equal(button.disabled, false);
+	});
+}
