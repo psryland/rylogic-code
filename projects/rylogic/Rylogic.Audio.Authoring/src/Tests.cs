@@ -474,7 +474,7 @@ public sealed class TestAuthoring
 	public void LatestJobsRejectStaleResults()
 	{
 		// The first job is held until the second has delivered, then released
-		var jobs = new LatestJobs(4);
+		var jobs = new LatestJobs(new object(), 4);
 		var release_first = new TaskCompletionSource();
 		var delivered = new List<string>();
 		var first = jobs.Run("slot", "first", async cancel =>
@@ -503,6 +503,58 @@ public sealed class TestAuthoring
 		var failed = jobs.Run<string>("slot", "fails", cancel => throw new InvalidDataException("bad"), delivered.Add, ex => delivered.Add(ex.Message));
 		Assert.Equal(EJobOutcome.Failed, failed.GetAwaiter().GetResult());
 		Assert.Equal("bad", delivered[^1]);
+	}
+
+	/// <summary>A replacement submitted under the publication lock prevents a blocked older result or error from being published.</summary>
+	[Test]
+	public void LatestJobsRecheckAfterPublicationLock()
+	{
+		// Exercise both delivery paths while the caller owns the lock that protects published state.
+		foreach (var fail_first in new[] { false, true })
+		{
+			var publication_lock = new object();
+			var jobs = new LatestJobs(publication_lock, 4);
+			using var work_finished = new ManualResetEventSlim();
+			Thread? worker = null;
+			var delivered = new List<string>();
+			Task<EJobOutcome> first;
+			Task<EJobOutcome> second;
+			lock (publication_lock)
+			{
+				// Stop the completed worker at publication before registering its replacement on this thread.
+				first = jobs.Run("slot", "first", cancel =>
+				{
+					worker = Thread.CurrentThread;
+					work_finished.Set();
+					return fail_first ? Task.FromException<string>(new InvalidDataException("stale error")) : Task.FromResult("first");
+				}, result =>
+				{
+					lock (publication_lock)
+						delivered.Add(result);
+				}, error =>
+				{
+					lock (publication_lock)
+						delivered.Add(error.Message);
+				});
+				Assert.True(work_finished.Wait(TimeSpan.FromSeconds(10)));
+				Assert.True(SpinWait.SpinUntil(() => (worker!.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(10)));
+				second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), result =>
+				{
+					lock (publication_lock)
+						delivered.Add(result);
+				}, error =>
+				{
+					lock (publication_lock)
+						delivered.Add(error.Message);
+				});
+			}
+
+			// Only the replacement can publish, even though the old worker finished its work first.
+			Assert.Equal(EJobOutcome.Superseded, first.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+			Assert.Equal(EJobOutcome.Completed, second.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+			Assert.Equal(new[] { "second" }, delivered);
+			Assert.Equal(0, jobs.Pending.Count);
+		}
 	}
 
 	/// <summary>Wait up to 'seconds' for 'condition', returning whether it became true.</summary>

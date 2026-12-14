@@ -47,7 +47,7 @@ public sealed partial class Workspace : IDisposable
 		public string? Error;
 	}
 
-	// Lock order: code holding 'm_lock' may submit jobs, because LatestJobs never holds its own lock while a job's result is published under 'm_lock'.
+	// LatestJobs takes this publication lock before its bookkeeping lock for both registration and delivery.
 	private readonly object m_lock = new();
 	private readonly Dictionary<string, PrepFile> m_preps = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, RenderState> m_renders = new(StringComparer.Ordinal);
@@ -73,7 +73,7 @@ public sealed partial class Workspace : IDisposable
 		Cache = new RenderCache(config.CacheFolder, Sources, ffmpeg);
 		Freesound = new FreesoundClient(http, config.FreesoundCredentialsPath);
 		Fetcher = new OriginalFetcher(config, Sources, Freesound);
-		Jobs = new LatestJobs(Math.Max(1, Environment.ProcessorCount / 2));
+		Jobs = new LatestJobs(m_lock, Math.Max(1, Environment.ProcessorCount / 2));
 		m_catalog = Catalog.Read(config.CatalogPath);
 		m_origins = OriginsFile.Load(config.OriginsPath);
 

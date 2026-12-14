@@ -22,7 +22,8 @@ public enum EJobOutcome
 /// <summary>
 /// Runs background work in named slots, where only the newest job of each slot may deliver a result. Submitting a job cancels the slot's previous job,
 /// and a superseded job can never replace a newer result, whatever order the jobs finish in. A job is pending from the moment it is submitted until its
-/// result has been delivered. Delivery callbacks run without this object's bookkeeping lock, so callers may submit jobs while holding their own locks.
+/// result has been delivered. Registration and delivery share the caller's publication lock, so a replacement cannot overtake a result being published.
+/// Delivery callbacks run without this object's bookkeeping lock.
 /// </summary>
 public sealed class LatestJobs
 {
@@ -33,18 +34,18 @@ public sealed class LatestJobs
 		public CancellationTokenSource Cancel = new();
 		public string Description = string.Empty;
 		public bool Running;
-
-		// Held while a job of this slot delivers, so a newer job cannot deliver in between the newest-job check and the delivery
-		public readonly object Deliver = new();
 	}
 
 	private readonly Dictionary<string, Slot> m_slots = [];
+	private readonly object m_publication_lock;
 	private readonly SemaphoreSlim m_concurrency;
 	private long m_next_generation;
 
-	/// <summary>Allow up to 'max_concurrency' jobs to do work at once; others wait their turn.</summary>
-	public LatestJobs(int max_concurrency)
+	/// <summary>Use the caller's state lock for registration and delivery; allow up to 'max_concurrency' background jobs at once.</summary>
+	public LatestJobs(object publication_lock, int max_concurrency)
 	{
+		// Share the publication boundary without holding it during background work.
+		m_publication_lock = publication_lock;
 		m_concurrency = new SemaphoreSlim(max_concurrency, max_concurrency);
 	}
 
@@ -60,8 +61,9 @@ public sealed class LatestJobs
 
 	/// <summary>
 	/// Run 'work' on the thread pool as the newest job in 'slot'. The job is registered, and appears in <see cref="Pending"/>, before this returns.
-	/// 'on_completed' or 'on_failed' is called only if no newer job has been submitted to the slot by then, and is called while no other job of the slot
-	/// can deliver, so callers can publish the result directly. The job stays pending until that call returns.
+	/// 'on_completed' or 'on_failed' is called under the publication lock only if no newer job has been submitted to the slot by then, so callers can
+	/// publish the result directly. The job stays pending until that call returns. Callers must acquire the publication lock before any other locks
+	/// shared by submission and delivery.
 	/// </summary>
 	public async Task<EJobOutcome> Run<T>(string slot, string description, Func<CancellationToken, Task<T>> work, Action<T> on_completed, Action<Exception> on_failed)
 	{
@@ -69,6 +71,7 @@ public sealed class LatestJobs
 		Slot state;
 		long generation;
 		CancellationToken cancel;
+		lock (m_publication_lock)
 		lock (m_slots)
 		{
 			if (!m_slots.TryGetValue(slot, out state!))
@@ -104,9 +107,8 @@ public sealed class LatestJobs
 			error = ex;
 		}
 
-		// Deliver only if still newest. The bookkeeping lock is not held during delivery, so a delivery callback may take caller locks that are
-		// also held while submitting jobs.
-		lock (state.Deliver)
+		// Check freshness after acquiring the caller's publication lock, with the same lock order as registration.
+		lock (m_publication_lock)
 		{
 			lock (m_slots)
 			{
