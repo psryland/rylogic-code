@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,6 +80,69 @@ def test_describe_exclusion_volume_limits_hull_points():
 	assert physics_desc.DescribeExclusionVolume(obj)["exclude"] == "both"
 	with pytest.raises(ValueError, match="hull points"):
 		physics_desc.DescribeExclusionVolume(obj, max_hull_points=3)
+
+
+@pytest.mark.parametrize("vertices", [
+	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)],
+	[(0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 2)],
+	[(0, 0, 0), (1, 1, 1), (2, 2, 2), (3, 3, 3)],
+	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.0000001)],
+])
+def test_describe_exclusion_hull_rejects_points_without_rounded_volume(vertices):
+	# Four distinct points need not span a volume, and export rounding can flatten an otherwise nonzero tetrahedron
+	obj = _Object("EXC_Hole", "CONVEX_HULL", (1, 1, 1), vertices=vertices, properties={"exclude": "both"})
+	with pytest.raises(ValueError, match="span a volume"):
+		physics_desc.DescribeExclusionVolume(obj)
+
+
+@pytest.mark.parametrize(("vertices", "plane_count"), [
+	(_Tetrahedron(), 4),
+	([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)] + [(0, 0, 0), (1, 0, 0), (-1, 0, 0)], 6),
+])
+def test_describe_exclusion_hull_accepts_volume_and_merges_face_triangles(vertices, plane_count, monkeypatch):
+	# Interior points and coplanar face points must not turn a six-plane cube into many distinct planes
+	monkeypatch.setattr(physics_desc, "EXCLUSION_MAX_HULL_PLANES", plane_count)
+	obj = _Object("EXC_Hole", "CONVEX_HULL", (2, 2, 2), vertices=vertices, properties={"exclude": "both"})
+	assert physics_desc.DescribeExclusionVolume(obj)["kind"] == "convex_hull"
+
+
+def _Icosphere():
+	"""A once-subdivided icosahedron: 42 unit-sphere vertices with 80 distinct triangular face planes."""
+	# Add each icosahedron edge midpoint once, normalising it onto the sphere
+	phi = (1.0 + 5.0**0.5) / 2.0
+	points = [(0.0, a, b * phi) for a in (-1, 1) for b in (-1, 1)]
+	points += [(a, b * phi, 0.0) for a in (-1, 1) for b in (-1, 1)]
+	points += [(b * phi, 0.0, a) for a in (-1, 1) for b in (-1, 1)]
+	vertices = [tuple(value / (1.0 + phi**2)**0.5 for value in point) for point in points]
+	for a in range(12):
+		for b in range(a + 1, 12):
+			if sum((points[a][axis] - points[b][axis])**2 for axis in range(3)) < 4.000001:
+				midpoint = tuple(vertices[a][axis] + vertices[b][axis] for axis in range(3))
+				length = sum(value**2 for value in midpoint)**0.5
+				vertices.append(tuple(value / length for value in midpoint))
+	return vertices
+
+
+def test_describe_exclusion_hull_rejects_too_many_distinct_face_planes():
+	# This valid three-dimensional hull is below the point limit but exceeds the runtime's 64-plane limit
+	vertices = _Icosphere()
+	assert len(vertices) == 42
+	obj = _Object("EXC_Hole", "CONVEX_HULL", (2, 2, 2), vertices=vertices, properties={"exclude": "both"})
+	with pytest.raises(ValueError, match="more than 64 face planes"):
+		physics_desc.DescribeExclusionVolume(obj)
+
+
+@pytest.mark.parametrize("ring_points", [32, 33])
+def test_describe_exclusion_hull_enforces_exact_plane_limit(ring_points):
+	# A bipyramid has two distinct triangular planes per ring vertex, placing these cases exactly on either side of the limit
+	vertices = [(math.cos(2.0 * math.pi * index / ring_points), math.sin(2.0 * math.pi * index / ring_points), 0.0) for index in range(ring_points)]
+	vertices += [(0.0, 0.0, -1.0), (0.0, 0.0, 1.0)]
+	obj = _Object("EXC_Hole", "CONVEX_HULL", (2, 2, 2), vertices=vertices, properties={"exclude": "both"})
+	if ring_points == 32:
+		assert physics_desc.DescribeExclusionVolume(obj)["kind"] == "convex_hull"
+	else:
+		with pytest.raises(ValueError, match="more than 64 face planes"):
+			physics_desc.DescribeExclusionVolume(obj)
 
 
 def test_describe_exclusion_volume_rejects_a_cylinder():

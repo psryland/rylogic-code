@@ -43,6 +43,9 @@ EXCLUSION_TARGETS = ("terrain", "water", "both")
 # The most points an exclusion convex hull may have (see 'pr::geometry::ExclusionSet::MaxHullPoints')
 EXCLUSION_MAX_HULL_POINTS = 1024
 
+# The distinct supporting-plane limit of 'pr::geometry::ExclusionSet::MaxHullPlanes'
+EXCLUSION_MAX_HULL_PLANES = 64
+
 # The file name of the physics material table
 MATERIALS_FILE_NAME = "physics-materials.json"
 
@@ -131,7 +134,8 @@ def DescribePhysicsShape(obj: Any, materials: dict[str, dict[str, float]], prefi
 def DescribeExclusionVolume(obj: Any, max_hull_points: int = EXCLUSION_MAX_HULL_POINTS) -> dict[str, Any]:
 	"""Describe an exclusion volume: a shape, its placement in world space, and the surfaces it removes ('terrain', 'water' or 'both').
 
-	A hull may have at most 'max_hull_points' points. Raises ValueError when the object breaks the authoring conventions.
+	A hull must span a volume, have at most 'max_hull_points' points and meet the runtime's distinct-plane limit.
+	Raises ValueError when the object breaks the authoring conventions.
 	"""
 	# Only meshes with Blender Rigid Body settings can describe a shape, and modifiers would make the dimensions disagree with the stored mesh
 	if obj.type != "MESH" or not obj.name.startswith(EXCLUSION_PREFIX):
@@ -152,10 +156,99 @@ def DescribeExclusionVolume(obj: Any, max_hull_points: int = EXCLUSION_MAX_HULL_
 	volume = DescribeShapeGeometry(obj)
 	if volume["kind"] == "cylinder":
 		raise ValueError(f"Exclusion object '{obj.name}' is a cylinder; exclusion volumes may be a sphere, box, capsule or convex hull.")
-	if volume["kind"] == "convex_hull" and len(volume["points"]) > max_hull_points:
-		raise ValueError(f"Exclusion object '{obj.name}' has {len(volume['points'])} hull points; at most {max_hull_points} are allowed.")
+	if volume["kind"] == "convex_hull":
+		if len(volume["points"]) > max_hull_points:
+			raise ValueError(f"Exclusion object '{obj.name}' has {len(volume['points'])} hull points; at most {max_hull_points} are allowed.")
+		ValidateExclusionHull(volume["points"], obj.name)
 	volume["exclude"] = target
 	return volume
+
+
+def ValidateExclusionHull(points: list[list[float]], name: str) -> None:
+	"""Check that at least four distinct rounded hull points span a volume with at most 64 distinct face planes."""
+	# These small vector operations keep export validation independent of Blender and external geometry packages
+	def Subtract(a, b):
+		"""The displacement from b to a."""
+		return tuple(a[axis] - b[axis] for axis in range(3))
+
+	def Dot(a, b):
+		"""The scalar product of two three-dimensional vectors."""
+		return sum(a[axis] * b[axis] for axis in range(3))
+
+	def Cross(a, b):
+		"""The normal perpendicular to two three-dimensional vectors."""
+		return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+	# Match the runtime's coordinate domain and its scale-relative tolerance for finding faces from centred points
+	if any(not math.isfinite(value) or abs(value) > 1e7 for point in points for value in point):
+		raise ValueError(f"Exclusion object '{name}' hull points must be finite and within the runtime coordinate range.")
+	centre = tuple(sum(point[axis] for point in points) / len(points) for axis in range(3))
+	vertices = [Subtract(point, centre) for point in points]
+	epsilon = 10.0 * 2.0**-23 * sum(max(abs(point[axis]) for point in vertices) for axis in range(3))
+	no_volume = f"Exclusion object '{name}' hull points do not span a volume."
+	a = min(range(len(vertices)), key=lambda index: vertices[index][2])
+	b = max(range(len(vertices)), key=lambda index: vertices[index][2])
+	if vertices[b][2] - vertices[a][2] <= epsilon:
+		raise ValueError(no_volume)
+	axis = Subtract(vertices[b], vertices[a])
+	c = max(range(len(vertices)), key=lambda index: Dot(Cross(axis, Subtract(vertices[index], vertices[a])), Cross(axis, Subtract(vertices[index], vertices[a]))))
+	normal = Cross(axis, Subtract(vertices[c], vertices[a]))
+	if Dot(normal, normal) <= epsilon**2 * Dot(axis, axis):
+		raise ValueError(no_volume)
+	d = max(range(len(vertices)), key=lambda index: abs(Dot(normal, Subtract(vertices[index], vertices[a]))))
+	if abs(Dot(normal, Subtract(vertices[d], vertices[a]))) <= epsilon * math.sqrt(Dot(normal, normal)):
+		raise ValueError(no_volume)
+	seed = (a, b, c, d)
+	interior = tuple(sum(vertices[index][axis] for index in seed) / 4.0 for axis in range(3))
+
+	# A fixed interior point gives every face an outward unit normal throughout incremental hull growth
+	def Face(a, b, c):
+		"""A triangular face and its outward supporting plane in centred coordinates."""
+		normal = Cross(Subtract(vertices[b], vertices[a]), Subtract(vertices[c], vertices[a]))
+		length = math.sqrt(Dot(normal, normal))
+		normal = tuple(value / length for value in normal)
+		if Dot(normal, Subtract(interior, vertices[a])) > 0.0:
+			b, c = c, b
+			normal = tuple(-value for value in normal)
+		return (a, b, c, normal, Dot(normal, vertices[a]))
+
+	faces = [Face(a, b, c), Face(a, b, d), Face(a, c, d), Face(b, c, d)]
+	for index, vertex in enumerate(vertices):
+		# Interior points change no faces; an exterior point replaces visible faces with a fan over their boundary
+		if index in seed:
+			continue
+		visible = [face for face in faces if Dot(face[3], vertex) - face[4] > epsilon]
+		if not visible:
+			continue
+		edges = set()
+		for i, j, k, _, _ in visible:
+			for edge in ((i, j), (j, k), (k, i)):
+				reverse = (edge[1], edge[0])
+				if reverse in edges:
+					edges.remove(reverse)
+				else:
+					edges.add(edge)
+		visible_set = set(visible)
+		faces = [face for face in faces if face not in visible_set]
+		faces.extend(Face(i, j, index) for i, j in sorted(edges))
+
+	# Like AddHullPlanes, compute planes from the original points, push each out to include every point, and merge coplanar triangles
+	tolerance = 1e-9 * max(1.0, max(abs(value) for point in points for value in point))
+	planes = []
+	for a, b, c, _, _ in faces:
+		normal = Cross(Subtract(points[b], points[a]), Subtract(points[c], points[a]))
+		length = math.sqrt(Dot(normal, normal))
+		normal = tuple(value / length for value in normal)
+		if Dot(normal, Subtract(points[a], centre)) < 0.0:
+			normal = tuple(-value for value in normal)
+		distance = max(Dot(normal, point) for point in points)
+		if any(Dot(previous, normal) > 1.0 - 1e-9 and abs(offset - distance) <= tolerance for previous, offset in planes):
+			continue
+		planes.append((normal, distance))
+		if len(planes) > EXCLUSION_MAX_HULL_PLANES:
+			raise ValueError(f"Exclusion object '{name}' hull has more than {EXCLUSION_MAX_HULL_PLANES} face planes.")
+	if len(planes) < 4:
+		raise ValueError(no_volume)
 
 
 def DescribeShellThickness(collection: Any) -> float | None:
