@@ -3,15 +3,16 @@
 import importlib.util
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __name__ == "__main__":
 	import bpy
 else:
 	import pytest
 	bpy = pytest.importorskip("bpy")
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 # Load the add-on as a package so that Blender operators use its actual description module
 _PATH = Path(__file__).resolve().parents[1] / "rylogic-physics" / "__init__.py"
@@ -35,6 +36,70 @@ class PhysicsOperatorTests(unittest.TestCase):
 		"""Remove the add-on after the integration tests."""
 		# Release registered Blender types only after all tests finish
 		physics.unregister()
+
+	def test_hull_export_preserves_sheared_world_geometry(self):
+		"""Exported hull points and placement must reconstruct geometry under a rotated, non-uniformly scaled parent."""
+		# A rotated child under anisotropic parent scale has shear that decomposed scale cannot represent
+		bpy.ops.mesh.primitive_cube_add()
+		obj = bpy.context.object
+		obj.name = "COL_ShearedHull"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		obj.rigid_body.collision_shape = "CONVEX_HULL"
+		obj["physics_material"] = "wood"
+		parent = bpy.data.objects.new("HullParent", None)
+		bpy.context.collection.objects.link(parent)
+		parent.location = (3.0, -2.0, 1.0)
+		parent.rotation_euler = (0.3, 0.2, 0.5)
+		parent.scale = (2.0, 0.75, 1.5)
+		obj.parent = parent
+		obj.location = (1.0, 2.0, -1.0)
+		obj.rotation_euler = (0.4, 0.6, 0.2)
+		bpy.context.view_layer.update()
+
+		# Match sets because export sorts and deduplicates hull vertices
+		materials = {"wood": {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2}}
+		shape = physics.physics_desc.DescribePhysicsShape(obj, materials)
+		rotation = Quaternion(shape["rotation"])
+		position = Vector(shape["position"])
+		actual = [position + rotation @ Vector(point) for point in shape["points"]]
+		for vertex in obj.data.vertices:
+			expected = obj.matrix_world @ vertex.co
+			self.assertLess(min((expected - point).length for point in actual), 1e-5)
+
+	def test_check_physics_reports_current_success_and_failure(self):
+		"""Explicit checks must report the current shape or validation error rather than retain a stale verdict."""
+		# Run the operator against actual Blender geometry and its current role properties
+		bpy.ops.mesh.primitive_cube_add()
+		obj = bpy.context.object
+		obj.name = "EXC_CheckedHull"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		obj.rigid_body.collision_shape = "CONVEX_HULL"
+		obj["exclude"] = "both"
+		operator = SimpleNamespace(report=Mock())
+		self.assertTrue(physics.RYLOGIC_OT_check_physics.poll(bpy.context))
+		self.assertEqual(physics.RYLOGIC_OT_check_physics.execute(operator, bpy.context), {"FINISHED"})
+		operator.report.assert_called_once_with({"INFO"}, "Convex hull, 8 points")
+		self.assertEqual(bpy.ops.rylogic.check_physics(), {"FINISHED"})
+
+		# Flattening the mesh after a successful check must report an export error on the next check
+		for vertex in obj.data.vertices:
+			vertex.co.z = 0.0
+		operator.report.reset_mock()
+		self.assertEqual(physics.RYLOGIC_OT_check_physics.execute(operator, bpy.context), {"CANCELLED"})
+		self.assertEqual(operator.report.call_args.args[0], {"ERROR"})
+		self.assertIn("span a volume", operator.report.call_args.args[1])
+
+	def test_physics_panel_redraw_does_not_validate_geometry(self):
+		"""Redrawing a physics object must expose the explicit check without rebuilding its hull."""
+		# Even an already-invalid exclusion must not repeat expensive validation during redraw
+		bpy.ops.mesh.primitive_cube_add()
+		obj = bpy.context.object
+		obj.name = "EXC_Redraw"
+		layout = Mock()
+		with patch.object(physics, "Describe", side_effect=ValueError("Invalid hull")) as describe:
+			physics.RYLOGIC_PT_physics.DrawObject(None, layout, obj)
+		describe.assert_not_called()
+		layout.box.return_value.operator.assert_called_once_with("rylogic.check_physics", icon="CHECKMARK")
 
 	def test_material_items_retain_strings_across_redraws_and_reloads(self):
 		"""Every previously returned enum table must stay alive while Blender can reference its strings."""
@@ -124,6 +189,8 @@ class PhysicsOperatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
 	# Propagate failures to Blender's --python-exit-code; unittest owns registration in both runners
-	result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(PhysicsOperatorTests))
+	names = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+	suite = unittest.defaultTestLoader.loadTestsFromNames(names, module=sys.modules[__name__]) if names else unittest.defaultTestLoader.loadTestsFromTestCase(PhysicsOperatorTests)
+	result = unittest.TextTestRunner(verbosity=2).run(suite)
 	if not result.wasSuccessful():
 		raise RuntimeError("Physics operator regressions failed")

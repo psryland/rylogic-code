@@ -6,8 +6,8 @@ This module owns the authoring conventions for Rylogic physics in Blender:
 	- A ragdoll capsule is a mesh named 'RAG_*', described like a collision proxy. The procedural animation add-on generates these.
 	- An exclusion volume is a mesh named 'EXC_*' with Rigid Body settings for its shape and an 'exclude' custom property of 'terrain', 'water' or
 	  'both'. It removes those surfaces inside it and is never a collider, so it has no material. Cylinders are not exclusion shapes.
-	- Primitive shapes are centred on the object's origin. A capsule or cylinder lies along its local Z axis. Hull points are in the object's local
-	  space with its scale applied. Objects must have no modifiers, so that their dimensions match the stored mesh.
+	- Primitive shapes are centred on the object's origin. A capsule or cylinder lies along its local Z axis. Hull points bake the world linear
+	  transform into the exported rotation frame, including scale and parent-induced shear. Objects must have no modifiers.
 	- Mass comes from each shape's volume and its material's density, not from Blender's Rigid Body mass. A 'shell_thickness_mm' custom property on
 	  the collection that holds a body's shapes makes the body a shell: its mass lies in a skin of that thickness over the shapes.
 
@@ -124,9 +124,12 @@ def DescribePhysicsShape(obj: Any, materials: dict[str, dict[str, float]], prefi
 	if material is None:
 		raise ValueError(f"Physics object '{obj.name}' names unknown physics material '{material_name}'.")
 
+	# Collider hulls must meet the native builder's input limit and span a volume, independently of exclusion-only limits
 	shape = DescribeShapeGeometry(obj)
-	if shape["kind"] == "convex_hull" and len(shape["points"]) > COLLIDER_MAX_HULL_POINTS:
-		raise ValueError(f"Physics object '{obj.name}' has {len(shape['points'])} hull points; at most {COLLIDER_MAX_HULL_POINTS} are allowed.")
+	if shape["kind"] == "convex_hull":
+		if len(shape["points"]) > COLLIDER_MAX_HULL_POINTS:
+			raise ValueError(f"Physics object '{obj.name}' has {len(shape['points'])} hull points; at most {COLLIDER_MAX_HULL_POINTS} are allowed.")
+		_HullSeed(shape["points"], f"Physics object '{obj.name}' hull points do not span a volume.")
 	shape["material"] = {
 		"name": material_name,
 		"density_kg_per_cubic_metre": round(material["density_kg_per_cubic_metre"], 6),
@@ -169,60 +172,70 @@ def DescribeExclusionVolume(obj: Any, max_hull_points: int = EXCLUSION_MAX_HULL_
 	return volume
 
 
-def ValidateExclusionHull(points: list[list[float]], name: str) -> None:
-	"""Check that at least four distinct rounded hull points span a volume with at most 64 distinct face planes."""
-	# These small vector operations keep export validation independent of Blender and external geometry packages
-	def Subtract(a, b):
-		"""The displacement from b to a."""
-		return tuple(a[axis] - b[axis] for axis in range(3))
+# These small vector operations keep export validation independent of Blender and external geometry packages
+def _Subtract(a, b):
+	"""The displacement from b to a for three-dimensional coordinates."""
+	return tuple(a[axis] - b[axis] for axis in range(3))
 
-	def Dot(a, b):
-		"""The scalar product of two three-dimensional vectors."""
-		return sum(a[axis] * b[axis] for axis in range(3))
 
-	def Cross(a, b):
-		"""The normal perpendicular to two three-dimensional vectors."""
-		return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+def _Dot(a, b):
+	"""The scalar product of two three-dimensional vectors."""
+	return sum(a[axis] * b[axis] for axis in range(3))
 
-	# Match the runtime's coordinate domain and its scale-relative tolerance for finding faces from centred points
-	if any(not math.isfinite(value) or abs(value) > 1e7 for point in points for value in point):
-		raise ValueError(f"Exclusion object '{name}' hull points must be finite and within the runtime coordinate range.")
-	centre = tuple(sum(point[axis] for point in points) / len(points) for axis in range(3))
-	vertices = [Subtract(point, centre) for point in points]
+
+def _Cross(a, b):
+	"""The normal perpendicular to two three-dimensional vectors."""
+	return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _HullSeed(vertices, no_volume):
+	"""Find four volume-spanning vertex indices and the native hull tolerance, or raise ValueError with 'no_volume'."""
+	# Match ConvexHull's tolerance in the coordinates its caller supplies; only exclusion hulls are centred before construction
 	epsilon = 10.0 * 2.0**-23 * sum(max(abs(point[axis]) for point in vertices) for axis in range(3))
-	no_volume = f"Exclusion object '{name}' hull points do not span a volume."
 	a = min(range(len(vertices)), key=lambda index: vertices[index][2])
 	b = max(range(len(vertices)), key=lambda index: vertices[index][2])
 	if vertices[b][2] - vertices[a][2] <= epsilon:
 		raise ValueError(no_volume)
-	axis = Subtract(vertices[b], vertices[a])
-	c = max(range(len(vertices)), key=lambda index: Dot(Cross(axis, Subtract(vertices[index], vertices[a])), Cross(axis, Subtract(vertices[index], vertices[a]))))
-	normal = Cross(axis, Subtract(vertices[c], vertices[a]))
-	if Dot(normal, normal) <= epsilon**2 * Dot(axis, axis):
+	axis = _Subtract(vertices[b], vertices[a])
+	c = max(range(len(vertices)), key=lambda index: _Dot(_Cross(axis, _Subtract(vertices[index], vertices[a])), _Cross(axis, _Subtract(vertices[index], vertices[a]))))
+	normal = _Cross(axis, _Subtract(vertices[c], vertices[a]))
+	if _Dot(normal, normal) <= epsilon**2 * _Dot(axis, axis):
 		raise ValueError(no_volume)
-	d = max(range(len(vertices)), key=lambda index: abs(Dot(normal, Subtract(vertices[index], vertices[a]))))
-	if abs(Dot(normal, Subtract(vertices[d], vertices[a]))) <= epsilon * math.sqrt(Dot(normal, normal)):
+	d = max(range(len(vertices)), key=lambda index: abs(_Dot(normal, _Subtract(vertices[index], vertices[a]))))
+	if abs(_Dot(normal, _Subtract(vertices[d], vertices[a]))) <= epsilon * math.sqrt(_Dot(normal, normal)):
 		raise ValueError(no_volume)
-	seed = (a, b, c, d)
+	return (a, b, c, d), epsilon
+
+
+def ValidateExclusionHull(points: list[list[float]], name: str) -> None:
+	"""Check that at least four distinct rounded hull points span a volume with at most 64 distinct face planes."""
+	# Match the runtime's coordinate domain and centre its points before constructing the hull
+	if any(not math.isfinite(value) or abs(value) > 1e7 for point in points for value in point):
+		raise ValueError(f"Exclusion object '{name}' hull points must be finite and within the runtime coordinate range.")
+	centre = tuple(sum(point[axis] for point in points) / len(points) for axis in range(3))
+	vertices = [_Subtract(point, centre) for point in points]
+	no_volume = f"Exclusion object '{name}' hull points do not span a volume."
+	seed, epsilon = _HullSeed(vertices, no_volume)
+	a, b, c, d = seed
 	interior = tuple(sum(vertices[index][axis] for index in seed) / 4.0 for axis in range(3))
 
 	# A fixed interior point gives every face an outward unit normal throughout incremental hull growth
 	def Face(a, b, c):
 		"""A triangular face and its outward supporting plane in centred coordinates."""
-		normal = Cross(Subtract(vertices[b], vertices[a]), Subtract(vertices[c], vertices[a]))
-		length = math.sqrt(Dot(normal, normal))
+		normal = _Cross(_Subtract(vertices[b], vertices[a]), _Subtract(vertices[c], vertices[a]))
+		length = math.sqrt(_Dot(normal, normal))
 		normal = tuple(value / length for value in normal)
-		if Dot(normal, Subtract(interior, vertices[a])) > 0.0:
+		if _Dot(normal, _Subtract(interior, vertices[a])) > 0.0:
 			b, c = c, b
 			normal = tuple(-value for value in normal)
-		return (a, b, c, normal, Dot(normal, vertices[a]))
+		return (a, b, c, normal, _Dot(normal, vertices[a]))
 
 	faces = [Face(a, b, c), Face(a, b, d), Face(a, c, d), Face(b, c, d)]
 	for index, vertex in enumerate(vertices):
 		# Interior points change no faces; an exterior point replaces visible faces with a fan over their boundary
 		if index in seed:
 			continue
-		visible = [face for face in faces if Dot(face[3], vertex) - face[4] > epsilon]
+		visible = [face for face in faces if _Dot(face[3], vertex) - face[4] > epsilon]
 		if not visible:
 			continue
 		edges = set()
@@ -241,13 +254,13 @@ def ValidateExclusionHull(points: list[list[float]], name: str) -> None:
 	tolerance = 1e-9 * max(1.0, max(abs(value) for point in points for value in point))
 	planes = []
 	for a, b, c, _, _ in faces:
-		normal = Cross(Subtract(points[b], points[a]), Subtract(points[c], points[a]))
-		length = math.sqrt(Dot(normal, normal))
+		normal = _Cross(_Subtract(points[b], points[a]), _Subtract(points[c], points[a]))
+		length = math.sqrt(_Dot(normal, normal))
 		normal = tuple(value / length for value in normal)
-		if Dot(normal, Subtract(points[a], centre)) < 0.0:
+		if _Dot(normal, _Subtract(points[a], centre)) < 0.0:
 			normal = tuple(-value for value in normal)
-		distance = max(Dot(normal, point) for point in points)
-		if any(Dot(previous, normal) > 1.0 - 1e-9 and abs(offset - distance) <= tolerance for previous, offset in planes):
+		distance = max(_Dot(normal, point) for point in points)
+		if any(_Dot(previous, normal) > 1.0 - 1e-9 and abs(offset - distance) <= tolerance for previous, offset in planes):
 			continue
 		planes.append((normal, distance))
 		if len(planes) > EXCLUSION_MAX_HULL_PLANES:
@@ -289,8 +302,8 @@ def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 		if any(not math.isclose(value, 0.0, abs_tol=1e-5) for value in centre):
 			raise ValueError(f"Physics object '{obj.name}' is not centred on its origin.")
 
-	# The shape is placed by the object's transform without scale; scale is already part of the measured dimensions
-	location, rotation, scale = obj.matrix_world.decompose()
+	# Placement retains translation and rotation; dimensions or hull points carry the remaining linear transform
+	location, rotation, _ = obj.matrix_world.decompose()
 	shape: dict[str, Any] = {
 		"name": obj.name,
 		"kind": kind,
@@ -317,9 +330,12 @@ def DescribeShapeGeometry(obj: Any) -> dict[str, Any]:
 			shape["radius"] = round(max(dimensions[0], dimensions[1]) / 2.0, 6)
 			shape["length"] = round(dimensions[2], 6)
 		case "convex_hull":
+			# Bake scale and shear into the exported rotation frame so placement reconstructs the full world-space mesh
+			to_shape = rotation.to_matrix().transposed() @ obj.matrix_world.to_3x3()
+
 			# Duplicate points are removed and the order is fixed, so the description does not depend on the mesh's vertex order
 			points = {
-				tuple(RoundedVector(vertex.co[axis] * scale[axis] for axis in range(3)))
+				tuple(RoundedVector(to_shape @ vertex.co))
 				for vertex in obj.data.vertices
 			}
 			if len(points) < 4:

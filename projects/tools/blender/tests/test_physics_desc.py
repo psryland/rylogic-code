@@ -17,6 +17,18 @@ _SPEC.loader.exec_module(physics_desc)
 _MATERIALS = {"wood": {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2}}
 
 
+class _IdentityMatrix:
+	"""An identity transform for Blender-independent geometry tests."""
+
+	def __matmul__(self, value):
+		"""Leave a vector or another identity matrix unchanged."""
+		return value
+
+	def transposed(self):
+		"""The transpose of the identity is unchanged."""
+		return self
+
+
 class _Object(dict):
 	"""A stand-in for a Blender mesh object: custom properties are dictionary items, and the transform has no rotation or scale."""
 
@@ -31,7 +43,9 @@ class _Object(dict):
 		self.dimensions = list(dimensions)
 		self.bound_box = [(sx * half[0], sy * half[1], sz * half[2]) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
 		self.data = SimpleNamespace(vertices=[SimpleNamespace(co=vertex) for vertex in vertices])
-		self.matrix_world = SimpleNamespace(decompose=lambda: (location, SimpleNamespace(w=1.0, x=0.0, y=0.0, z=0.0), (1.0, 1.0, 1.0)))
+		matrix = _IdentityMatrix()
+		rotation = SimpleNamespace(w=1.0, x=0.0, y=0.0, z=0.0, to_matrix=lambda: matrix)
+		self.matrix_world = SimpleNamespace(decompose=lambda: (location, rotation, (1.0, 1.0, 1.0)), to_3x3=lambda: matrix)
 
 
 def _Tetrahedron():
@@ -114,6 +128,35 @@ def test_describe_exclusion_hull_rejects_points_without_rounded_volume(vertices)
 		physics_desc.DescribeExclusionVolume(obj)
 
 
+@pytest.mark.parametrize("vertices", [
+	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)],
+	[(0, 0, 0), (1, 1, 1), (2, 2, 2), (3, 3, 3)],
+	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.0000001)],
+	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.000001)],
+	[(1000, 0, 0), (1001, 0, 0), (1000, 1, 0), (1001, 1, 0.001)],
+])
+def test_collider_hull_rejects_degenerate_volume_at_native_tolerance(vertices):
+	"""Collider validation must reject flat hulls using the native builder's uncentred coordinate tolerance."""
+	# Rounding and the native float tolerance can flatten an otherwise nonzero tetrahedron
+	obj = _Object("COL_Body", "CONVEX_HULL", (1, 1, 1), vertices=vertices, properties={"physics_material": "wood"})
+	with pytest.raises(ValueError, match="span a volume"):
+		physics_desc.DescribePhysicsShape(obj, _MATERIALS)
+
+
+@pytest.mark.parametrize("vertices", [_Tetrahedron(), _Tetrahedron() + [(0.1, 0.1, 0.1)]])
+def test_collider_hull_accepts_volume(vertices):
+	"""A volume-spanning seed must remain valid in the presence of interior points."""
+	# The collider check needs only a volume seed, not exclusion face-plane validation
+	obj = _Object("COL_Body", "CONVEX_HULL", (1, 1, 1), vertices=vertices, properties={"physics_material": "wood"})
+	assert physics_desc.DescribePhysicsShape(obj, _MATERIALS)["kind"] == "convex_hull"
+
+	# Exclusion construction shares the seed but keeps its own centred geometry and face-plane check
+	obj.name = "EXC_Hole"
+	del obj["physics_material"]
+	obj["exclude"] = "both"
+	assert physics_desc.DescribeExclusionVolume(obj)["kind"] == "convex_hull"
+
+
 @pytest.mark.parametrize(("vertices", "plane_count"), [
 	(_Tetrahedron(), 4),
 	([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)] + [(0, 0, 0), (1, 0, 0), (-1, 0, 0)], 6),
@@ -147,6 +190,20 @@ def test_describe_exclusion_hull_rejects_too_many_distinct_face_planes():
 	vertices = _Icosphere()
 	assert len(vertices) == 42
 	obj = _Object("EXC_Hole", "CONVEX_HULL", (2, 2, 2), vertices=vertices, properties={"exclude": "both"})
+	with pytest.raises(ValueError, match="more than 64 face planes"):
+		physics_desc.DescribeExclusionVolume(obj)
+
+
+def test_collider_hull_does_not_apply_exclusion_plane_limit():
+	"""A collider may have more distinct face planes than an exclusion hull."""
+	# This valid 80-plane hull stays within the collider's native input-point limit
+	obj = _Object("COL_Body", "CONVEX_HULL", (2, 2, 2), vertices=_Icosphere(), properties={"physics_material": "wood"})
+	assert len(physics_desc.DescribePhysicsShape(obj, _MATERIALS)["points"]) == 42
+
+	# The shared seed must not bypass the exclusion-only face-plane limit
+	obj.name = "EXC_Hole"
+	del obj["physics_material"]
+	obj["exclude"] = "both"
 	with pytest.raises(ValueError, match="more than 64 face planes"):
 		physics_desc.DescribeExclusionVolume(obj)
 

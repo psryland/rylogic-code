@@ -12,8 +12,8 @@ Using the panel (View3D > Sidebar > Rylogic > Rylogic Physics):
 	   shape, the material, and the 'COL_' prefix. A primitive shape's origin is moved to the centre of its mesh bounds without moving the mesh.
 	2. For an exclusion volume, choose a Shape and what it Removes, and press 'Make Exclusion Volume'. Cylinders are not exclusion shapes.
 	3. 'Clear Physics' removes the Rigid Body settings, the role properties and the prefix.
-	4. The active mesh's box shows its role, lets its shape, material or target be changed, and shows the described shape or the reason the
-	   export would reject it.
+	4. The active mesh's box shows its role and lets its shape, material or target be changed. Press 'Check Physics' to report the current
+	   described shape or the reason export would reject it. Export always validates again.
 	5. Each collection holding the active object shows its shell thickness. 0 makes the body solid.
 """
 
@@ -356,6 +356,30 @@ class RYLOGIC_OT_clear_physics(bpy.types.Operator):
 		return {"FINISHED"}
 
 
+class RYLOGIC_OT_check_physics(bpy.types.Operator):
+	"""Check the active physics mesh using the exporter's validation and report its current shape or error."""
+	bl_idname = "rylogic.check_physics"
+	bl_label = "Check Physics"
+
+	@classmethod
+	def poll(cls, context):
+		"""Only physics meshes have an export description to check."""
+		# Ordinary objects have no physics role to validate
+		obj = context.active_object
+		return obj is not None and obj.type == "MESH" and PhysicsRole(obj) is not None
+
+	def execute(self, context):
+		"""Report the current export verdict without storing a result that geometry edits could invalidate."""
+		# Validation is explicit because hull construction is too expensive for panel redraw
+		try:
+			summary = ShapeSummary(Describe(context.active_object))
+		except ValueError as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+		self.report({"INFO"}, summary)
+		return {"FINISHED"}
+
+
 class RylogicPhysicsSettings(bpy.types.PropertyGroup):
 	"""The shape, material and exclusion target that the panel's buttons apply to the selected meshes."""
 	shape: bpy.props.EnumProperty(name="Shape", description="Collision shape for new colliders and exclusion volumes", items=ShapeItems())
@@ -404,7 +428,7 @@ class RYLOGIC_PT_physics(bpy.types.Panel):
 		box.operator(RYLOGIC_OT_clear_physics.bl_idname, icon="X")
 
 	def DrawObject(self, layout: bpy.types.UILayout, obj: bpy.types.Object) -> None:
-		"""Draw the active mesh's physics role, its editable settings and the description's verdict on it."""
+		"""Draw the active mesh's physics role, editable settings and explicit export check."""
 		# An ordinary object has nothing to edit or check
 		box = layout.box()
 		role = PhysicsRole(obj)
@@ -421,14 +445,11 @@ class RYLOGIC_PT_physics(bpy.types.Panel):
 		else:
 			box.prop(obj, "rylogic_physics_material")
 
-		# Run the export's own description, so that the panel reports exactly what the export would
-		try:
-			box.label(text=ShapeSummary(Describe(obj)), icon="CHECKMARK")
-		except Exception as error:
-			DrawMessage(box, str(error), "ERROR")
+		# Keep hull construction out of redraw; each explicit check uses the current geometry and settings
+		box.operator(RYLOGIC_OT_check_physics.bl_idname, icon="CHECKMARK")
 
 
-CLASSES = (RylogicPhysicsSettings, RYLOGIC_OT_make_collider, RYLOGIC_OT_make_exclusion, RYLOGIC_OT_clear_physics, RYLOGIC_PT_physics)
+CLASSES = (RylogicPhysicsSettings, RYLOGIC_OT_make_collider, RYLOGIC_OT_make_exclusion, RYLOGIC_OT_clear_physics, RYLOGIC_OT_check_physics, RYLOGIC_PT_physics)
 
 
 def register():
