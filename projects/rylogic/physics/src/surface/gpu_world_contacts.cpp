@@ -413,22 +413,35 @@ namespace pr::physics
 				queue(source, m_boundary->Policy().Request(extent, body.shape_scale));
 		}
 
-		// Each plan depends only on its leaf and request, so building them in parallel gives the same plans as building them one at a time.
-		// Requests whose plans share a key build the same cached plan, so the duplicates are discarded. Insertion happens afterwards on this
-		// thread because the caches are not thread-safe.
+		// Resolve requests before bounding samples: distinct requests can produce an already cached lattice or the same new lattice.
 		auto plans = ParallelMap(std::span<Missing const>(missing), [](Missing const& item)
 		{
-			// Build one plan and its block bounds from its own inputs only.
-			return BuildCachedPlan(surface::BuildPlan(*item.m_leaf, item.m_request));
+			// Resolving a lattice depends only on the leaf and its request.
+			return surface::BuildPlan(*item.m_leaf, item.m_request);
 		});
+		auto keys = std::vector<std::string>{};
+		auto lattices = std::vector<size_t>{};
+		auto queued_plans = std::unordered_set<std::string>{};
 		for (size_t i = 0; i != missing.size(); ++i)
 		{
-			// Memoise every request, and cache the plan unless another request already produced the same grid.
-			auto key = PlanKey(missing[i].m_geometry_id, plans[i].m_plan);
-			if (!m_plan_cache.contains(key))
-				m_plan_cache.emplace(key, std::move(plans[i]));
+			// Only the first request for a missing lattice needs its sample bounds built.
+			keys.push_back(PlanKey(missing[i].m_geometry_id, plans[i]));
+			if (!m_plan_cache.contains(keys.back()) && queued_plans.insert(keys.back()).second)
+				lattices.push_back(i);
+		}
+		auto cached = ParallelMap(std::span<size_t const>(lattices), [&](size_t i)
+		{
+			// Each worker owns a different lattice; the caches remain on this thread.
+			return BuildCachedPlan(std::move(plans[i]));
+		});
+		for (size_t i = 0; i != lattices.size(); ++i)
+			m_plan_cache.emplace(keys[lattices[i]], std::move(cached[i]));
 
-			m_request_keys.emplace(std::move(missing[i].m_request_key), RequestPlan{std::move(key), m_plan_generation});
+		// Publish request memos only after every required lattice has been cached successfully.
+		for (size_t i = 0; i != missing.size(); ++i)
+		{
+			// Equivalent requests share the same cached plan.
+			m_request_keys.emplace(std::move(missing[i].m_request_key), RequestPlan{std::move(keys[i]), m_plan_generation});
 		}
 	}
 
@@ -844,7 +857,8 @@ namespace pr::physics
 							// Fill this page's run of the pool.
 							auto const px = static_cast<int>(static_cast<uint32_t>(key >> 32));
 							auto const py = static_cast<int>(static_cast<uint32_t>(key));
-							auto const grid = terrain::landscape::SurfaceBounds(*surface, {px * PageCells * CellSize, py * PageCells * CellSize}, CellSize, PageCells);
+							auto const page_size = PageCells * CellSize;
+							auto const grid = terrain::landscape::SurfaceBounds(*surface, {px * page_size, py * page_size}, CellSize, PageCells);
 							auto out = build.m_pool.begin() + (&key - build.m_keys.data()) * page_cells;
 							for (auto const& cell : grid.Cells())
 								*out++ = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();

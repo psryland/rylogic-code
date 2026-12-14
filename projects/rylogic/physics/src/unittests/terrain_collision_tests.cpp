@@ -1882,6 +1882,7 @@ namespace pr::physics::tests
 			config.m_regional_base.m_wavelength_m = config.m_region_selector.m_wavelength_m = config.m_region_uplift.m_wavelength_m = 1e12;
 			config.m_plains.m_wavelength_m = config.m_hills.m_wavelength_m = config.m_mountains.m_wavelength_m = 1e12;
 			config.m_domain_warp.m_wavelength_m = config.m_basin_selector.m_wavelength_m = 1e12;
+			config.m_regional_base.m_amplitude = 100;
 			auto& gpu = SharedTestGpu();
 			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
 			auto world = GpuWorldContacts(gpu, pipeline, terrain::landscape::BaselineSurface(config), surface::SamplePolicy{});
@@ -1906,6 +1907,18 @@ namespace pr::physics::tests
 				auto const page = position < 0 ? uint32_t(INT_MIN) : uint32_t(INT_MAX - 1);
 				auto const key = (uint64_t(page) << 32) | page;
 				PR_EXPECT(world.m_pages.contains(key));
+
+				// Compare actual cell bounds at the edge origin, not only its key: integer overflow can preserve the key but bound the wrong place.
+				auto const page_size = GpuWorldContacts::PageCells * GpuWorldContacts::CellSize;
+				auto const coordinate = position < 0 ? double(INT_MIN) : double(INT_MAX - 1);
+				auto const expected = terrain::landscape::SurfaceBounds(*world.m_surface, {coordinate * page_size, coordinate * page_size}, GpuWorldContacts::CellSize, GpuWorldContacts::PageCells);
+				auto cell_index = size_t{world.m_pages.at(key)} * GpuWorldContacts::PageCells * GpuWorldContacts::PageCells;
+				for (auto const& cell : expected.Cells())
+				{
+					// The upload pool rounds finite slopes outward to float.
+					auto const slope = std::isfinite(cell.m_slope_max) ? std::nextafter(static_cast<float>(cell.m_slope_max), std::numeric_limits<float>::infinity()) : std::numeric_limits<float>::infinity();
+					PR_EXPECT(world.m_page_pool[cell_index++] == slope);
+				}
 			}
 			PR_EXPECT(world.m_pages.size() == 2);
 		}
