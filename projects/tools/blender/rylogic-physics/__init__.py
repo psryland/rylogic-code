@@ -73,20 +73,21 @@ def MaterialsPath() -> Path | None:
 	return None if _materials_source is None else _materials_source[0]
 
 
-# Blender keeps only a reference to dynamic enum items, so the list must outlive the callback that returns it
-_material_items: list[tuple[str, str, str, int]] = []
+# Blender retains string pointers, including from earlier redraws and tables, for the lifetime of the registered enums
+_material_items_cache: dict[tuple, list[tuple[str, str, str, int]]] = {}
 
 
 def MaterialItems(self, context) -> list[tuple[str, str, str, int]]:
 	"""Enum items for the physics materials, numbered by their sorted position."""
-	# Describe each material by its properties so that the choice is informed without opening the table
-	global _material_items
+	# Reuse each table's tuples and retain all previous strings while Blender can still reference them
 	materials = Materials()
-	_material_items = [
-		(name, name, f"{materials[name]['density_kg_per_cubic_metre']:g} kg/m³, friction {materials[name]['friction']:g}, restitution {materials[name]['restitution']:g}", index)
-		for index, name in enumerate(sorted(materials))
-	]
-	return _material_items
+	key = tuple((name, values["density_kg_per_cubic_metre"], values["friction"], values["restitution"]) for name, values in sorted(materials.items()))
+	if key not in _material_items_cache:
+		_material_items_cache[key] = [
+			(name, name, f"{density:g} kg/m³, friction {friction:g}, restitution {restitution:g}", index)
+			for index, (name, density, friction, restitution) in enumerate(key)
+		]
+	return _material_items_cache[key]
 
 
 def ShapeItems() -> list[tuple[str, str, str]]:
@@ -113,6 +114,14 @@ def SetObjectMaterial(self, value: int) -> None:
 	"""Store the chosen material's name in the object's 'physics_material' property."""
 	# The description reads the name as a string, not the enum's index
 	self[physics_desc.MATERIAL_PROPERTY] = sorted(Materials())[value]
+
+
+def GetNewMaterial(self) -> int:
+	"""The stored new-collider material's current index, defaulting to the first material only before a selection has been stored."""
+	# An explicit selection keeps its name across reloads, including when that name is no longer available
+	if physics_desc.MATERIAL_PROPERTY in self:
+		return GetObjectMaterial(self)
+	return 0 if Materials() else -1
 
 
 def GetObjectExclude(self) -> int:
@@ -289,8 +298,14 @@ class RYLOGIC_OT_make_collider(bpy.types.Operator):
 		return bool(SelectedMeshes(context)) and bool(Materials())
 
 	def execute(self, context):
+		# Refuse a removed or unavailable selection before changing any selected mesh
+		material = context.window_manager.rylogic_physics.material
+		if material not in Materials():
+			self.report({"ERROR"}, "Choose a physics material from the current material table.")
+			return {"CANCELLED"}
+
 		# Apply the collider conventions to every selected mesh
-		ApplyRole(self, context, physics_desc.COLLISION_PREFIX, {physics_desc.MATERIAL_PROPERTY: context.window_manager.rylogic_physics.material})
+		ApplyRole(self, context, physics_desc.COLLISION_PREFIX, {physics_desc.MATERIAL_PROPERTY: material})
 		return {"FINISHED"}
 
 
@@ -344,7 +359,7 @@ class RYLOGIC_OT_clear_physics(bpy.types.Operator):
 class RylogicPhysicsSettings(bpy.types.PropertyGroup):
 	"""The shape, material and exclusion target that the panel's buttons apply to the selected meshes."""
 	shape: bpy.props.EnumProperty(name="Shape", description="Collision shape for new colliders and exclusion volumes", items=ShapeItems())
-	material: bpy.props.EnumProperty(name="Material", description="Physics material for new colliders, from the nearest physics-materials.json", items=MaterialItems)
+	material: bpy.props.EnumProperty(name="Material", description="Physics material for new colliders, from the nearest physics-materials.json", items=MaterialItems, get=GetNewMaterial, set=SetObjectMaterial)
 	exclude: bpy.props.EnumProperty(name="Removes", description="Surface that new exclusion volumes remove", items=ExclusionTargetItems())
 
 

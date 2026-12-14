@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 if __name__ == "__main__":
 	import bpy
@@ -22,6 +23,55 @@ _SPEC.loader.exec_module(physics)
 
 class PhysicsOperatorTests(unittest.TestCase):
 	"""Exercise origin changes and role removal on real Blender objects."""
+
+	@classmethod
+	def setUpClass(cls):
+		"""Register the add-on for both pytest and the direct Blender runner."""
+		# unittest owns this lifecycle in either runner
+		physics.register()
+
+	@classmethod
+	def tearDownClass(cls):
+		"""Remove the add-on after the integration tests."""
+		# Release registered Blender types only after all tests finish
+		physics.unregister()
+
+	def test_material_items_retain_strings_across_redraws_and_reloads(self):
+		"""Every previously returned enum table must stay alive while Blender can reference its strings."""
+		# Changing a material tooltip must not release the tuples used by either dropdown
+		materials = {"wood": {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2}}
+		with patch.object(physics, "Materials", return_value=materials):
+			original = physics.MaterialItems(None, None)
+			self.assertIs(physics.MaterialItems(None, None), original)
+			materials["wood"]["friction"] = 0.75
+			reloaded = physics.MaterialItems(None, None)
+			self.assertIsNot(reloaded, original)
+			self.assertTrue(any(items is original for items in physics._material_items_cache.values()))
+			self.assertIn("friction 0.5", original[0][2])
+			self.assertIn("friction 0.75", reloaded[0][2])
+
+	def test_new_material_survives_reordering_and_rejects_removed_selection(self):
+		"""Reloading the material table must neither change a selected name nor apply a removed material."""
+		# Store through Blender's actual enum setter, then insert an earlier name
+		materials = {name: {"density_kg_per_cubic_metre": 600.0, "friction": 0.5, "restitution": 0.2} for name in ("steel", "wood")}
+		settings = bpy.context.window_manager.rylogic_physics
+		with patch.object(physics, "Materials", return_value=materials):
+			settings.material = "wood"
+			materials["rubber"] = dict(materials["wood"])
+			self.assertEqual(settings.material, "wood")
+
+			# A removed selection must leave the mesh's role and rigid body unchanged
+			del materials["wood"]
+			bpy.ops.object.select_all(action="DESELECT")
+			bpy.ops.mesh.primitive_cube_add()
+			obj = bpy.context.object
+			name = obj.name
+			with self.assertRaisesRegex(RuntimeError, "Choose a physics material"):
+				bpy.ops.rylogic.make_collider()
+			self.assertEqual(obj.name, name)
+			self.assertIsNone(obj.rigid_body)
+			self.assertNotIn("physics_material", obj.keys())
+		del settings["physics_material"]
 
 	def test_centring_preserves_parent_geometry_and_descendant_world_transforms(self):
 		"""Recentring an off-origin mesh must not move its children or their descendants."""
@@ -73,11 +123,7 @@ class PhysicsOperatorTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-	# Register only for this process and propagate failures to Blender's --python-exit-code
-	physics.register()
-	try:
-		result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(PhysicsOperatorTests))
-		if not result.wasSuccessful():
-			raise RuntimeError("Physics operator regressions failed")
-	finally:
-		physics.unregister()
+	# Propagate failures to Blender's --python-exit-code; unittest owns registration in both runners
+	result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(PhysicsOperatorTests))
+	if not result.wasSuccessful():
+		raise RuntimeError("Physics operator regressions failed")
