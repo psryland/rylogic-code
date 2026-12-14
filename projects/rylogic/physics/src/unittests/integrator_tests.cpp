@@ -68,6 +68,36 @@ namespace pr::physics::tests
 			// KE back to zero
 			PR_EXPECT(FEql(ke0, 0.f));
 		}
+
+		// A torque-free slender body must keep its kinetic energy while it tumbles quickly, including when its principal axes are not the object axes.
+		PRUnitTestMethod(SlenderTumbleConservesEnergy, Quick)
+		{
+			// A 15 m by 0.3 m trunk has a transverse to axial inertia ratio of about 1250:1. The rotation gives the object-space inertia
+			// products, so the drift must find the principal axes itself. The faster spins make the step rotate the trunk several radians.
+			auto principal = Inertia::Box(v4{0.15f, 0.15f, 7.5f, 0}, 500.0f);
+			auto tilt = m3x3::Rotation(v4{0.3f, -0.5f, 0.2f, 0}.xyz);
+			for (auto spin : { 1.0f, 10.0f, 30.0f })
+			{
+				for (auto inertia : { principal, Rotate(principal, tilt) })
+				{
+					// Tumble mostly end-over-end with a smaller spin about the long axis
+					auto rb = RigidBody{};
+					rb.SetMassProperties(inertia);
+					rb.O2W(m4x4::Translation(0, 0, 50));
+					rb.VelocityWS(v4{3.0f, -2.0f, 1.0f, 0} * spin, v4::Zero());
+					auto ke0 = rb.KineticEnergy();
+					auto h0 = rb.MomentumWS().ang;
+
+					// The exact flow conserves both world angular momentum and kinetic energy
+					for (int step = 0; step != 600; ++step)
+					{
+						Evolve(rb, 1.0f / 60.0f);
+						PR_EXPECT(FEqlRelative(rb.KineticEnergy(), ke0, 0.01f));
+					}
+					PR_EXPECT(FEqlRelative(rb.MomentumWS().ang, h0, 1e-4f));
+				}
+			}
+		}
 	};
 
 	// Verify that evicting one shape lets a new shape reuse its address without disturbing other cached shapes.

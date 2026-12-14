@@ -131,7 +131,6 @@ namespace pr::physics::shader_code
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(clear_shock_lists_cs.h)
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(seed_shock_priority_cs.h)
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(propagate_shock_priority_cs.h)
-		#include PR_PHYSICS_SHADER_COMPILED_DIR(commit_shock_priority_cs.h)
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(finalize_shock_priority_cs.h)
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(assign_colours_cs.h)
 		#include PR_PHYSICS_SHADER_COMPILED_DIR(warm_start_clear_cs.h)
@@ -162,7 +161,6 @@ namespace pr::physics::shader_code
 	ByteCode const clear_shock_lists(compiled::clear_shock_lists_cs);
 	ByteCode const seed_shock_priority(compiled::seed_shock_priority_cs);
 	ByteCode const propagate_shock_priority(compiled::propagate_shock_priority_cs);
-	ByteCode const commit_shock_priority(compiled::commit_shock_priority_cs);
 	ByteCode const finalize_shock_priority(compiled::finalize_shock_priority_cs);
 	ByteCode const assign_colours(compiled::assign_colours_cs);
 	ByteCode const warm_start_clear(compiled::warm_start_clear_cs);

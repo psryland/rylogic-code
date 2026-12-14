@@ -67,7 +67,8 @@ RWStructuredBuffer<BBox> resource(g_aabb_box, u4);
 
 static const int AngularDriftSubstepMax = 32;
 static const float AngularDriftMaxRadians = 0.25f;
-static const int AngularDriftIterationCount = 8;
+static const int PrincipalAxesSweepCount = 4;
+static const float PrincipalAxesTolerance = 1e-7f;
 static const int DriftClampPassCount = 4;
 
 // Keep the drifted body on the permitted side of its drift-clamp planes by translating the end-of-drift centre of mass. Only the integrated
@@ -204,6 +205,75 @@ void SymplecticAngularDrift(inout float3x3 rot, float3 momentum_ang, float3 iner
 	}
 }
 
+// Apply one Jacobi rotation that zeroes the (p,q) element of the symmetric matrix 'a' and accumulates the rotation into the eigenvectors 'v'.
+// 'v[k]' is the k'th eigenvector. Mirrors 'JacobiRotate' in integrator.cpp.
+void JacobiRotate(inout float a[3][3], inout float v[3][3], int p, int q)
+{
+	// Treat elements that are negligible relative to the diagonal as zero. This also bounds 'theta' so its square cannot overflow.
+	float apq = a[p][q];
+	if (abs(apq) <= PrincipalAxesTolerance * (abs(a[p][p]) + abs(a[q][q])))
+	{
+		a[p][q] = 0.0f;
+		a[q][p] = 0.0f;
+		return;
+	}
+
+	// Choose the smaller rotation angle that zeroes the element, expressed as t = tan(angle), c = cos(angle), s = sin(angle).
+	float theta = (a[q][q] - a[p][p]) / (2.0f * apq);
+	float t = (theta >= 0.0f ? 1.0f : -1.0f) / (abs(theta) + sqrt(theta * theta + 1.0f));
+	float c = 1.0f / sqrt(t * t + 1.0f);
+	float s = t * c;
+
+	// Rotate the matrix in the (p,q) plane. 'r' is the remaining index.
+	int r = 3 - p - q;
+	float arp = a[r][p];
+	float arq = a[r][q];
+	a[p][p] -= t * apq;
+	a[q][q] += t * apq;
+	a[p][q] = 0.0f;
+	a[q][p] = 0.0f;
+	a[r][p] = c * arp - s * arq;
+	a[p][r] = a[r][p];
+	a[r][q] = s * arp + c * arq;
+	a[q][r] = a[r][q];
+
+	// Accumulate the same rotation into the eigenvectors
+	for (int k = 0; k != 3; ++k)
+	{
+		float vp = v[p][k];
+		float vq = v[q][k];
+		v[p][k] = c * vp - s * vq;
+		v[q][k] = s * vp + c * vq;
+	}
+}
+
+// Find the principal axes of a symmetric object-space inverse inertia. Returns a proper rotation 'axes' whose rows are the principal axes
+// in object space, and the inverse inertia about each axis in 'diag'. A diagonal input returns the identity rotation and its diagonal unchanged.
+void PrincipalAxes(float3x3 iinv, out float3x3 axes, out float3 diag)
+{
+	// Diagonalise with a fixed number of cyclic Jacobi sweeps, matching the CPU integrator so both produce the same result for the same input.
+	float a[3][3];
+	float v[3][3];
+	for (int i = 0; i != 3; ++i)
+	{
+		for (int j = 0; j != 3; ++j)
+		{
+			a[i][j] = iinv[i][j];
+			v[i][j] = i == j ? 1.0f : 0.0f;
+		}
+	}
+	for (int sweep = 0; sweep != PrincipalAxesSweepCount; ++sweep)
+	{
+		JacobiRotate(a, v, 0, 1);
+		JacobiRotate(a, v, 0, 2);
+		JacobiRotate(a, v, 1, 2);
+	}
+
+	// Jacobi rotations preserve handedness, so the eigenvector basis is already a proper rotation
+	axes = float3x3(v[0][0], v[0][1], v[0][2], v[1][0], v[1][1], v[1][2], v[2][0], v[2][1], v[2][2]);
+	diag = float3(a[0][0], a[1][1], a[2][2]);
+}
+
 // True when the body's current twist is below the configured sleep thresholds.
 bool LowVelocity(GpuRigidBody body)
 {
@@ -336,10 +406,6 @@ void CSIntegrate(int3 DTID(dtid))
 		inertia_prod.z == 0.0f &&
 		inertia_diag.x == inertia_diag.y &&
 		inertia_diag.x == inertia_diag.z;
-	bool diagonal_inertia =
-		inertia_prod.x == 0.0f &&
-		inertia_prod.y == 0.0f &&
-		inertia_prod.z == 0.0f;
 
 	// Build the object-space unit inverse inertia (not mass-scaled).
 	float3x3 os_iinv_unit = build_symmetric_3x3(
@@ -374,40 +440,18 @@ void CSIntegrate(int3 DTID(dtid))
 			new_rot = mul(new_rot, dR);
 			new_rot = orthonorm3x3(new_rot);
 		}
-		else if (diagonal_inertia)
-		{
-			int angular_steps = clamp((int)ceil(sqrt(angular_speed_sq) * g.dt / AngularDriftMaxRadians), 1, AngularDriftSubstepMax);
-			SymplecticAngularDrift(new_rot, body.momentum_ang.xyz, inertia_diag, inv_mass, g.dt, angular_steps);
-		}
 		else
 		{
-			// Solve the midpoint orientation implicitly rather than using a one-shot predictor. The drift is torque-free, so world angular momentum
-			// remains fixed while the orientation-dependent inertia determines the midpoint angular velocity.
-			int angular_steps = clamp((int)ceil(sqrt(angular_speed_sq) * g.dt / AngularDriftMaxRadians), 1, AngularDriftSubstepMax);
-			float angular_dt = g.dt / (float)angular_steps;
-			float3 step_vel_ang = vel_ang;
-			for (int angular_step = 0; angular_step != angular_steps; ++angular_step)
-			{
-				float3 mid_vel_ang = step_vel_ang;
-				float3x3 mid_rot = mul(new_rot, rodrigues_rotation(mid_vel_ang * (angular_dt * 0.5f)));
-				for (int iteration = 0; iteration != AngularDriftIterationCount; ++iteration)
-				{
-					float3x3 mid_iinv_unit = rotate_inertia_inv(os_iinv_unit, mid_rot);
-					float3x3 mid_iinv = inv_mass * mid_iinv_unit;
-					mid_vel_ang = mul(mid_iinv, body.momentum_ang.xyz);
-					mid_rot = mul(new_rot, rodrigues_rotation(mid_vel_ang * (angular_dt * 0.5f)));
-				}
+			// Drift the body's principal frame with the exact principal-axis split. This stays stable for slender bodies at any spin rate,
+			// unlike an implicit midpoint solved by fixed-point iteration, which stops converging once the spin is fast relative to the step.
+			float3x3 axes;
+			float3 principal_iinv;
+			PrincipalAxes(os_iinv_unit, axes, principal_iinv);
 
-				float3x3 dR = rodrigues_rotation(mid_vel_ang * angular_dt);
-				new_rot = mul(new_rot, dR);
-				if (angular_step + 1 != angular_steps)
-				{
-					float3x3 step_iinv_unit = rotate_inertia_inv(os_iinv_unit, new_rot);
-					float3x3 step_iinv = inv_mass * step_iinv_unit;
-					step_vel_ang = mul(step_iinv, body.momentum_ang.xyz);
-				}
-			}
-			new_rot = orthonorm3x3(new_rot);
+			int angular_steps = clamp((int)ceil(sqrt(angular_speed_sq) * g.dt / AngularDriftMaxRadians), 1, AngularDriftSubstepMax);
+			float3x3 principal_rot = mul(axes, new_rot);
+			SymplecticAngularDrift(principal_rot, body.momentum_ang.xyz, principal_iinv, inv_mass, g.dt, angular_steps);
+			new_rot = orthonorm3x3(mul(transpose(axes), principal_rot));
 		}
 	}
 

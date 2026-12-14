@@ -72,7 +72,8 @@ namespace pr::physics::terrain::landscape
 			auto const p1 = a.lo * b.hi;
 			auto const p2 = a.hi * b.lo;
 			auto const p3 = a.hi * b.hi;
-			return Interval{std::min({p0, p1, p2, p3}), std::max({p0, p1, p2, p3})};
+			// Scalar min/max avoid the initializer-list overloads, which are not inlined in this hot path.
+			return Interval{std::min(std::min(p0, p1), std::min(p2, p3)), std::max(std::max(p0, p1), std::max(p2, p3))};
 		}
 
 		// Return the smallest interval that holds both intervals.
@@ -343,7 +344,7 @@ namespace pr::physics::terrain::landscape
 			auto const b = at(u.hi, v.lo);
 			auto const c = at(u.lo, v.hi);
 			auto const d = at(u.hi, v.hi);
-			return Interval{std::min({a, b, c, d}), std::max({a, b, c, d})};
+			return Interval{std::min(std::min(a, b), std::min(c, d)), std::max(std::max(a, b), std::max(c, d))};
 		}
 
 		// The parts of one noise lattice cell that are constant at a fixed z. With z fixed, blending the two z layers of corner ramps gives, for each
@@ -729,8 +730,8 @@ namespace pr::physics::terrain::landscape
 		// Return true if a decal's blend disc reaches the closed rectangle. Points on the blend radius have zero weight, but are kept to stay conservative.
 		bool DecalTouches(TerrainDecal const& decal, v2d min_xy, v2d max_xy)
 		{
-			auto const dx = std::max({min_xy.x - decal.m_centre.x, 0.0, decal.m_centre.x - max_xy.x});
-			auto const dy = std::max({min_xy.y - decal.m_centre.y, 0.0, decal.m_centre.y - max_xy.y});
+			auto const dx = std::max(std::max(min_xy.x - decal.m_centre.x, 0.0), decal.m_centre.x - max_xy.x);
+			auto const dy = std::max(std::max(min_xy.y - decal.m_centre.y, 0.0), decal.m_centre.y - max_xy.y);
 			return dx * dx + dy * dy <= decal.m_blend_radius * decal.m_blend_radius;
 		}
 

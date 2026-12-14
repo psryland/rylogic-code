@@ -91,7 +91,6 @@ namespace pr::physics
 		, m_cs_clear_shock_lists()
 		, m_cs_seed_shock_priority()
 		, m_cs_propagate_shock_priority()
-		, m_cs_commit_shock_priority()
 		, m_cs_finalize_shock_priority()
 		, m_cs_assign_colours()
 		, m_cs_warm_start_clear()
@@ -162,7 +161,6 @@ namespace pr::physics
 			compile_step(m_cs_clear_shock_lists, shader_code::clear_shock_lists, "ClearShockLists");
 			compile_step(m_cs_seed_shock_priority, shader_code::seed_shock_priority, "SeedShockPriority");
 			compile_step(m_cs_propagate_shock_priority, shader_code::propagate_shock_priority, "PropagateShockPriority");
-			compile_step(m_cs_commit_shock_priority, shader_code::commit_shock_priority, "CommitShockPriority");
 			compile_step(m_cs_finalize_shock_priority, shader_code::finalize_shock_priority, "FinalizeShockPriority");
 		}
 
@@ -583,11 +581,11 @@ namespace pr::physics
 				{
 					pix::DetailScope iteration(m_job.m_cmd_list.get(), "Resolve::PriorityIteration");
 					pix::DetailMarker(m_job.m_cmd_list.get(), "iteration=%d", iter);
-					BindShockStep(m_resolver.m_cs_propagate_shock_priority);
-					m_job.m_cmd_list.ExecuteIndirect(m_resolver.m_cmd_sig.get(), 1, m_dispatch.get());
-					CommitShockBarriers();
 
-					BindShockStep(m_resolver.m_cs_commit_shock_priority);
+					// The 'colour' constant selects which ping-pong buffer this pass reads (see ShockPriorityRead in resolve.hlsl).
+					auto const parity = iter & 1;
+					BindShockStep(m_resolver.m_cs_propagate_shock_priority);
+					m_job.m_cmd_list.get()->SetComputeRoot32BitConstants(0, 1, &parity, offsetof(cbResolve, colour) / sizeof(uint32_t));
 					m_job.m_cmd_list.ExecuteIndirect(m_resolver.m_cmd_sig.get(), 1, m_dispatch.get());
 					CommitShockBarriers();
 				}

@@ -17,9 +17,9 @@
 // serially by thread zero. This rare fallback preserves the same sequential-impulse semantics without allowing same-body writes to race.
 //
 // Scratch ownership:
-//   - g_contact_times is first a sort-key buffer, then a temporary priority buffer during shock propagation, then the final sort-key buffer again.
-//   - g_contact_order starts as [0..contact_count) and is permuted by the external stable sort.
-//   - g_colours is used as uint/asfloat scratch for Jacobi shock-priority propagation, then reset and reused as the final per-contact colour assignment.
+//   - g_contact_times is first a sort-key buffer, then the final sort-key buffer written by shock propagation.
+//   - g_colours and g_contact_order are the uint/asfloat ping-pong pair for Jacobi shock-priority propagation. Afterwards g_contact_order is reset to
+//     [0..contact_count) and permuted by the external stable sort, and g_colours is reset and reused as the final per-contact colour assignment.
 //     Two extra elements store the frame-wide overflow flag and occupied-colour mask.
 //   The CPU records leading colours separately, then one complete group-wide tail. A stale head never omits newly occupied colours.
 //
@@ -892,6 +892,24 @@ void LinkContactToBody(int contact_idx, int body_idx, bool body_a_slot)
 		g_contact_next_b[contact_idx] = old_head;
 }
 
+// Shock-priority propagation ping-pongs between two uint buffers that hold priorities as asuint(float). g_colours and g_contact_order are both free scratch
+// until CSFinalizeShockPriority. Pass 'g.colour' (0 or 1) selects the read side: 0 reads g_colours and writes g_contact_order, 1 does the reverse.
+uint ShockPriorityRead(int idx)
+{
+	// The read side holds the priorities committed by the previous pass.
+	return g.colour == 0 ? g_colours[idx] : g_contact_order[idx];
+}
+
+// Merge 'priority' into the write side of the ping-pong pair.
+void ShockPriorityMax(int idx, uint priority)
+{
+	// Priorities are non-negative floats, so their uint bit patterns order the same way as the floats.
+	if (g.colour == 0)
+		InterlockedMax(g_contact_order[idx], priority);
+	else
+		InterlockedMax(g_colours[idx], priority);
+}
+
 // Propagates one source contact's shock priority to neighbouring contacts that share the given dynamic body.
 void PropagateShockThroughBody(int src_idx, GpuResolveContact src, int body_idx, float src_priority)
 {
@@ -913,7 +931,7 @@ void PropagateShockThroughBody(int src_idx, GpuResolveContact src, int body_idx,
 
 		float propagated = g.shock_decay * influence * src_priority;
 		if (propagated > g.shock_min_strength)
-			InterlockedMax(g_colours[dst_idx], asuint(propagated));
+			ShockPriorityMax(dst_idx, asuint(propagated));
 	}
 }
 
@@ -952,8 +970,8 @@ void CSComputeCollisionTimes(int3 DTID(dtid))
 
 // ----- Shock-priority propagation -----
 // These passes implement a parallel Jacobi max-propagation over contact adjacency. Contacts are linked into per-body lists, so propagation only visits
-// contacts that share a dynamic body instead of testing every contact pair. g_contact_times holds the current priority as float; g_colours holds the next
-// priority as uint/asfloat so InterlockedMax can merge parallel candidates.
+// contacts that share a dynamic body instead of testing every contact pair. Priorities ping-pong between g_colours and g_contact_order (see
+// ShockPriorityRead), so each Jacobi step is one dispatch. Max is order-independent, so the result is deterministic despite the parallel atomics.
 numthreads(CSClearShockLists, ResolveThreadCount, 1, 1)
 void CSClearShockLists(int3 DTID(dtid))
 {
@@ -962,7 +980,7 @@ void CSClearShockLists(int3 DTID(dtid))
 }
 
 // Seed each contact's priority from local normal demand and build the dynamic body -> contacts adjacency lists.
-// The next-priority buffer is initialised to the same value so each Jacobi pass starts from "keep current priority unless a stronger path arrives".
+// Both ping-pong buffers start with the seed priority, so every write side starts no greater than the priority it will receive.
 numthreads(CSSeedShockPriority, ResolveThreadCount, 1, 1)
 void CSSeedShockPriority(int3 DTID(dtid))
 {
@@ -974,8 +992,8 @@ void CSSeedShockPriority(int3 DTID(dtid))
 	GpuRigidBody bodyA = g_bodies[c.body_idx_a];
 	GpuRigidBody bodyB = g_bodies[c.body_idx_b];
 	float priority = ContactEnabled(c, bodyA) ? ContactNormalDemand(c, bodyA, bodyB) : 0.0f;
-	g_contact_times[contact_idx] = priority;
 	g_colours[contact_idx] = asuint(priority);
+	g_contact_order[contact_idx] = asuint(priority);
 	g_contact_next_a[contact_idx] = 0;
 	g_contact_next_b[contact_idx] = 0;
 	if (!RigidContact(c))
@@ -994,7 +1012,13 @@ void CSPropagateShockPriority(int3 DTID(dtid))
 	if (src_idx >= ContactCount())
 		return;
 
-	float src_priority = g_contact_times[src_idx];
+	// Carry the contact's own priority to the write side. Priorities only grow between passes, so the stale write-side value from two passes ago
+	// never exceeds it, and the max leaves exactly max(current, incoming) as a separate commit pass would.
+	uint src_bits = ShockPriorityRead(src_idx);
+	ShockPriorityMax(src_idx, src_bits);
+
+	// Only priorities worth propagating spread through rigid contacts.
+	float src_priority = asfloat(src_bits);
 	if (src_priority < g.shock_min_strength)
 		return;
 
@@ -1006,18 +1030,6 @@ void CSPropagateShockPriority(int3 DTID(dtid))
 	PropagateShockThroughBody(src_idx, src, src.body_idx_b, src_priority);
 }
 
-// Commit the max-reduced next priority to the current priority buffer for the next Jacobi step.
-// g_colours intentionally remains equal to g_contact_times so the following propagation step starts with each contact's current priority already present.
-numthreads(CSCommitShockPriority, ResolveThreadCount, 1, 1)
-void CSCommitShockPriority(int3 DTID(dtid))
-{
-	int contact_idx = dtid.x;
-	if (contact_idx >= ContactCount())
-		return;
-
-	g_contact_times[contact_idx] = asfloat(g_colours[contact_idx]);
-}
-
 // Convert final propagated priority back into sort keys and reset colour scratch ready for graph colouring.
 // Larger propagated priority sorts earlier via the negative sign; the local key remains a bottom-up/support/depth tie-breaker.
 numthreads(CSFinalizeShockPriority, ResolveThreadCount, 1, 1)
@@ -1027,6 +1039,10 @@ void CSFinalizeShockPriority(int3 DTID(dtid))
 	if (contact_idx >= ContactCount())
 		return;
 
+	// Priorities only grow, so the larger of the two ping-pong values is the one written by the last propagation pass.
+	float priority = asfloat(max(g_colours[contact_idx], g_contact_order[contact_idx]));
+
+	// Fold the propagated priority into the collision-time sort key.
 	GpuResolveContact c = g_contacts[contact_idx];
 	GpuRigidBody bodyA = g_bodies[c.body_idx_a];
 	GpuRigidBody bodyB = g_bodies[c.body_idx_b];
@@ -1034,7 +1050,7 @@ void CSFinalizeShockPriority(int3 DTID(dtid))
 	if (ContactEnabled(c, bodyA))
 	{
 		float local_key = PropagationSortKey(c, bodyA, bodyB);
-		propagation_key = -g_contact_times[contact_idx] + 0.25f * local_key;
+		propagation_key = -priority + 0.25f * local_key;
 	}
 
 	g_contact_times[contact_idx] = c.collision_time + g.propagation_key_scale * propagation_key;
@@ -1276,7 +1292,8 @@ void CSAssignColours(int3 GTID(gtid))
 #endif
 
 // ----- CSWarmStartClear -----
-// Clears the open-addressed current-frame warm-start cache before contacts insert their final accumulated impulses.
+// Marks every slot of the open-addressed warm-start cache empty before contacts insert their final accumulated impulses. Only the key is cleared:
+// a zero key ends a lookup probe, and an inserter writes every other field after claiming the slot, so the stale fields of an empty slot are never read.
 numthreads(CSWarmStartClear, ResolveThreadCount, 1, 1)
 void CSWarmStartClear(int3 DTID(dtid))
 {
@@ -1284,11 +1301,6 @@ void CSWarmStartClear(int3 DTID(dtid))
 		return;
 
 	g_warm_start_curr[dtid.x].key = 0;
-	g_warm_start_curr[dtid.x].body_idx_a = -1;
-	g_warm_start_curr[dtid.x].body_idx_b = -1;
-	g_warm_start_curr[dtid.x].child_key = 0;
-	g_warm_start_curr[dtid.x].point_key = int4(0, 0, 0, 0);
-	g_warm_start_curr[dtid.x].impulse = float4(0, 0, 0, 0);
 }
 
 // Load one cached physical impulse into the shared per-contact accumulator without mutating either endpoint.

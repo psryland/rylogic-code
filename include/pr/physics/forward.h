@@ -37,6 +37,7 @@
 #include <optional>
 #include <exception>
 #include <execution>
+#include <future>
 
 #include "pr/common/assert.h"
 #include "pr/common/assert_reporting.h"

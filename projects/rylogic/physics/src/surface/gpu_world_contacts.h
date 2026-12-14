@@ -50,11 +50,20 @@ namespace pr::physics
 			float m_half[4];
 		};
 
-		// Terrain slope bounds are kept in square pages of 'PageCells' x 'PageCells' cells, each 'CellSize' metres wide. A page is built the first
-		// time a leaf comes near it, and at most 'MaxNewPagesPerUpload' pages are built in one Upload so a large move does not stall one frame.
+		// Terrain slope bounds are kept in square pages of 'PageCells' x 'PageCells' cells, each 'CellSize' metres wide. A page is requested the first
+		// time an awake leaf comes near it and is built on worker threads. It is used from the first Upload after the build finishes; Upload never
+		// waits for it. Leaves without their pages are sampled without culling, which gives the same contacts. One build runs at a time, of at most
+		// 'MaxNewPagesPerUpload' pages, so a large move fills its pages over several builds.
 		static constexpr int PageCells = 16;
 		static constexpr double CellSize = 4.0;
 		static constexpr int MaxNewPagesPerUpload = 16;
+
+		// Slope pages built by the worker: the packed page keys and their cell bounds, 'PageCells' squared per page, in key order.
+		struct PageBuild
+		{
+			std::vector<uint64_t> m_keys;
+			std::vector<float> m_pool;
+		};
 
 		// Packed body and primitive indices, with the child identity retained for contact matching.
 		// 'm_candidate_offset[mode]' is the first of this leaf's candidate slots for that mode, one per sample of the mode's plan, relative to the start
@@ -113,6 +122,7 @@ namespace pr::physics
 		std::unordered_map<uint64_t, uint32_t> m_pages;   // Built terrain slope pages, keyed by packed page coordinates, giving the page's pool index.
 		std::vector<float> m_page_pool;                   // Cell slope bounds of every built page, 'PageCells' squared per page, rows along +Y.
 		std::vector<uint32_t> m_page_blob;                // Page hash table and pool in the layout read by gpu_world_contacts.hlsl.
+		std::future<PageBuild> m_page_build;              // The running or unclaimed page build, if any. Declared after 'm_surface', which it reads.
 		std::vector<Range> m_ranges;
 		std::vector<Instance> m_instances;
 		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Each body's instances are consecutive.
@@ -127,6 +137,14 @@ namespace pr::physics
 		std::unordered_map<std::string, GeometryId> m_geometry_keys;
 		uint64_t m_next_geometry_id = 0;
 		std::unordered_map<std::string, CachedPlan> m_plan_cache; // Primitive plans keyed by plan-relevant shape content and sample request (see PlanFor).
+		// The plan key that a request key (see RequestKey) resolves to, so a lookup of a known request does not rebuild its plan to find the key.
+		struct RequestPlan
+		{
+			std::string m_plan_key;
+			uint64_t m_generation;
+		};
+		std::unordered_map<std::string, RequestPlan> m_request_keys;
+		size_t m_retired_variants = 0;                             // Variants dropped from 'm_planned' since the last full replan; their streams are orphaned until it.
 		uint64_t m_plan_generation = 0;                            // Incremented on every full replan; entries not used by the latest one are dropped.
 		uint64_t m_layout = 0;                                     // ShapeCache layout that the packed-index plan state matches, or zero for none.
 		size_t m_shape_count = 0;                                  // Packed shape slots that the plan state covers within 'm_layout'.
@@ -155,6 +173,7 @@ namespace pr::physics
 		// Terrain is sampled in single precision over the surface's whole supported range, so construction throws out_of_range when a terrain octave's
 		// lattice cells over that range do not fit in 30 bits (see BaselineSurface::LocalRecipe). Reduce the supported range or lengthen the shortest wavelength.
 		GpuWorldContacts(Gpu& gpu, GpuWorldContactPipeline& pipeline, std::optional<terrain::landscape::BaselineSurface> surface, surface::SamplePolicy const& terrain, std::optional<CylindricalBoundaryConfig> boundary = {});
+		GpuWorldContacts(GpuWorldContacts&&) = delete;
 
 		// Invalidate shape-indexed plans after the engine has retired their GPU work.
 		void Reset();
@@ -192,14 +211,21 @@ namespace pr::physics
 		// Return the plan and block bounds for a primitive leaf built from 'request', building them only when no leaf with the same geometry has them.
 		CachedPlan& PlanFor(Shape const& shape, surface::SampleRequest const& request);
 
+		// Return the ID of the plan-relevant content of one primitive, interning it on first use. Identical geometry shares one ID.
+		uint64_t GeometryKey(Shape const& shape);
+
 		// Identify the density of one primitive without copying its topology into every sampling variant's key.
-		std::string PlanKey(Shape const& shape, surface::Plan const& plan);
+		static std::string PlanKey(uint64_t geometry_id, surface::Plan const& plan);
+
+		// Identify one plan request: a primitive's geometry and the sampling request applied to it.
+		static std::string RequestKey(uint64_t geometry_id, surface::SampleRequest const& request);
 
 		// Build, in parallel, every plan that this frame's Upload of 'bodies' will request but the cache lacks. The resulting cache is the same as
 		// when Upload builds the plans one at a time. Must be called after Upload has prepared the shape slots for the current layout.
 		void PrebuildPlans(std::span<GpuRigidBody const> bodies, uint32_t world_layer, uint32_t world_mask);
 
-		// Build the terrain slope pages near this frame's terrain leaves that are not built yet, and upload the page blob when it changes.
+		// Add the pages requested by the previous call, then request the missing pages near this frame's terrain leaves. Uploads the page blob
+		// when it changes. A cell without a page is never culled, so a page arriving a frame later changes only the work, not the contacts.
 		void UpdatePages(GpuJob& job, ShapeCache const& shapes, std::span<GpuRigidBody const> bodies);
 
 		// Record one surface-contact dispatch using the current poses and cached sampled streams. A null 'dispatch' refreshes only the drift clamps.

@@ -72,7 +72,6 @@ namespace pr::physics::shader_code
 	extern ByteCode const clear_shock_lists;
 	extern ByteCode const seed_shock_priority;
 	extern ByteCode const propagate_shock_priority;
-	extern ByteCode const commit_shock_priority;
 	extern ByteCode const finalize_shock_priority;
 	extern ByteCode const assign_colours;
 	extern ByteCode const warm_start_clear;
