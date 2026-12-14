@@ -81,8 +81,8 @@ public static class ClipSplitter
 
 	/// <summary>
 	/// Find the sounds in a recording of 'seconds' length whose window levels are 'levels' (see <see cref="Levels"/>). Each clip starts
-	/// 'settings.Lead' before its sound and ends 'settings.Tail' after it, but never overlaps the lead of the next clip or extends past the
-	/// recording. Sounds separated by less than 'settings.MinGap' are one clip. Finds no clips when no sound is clearly louder than the background.
+	/// 'settings.Lead' before its sound, limited by the preceding sound's end, and ends 'settings.Tail' after it, but never overlaps the next clip's lead
+	/// or extends past the recording. Sounds separated by less than 'settings.MinGap' are one clip. Finds no clips when no sound is clearly louder than the background.
 	/// </summary>
 	public static ClipSplit Find(double[] levels, double seconds, ClipSplitSettings settings)
 	{
@@ -111,21 +111,25 @@ public static class ClipSplitter
 			while (w != windows && levels[w] > threshold)
 				++w;
 
+			// A click cannot become a sound by joining another run, or bridge the quiet between real sounds
+			if ((w - beg) * Window < settings.MinSound)
+				continue;
+
 			if (sounds.Count != 0 && (beg - sounds[^1].end) * Window < settings.MinGap)
 				sounds[^1] = (sounds[^1].beg, w);
 			else
 				sounds.Add((beg, w));
 		}
-		sounds.RemoveAll(x => (x.end - x.beg) * Window < settings.MinSound);
 
 		// Pad each sound with its lead and tail, limited by the recording and the next clip's lead
 		var clips = new List<(double start, double end)>(sounds.Count);
 		for (int i = 0; i != sounds.Count; ++i)
 		{
-			var start = Math.Max(0, sounds[i].beg * Window - settings.Lead);
+			// Padding may fill a gap, but must never cut into either sound
+			var start = Math.Max(i != 0 ? sounds[i - 1].end * Window : 0, sounds[i].beg * Window - settings.Lead);
 			var end = Math.Min(seconds, sounds[i].end * Window + settings.Tail);
 			if (i + 1 != sounds.Count)
-				end = Math.Min(end, sounds[i + 1].beg * Window - settings.Lead);
+				end = Math.Min(end, Math.Max(sounds[i].end * Window, sounds[i + 1].beg * Window - settings.Lead));
 
 			clips.Add((start, end));
 		}

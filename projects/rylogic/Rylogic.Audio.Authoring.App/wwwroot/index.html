@@ -401,6 +401,7 @@ let current = null;
 let edit = null;
 let edit_recipe = null;
 let edit_timer = null;
+let edit_save = Promise.resolve();
 const EDIT_DELAY_MS = 600;
 
 // Unsubmitted original-time ranges belong to the variant whose recipe is open.
@@ -726,6 +727,8 @@ const SCATTER_MIN_S = 0.1;
 const SCATTER_MAX_S = 20;
 const scatter_voices = new Set();
 let scatter_timer = null;
+let scatter_generation = 0;
+let scatter_loading = false;
 const scatter_box = make_scatter_box();
 
 // Build the random play controls once, so redrawing the list moves them rather than resetting the slider
@@ -786,6 +789,8 @@ function scatter_start()
 // Stop cueing, and silence cues still playing
 function scatter_stop()
 {
+	// Invalidate cues still waiting for decoded audio, even if the same sound restarts
+	++scatter_generation;
 	clearTimeout(scatter_timer);
 	scatter_timer = null;
 	for (const voice of scatter_voices)
@@ -808,6 +813,10 @@ async function scatter_cue()
 {
 	// Pick uniformly from the accepted variants, repeats included, as the game does
 	scatter_schedule();
+	if (scatter_loading)
+		return;
+
+	const generation = scatter_generation;
 	const id = sel_id;
 	const accepted = variants_of(id).filter(v => v.status === "accepted");
 	show_scatter();
@@ -822,9 +831,19 @@ async function scatter_cue()
 		return;
 
 	// Each cue is its own voice, with the same playback-only loudness matching as the transport
-	const entry = await buffer_for(url);
-	await ctx.resume();
-	if (scatter_timer === null || sel_id !== id)
+	let entry;
+	scatter_loading = true;
+	try
+	{
+		// Skip ticks while decoding rather than releasing a queue of late cues together
+		entry = await buffer_for(url);
+		await ctx.resume();
+	}
+	finally
+	{
+		scatter_loading = false;
+	}
+	if (generation !== scatter_generation || scatter_timer === null || sel_id !== id)
 		return;
 
 	const voice_gain = ctx.createGain();
@@ -1616,6 +1635,7 @@ function render_recipe()
 
 	// Splitting makes one trimmed clip per separate sound in the original, such as each hit in a series. The dialog tunes how sounds are found.
 	const split = button("\u2702 Split into clips...", "", () => split_open(edit.id, v.id));
+	split.id = "splitclips";
 	split.disabled = !v.source || !!v.split?.pending;
 	split.title = !v.source ? "Import the original first."
 		: "Find the separate sounds in this variant's processed audio and add each as a new candidate clip. A dialog previews the clips and lets you tune how sounds are found. Each clip keeps this variant's whole recipe, then adds its own trim and fade-out. This variant is unchanged.";
@@ -1850,12 +1870,21 @@ function recipe_changed(structural)
 async function flush_recipe()
 {
 	if (edit_timer === null)
-		return;
+		return edit_save;
 
 	clearTimeout(edit_timer);
 	edit_timer = null;
 	if (edit)
-		await post({ action: "recipe", id: edit.id, variant: edit.variant, recipe: edit_recipe });
+	{
+		// Capture each edit now, and preserve save order when an earlier request is still in flight
+		const body = { action: "recipe", id: edit.id, variant: edit.variant, recipe: structuredClone(edit_recipe) };
+		edit_save = edit_save.catch(error =>
+		{
+			// A failed request is visible, but must not prevent a later edit from being saved
+			show_message(`Recipe save failed: ${error.message}`, true);
+		}).then(() => post(body));
+	}
+	return edit_save;
 }
 
 // Show whether the recipe output is current, rendering or failed
@@ -1891,6 +1920,7 @@ function update_recipe_state()
 
 	// The latest split into clips: running, how many clips it added, or why it failed
 	const split_el = document.getElementById("splitstate");
+	document.getElementById("splitclips").disabled = !v.source || !!v.split?.pending;
 	const s = v.split;
 	if (!s)
 		split_el.innerHTML = "";
@@ -2099,7 +2129,7 @@ document.getElementById("sf_cancel").onclick = () => select_id(sel_id);
 const SPLIT_DEFAULTS = { margin_db: 12, range_db: 40, min_gap: 0.5, min_sound: 0.02, lead: 0.01, tail: 0.5 };
 const SPLIT_SETTINGS_KEY = "audio_authoring.split_settings";
 const SPLIT_PREVIEW_DELAY_MS = 150;
-const split_dlg = { id: null, variant: null, preview: null, sent: null, error: null, timer: null, abort: null, voice: null };
+const split_dlg = { id: null, variant: null, preview: null, sent: null, error: null, timer: null, abort: null, voice: null, audition: 0 };
 
 // The settings chosen with the sliders, by their server names
 function split_settings()
@@ -2128,8 +2158,13 @@ function show_split_settings(s)
 }
 
 // Open the dialog for one variant with the remembered settings
-function split_open(id, variant_id)
+async function split_open(id, variant_id)
 {
+	// The preview and subsequent split must both see every recipe edit, including an in-flight save
+	const saved = await flush_recipe();
+	if (saved?.error)
+		return;
+
 	// Start without a preview, so an earlier variant's clips are never shown for this one
 	split_dlg.id = id;
 	split_dlg.variant = variant_id;
@@ -2145,6 +2180,9 @@ function split_open(id, variant_id)
 // Ask for a new preview after 'delay' ms, replacing any request that is still waiting. Splitting waits for it, so the split matches what is shown.
 function split_request(delay)
 {
+	// A slider change invalidates an in-flight reply before the debounce timer fires
+	split_dlg.abort?.abort();
+	split_dlg.abort = null;
 	document.getElementById("sd_split").disabled = true;
 	clearTimeout(split_dlg.timer);
 	split_dlg.timer = setTimeout(split_fetch, delay);
@@ -2211,7 +2249,9 @@ function draw_split()
 	const go = document.getElementById("sd_split");
 	const n = p?.clips.length ?? 0;
 	go.textContent = p ? `Split into ${n} clip${n === 1 ? "" : "s"}` : "Split";
-	go.disabled = !p || !n || !!split_dlg.error;
+	const settings = split_settings();
+	const current = p && Object.keys(SPLIT_DEFAULTS).every(k => split_dlg.sent[k] === settings[k]);
+	go.disabled = !current || !n || !!split_dlg.error;
 	if (split_dlg.error)
 		show_split_status(split_dlg.error, true);
 	else if (p)
@@ -2296,9 +2336,13 @@ async function split_audition(e)
 
 	// One audition at a time, and none over the main player
 	split_stop_voice();
+	const audition = split_dlg.audition;
 	stop();
 	const { buf } = await buffer_for(p.render_url);
 	await ctx.resume();
+	if (audition !== split_dlg.audition || p !== split_dlg.preview || !document.getElementById("splitdlg").open)
+		return;
+
 	const voice = split_dlg.voice = ctx.createBufferSource();
 	voice.buffer = buf;
 	voice.connect(ctx.destination);
@@ -2308,6 +2352,8 @@ async function split_audition(e)
 // Stop the clip being auditioned, if any
 function split_stop_voice()
 {
+	// Closing or starting another audition cancels pending decodes as well as an active voice
+	++split_dlg.audition;
 	split_dlg.voice?.stop();
 	split_dlg.voice = null;
 }

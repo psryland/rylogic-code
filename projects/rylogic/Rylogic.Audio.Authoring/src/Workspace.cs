@@ -601,7 +601,7 @@ public sealed partial class Workspace : IDisposable
 	}
 
 	/// <summary>
-	/// Remove the file-added 'origin' once every variant using it is rejected: a rejected recording that exists nowhere else is not worth keeping.
+	/// Remove the file-added 'origin' when it has a rejected variant and no non-rejected uses: a rejected recording that exists nowhere else is not worth keeping.
 	/// The variants go with it, and so does its original unless another origin shares it. Caller holds the lock.
 	/// </summary>
 	private void ForgetRejectedImport(string origin)
@@ -609,6 +609,10 @@ public sealed partial class Workspace : IDisposable
 		// Only file-added origins are forgotten, and only once nothing still considers them. A mix keeps its inputs even when rejected, because its recipe still names them.
 		if (OriginsFile.KindOf(origin) != EOriginKind.Imported)
 			return;
+
+		if (!m_catalog.Any(x => PrepOf(x.Id).Variants.Any(v => v.Origin == origin && v.Status == EVariantStatus.Rejected)))
+			return;
+
 		if (m_catalog.Any(x => PrepOf(x.Id).Variants.Any(v => (v.Origin == origin && v.Status != EVariantStatus.Rejected) || v.MixInputs.Any(m => m.Origin == origin))))
 			return;
 
@@ -726,13 +730,18 @@ public sealed partial class Workspace : IDisposable
 	/// <summary>
 	/// Find the separate sounds in the processed audio of 'variant' with 'settings' and add a clip of each: a new candidate variant of the same original
 	/// whose recipe is the recipe of 'variant' followed by a trim to that sound and a short fade-out (see <see cref="ClipSplitter"/>). The audio is
-	/// rendered in the background; 'variant' itself is unchanged. Caller holds the lock.
+	/// rendered in the background; 'variant' itself is unchanged. A recipe with an enabled loop start cannot be split because trims cannot follow it.
+	/// Caller holds the lock.
 	/// </summary>
 	private string SplitClips(string sound_id, Variant variant, ClipSplitSettings settings)
 	{
 		// The split renders the variant's recipe from its original, so the variant needs one
 		if (variant.Source == null)
 			throw new InvalidOperationException("Import the original before splitting it.");
+
+		// Generated trims cannot follow a loop region, so reject this recipe before adding any candidates
+		if (variant.Recipe.Any(x => !x.Bypass && x.Step == ERecipeStep.Loop && x.Start != null))
+			throw new InvalidOperationException("Remove the loop start before splitting: clip trims cannot follow a loop region.");
 
 		// Capture the inputs, and clear the previous result so the new one is not confused with it.
 		// The clips use the captured recipe, because the clip times refer to the audio it produces.
@@ -755,9 +764,10 @@ public sealed partial class Workspace : IDisposable
 			lock (m_lock)
 			{
 				var prep = PrepOf(sound_id);
-				if (prep.Find(variant_id) == null)
+				var current = prep.Find(variant_id);
+				if (current == null || current.Origin != origin || current.Source != source)
 				{
-					m_splits[slot] = (null, $"{variant_id} was removed before its original was split.");
+					m_splits[slot] = (null, $"{variant_id} was removed or its original changed before it was split.");
 					return;
 				}
 				if (clips.Count == 0)
@@ -1332,6 +1342,12 @@ public sealed partial class Workspace : IDisposable
 		// Cached state follows the new ID
 		m_preps.Remove(old_id);
 		m_preps[new_id] = prep;
+		for (var i = 0; i != m_rejections.Count; ++i)
+		{
+			// Undo follows the renamed sound rather than retaining its obsolete catalog ID
+			if (m_rejections[i].SoundId == old_id)
+				m_rejections[i] = m_rejections[i] with { SoundId = new_id };
+		}
 		foreach (var slot in RenderSlotsOf(old_id))
 		{
 			m_renders[$"{RenderSlot(new_id, string.Empty)}{slot[RenderSlot(old_id, string.Empty).Length..]}"] = m_renders[slot];

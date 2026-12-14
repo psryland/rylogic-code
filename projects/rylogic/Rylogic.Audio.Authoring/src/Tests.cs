@@ -716,6 +716,20 @@ public sealed class TestAuthoring
 
 		// A recording without anything clearly louder than its background has no clips
 		Assert.Equal(0, ClipSplitter.Find(Bursts(1), new ClipSplitSettings()).Count);
+
+		// Nearby clicks cannot qualify by merging, or bridge the gap between two real sounds
+		Assert.Equal(0, ClipSplitter.Find(Bursts(2, (0.5, 0.505, 0.5), (0.8, 0.805, 0.5)), new ClipSplitSettings()).Count);
+		var levels = Enumerable.Repeat(-80.0, 100).ToArray();
+		foreach (var i in new[] { 5, 6, 7, 15, 16, 17 })
+			levels[i] = -3;
+
+		// Long leads stop at the previous sound's end, preserving both sounds and nonnegative clip lengths
+		clips = ClipSplitter.Find(levels, 1, new ClipSplitSettings { MinGap = 0.01, Lead = 0.2 }).Clips;
+		Assert.Equal(2, clips.Count);
+		Assert.Equal(0.0, clips[0].start);
+		Assert.Equal(0.08, clips[0].end);
+		Assert.Equal(0.08, clips[1].start);
+		Assert.True(clips[1].end >= 0.18);
 	}
 
 	/// <summary>Splitting a variant's original adds a trimmed candidate clip per sound, and leaves the variant unchanged.</summary>
@@ -770,6 +784,12 @@ public sealed class TestAuthoring
 			Assert.Equal(expected[i].Item1, clip.Recipe[2].Start);
 			Assert.Equal(expected[i].Item2, clip.Recipe[2].End);
 		}
+
+		// A loop region cannot be followed by the generated trims, so reject it before any candidate is saved
+		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v1","recipe":[{"step":"loop","start":0.2,"duration":0.01}]}""")!.AsObject());
+		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" }));
+		Assert.Equal(3, PrepFile.Load(config.PrepFolder, "a").Variants.Count);
+		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
 	}
 
 	/// <summary>Local files are found recursively, credited to their folder, and assigned to the folder's sound ID or else the one their path suggests.</summary>
@@ -846,6 +866,17 @@ public sealed class TestAuthoring
 		Assert.Equal("Breeze", record.Title);
 		Assert.Equal("Me", record.User);
 		Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
+
+		// An unassigned import has never been rejected, so reopening must preserve its origin and original
+		workspace.ImportFileAsync(null, mp3, "gale.mp3", new FileCredit { Title = "Gale", Author = "Someone", Licence = "CC0" }, CancellationToken.None).Wait();
+		var unassigned = OriginsFile.Load(config.OriginsPath).Origins.Single(x => x.Key != variant.Origin);
+		using (var check = new Workspace(config, ffmpeg, http))
+		{
+			// Startup cleanup is limited to origins with an actual rejected variant
+			Assert.True(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(unassigned.Key));
+			Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{unassigned.Value.Source}.json")));
+			Assert.True(WaitFor(() => check.Jobs.Pending.Count == 0, 30));
+		}
 
 		// Rejecting can be undone while the project is open, which restores the variant's status
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = variant.Id, ["status"] = "rejected" });
@@ -1304,8 +1335,15 @@ public sealed class TestAuthoring
 		workspace.Apply(Action("edit_sound", "c", "t", BedSound("c").Replace("1.0", "0.25")));
 		Assert.Equal(0.25, Catalog.Read(config.CatalogPath).Single(x => x.Id == "c").Gain);
 
+		// A rejection's undo record follows its sound across a rename
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "a", ["variant"] = "v1", ["status"] = "rejected" });
+		Assert.Equal("a", (string?)workspace.Snapshot()["undo"]?["id"]);
+
 		// A rename moves the preparation file and the sound's own master, but not the shared one
 		Assert.Equal("Renamed a to z.", workspace.Apply(Action("edit_sound", "a", "s", BedSound("z"))));
+		Assert.Equal("z", (string?)workspace.Snapshot()["undo"]?["id"]);
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "z", ["variant"] = "v1" });
+		Assert.Equal(EVariantStatus.Accepted, PrepFile.Load(config.PrepFolder, "z").Find("v1")!.Status);
 		Assert.False(File.Exists(PrepFile.PathFor(config.PrepFolder, "a")));
 		var prep_z = PrepFile.Load(config.PrepFolder, "z");
 		Assert.True(prep_z.Variants.Select(x => x.ReferenceMaster).SequenceEqual(["masters/z.1.flac", "masters/shared.flac"]));
