@@ -6,7 +6,8 @@
 // shares a bit with the query mask contains the point, so overlapping volumes combine as a union. The geometry gives the bits no meaning; each
 // consumer decides what a bit selects, for example whether a volume removes terrain, water, or contacts.
 //
-// This file defines the single-precision blob that ExclusionSet::Local() prepares, and ExclusionContains(), which tests a point against a blob.
+// This file defines the single-precision blob that ExclusionSet::Local() prepares, ExclusionContains() for point tests, and ExclusionMayOverlap()
+// for conservative axis-aligned box overlap tests.
 // The same reader compiles as HLSL (any stage; HLSL 2021, so templates are available) and as C++ (see ExclusionBlobView), so CPU tests can check
 // the shader arithmetic without a GPU. In HLSL the blob is read from a ByteAddressBuffer or RWByteAddressBuffer at a caller-chosen byte offset.
 #ifndef PR_GEOMETRY_EXCLUSION_VOLUMES_HLSLI
@@ -196,9 +197,64 @@ bool ExclusionContains(ExclusionBuffer blob, uint offset, float3 position, uint 
 	return false;
 }
 
+// Return whether a finite, ordered axis-aligned box may overlap a volume selected by 'mask'. Coordinates use blob-local X/Y and absolute Z.
+// Grid candidates are tested against their bounding spheres, so true permits false positives but false rules out overlap.
+template <typename ExclusionBuffer>
+bool ExclusionMayOverlap(ExclusionBuffer blob, uint offset, float3 bounds_min, float3 bounds_max, uint mask)
+{
+	// Empty blobs, absent masks and disjoint height ranges cannot overlap.
+	uint4 h0 = blob.Load4(offset);
+	if (h0.x == 0)
+		return false;
+
+	uint4 h2 = blob.Load4(offset + 32);
+	if ((h2.y & mask) == 0 || bounds_max.z < asfloat(h2.z) || bounds_min.z > asfloat(h2.w))
+		return false;
+
+	// Restrict traversal to the cells touched by the box, including boxes that extend outside the grid.
+	uint4 h1 = blob.Load4(offset + 16);
+	float cell_size = asfloat(h0.w);
+	float gx0 = (bounds_min.x - asfloat(h1.x)) / cell_size;
+	float gy0 = (bounds_min.y - asfloat(h1.y)) / cell_size;
+	float gx1 = (bounds_max.x - asfloat(h1.x)) / cell_size;
+	float gy1 = (bounds_max.y - asfloat(h1.y)) / cell_size;
+	if (gx1 < 0.0f || gy1 < 0.0f || gx0 >= (float)h0.y || gy0 >= (float)h0.z)
+		return false;
+
+	uint cx0 = min((uint)clamp(gx0, 0.0f, (float)h0.y), h0.y - 1);
+	uint cy0 = min((uint)clamp(gy0, 0.0f, (float)h0.z), h0.z - 1);
+	uint cx_end = min((uint)clamp(gx1, 0.0f, (float)h0.y), h0.y - 1) + 1;
+	uint cy_end = min((uint)clamp(gy1, 0.0f, (float)h0.z), h0.z - 1) + 1;
+	for (uint cy = cy0; cy != cy_end; ++cy)
+	{
+		// Each row visits only cells in the box's horizontal range.
+		for (uint cx = cx0; cx != cx_end; ++cx)
+		{
+			// A candidate may occur in multiple cells; the first overlapping bound ends the query.
+			uint2 cell = blob.Load2(offset + ExclusionHeaderSize + (cy * h0.y + cx) * ExclusionCellSize);
+			for (uint i = 0; i != cell.y; ++i)
+			{
+				// Reject other masks before loading the conservative volume bound.
+				uint index = blob.Load(offset + h1.z + (cell.x + i) * 4);
+				uint record = offset + h1.w + index * ExclusionRecordSize;
+				if ((blob.Load(record + 64) & mask) == 0)
+					continue;
+
+				float4 bound = asfloat(blob.Load4(record + 48));
+				float dx = bound.x - clamp(bound.x, bounds_min.x, bounds_max.x);
+				float dy = bound.y - clamp(bound.y, bounds_min.y, bounds_max.y);
+				float dz = bound.z - clamp(bound.z, bounds_min.z, bounds_max.z);
+				if (dx * dx + dy * dy + dz * dz <= bound.w * bound.w)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
 #ifdef __cplusplus
 
-	// A read-only view of an exclusion blob in CPU memory, with the ByteAddressBuffer loads that ExclusionContains uses.
+	// A read-only view of an exclusion blob in CPU memory, with the ByteAddressBuffer loads that the shared queries use.
 	// Byte offsets must be multiples of 4 and inside the blob.
 	struct ExclusionBlobView
 	{

@@ -532,6 +532,15 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 				min_water_height -= WaterFieldElementAmplitudeBound(g_water_field[header.element_base + element_index]);
 
 			s_pressure_clip = max(0.0f, min_water_height - s_hull_top);
+			if (s_pressure_clip > 0.0f)
+			{
+				// Exclusions can open the contributing surface, so its constant pressure head no longer cancels.
+				// Test the world-aligned hull bounds once per group, not once per surface sample.
+				float3 radius_ws = mul(body.os_bbox.radius.xyz, abs((float3x3)body.o2w));
+				if (ExclusionMayOverlap(g_water_exclusions_static, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater) ||
+					ExclusionMayOverlap(g_water_exclusions_dynamic, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater))
+					s_pressure_clip = 0.0f;
+			}
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -708,6 +717,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							float rho_g = g.fluid_density * g.gravity;
 							// Pressure retains the local wave height independently of the clipped volume columns. A constant hydrostatic head
 							// has zero force and torque on a closed hull; removing it limits depth-amplified sampling error on composite hulls.
+							// Hulls that may intersect water exclusions retain that head because their contributing surface may be open.
 							// The wave's dynamic pressure is not constant across the hull, so it is not part of the removed head.
 							float pressure_depth = (wet_depth - s_pressure_clip) - (1.0f + g.added_mass_coefficient) * grad_up * wet_depth;
 							float3 dF_pressure = -(rho_g * pressure_weight * pressure_depth) * normal_ws;

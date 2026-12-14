@@ -769,6 +769,67 @@ namespace pr::physics::tests
 			ClearWater(engine);
 		}
 
+		// The shared overlap query must find selected volumes even when the box crosses or surrounds the grid.
+		PRUnitTestMethod(ExclusionBoundsOverlap, Quick)
+		{
+			// Widely separated volumes give the query empty intervening grid cells and a mask to reject.
+			auto const mask = terrain::shared::ExclusionMaskWater;
+			auto const volumes = std::array{
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask, .m_position = {100, 200, -10}, .m_radius = 1},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask, .m_position = {200, 300, -10}, .m_radius = 1},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask << 1, .m_position = {150, 250, -10}, .m_radius = 1},
+			};
+			auto const blob = geometry::ExclusionSet(volumes).Local(math::Vec2<double>{100, 200});
+			auto const view = geometry::shared::ExclusionBlobView{blob};
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-0.5f, -0.5f, -10.5f}, v3{0.5f, 0.5f, -9.5f}, mask));
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-1000, -1000, -20}, v3{1000, 1000, 0}, mask));
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-10, -10, -10}, v3{0, 0, -10}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{49, 49, -11}, v3{51, 51, -9}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-1, -1, 10}, v3{1, 1, 11}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-10, -10, -11}, v3{-9, -9, -9}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-1, -1, -11}, v3{1, 1, -9}, mask << 2));
+		}
+
+		// Removing only the upper surface of a submerged hull must retain the full pressure head on its remaining surface.
+		PRUnitTestMethod(PartialExclusionRetainsPressureHead, Quick)
+		{
+			// A unit cube has only its bottom horizontal face in water, so its upward pressure is rho*g*(depth + 0.5).
+			auto box = collision::ShapeBox(v4{1, 1, 1, 0});
+			for (auto const dynamic : {false, true})
+			{
+				// Exercise both exclusion buffers at different depths and away from the world origin.
+				for (auto const depth : {10.0f, 100.0f})
+				{
+					// Disable drag and added mass so diagnostics contain only the pressure resultant.
+					auto body = RigidBody{};
+					body.Shape(collision::shape_cast(&box), Density);
+					body.O2W(m4x4::Translation(123, -234, -depth));
+					auto& engine = AwakeEngine();
+					auto config = PressureOnly(terrain::water::WaterField{0.0}, 0.0f);
+					config.m_enable_diagnostics = true;
+					engine.Water(config);
+					auto const exclusion = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {123, -234, -depth + 1.0}, .m_half_extents = {2, 2, 1}};
+					if (dynamic)
+						engine.DynamicWaterExclusions(std::span{&exclusion, 1});
+					else
+						engine.WaterExclusions(std::span{&exclusion, 1});
+
+					// A constant-head subtraction would reduce this force to rho*g instead of the pressure at the bottom face.
+					Run(engine, body, 1, 1);
+					auto const* diagnostic = engine.WaterDiagnosticsFor(body);
+					PR_EXPECT(diagnostic != nullptr);
+					if (diagnostic != nullptr)
+					{
+						// Side-face pressures cancel by symmetry; only the bottom pressure remains.
+						PR_EXPECT(FEqlRelative(diagnostic->m_force_ws, v4{0, 0, Density * Gravity * (depth + 0.5f), 0}, 1e-3f));
+					}
+					engine.DynamicWaterExclusions({});
+					engine.WaterExclusions({});
+					ClearWater(engine);
+				}
+			}
+		}
+
 		PRUnitTestMethod(DeepBodyDampingIsDepthIndependent, Quick)
 		{
 			// A buoyant capsule (Petri's Actor) released spinning and tilted far below the surface rises steadily while its spin decays.
@@ -841,6 +902,9 @@ namespace pr::physics::tests
 				auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
 				water.m_angular_drag_time_constant_s = 0.5f;
 				engine.Water(water);
+				auto const distant = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {100, 100, -depth}, .m_half_extents = {1, 1, 1}};
+				engine.WaterExclusions(std::span{&distant, 1});
+				engine.DynamicWaterExclusions(std::span{&distant, 1});
 
 				// Free rotation keeps rotational energy even while a non-principal spin precesses, so the water may only remove energy.
 				auto rotational_energy = [&]
@@ -855,6 +919,8 @@ namespace pr::physics::tests
 					Run(engine, body, 1, 1, i);
 					max_energy = std::max(max_energy, rotational_energy());
 				}
+				engine.WaterExclusions({});
+				engine.DynamicWaterExclusions({});
 				ClearWater(engine);
 				PR_EXPECT(max_energy <= initial_energy);
 				PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
