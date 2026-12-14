@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace Rylogic.Audio.Authoring;
@@ -84,6 +85,7 @@ public static class ClipSplitter
 	/// 'settings.Lead' before its sound, limited by the preceding sound's end, and ends 'settings.Tail' after it, but never overlaps the next clip's lead
 	/// or extends past the recording. Sounds separated by less than 'settings.MinGap' are one clip. Finds no clips when no sound is clearly louder than the background.
 	/// </summary>
+	/// <exception cref="InvalidDataException">A window level is not finite.</exception>
 	public static ClipSplit Find(double[] levels, double seconds, ClipSplitSettings settings)
 	{
 		// An empty recording has no sounds
@@ -93,7 +95,15 @@ public static class ClipSplitter
 
 		// A window holds sound when it is within 'RangeDb' of the peak and clearly above the background. The background is a low percentile
 		// of the window levels, because most of a recording of separate sounds is the quiet between them.
-		var peak = levels.Max();
+		var peak = double.NegativeInfinity;
+		foreach (var level in levels)
+		{
+			// Decoded floating-point audio can contain non-finite samples, which cannot define a threshold or an advancing sound scan.
+			if (!double.IsFinite(level))
+				throw new InvalidDataException("Cannot split audio with non-finite window levels.");
+
+			peak = Math.Max(peak, level);
+		}
 		var floor = levels.Order().ElementAt(windows / 10);
 		var threshold = Math.Max(peak - settings.RangeDb, floor + settings.MarginDb);
 

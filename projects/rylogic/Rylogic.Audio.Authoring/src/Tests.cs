@@ -732,6 +732,22 @@ public sealed class TestAuthoring
 		Assert.True(clips[1].end >= 0.18);
 	}
 
+	/// <summary>Non-finite window levels and floating-point WAV samples fail explicitly instead of hanging the split worker.</summary>
+	[Test]
+	public void ClipSplitterRejectsNonFiniteAudio()
+	{
+		// Invalid levels are rejected wherever they appear, before the threshold can make the sound scan stop advancing.
+		foreach (var invalid in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+		{
+			// Both direct level input and decoded external audio reach the same analysis boundary.
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find([invalid, -80.0, -3.0], 0.03, new ClipSplitSettings()));
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find([-80.0, -3.0, invalid], 0.03, new ClipSplitSettings()));
+			using var wav = new MemoryStream(WavFile.Encode(new AudioBuffer([(float)invalid], 1)));
+			var audio = WavFile.Decode(wav);
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find(audio, new ClipSplitSettings()));
+		}
+	}
+
 	/// <summary>Splitting a variant's original adds a trimmed candidate clip per sound, and leaves the variant unchanged.</summary>
 	[Test]
 	public void SplitClipsAddsTrimmedCandidates()
