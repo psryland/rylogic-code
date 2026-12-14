@@ -168,7 +168,7 @@ public enum EColorEditFlags
 public sealed unsafe class ImGuiUI : IDisposable
 {
 	/// <summary>Version of the 'imgui.dll' exports that this wrapper expects.</summary>
-	internal const uint ApiVersion = 0x00020004U;
+	internal const uint ApiVersion = 0x00020005U;
 
 	private const string Dll = "imgui";
 	private static IntPtr s_module;

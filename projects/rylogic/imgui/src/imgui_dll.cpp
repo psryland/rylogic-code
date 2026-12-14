@@ -46,7 +46,7 @@ namespace dll
 	namespace bridge = pr::view3d::ui;
 
 	// Version of this DLL's exported functions. Must match the client header and the managed wrapper.
-	constexpr std::uint32_t ApiVersion = 0x00020004U;
+	constexpr std::uint32_t ApiVersion = 0x00020005U;
 
 	struct InitArgs
 	{
