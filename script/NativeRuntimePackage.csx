@@ -45,7 +45,7 @@ public static class NativeRuntimePackage
 
 	// The Blender add-ons carried by the package, as directories under 'projects/tools/blender'. They are platform
 	// independent Python, so they are staged once under 'tools/blender' rather than per runtime identifier.
-	public static readonly IReadOnlyList<string> PackagedBlenderAddons = ["rylogic-procedural-animation"];
+	public static readonly IReadOnlyList<string> PackagedBlenderAddons = ["rylogic-procedural-animation", "rylogic-physics"];
 
 	private const string IncludeDisposition = "Include";
 	private const string ExcludeDisposition = "Exclude";
