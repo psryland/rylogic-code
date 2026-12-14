@@ -814,6 +814,50 @@ namespace pr::physics::tests
 			PR_EXPECT(FEqlAbsolute(vel40.lin, vel100.lin, 1e-2f));
 		}
 
+		PRUnitTestMethod(DeepCompositeAngularDampingRemovesSpin, Quick)
+		{
+			// A neutrally buoyant felled-tree shape (a long slanted trunk with two upright branches) deep under water, spinning slowly about its trunk.
+			// Its wet volume is summed from long signed water columns that reach the top of its bounding box, and the angular volume damping built
+			// from them must still only remove spin, however poorly those columns describe the thin trunk.
+			auto builder = ShapeBuilder{};
+			builder.AddShape(collision::ShapeLine(v4{ -5.0f, 0, -1.5f, 1 }, v4{ 5.0f, 0, 1.5f, 1 }, 0.3f));
+			builder.AddShape(collision::ShapeLine(v4{ -1.0f, 0, -0.3f, 1 }, v4{ -1.5f, 0.5f, 3.0f, 1 }, 0.1f));
+			builder.AddShape(collision::ShapeLine(v4{ 2.0f, 0, 0.6f, 1 }, v4{ 2.5f, -0.5f, 4.0f, 1 }, 0.1f));
+			auto storage = byte_data<16>{};
+			auto mass = MassProperties{};
+			auto centre = v4{};
+			auto compound = builder.BuildShape(storage, mass, centre);
+
+			auto body = RigidBody{};
+			body.Shape(compound, Density, true);
+			body.O2W(m4x4::Translation(0, 0, -15.0f));
+			body.VelocityWS(Normalise(v4{ 10.0f, 0, 3.0f, 0 }) * 0.1f, v4::Zero());
+
+			// Only the angular volume damping, at Petri's time constant, acts on the spin.
+			auto& engine = AwakeEngine();
+			auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
+			water.m_angular_drag_time_constant_s = 0.5f;
+			engine.Water(water);
+
+			// Free rotation of this body keeps its rotational energy, so the water may only remove it. The size of the spin is not a measure,
+			// because it changes as the body precesses about its non-principal axis.
+			auto rotational_energy = [&]
+			{
+				// The rotational kinetic energy is half the angular velocity dotted with the angular momentum.
+				return 0.5f * Dot(body.VelocityWS().ang, body.MomentumWS().ang);
+			};
+			auto const initial_energy = rotational_energy();
+			auto max_energy = 0.0f;
+			for (int i = 0; i != 120; ++i)
+			{
+				Run(engine, body, 1, 1, i);
+				max_energy = std::max(max_energy, rotational_energy());
+			}
+			ClearWater(engine);
+			PR_EXPECT(max_energy <= initial_energy);
+			PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
+		}
+
 		PRUnitTestMethod(SphereFloatsAtAnalyticDraft, Quick)
 		{
 			// A sphere of half the water's density settles with its centre on the surface. Wave-radiation damping settles the bob without tuned drag.
