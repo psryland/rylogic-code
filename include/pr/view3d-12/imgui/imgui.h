@@ -26,7 +26,7 @@ struct ID3D12GraphicsCommandList;
 namespace pr::rdr12::imgui
 {
 	// Version of the DLL's exported functions that this header expects
-	constexpr std::uint32_t ApiVersion = 0x00020004U;
+	constexpr std::uint32_t ApiVersion = 0x00020005U;
 
 	// Opaque DLL context handle. Defined within the DLL.
 	struct Context;

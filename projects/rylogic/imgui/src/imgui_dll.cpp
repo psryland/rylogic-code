@@ -46,7 +46,7 @@ namespace dll
 	namespace bridge = pr::view3d::ui;
 
 	// Version of this DLL's exported functions. Must match the client header and the managed wrapper.
-	constexpr std::uint32_t ApiVersion = 0x00020004U;
+	constexpr std::uint32_t ApiVersion = 0x00020005U;
 
 	struct InitArgs
 	{
@@ -190,9 +190,11 @@ namespace dll
 				ImGui::SetCurrentContext(m_imgui_ctx);
 
 				// Disable layout persistence until the caller chooses a file, because ImGui's default path is relative to the working directory.
+				// Keyboard navigation stays off: with it, a focused window claims every key (WantCaptureKeyboard), so the host application loses its
+				// keyboard controls until the user clicks away. Without it, ImGui claims keys only while a widget is active (such as text being
+				// edited) or a modal popup is open.
 				auto& io = ImGui::GetIO();
 				io.IniFilename = nullptr;
-				io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
 				// Scale text and spacing together so the layout keeps its proportions.
 				auto scale = args.m_font_scale > 0.0f ? args.m_font_scale : 1.0f;
@@ -599,6 +601,12 @@ extern "C"
 	__declspec(dllexport) bool __stdcall ImGui_WantCaptureKeyboard(Context& ctx)
 	{
 		return Call(ctx, [&] { return ImGui::GetIO().WantCaptureKeyboard; });
+	}
+
+	// True while a text field is being edited, so the application should leave the keyboard to imgui.
+	__declspec(dllexport) bool __stdcall ImGui_WantTextInput(Context& ctx)
+	{
+		return Call(ctx, [&] { return ImGui::GetIO().WantTextInput; });
 	}
 
 	// Set the target display size. Mouse coordinates in WndProc will be rescaled

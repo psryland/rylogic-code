@@ -168,7 +168,7 @@ public enum EColorEditFlags
 public sealed unsafe class ImGuiUI : IDisposable
 {
 	/// <summary>Version of the 'imgui.dll' exports that this wrapper expects.</summary>
-	internal const uint ApiVersion = 0x00020004U;
+	internal const uint ApiVersion = 0x00020005U;
 
 	private const string Dll = "imgui";
 	private static IntPtr s_module;
@@ -294,8 +294,13 @@ public sealed unsafe class ImGuiUI : IDisposable
 	/// <summary>True when ImGui uses the mouse, so the application should ignore mouse input.</summary>
 	public bool WantCaptureMouse => ImGui_WantCaptureMouse(Ctx);
 
-	/// <summary>True when ImGui uses the keyboard, so the application should ignore keyboard input.</summary>
+	/// <summary>True when ImGui uses the keyboard, so the application should ignore keyboard input. This holds only while a widget is active (such as
+	/// text being edited) or a modal popup is open; a focused window alone does not take the keyboard.</summary>
 	public bool WantCaptureKeyboard => ImGui_WantCaptureKeyboard(Ctx);
+
+	/// <summary>True while a text field is being edited. An application that keeps its own keys while other widgets are in use (such as a slider being
+	/// dragged) should give the keyboard to ImGui only while this is true.</summary>
+	public bool WantTextInput => ImGui_WantTextInput(Ctx);
 
 	/// <summary>Use this display size instead of the window's client size, rescaling mouse positions to match. (0, 0) uses the client size.</summary>
 	public void SetDisplaySize(float width, float height)
@@ -758,6 +763,7 @@ public sealed unsafe class ImGuiUI : IDisposable
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_WndProc(IntPtr ctx, IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_WantCaptureMouse(IntPtr ctx);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_WantCaptureKeyboard(IntPtr ctx);
+	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_WantTextInput(IntPtr ctx);
 	[DllImport(Dll)] private static extern void ImGui_SetDisplaySize(IntPtr ctx, float w, float h);
 	[DllImport(Dll)][return: MarshalAs(UnmanagedType.U1)] private static extern bool ImGui_BeginWindow(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, bool* p_open, int flags);
 	[DllImport(Dll)] private static extern void ImGui_EndWindow(IntPtr ctx);
