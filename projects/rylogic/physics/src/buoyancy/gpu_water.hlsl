@@ -54,8 +54,8 @@ static const float3 WaterUp = float3(0.0f, 0.0f, 1.0f);
 //   force_ws, torque_ws        - hydrodynamic force and torque about the body's centre of mass.
 //   volume                     - sum of dV over the wet water columns, which is the displaced volume (m^3).
 //   volume_moment              - sum of r*dV over the wet water columns, with r the column centroid relative to the centre of mass.
-//   volume_rr_diag/off         - sum of r*r^T*dV over the same columns: (xx, yy, zz) and (xy, xz, yz). Only its horizontal part is
-//                                used, which is exact for the columns (vertical columns have no horizontal extent).
+//   volume_rr_diag/off         - second moment of the same columns about the centre of mass, sum of (r*r^T + (len^2/12)*up*up^T)*dV:
+//                                (xx, yy, zz) and (xy, xz, yz). The volume angular damping and the wave-making resistance use it.
 //   volume_depth               - sum of (column centroid depth below the surface)*dV, so divided by the volume it is the mean depth
 //                                of the displaced volume (m).
 //   volume_water_velocity      - sum of (water velocity)*dV, so divided by the volume it is the mean water velocity over the
@@ -162,6 +162,7 @@ groupshared BuoyancySums s_wave_sums[BUOYANCY_SAMPLE_THREAD_COUNT / 4];
 groupshared float3 s_body_linear_velocity_ws;
 groupshared float3 s_body_angular_velocity_ws;
 groupshared float s_hull_top;
+groupshared float s_pressure_clip;
 
 // Evaluate the water flow state at a world-space position: height, dynamic pressure gradient, surface rates, and orbital velocity.
 // See WaterFieldAccumulateFlow. For a dispersion-consistent gravity wave (omega^2 = g*k), the lateral pressure gradient equals its geometric slope.
@@ -315,17 +316,68 @@ void AddPointDamping(inout BuoyancySums sums, float3 r, float d_lin, float d_ang
 	sums.damping_ang_rr_off += d_ang * float3(r.x * r.y, r.x * r.z, r.y * r.z);
 }
 
-// Add the damping of a vertical water column of length 'len' whose centroid is at offset 'r' from the centre of mass. Linear terms
-// only need the centroid, but the second moment of the column includes its length, (len^2/12)*up*up^T. Columns from different
-// samples are added and subtracted to form the wet volume, and only the exact second moments keep their sum positive.
-void AddColumnDamping(inout BuoyancySums sums, float3 r, float3 up, float len, float d_lin, float d_ang)
+// Return the nearest positive semi-definite matrix to the symmetric matrix 'm': its eigen-decomposition with negative eigenvalues set to zero.
+float3x3 BuoyProjectPsd(float3x3 m)
 {
-	float3 r_len = (len * 0.28867513f) * up; // len / sqrt(12)
-	sums.damping_lin += d_lin;
-	sums.damping_lin_moment += d_lin * r;
-	sums.damping_ang_moment += d_ang * r;
-	sums.damping_ang_rr_diag += d_ang * (r * r + r_len * r_len);
-	sums.damping_ang_rr_off += d_ang * (float3(r.x * r.y, r.x * r.z, r.y * r.z) + float3(r_len.x * r_len.y, r_len.x * r_len.z, r_len.y * r_len.z));
+	// Cyclic Jacobi rotations diagonalise 'm' as v*diag(a)*v^T. Each rotation zeroes one off-diagonal element; a few sweeps
+	// converge to float precision for a 3x3 matrix.
+	float3x3 a = m;
+	float3x3 v = Identity3x3();
+	[unroll] for (int sweep = 0; sweep != 5; ++sweep)
+	{
+		[unroll] for (int pair = 0; pair != 3; ++pair)
+		{
+			// Rotate in the (p, q) plane by the angle that zeroes a[p][q].
+			int p = pair == 2 ? 1 : 0;
+			int q = pair == 0 ? 1 : 2;
+			float apq = a[p][q];
+			if (abs(apq) > 1e-30f)
+			{
+				float theta = (a[q][q] - a[p][p]) / (2.0f * apq);
+				float t = (theta >= 0.0f ? 1.0f : -1.0f) / (abs(theta) + sqrt(theta * theta + 1.0f));
+				float c = rsqrt(t * t + 1.0f);
+				float s = t * c;
+				float3x3 j = Identity3x3();
+				j[p][p] = c;
+				j[q][q] = c;
+				j[p][q] = s;
+				j[q][p] = -s;
+				a = mul(transpose(j), mul(a, j));
+				v = mul(v, j);
+			}
+		}
+	}
+
+	// Rebuild the matrix from the non-negative eigenvalues.
+	float3 lambda = max(float3(a[0][0], a[1][1], a[2][2]), 0.0f);
+	return mul(v, mul(float3x3(lambda.x, 0, 0, 0, lambda.y, 0, 0, 0, lambda.z), transpose(v)));
+}
+
+// Add the angular volume damping of the wet volume: a resistance of 'coefficient' per unit volume to the point velocity due to rotation,
+// cross(w, r), integrated over the wet volume. The wet volume's moments are sums of signed water columns, and when the columns are much longer
+// than the body (a deep body whose bounding box top is far above parts of it) their sampling error can exceed the body's true moments and make
+// the summed damping negative about some axis, which injects spin. The damping is therefore rebuilt as that of a solid with the summed volume
+// and centroid and with its central second moment projected to the nearest valid (positive semi-definite) one, so it can only remove energy.
+void AddVolumeAngularDamping(inout BuoyancySums sums, float coefficient, float3 w)
+{
+	// A body with no net wet volume has no volume damping.
+	float volume = sums.volume;
+	if (coefficient <= 0.0f || volume <= 0.0f)
+		return;
+
+	// Second moment about the centre of mass: the centroid's part plus the valid central part.
+	float3 c = sums.volume_moment / volume;
+	float3x3 cc = BuoyOuter(c, c);
+	float3x3 central = build_symmetric_3x3(sums.volume_rr_diag, sums.volume_rr_off) / volume - cc;
+	float3x3 rr = (coefficient * volume) * (BuoyProjectPsd(central) + cc);
+
+	// The wrench of the damping: force -k*V*cross(w, c) and torque -(trace(rr)*I - rr)*w. Its Jacobian goes into the damping moments.
+	float3 moment = (coefficient * volume) * c;
+	sums.force_ws += cross(moment, w);
+	sums.torque_ws -= (rr._11 + rr._22 + rr._33) * w - mul(rr, w);
+	sums.damping_ang_moment += moment;
+	sums.damping_ang_rr_diag += float3(rr._11, rr._22, rr._33);
+	sums.damping_ang_rr_off += float3(rr._12, rr._13, rr._23);
 }
 
 // Add the waterline stiffness 'k' of a wet sample with s = cross(r, up) and torque moment kt = k*t (see BuoyancySums).
@@ -453,6 +505,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 		s_body_linear_velocity_ws = float3(0.0f, 0.0f, 0.0f);
 		s_body_angular_velocity_ws = float3(0.0f, 0.0f, 0.0f);
 		s_hull_top = 0.0f;
+		s_pressure_clip = 0.0f;
 		if (hull_index < g.hull_count)
 		{
 			BuoySurfHeader header = g_surf_headers[hull_index];
@@ -471,6 +524,23 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 			float3 centre_ws = mul(body.os_bbox.centre, body.o2w).xyz;
 			float3 extent = abs(mul((float3x3)body.o2w, up)) * body.os_bbox.radius.xyz;
 			s_hull_top = dot(centre_ws, up) + extent.x + extent.y + extent.z;
+
+			// Remove only a spatially constant hydrostatic head below every local wave surface and above the entire hull.
+			// The existing localised elements bound the surface without evaluating waves again at every sample.
+			float min_water_height = g.water_level;
+			for (int element_index = 0; element_index != header.element_count; ++element_index)
+				min_water_height -= WaterFieldElementAmplitudeBound(g_water_field[header.element_base + element_index]);
+
+			s_pressure_clip = max(0.0f, min_water_height - s_hull_top);
+			if (s_pressure_clip > 0.0f)
+			{
+				// Exclusions can open the contributing surface, so its constant pressure head no longer cancels.
+				// Test the world-aligned hull bounds once per group, not once per surface sample.
+				float3 radius_ws = mul(body.os_bbox.radius.xyz, abs((float3x3)body.o2w));
+				if (ExclusionMayOverlap(g_water_exclusions_static, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater) ||
+					ExclusionMayOverlap(g_water_exclusions_dynamic, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater))
+					s_pressure_clip = 0.0f;
+			}
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -607,8 +677,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							float3 v_rel = v_point - water_velocity_ws;
 							float v_n = dot(v_rel, normal_ws);
 
-							// Hydrostatic pressure under the local wave surface acts along the inward normal. 'depth_area' is the
-							// integral of depth over the wet part of the cell: the cell spans depths (depth +/- cell_height/2), so a
+							// Hydrostatic pressure under the local wave surface acts along the inward normal. 'wet_depth' is the mean depth
+							// of the wet part of the cell: the cell spans depths (depth +/- cell_height/2), so a
 							// partly wet cell has mean wet depth (depth + cell_height/2)/2, which equals 'depth' when it becomes fully wet.
 							// Acting along the normal, the pressure gives the exact torque for any sample count.
 							float depth = hg.x - signed_height;
@@ -616,7 +686,6 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 
 							// A zero-thickness triangle carries surface drag only. It cannot supply pressure, water columns, or waterline stiffness.
 							float pressure_weight = prim.type != SHAPE_TRIANGLE ? wet_weight : 0.0f;
-							float depth_area = pressure_weight * wet_depth;
 
 							// The vertical water column between this sample and the surface has signed volume depth_area*(-n.up).
 							// These columns sum to the wet volume (divergence theorem; there is no pressure at the waterplane), so they
@@ -628,7 +697,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							// exceed the body's true moments, which makes the volume damping inject spin.
 							float col_clip = max(0.0f, hg.x - s_hull_top);
 							float col_len = max(0.0f, wet_depth - col_clip);
-							float dvol = -n_up * pressure_weight * col_len;
+							float depth_area = pressure_weight * col_len;
+							float dvol = -n_up * depth_area;
 							float3 r_col = r + (0.5f * col_len) * up;
 							float3 grad_ws = hg.yzw;
 							float grad_up = dot(grad_ws, up);
@@ -645,26 +715,28 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							// spread over the surface is not known. Applying it at the columns would put it through the centre of buoyancy,
 							// which would make a floating sphere spin in waves, so it adds force only.
 							float rho_g = g.fluid_density * g.gravity;
-							float3 dF_pressure = -(rho_g * (1.0f - (1.0f + g.added_mass_coefficient) * grad_up) * depth_area) * normal_ws;
+							// Pressure retains the local wave height independently of the clipped volume columns. A constant hydrostatic head
+							// has zero force and torque on a closed hull; removing it limits depth-amplified sampling error on composite hulls.
+							// Hulls that may intersect water exclusions retain that head because their contributing surface may be open.
+							// The wave's dynamic pressure is not constant across the hull, so it is not part of the removed head.
+							float pressure_depth = (wet_depth - s_pressure_clip) - (1.0f + g.added_mass_coefficient) * grad_up * wet_depth;
+							float3 dF_pressure = -(rho_g * pressure_weight * pressure_depth) * normal_ws;
 							float3 grad_lat = grad_ws - grad_up * up;
 							float3 dF_lateral = -(rho_g * dvol * (1.0f + g.added_mass_coefficient)) * grad_lat;
 							sums.force_ws += dot(dF_pressure, up) * up + dF_lateral;
 							sums.torque_ws += cross(r, dF_pressure);
 							sums.added_mass += g.added_mass_coefficient * g.fluid_density * dvol;
 
-							// Volume damping of the column. Translation is resisted relative to the water; rotation uses the column's
-							// exact second moment.
-							if (g.linear_drag_coefficient > 0.0f || g.angular_drag_coefficient > 0.0f)
+							// Linear volume damping of the column resists translation relative to the water. The angular volume damping
+							// is added once per hull from the volume moments (see AddVolumeAngularDamping).
+							if (g.linear_drag_coefficient > 0.0f)
 							{
 								float d_lin = g.linear_drag_coefficient * dvol;
-								float d_ang = g.angular_drag_coefficient * dvol;
 								float3 f_lin = -d_lin * (s_body_linear_velocity_ws - water_velocity_ws);
-								float3 f_ang = -d_ang * cross(s_body_angular_velocity_ws, r_col);
-								float3 w_horizontal = s_body_angular_velocity_ws - dot(s_body_angular_velocity_ws, up) * up;
-								float3 t_ang = cross(r_col, f_ang) - (d_ang * col_len * col_len / 12.0f) * w_horizontal;
-								sums.force_ws += f_lin + f_ang;
-								sums.torque_ws += cross(r_col, f_lin) + t_ang;
-								AddColumnDamping(sums, r_col, up, col_len, d_lin, d_ang);
+								sums.force_ws += f_lin;
+								sums.torque_ws += cross(r_col, f_lin);
+								sums.damping_lin += d_lin;
+								sums.damping_lin_moment += d_lin * r_col;
 							}
 
 							// Waterline stiffness: raising the sample by dz reduces depth_area by wet_weight*dz, so the pressure force
@@ -685,8 +757,9 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							// Volume moments of the column, for the wave-making resistance and the diagnostic centre of buoyancy.
 							sums.volume += dvol;
 							sums.volume_moment += dvol * r_col;
-							sums.volume_rr_diag += dvol * r_col * r_col;
-							sums.volume_rr_off += dvol * float3(r_col.x * r_col.y, r_col.x * r_col.z, r_col.y * r_col.z);
+							float3 r_len = (col_len * 0.28867513f) * up; // col_len / sqrt(12)
+							sums.volume_rr_diag += dvol * (r_col * r_col + r_len * r_len);
+							sums.volume_rr_off += dvol * (float3(r_col.x * r_col.y, r_col.x * r_col.z, r_col.y * r_col.z) + float3(r_len.x * r_len.y, r_len.x * r_len.z, r_len.y * r_len.z));
 							sums.volume_depth += dvol * (col_clip + 0.5f * col_len);
 							sums.volume_water_velocity += dvol * water_velocity_ws;
 
@@ -755,6 +828,11 @@ void CSBuoyancySurfaceReduce(uint3 GID(group_id), uint3 GTID(group_thread_id))
 		bool dynamic = (body.state_flags & ERigidBodyStateFlags_Static) == 0 && body.os_com_and_invmass.w > 0.0f;
 		if (dynamic)
 		{
+			// The angular volume damping needs the hull's complete volume moments, so it is added here rather than per sample.
+			float inv_mass = body.os_com_and_invmass.w;
+			float3x3 ws_iinv = rotate_inertia_inv(inv_mass * build_symmetric_3x3(body.inertia_inv_diagonal.xyz, body.inertia_inv_products.xyz), (float3x3)body.o2w);
+			AddVolumeAngularDamping(sums, g.angular_drag_coefficient, mul(ws_iinv, body.momentum_ang.xyz));
+
 			body.force_lin.xyz += sums.force_ws;
 			body.force_ang.xyz += sums.torque_ws;
 			ApplyImplicitResponse(body, sums);

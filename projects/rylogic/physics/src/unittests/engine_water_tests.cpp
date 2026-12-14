@@ -769,6 +769,67 @@ namespace pr::physics::tests
 			ClearWater(engine);
 		}
 
+		// The shared overlap query must find selected volumes even when the box crosses or surrounds the grid.
+		PRUnitTestMethod(ExclusionBoundsOverlap, Quick)
+		{
+			// Widely separated volumes give the query empty intervening grid cells and a mask to reject.
+			auto const mask = terrain::shared::ExclusionMaskWater;
+			auto const volumes = std::array{
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask, .m_position = {100, 200, -10}, .m_radius = 1},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask, .m_position = {200, 300, -10}, .m_radius = 1},
+				geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = mask << 1, .m_position = {150, 250, -10}, .m_radius = 1},
+			};
+			auto const blob = geometry::ExclusionSet(volumes).Local(math::Vec2<double>{100, 200});
+			auto const view = geometry::shared::ExclusionBlobView{blob};
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-0.5f, -0.5f, -10.5f}, v3{0.5f, 0.5f, -9.5f}, mask));
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-1000, -1000, -20}, v3{1000, 1000, 0}, mask));
+			PR_EXPECT(geometry::shared::ExclusionMayOverlap(view, 0, v3{-10, -10, -10}, v3{0, 0, -10}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{49, 49, -11}, v3{51, 51, -9}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-1, -1, 10}, v3{1, 1, 11}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-10, -10, -11}, v3{-9, -9, -9}, mask));
+			PR_EXPECT(!geometry::shared::ExclusionMayOverlap(view, 0, v3{-1, -1, -11}, v3{1, 1, -9}, mask << 2));
+		}
+
+		// Removing only the upper surface of a submerged hull must retain the full pressure head on its remaining surface.
+		PRUnitTestMethod(PartialExclusionRetainsPressureHead, Quick)
+		{
+			// A unit cube has only its bottom horizontal face in water, so its upward pressure is rho*g*(depth + 0.5).
+			auto box = collision::ShapeBox(v4{1, 1, 1, 0});
+			for (auto const dynamic : {false, true})
+			{
+				// Exercise both exclusion buffers at different depths and away from the world origin.
+				for (auto const depth : {10.0f, 100.0f})
+				{
+					// Disable drag and added mass so diagnostics contain only the pressure resultant.
+					auto body = RigidBody{};
+					body.Shape(collision::shape_cast(&box), Density);
+					body.O2W(m4x4::Translation(123, -234, -depth));
+					auto& engine = AwakeEngine();
+					auto config = PressureOnly(terrain::water::WaterField{0.0}, 0.0f);
+					config.m_enable_diagnostics = true;
+					engine.Water(config);
+					auto const exclusion = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {123, -234, -depth + 1.0}, .m_half_extents = {2, 2, 1}};
+					if (dynamic)
+						engine.DynamicWaterExclusions(std::span{&exclusion, 1});
+					else
+						engine.WaterExclusions(std::span{&exclusion, 1});
+
+					// A constant-head subtraction would reduce this force to rho*g instead of the pressure at the bottom face.
+					Run(engine, body, 1, 1);
+					auto const* diagnostic = engine.WaterDiagnosticsFor(body);
+					PR_EXPECT(diagnostic != nullptr);
+					if (diagnostic != nullptr)
+					{
+						// Side-face pressures cancel by symmetry; only the bottom pressure remains.
+						PR_EXPECT(FEqlRelative(diagnostic->m_force_ws, v4{0, 0, Density * Gravity * (depth + 0.5f), 0}, 1e-3f));
+					}
+					engine.DynamicWaterExclusions({});
+					engine.WaterExclusions({});
+					ClearWater(engine);
+				}
+			}
+		}
+
 		PRUnitTestMethod(DeepBodyDampingIsDepthIndependent, Quick)
 		{
 			// A buoyant capsule (Petri's Actor) released spinning and tilted far below the surface rises steadily while its spin decays.
@@ -812,6 +873,83 @@ namespace pr::physics::tests
 			PR_EXPECT(FEqlAbsolute(max_speed40, max_speed100, 1e-2f));
 			PR_EXPECT(FEqlAbsolute(vel40.ang, vel100.ang, 1e-2f));
 			PR_EXPECT(FEqlAbsolute(vel40.lin, vel100.lin, 1e-2f));
+		}
+
+		PRUnitTestMethod(DeepCompositeAngularDampingRemovesSpin, Quick)
+		{
+			// A neutrally buoyant felled-tree shape (a long slanted trunk with two upright branches) deep under water, spinning slowly about its trunk.
+			// Its wet volume is summed from long signed water columns that reach the top of its bounding box, and the angular volume damping built
+			// from them must still only remove spin, however poorly those columns describe the thin trunk.
+			auto builder = ShapeBuilder{};
+			builder.AddShape(collision::ShapeLine(v4{ -5.0f, 0, -1.5f, 1 }, v4{ 5.0f, 0, 1.5f, 1 }, 0.3f));
+			builder.AddShape(collision::ShapeLine(v4{ -1.0f, 0, -0.3f, 1 }, v4{ -1.5f, 0.5f, 3.0f, 1 }, 0.1f));
+			builder.AddShape(collision::ShapeLine(v4{ 2.0f, 0, 0.6f, 1 }, v4{ 2.5f, -0.5f, 4.0f, 1 }, 0.1f));
+			auto storage = byte_data<16>{};
+			auto mass = MassProperties{};
+			auto centre = v4{};
+			auto compound = builder.BuildShape(storage, mass, centre);
+
+			// Removing a constant pressure head must keep the poorly closed composite stable at different depths.
+			for (auto const depth : { 15.0f, 100.0f })
+			{
+				auto body = RigidBody{};
+				body.Shape(compound, Density, true);
+				body.O2W(m4x4::Translation(0, 0, -depth));
+				body.VelocityWS(Normalise(v4{ 10.0f, 0, 3.0f, 0 }) * 0.1f, v4::Zero());
+
+				// Only the angular volume damping, at Petri's time constant, acts on the spin.
+				auto& engine = AwakeEngine();
+				auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
+				water.m_angular_drag_time_constant_s = 0.5f;
+				engine.Water(water);
+				auto const distant = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Box, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {100, 100, -depth}, .m_half_extents = {1, 1, 1}};
+				engine.WaterExclusions(std::span{&distant, 1});
+				engine.DynamicWaterExclusions(std::span{&distant, 1});
+
+				// Free rotation keeps rotational energy even while a non-principal spin precesses, so the water may only remove energy.
+				auto rotational_energy = [&]
+				{
+					// The rotational kinetic energy is half the angular velocity dotted with the angular momentum.
+					return 0.5f * Dot(body.VelocityWS().ang, body.MomentumWS().ang);
+				};
+				auto const initial_energy = rotational_energy();
+				auto max_energy = 0.0f;
+				for (int i = 0; i != 120; ++i)
+				{
+					Run(engine, body, 1, 1, i);
+					max_energy = std::max(max_energy, rotational_energy());
+				}
+				engine.WaterExclusions({});
+				engine.DynamicWaterExclusions({});
+				ClearWater(engine);
+				PR_EXPECT(max_energy <= initial_energy);
+				PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
+			}
+		}
+
+		// Angular volume drag must damp small submerged bodies as well as larger bodies at the same density.
+		PRUnitTestMethod(SmallSubmergedSphereAngularDamping, Quick)
+		{
+			// These radii put displaced volumes on both sides of 1e-5 m^3 without changing the configured damping time.
+			for (auto const radius : { 0.005f, 0.01f, 0.02f })
+			{
+				// Neutral buoyancy keeps the sphere submerged while angular volume drag is the only source of torque.
+				auto sphere = collision::ShapeSphere(radius);
+				auto body = RigidBody{};
+				body.Shape(collision::shape_cast(&sphere), Density, true);
+				body.O2W(m4x4::Translation(0, 0, -0.1f));
+				body.VelocityWS(v4::ZAxis(), v4::Zero());
+				auto& engine = AwakeEngine();
+				auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
+				water.m_angular_drag_time_constant_s = 0.5f;
+				engine.Water(water);
+				Run(engine, body, 30, 1);
+				ClearWater(engine);
+
+				// Half a second of damping removes most of the initial spin regardless of the sphere's size.
+				auto const spin = body.VelocityWS().ang.z;
+				PR_EXPECT(spin > 0.0f && spin < 0.6f);
+			}
 		}
 
 		PRUnitTestMethod(SphereFloatsAtAnalyticDraft, Quick)
@@ -941,6 +1079,59 @@ namespace pr::physics::tests
 			// settles, so the decay is checked over several seconds.
 			PR_EXPECT(spin_1s < 1.0f);
 			PR_EXPECT(spin_5s < 0.8f * spin_1s);
+		}
+
+		// A fully submerged tilted box retains the torque from a radial packet's varying surface height.
+		PRUnitTestMethod(SubmergedBoxRadialWaveTorque, Quick)
+		{
+			// Radial packets have no vertical dynamic pressure gradient, isolating the surface-height contribution to torque.
+			auto const wave = terrain::water::RadialPacket(v2{ 0, 0 }, 0.5f, 12.0f, 10.0f, 2.0f, 2.0f, 10.0f, 0.2f, 100.0f);
+			auto const field = terrain::water::WaterField{ 0.0, std::span{ &wave, 1 } };
+			auto const size = v4{ 4, 2, 1, 0 };
+			auto box = collision::ShapeBox(size);
+			auto body = RigidBody{};
+			body.Shape(collision::shape_cast(&box), Density, true);
+			body.O2W(m4x4::Transform(v4::YAxis(), 0.4f, v4{ 4, 0, -5, 1 }));
+
+			// Independently integrate the full pressure on paired face grids; constant pressure cancels without a reference-height choice.
+			auto expected_torque = v4::Zero();
+			auto const divisions = 32;
+			for (int axis = 0; axis != 3; ++axis)
+			{
+				auto const a = (axis + 1) % 3;
+				auto const b = (axis + 2) % 3;
+				auto const area = size[a] * size[b] / (divisions * divisions);
+				for (int side = -1; side != 3; side += 2)
+				for (int i = 0; i != divisions; ++i)
+				for (int j = 0; j != divisions; ++j)
+				{
+					auto point = v4::Origin();
+					auto normal = v4::Zero();
+					point[axis] = side * 0.5f * size[axis];
+					point[a] = ((i + 0.5f) / divisions - 0.5f) * size[a];
+					point[b] = ((j + 0.5f) / divisions - 0.5f) * size[b];
+					normal[axis] = static_cast<float>(side);
+					auto const sample_ws = body.O2W() * point;
+					auto const normal_ws = body.O2W() * normal;
+					auto const depth = static_cast<float>(field.Height(terrain::v2d{ sample_ws.x, sample_ws.y }, 0.0)) - sample_ws.z;
+					expected_torque += Cross(sample_ws - body.CentreOfMassPositionWS(), -(Density * Gravity * depth * area) * normal_ws);
+				}
+			}
+
+			// Diagnostics expose the sampled pressure torque before the implicit solve modifies the applied wrench.
+			auto& engine = AwakeEngine();
+			auto water = PressureOnly(field, 0.0f);
+			water.m_enable_diagnostics = true;
+			engine.Water(water);
+			Run(engine, body, 1, 1, 0, v4::Zero());
+			auto const* diag = engine.WaterDiagnosticsFor(body);
+			PR_EXPECT(diag != nullptr);
+			if (diag != nullptr)
+			{
+				PR_EXPECT(Length(expected_torque) > 10.0f);
+				PR_EXPECT(Length(diag->m_torque_ws - expected_torque) < 0.05f * Length(expected_torque));
+			}
+			ClearWater(engine);
 		}
 
 		// Water pressure acts along the surface normal, so on a sphere it passes through the centre and cannot make the sphere spin, even when a
