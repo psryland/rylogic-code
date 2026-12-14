@@ -137,7 +137,7 @@ namespace pr::physics
 		}
 
 		// Find the principal axes of a symmetric object-space inverse inertia. Returns a proper rotation 'axes' whose columns are the principal axes
-		// in object space, and the inverse inertia about each axis in 'diag'. A diagonal input returns the identity rotation and its diagonal unchanged.
+		// in object space, and the inverse inertia about each axis in 'diag', with a largest inverse inertia on the final axis.
 		void PrincipalAxes(m3x3 const& iinv, m3x3& axes, v4& diag)
 		{
 			// Diagonalise with a fixed number of cyclic Jacobi sweeps. A 3x3 matrix converges to float precision well within this count, and the
@@ -169,6 +169,19 @@ namespace pr::physics
 				v4{v[2][0], v[2][1], v[2][2], 0},
 			};
 			diag = v4{a[0][0], a[1][1], a[2][2], 0};
+
+			// Put the fastest principal-axis flow at the centre of the symmetric split, avoiding large cancelling half-flows for slender bodies.
+			// Cyclic permutations preserve the basis handedness without changing the inertia or adding integration substeps.
+			if (diag.x > diag.y && diag.x > diag.z)
+			{
+				axes = m3x3{axes.y, axes.z, axes.x};
+				diag = v4{diag.y, diag.z, diag.x, 0};
+			}
+			else if (diag.y > diag.z)
+			{
+				axes = m3x3{axes.z, axes.x, axes.y};
+				diag = v4{diag.z, diag.x, diag.y, 0};
+			}
 		}
 	}
 

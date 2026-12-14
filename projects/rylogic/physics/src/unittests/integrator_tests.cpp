@@ -78,9 +78,12 @@ namespace pr::physics::tests
 			// products, so the drift must find the principal axes itself. The faster spins make the step rotate the trunk several radians.
 			auto principal = Inertia::Box(v4{0.15f, 0.15f, 7.5f, 0}, 500.0f);
 			auto tilt = m3x3::Rotation(v4{0.3f, -0.5f, 0.2f, 0}.xyz);
+			auto tilt_x = m3x3::Rotation(v4{1.3f, 0, 0, 0}.xyz);
+			auto tilt_y = m3x3::Rotation(v4{0, 1.3f, 0, 0}.xyz);
 			for (auto spin : { 1.0f, 10.0f, 30.0f })
 			{
-				for (auto inertia : { principal, Rotate(principal, tilt) })
+				// Include Jacobi orderings with the largest inverse inertia on each returned axis.
+				for (auto inertia : { principal, Rotate(principal, tilt), Rotate(principal, tilt_x), Rotate(principal, tilt_y) })
 				{
 					// Tumble mostly end-over-end with a smaller spin about the long axis
 					auto rb = RigidBody{};
@@ -110,12 +113,14 @@ namespace pr::physics::tests
 			auto const shape_id = cache.GetOrAdd(shape);
 			auto const principal = Inertia::Box(v4{0.15f, 0.15f, 7.5f, 0}, 500.0f);
 			auto const tilt = m3x3::Rotation(v4{0.3f, -0.5f, 0.2f, 0}.xyz);
+			auto const tilt_x = m3x3::Rotation(v4{1.3f, 0, 0, 0}.xyz);
+			auto const tilt_y = m3x3::Rotation(v4{0, 1.3f, 0, 0}.xyz);
 			auto bodies = std::vector<GpuRigidBody>{};
 			auto reference = std::vector<RigidBody>{};
 			for (auto spin : {1.0f, 10.0f, 30.0f})
 			{
-				// Include off-diagonal object-space inertia at every spin.
-				for (auto inertia : {principal, Rotate(principal, tilt)})
+				// Include off-diagonal inertia and all largest-axis orderings at every spin.
+				for (auto inertia : {principal, Rotate(principal, tilt), Rotate(principal, tilt_x), Rotate(principal, tilt_y)})
 				{
 					// Keep external forces absent so both conserved quantities have fixed initial values.
 					auto rb = RigidBody(&shape, m4x4::Translation(0, 0, 50), inertia);

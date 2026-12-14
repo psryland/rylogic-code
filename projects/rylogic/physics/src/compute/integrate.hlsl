@@ -248,7 +248,7 @@ void JacobiRotate(inout float a[3][3], inout float v[3][3], int p, int q)
 }
 
 // Find the principal axes of a symmetric object-space inverse inertia. Returns a proper rotation 'axes' whose rows are the principal axes
-// in object space, and the inverse inertia about each axis in 'diag'. A diagonal input returns the identity rotation and its diagonal unchanged.
+// in object space, and the inverse inertia about each axis in 'diag', with a largest inverse inertia on the final axis.
 void PrincipalAxes(float3x3 iinv, out float3x3 axes, out float3 diag)
 {
 	// Diagonalise with a fixed number of cyclic Jacobi sweeps, matching the CPU integrator so both produce the same result for the same input.
@@ -272,6 +272,18 @@ void PrincipalAxes(float3x3 iinv, out float3x3 axes, out float3 diag)
 	// Jacobi rotations preserve handedness, so the eigenvector basis is already a proper rotation
 	axes = float3x3(v[0][0], v[0][1], v[0][2], v[1][0], v[1][1], v[1][2], v[2][0], v[2][1], v[2][2]);
 	diag = float3(a[0][0], a[1][1], a[2][2]);
+
+	// Match the CPU's cyclic principal-axis ordering; see PrincipalAxes in integrator.cpp for the split and handedness constraints.
+	if (diag.x > diag.y && diag.x > diag.z)
+	{
+		axes = float3x3(axes[1], axes[2], axes[0]);
+		diag = diag.yzx;
+	}
+	else if (diag.y > diag.z)
+	{
+		axes = float3x3(axes[2], axes[0], axes[1]);
+		diag = diag.zxy;
+	}
 }
 
 // True when the body's current twist is below the configured sleep thresholds.
