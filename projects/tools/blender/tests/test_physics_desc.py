@@ -82,6 +82,25 @@ def test_describe_exclusion_volume_limits_hull_points():
 		physics_desc.DescribeExclusionVolume(obj, max_hull_points=3)
 
 
+@pytest.mark.parametrize("point_count", [255, 256])
+def test_collider_hull_point_limit_is_separate_from_exclusions(point_count):
+	"""Collider hulls must meet the native input limit without restricting exclusion hulls to that smaller limit."""
+	# Interior points still count towards the native builder's input limit
+	vertices = _Tetrahedron() + [(index / 1000.0, 0.1, 0.1) for index in range(point_count - 4)]
+	obj = _Object("COL_Body", "CONVEX_HULL", (1, 1, 1), vertices=vertices, properties={"physics_material": "wood"})
+	if point_count == 255:
+		assert len(physics_desc.DescribePhysicsShape(obj, _MATERIALS)["points"]) == point_count
+	else:
+		with pytest.raises(ValueError, match="at most 255"):
+			physics_desc.DescribePhysicsShape(obj, _MATERIALS)
+
+	# Exclusion volumes retain their own larger input domain
+	obj.name = "EXC_Hole"
+	del obj["physics_material"]
+	obj["exclude"] = "both"
+	assert len(physics_desc.DescribeExclusionVolume(obj)["points"]) == point_count
+
+
 @pytest.mark.parametrize("vertices", [
 	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)],
 	[(0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 2)],

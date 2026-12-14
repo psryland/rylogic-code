@@ -43,6 +43,9 @@ EXCLUSION_TARGETS = ("terrain", "water", "both")
 # The most points an exclusion convex hull may have (see 'pr::geometry::ExclusionSet::MaxHullPoints')
 EXCLUSION_MAX_HULL_POINTS = 1024
 
+# BuildPolytopeFromPoints accepts at most 255 input points for its uint8_t vertex indices
+COLLIDER_MAX_HULL_POINTS = 255
+
 # The distinct supporting-plane limit of 'pr::geometry::ExclusionSet::MaxHullPlanes'
 EXCLUSION_MAX_HULL_PLANES = 64
 
@@ -122,6 +125,8 @@ def DescribePhysicsShape(obj: Any, materials: dict[str, dict[str, float]], prefi
 		raise ValueError(f"Physics object '{obj.name}' names unknown physics material '{material_name}'.")
 
 	shape = DescribeShapeGeometry(obj)
+	if shape["kind"] == "convex_hull" and len(shape["points"]) > COLLIDER_MAX_HULL_POINTS:
+		raise ValueError(f"Physics object '{obj.name}' has {len(shape['points'])} hull points; at most {COLLIDER_MAX_HULL_POINTS} are allowed.")
 	shape["material"] = {
 		"name": material_name,
 		"density_kg_per_cubic_metre": round(material["density_kg_per_cubic_metre"], 6),
