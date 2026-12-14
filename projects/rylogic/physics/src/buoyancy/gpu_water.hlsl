@@ -162,6 +162,7 @@ groupshared BuoyancySums s_wave_sums[BUOYANCY_SAMPLE_THREAD_COUNT / 4];
 groupshared float3 s_body_linear_velocity_ws;
 groupshared float3 s_body_angular_velocity_ws;
 groupshared float s_hull_top;
+groupshared float s_pressure_clip;
 
 // Evaluate the water flow state at a world-space position: height, dynamic pressure gradient, surface rates, and orbital velocity.
 // See WaterFieldAccumulateFlow. For a dispersion-consistent gravity wave (omega^2 = g*k), the lateral pressure gradient equals its geometric slope.
@@ -504,6 +505,7 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 		s_body_linear_velocity_ws = float3(0.0f, 0.0f, 0.0f);
 		s_body_angular_velocity_ws = float3(0.0f, 0.0f, 0.0f);
 		s_hull_top = 0.0f;
+		s_pressure_clip = 0.0f;
 		if (hull_index < g.hull_count)
 		{
 			BuoySurfHeader header = g_surf_headers[hull_index];
@@ -522,6 +524,14 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 			float3 centre_ws = mul(body.os_bbox.centre, body.o2w).xyz;
 			float3 extent = abs(mul((float3x3)body.o2w, up)) * body.os_bbox.radius.xyz;
 			s_hull_top = dot(centre_ws, up) + extent.x + extent.y + extent.z;
+
+			// Remove only a spatially constant hydrostatic head below every local wave surface and above the entire hull.
+			// The existing localised elements bound the surface without evaluating waves again at every sample.
+			float min_water_height = g.water_level;
+			for (int element_index = 0; element_index != header.element_count; ++element_index)
+				min_water_height -= WaterFieldElementAmplitudeBound(g_water_field[header.element_base + element_index]);
+
+			s_pressure_clip = max(0.0f, min_water_height - s_hull_top);
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -676,10 +686,6 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							// no cap exists where the clip is non-zero because the hull lies wholly below the surface there. Without the clip, a
 							// deep body's volume moments are differences of terms that grow with the depth, and their sampling error can far
 							// exceed the body's true moments, which makes the volume damping inject spin.
-							// The pressure is measured from the same point for the same reason. The removed pressure, rho*g*col_clip, does not
-							// change along the vertical line through the hull, so its exact vertical force is zero. But the sampled surface of a
-							// composite hull does not close exactly, and the full depth would turn that small gap into a buoyancy force and torque
-							// that grow with the depth and can spin a deep body up without limit.
 							float col_clip = max(0.0f, hg.x - s_hull_top);
 							float col_len = max(0.0f, wet_depth - col_clip);
 							float depth_area = pressure_weight * col_len;
@@ -700,7 +706,11 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 							// spread over the surface is not known. Applying it at the columns would put it through the centre of buoyancy,
 							// which would make a floating sphere spin in waves, so it adds force only.
 							float rho_g = g.fluid_density * g.gravity;
-							float3 dF_pressure = -(rho_g * (1.0f - (1.0f + g.added_mass_coefficient) * grad_up) * depth_area) * normal_ws;
+							// Pressure retains the local wave height independently of the clipped volume columns. A constant hydrostatic head
+							// has zero force and torque on a closed hull; removing it limits depth-amplified sampling error on composite hulls.
+							// The wave's dynamic pressure is not constant across the hull, so it is not part of the removed head.
+							float pressure_depth = (wet_depth - s_pressure_clip) - (1.0f + g.added_mass_coefficient) * grad_up * wet_depth;
+							float3 dF_pressure = -(rho_g * pressure_weight * pressure_depth) * normal_ws;
 							float3 grad_lat = grad_ws - grad_up * up;
 							float3 dF_lateral = -(rho_g * dvol * (1.0f + g.added_mass_coefficient)) * grad_lat;
 							sums.force_ws += dot(dF_pressure, up) * up + dF_lateral;

@@ -828,34 +828,37 @@ namespace pr::physics::tests
 			auto centre = v4{};
 			auto compound = builder.BuildShape(storage, mass, centre);
 
-			auto body = RigidBody{};
-			body.Shape(compound, Density, true);
-			body.O2W(m4x4::Translation(0, 0, -15.0f));
-			body.VelocityWS(Normalise(v4{ 10.0f, 0, 3.0f, 0 }) * 0.1f, v4::Zero());
-
-			// Only the angular volume damping, at Petri's time constant, acts on the spin.
-			auto& engine = AwakeEngine();
-			auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
-			water.m_angular_drag_time_constant_s = 0.5f;
-			engine.Water(water);
-
-			// Free rotation of this body keeps its rotational energy, so the water may only remove it. The size of the spin is not a measure,
-			// because it changes as the body precesses about its non-principal axis.
-			auto rotational_energy = [&]
+			// Removing a constant pressure head must keep the poorly closed composite stable at different depths.
+			for (auto const depth : { 15.0f, 100.0f })
 			{
-				// The rotational kinetic energy is half the angular velocity dotted with the angular momentum.
-				return 0.5f * Dot(body.VelocityWS().ang, body.MomentumWS().ang);
-			};
-			auto const initial_energy = rotational_energy();
-			auto max_energy = 0.0f;
-			for (int i = 0; i != 120; ++i)
-			{
-				Run(engine, body, 1, 1, i);
-				max_energy = std::max(max_energy, rotational_energy());
+				auto body = RigidBody{};
+				body.Shape(compound, Density, true);
+				body.O2W(m4x4::Translation(0, 0, -depth));
+				body.VelocityWS(Normalise(v4{ 10.0f, 0, 3.0f, 0 }) * 0.1f, v4::Zero());
+
+				// Only the angular volume damping, at Petri's time constant, acts on the spin.
+				auto& engine = AwakeEngine();
+				auto water = PressureOnly(terrain::water::WaterField{ 0.0 }, 0.0f);
+				water.m_angular_drag_time_constant_s = 0.5f;
+				engine.Water(water);
+
+				// Free rotation keeps rotational energy even while a non-principal spin precesses, so the water may only remove energy.
+				auto rotational_energy = [&]
+				{
+					// The rotational kinetic energy is half the angular velocity dotted with the angular momentum.
+					return 0.5f * Dot(body.VelocityWS().ang, body.MomentumWS().ang);
+				};
+				auto const initial_energy = rotational_energy();
+				auto max_energy = 0.0f;
+				for (int i = 0; i != 120; ++i)
+				{
+					Run(engine, body, 1, 1, i);
+					max_energy = std::max(max_energy, rotational_energy());
+				}
+				ClearWater(engine);
+				PR_EXPECT(max_energy <= initial_energy);
+				PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
 			}
-			ClearWater(engine);
-			PR_EXPECT(max_energy <= initial_energy);
-			PR_EXPECT(rotational_energy() < 0.3f * initial_energy);
 		}
 
 		// Angular volume drag must damp small submerged bodies as well as larger bodies at the same density.
@@ -1010,6 +1013,59 @@ namespace pr::physics::tests
 			// settles, so the decay is checked over several seconds.
 			PR_EXPECT(spin_1s < 1.0f);
 			PR_EXPECT(spin_5s < 0.8f * spin_1s);
+		}
+
+		// A fully submerged tilted box retains the torque from a radial packet's varying surface height.
+		PRUnitTestMethod(SubmergedBoxRadialWaveTorque, Quick)
+		{
+			// Radial packets have no vertical dynamic pressure gradient, isolating the surface-height contribution to torque.
+			auto const wave = terrain::water::RadialPacket(v2{ 0, 0 }, 0.5f, 12.0f, 10.0f, 2.0f, 2.0f, 10.0f, 0.2f, 100.0f);
+			auto const field = terrain::water::WaterField{ 0.0, std::span{ &wave, 1 } };
+			auto const size = v4{ 4, 2, 1, 0 };
+			auto box = collision::ShapeBox(size);
+			auto body = RigidBody{};
+			body.Shape(collision::shape_cast(&box), Density, true);
+			body.O2W(m4x4::Transform(v4::YAxis(), 0.4f, v4{ 4, 0, -5, 1 }));
+
+			// Independently integrate the full pressure on paired face grids; constant pressure cancels without a reference-height choice.
+			auto expected_torque = v4::Zero();
+			auto const divisions = 32;
+			for (int axis = 0; axis != 3; ++axis)
+			{
+				auto const a = (axis + 1) % 3;
+				auto const b = (axis + 2) % 3;
+				auto const area = size[a] * size[b] / (divisions * divisions);
+				for (int side = -1; side != 3; side += 2)
+				for (int i = 0; i != divisions; ++i)
+				for (int j = 0; j != divisions; ++j)
+				{
+					auto point = v4::Origin();
+					auto normal = v4::Zero();
+					point[axis] = side * 0.5f * size[axis];
+					point[a] = ((i + 0.5f) / divisions - 0.5f) * size[a];
+					point[b] = ((j + 0.5f) / divisions - 0.5f) * size[b];
+					normal[axis] = static_cast<float>(side);
+					auto const sample_ws = body.O2W() * point;
+					auto const normal_ws = body.O2W() * normal;
+					auto const depth = static_cast<float>(field.Height(terrain::v2d{ sample_ws.x, sample_ws.y }, 0.0)) - sample_ws.z;
+					expected_torque += Cross(sample_ws - body.CentreOfMassPositionWS(), -(Density * Gravity * depth * area) * normal_ws);
+				}
+			}
+
+			// Diagnostics expose the sampled pressure torque before the implicit solve modifies the applied wrench.
+			auto& engine = AwakeEngine();
+			auto water = PressureOnly(field, 0.0f);
+			water.m_enable_diagnostics = true;
+			engine.Water(water);
+			Run(engine, body, 1, 1, 0, v4::Zero());
+			auto const* diag = engine.WaterDiagnosticsFor(body);
+			PR_EXPECT(diag != nullptr);
+			if (diag != nullptr)
+			{
+				PR_EXPECT(Length(expected_torque) > 10.0f);
+				PR_EXPECT(Length(diag->m_torque_ws - expected_torque) < 0.05f * Length(expected_torque));
+			}
+			ClearWater(engine);
 		}
 
 		// Water pressure acts along the surface normal, so on a sphere it passes through the centre and cannot make the sphere spin, even when a
