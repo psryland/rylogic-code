@@ -138,13 +138,14 @@ namespace pr::hull
 			auto const& zmin = m_verts[*m_vbeg];
 			auto zaxis_lensq = LengthSq(zaxis);
 
-			// Find the most radially distant vertex from the zaxis
+			// Find the most radially distant vertex from the zaxis.
+			// The cross product gives the squared distance directly, avoiding the cancellation of subtracting two nearly equal squared lengths for thin hulls.
 			{
 				float dmax = 0.0f;
 				for (auto i = m_vhull_last; i != m_vend; ++i)
 				{
 					auto vert = m_verts[*i] - zmin;
-					auto d = LengthSq(vert) - Sqr(Dot3(vert, zaxis)) / zaxis_lensq;
+					auto d = LengthSq(Cross(vert, zaxis)) / zaxis_lensq;
 					if (d > dmax) { dmax = d; vmax = i; }
 				}
 
@@ -601,6 +602,22 @@ namespace pr::geometry::tests
 			};
 			size_t vc = 0, fc = 0;
 			PR_EXPECT(!RunHull(pts, 4, vc, fc));
+		}
+
+		// A thin hull whose seed axis is diagonal to the coordinate axes
+		PRUnitTestMethod(ThinDiagonalHull, Quick)
+		{
+			// Radial distances near 1e-4 from a diagonal seed axis must not round to zero
+			v4 pts[] = {
+				v4{0.0f, 0.0f, 0.0f, 1},
+				v4{1.0f, 0.0f, 1.0f, 1},
+				v4{0.5f, 0.0001f, 0.5f, 1},
+				v4{0.5f, 0.0f, 0.5001f, 1},
+			};
+			size_t vc = 0, fc = 0;
+			PR_EXPECT(RunHull(pts, 4, vc, fc));
+			PR_EXPECT(vc == 4);
+			PR_EXPECT(fc == 4);
 		}
 
 		// Irregular shape: 6 points forming an octahedron

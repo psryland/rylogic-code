@@ -14,7 +14,7 @@ import math
 import bpy
 from mathutils import Matrix, Vector
 
-# The prefix that marks a mesh object as a ragdoll capsule
+# The prefix that marks a mesh object as a ragdoll capsule. It must match 'RAGDOLL_PREFIX' in the rylogic-physics add-on's 'physics_desc.py'.
 RAGDOLL_PREFIX = "RAG_"
 
 # Bones whose ends are this close (in armature space) continue one another
