@@ -21,6 +21,7 @@ The module does not import Blender, so it can be used by exporters, by the panel
 
 import json
 import math
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,8 @@ def DescribePhysicsShape(obj: Any, materials: dict[str, dict[str, float]], prefi
 	if shape["kind"] == "convex_hull":
 		if len(shape["points"]) > COLLIDER_MAX_HULL_POINTS:
 			raise ValueError(f"Physics object '{obj.name}' has {len(shape['points'])} hull points; at most {COLLIDER_MAX_HULL_POINTS} are allowed.")
-		_HullSeed(shape["points"], f"Physics object '{obj.name}' hull points do not span a volume.")
+		# The native builder receives float32 coordinates, so check the seed with the same rounded values
+		_HullSeed([struct.unpack("3f", struct.pack("3f", *point)) for point in shape["points"]], f"Physics object '{obj.name}' hull points do not span a volume.")
 	shape["material"] = {
 		"name": material_name,
 		"density_kg_per_cubic_metre": round(material["density_kg_per_cubic_metre"], 6),

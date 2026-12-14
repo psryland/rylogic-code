@@ -139,6 +139,7 @@ def test_describe_exclusion_hull_rejects_points_without_rounded_volume(vertices)
 	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.0000001)],
 	[(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.000001)],
 	[(1000, 0, 0), (1001, 0, 0), (1000, 1, 0), (1001, 1, 0.001)],
+	[(0, 0, 971.000061), (1, 0, 971.000061), (0, 1, 971.000061), (0, 0, 971.001221)],
 ])
 def test_collider_hull_rejects_degenerate_volume_at_native_tolerance(vertices):
 	"""Collider validation must reject flat hulls using the native builder's uncentred coordinate tolerance."""
