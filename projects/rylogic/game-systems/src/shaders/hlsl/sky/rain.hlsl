@@ -19,11 +19,12 @@ static const float NearDepth = 0.05;
 // The range of intensity over which each drop fades in, so changing the intensity does not make drops pop in or out.
 static const float IntensityFade = 0.05;
 
-// The integral of RainShade's shape over a streak with a body of length 'len' and half width 'hw', in the same units squared.
-// The body contributes 4/3 of its length times 'hw', and the two round caps together a disc's (pi/2) * hw^2.
+// The integral of RainShade's opacity over a streak with a body of length 'len' and half width 'hw', in the same units squared.
+// The shape is symmetric about the body's midpoint, so its average tail fade is 1 - 0.25 * saturate(len / hw).
 float CapsuleArea(float len, float hw)
 {
-	return hw * (len * (4.0 / 3.0) + hw * (3.14159265 / 2.0));
+	// Include the tail fade as well as the body and round caps when conserving the drop's light and coverage.
+	return hw * (len * (4.0 / 3.0) + hw * (3.14159265 / 2.0)) * (1 - 0.25 * saturate(len / hw));
 }
 
 // Three random numbers in [0,1) for a drop, from its place in its tile, so all four corners of the drop agree.
@@ -63,24 +64,26 @@ PSIn VSRain(VSIn In)
 	// wraps to the far side of the tile when it leaves. Wrapping is never seen because each layer fades out before the edge of its tile.
 	float4 lay = g_rain.layers[layer];
 	float tile = lay.x;
-	float3 rel = (frac(In.vert.xyz + g_rain.offset[slot].xyz) - 0.5) * tile;
+	float3 rel = In.vert.xyz + g_rain.offset[slot].xyz;
 
 	// Each drop sways around its place on its own ellipse across the fall: its own phase, between half and all of the sway distance, and
 	// an ellipse between a line and a circle. Its sway velocity joins its streak below.
 	float3 sway_velocity = float3(0, 0, 0);
 	if (any(g_rain.sway_x.xyz != 0))
 	{
+		// Displace in tile units before wrapping, so the seam remains outside the visible shell.
 		float3 r = DropRandom(In.vert.xyz);
 		float angle = g_rain.sway_angle + r.x * 6.2831853;
 		float scale = lerp(0.5, 1.0, r.y);
 		float ellipse = lerp(0.2, 1.0, r.z);
 		float s, c;
 		sincos(angle, s, c);
-		rel += scale * (g_rain.sway_x.xyz * c + g_rain.sway_y.xyz * (s * ellipse));
+		rel += scale * (g_rain.sway_x.xyz * c + g_rain.sway_y.xyz * (s * ellipse)) / tile;
 		sway_velocity = scale * g_rain.sway_rate * (g_rain.sway_y.xyz * (c * ellipse) - g_rain.sway_x.xyz * s);
 	}
 
 	// Each layer fills a shell around the camera. It fades in where the next smaller layer fades out, so the drop density changes smoothly with distance.
+	rel = (frac(rel) - 0.5) * tile;
 	float dist = length(rel);
 	float weight = smoothstep(lay.z, lay.w, dist) * (1 - smoothstep(0.35 * tile, 0.5 * tile, dist));
 	if (weight <= 0)
@@ -149,9 +152,9 @@ PSIn VSRain(VSIn In)
 	Out.ss_vert = float4(corner / half_screen * end_ss.w, end_ss.z, end_ss.w);
 	Out.ws_vert = float4(is_head ? head_ws : tail_ws, 1);
 	Out.diff = float4(g_rain.colour.rgb, alpha);
-	// The corner's position in half widths: along the streak from its tail end (the tail cap reaches -1), and across it. 'idx0.x' is the streak's length.
+	// Multiply the screen-space shape coordinates by clip W to cancel perspective interpolation in RainShade. 'idx0.x' is constant across the streak.
 	float body = len_px / drawn_hw;
-	Out.tex0 = float2(is_head ? body + 1 : -1, across);
+	Out.tex0 = float2(is_head ? body + 1 : -1, across) * end_ss.w;
 	Out.idx0 = float2(body, 0);
 	return Out;
 }
@@ -160,8 +163,8 @@ PSIn VSRain(VSIn In)
 float4 RainShade(PSIn In)
 {
 	// The opacity falls with the square of the distance from the streak's centre line, measured in half widths, so the ends are round.
-	float along = In.tex0.x;
-	float across = In.tex0.y;
+	float along = In.tex0.x * In.ss_vert.w;
+	float across = In.tex0.y * In.ss_vert.w;
 	float body = In.idx0.x;
 	float beyond = max(0, max(-along, along - body));
 	float shape = saturate(1 - beyond * beyond - across * across);

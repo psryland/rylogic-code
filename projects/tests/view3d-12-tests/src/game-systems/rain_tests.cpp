@@ -125,6 +125,128 @@ namespace render_tests
 		Require(wet_pixels() == later, "A rejected update changed the rain");
 		fixture.CheckDebugLayer();
 	}
+
+	// Render one known drop with the production rain material, so shape, light conservation and tile seams can be measured without overlapping drops.
+	void RainSnowRenderTests()
+	{
+		// A perspective camera and a wide, slowly falling flake expose the dot and short-streak paths.
+		using namespace pr::rdr12;
+		Fixture fixture(1);
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		auto settings = api::RainSettings{};
+		settings.m_colour = api::Vec4{ 1, 1, 1, 1 };
+		settings.m_opacity = 0.25f;
+		settings.m_intensity = 1.0f;
+		settings.m_fall_velocity = api::Vec4{ 0, 0, -2, 0 };
+		settings.m_drop_width = 0.5f;
+		settings.m_streak_time = 0.5f;
+		auto rain = View3D_ObjectCreateRain("SnowProbe", settings, nullptr);
+		Require(rain != nullptr, "Snow probe creation failed");
+		fixture.m_objects.push_back(rain);
+		auto material = rain->m_model->m_nuggets->m_material;
+		auto place_drop = [&](pr::v4 tile_pos)
+		{
+			// Replace geometry only after the prior frame has completed, retaining the rain owner's material and shader state.
+			View3D_WindowRemoveObject(fixture.m_window, rain);
+			auto buf = ModelGenerator::Buffers<Vert>{};
+			buf.Reset(4, 0, 0, sizeof(uint16_t));
+			static float const corners[4][2] = { {0, -1}, {0, +1}, {1, -1}, {1, +1} };
+			for (int c = 0; c != 4; ++c)
+			{
+				// All corners share one fully visible drop in the smallest layer's first speed class.
+				auto& vert = buf.m_vcont[c];
+				vert.m_vert = tile_pos;
+				vert.m_diff = pr::Colour(0, corners[c][0], corners[c][1], 0);
+				vert.m_norm = pr::v4::Zero();
+				vert.m_tex0 = pr::v2::Zero();
+				vert.m_idx0 = pr::iv2::Zero();
+			}
+			for (auto index : std::array<uint16_t, 6>{0, 1, 2, 2, 1, 3})
+			{
+				// Match the production rain quad's two-triangle winding.
+				buf.m_icont.push_back(index);
+			}
+			auto nugget = NuggetDesc(ETopo::TriList, EGeom::Vert | EGeom::Colr).flags(ENuggetFlag::ShadowCastExclude | ENuggetFlag::GeometryHasAlpha | ENuggetFlag::AlphaWeighted);
+			nugget.m_material = material;
+			buf.m_ncont.push_back(nugget);
+			buf.m_bbox = pr::BBox(pr::v4::Origin(), pr::v4(4, 4, 4, 0));
+			auto factory = ResourceFactory(*fixture.m_window->m_rdr);
+			auto cache = ModelGenerator::Cache{buf};
+			rain->m_model = ModelGenerator::Create<Vert>(factory, cache);
+			factory.FlushToGpu(EGpuFlush::Block);
+			View3D_WindowAddObject(fixture.m_window, rain);
+		};
+		auto image = [&]
+		{
+			// Exercise the public settings boundary and read the completed production shader output.
+			Require(View3D_ObjectUpdateRain(rain, settings) == TRUE, "Snow probe update failed");
+			return fixture.Image();
+		};
+		auto energy = [](std::vector<unsigned char> const& pixels)
+		{
+			// Integrated linear red measures the light of one white flake on the black fixture background.
+			auto total = 0.0f;
+			for (size_t i = 0; i != pixels.size(); i += 4)
+			{
+				// Include faint capsule edges rather than counting only pixels above a brightness threshold.
+				total += Linear(pixels[i]);
+			}
+			return total;
+		};
+
+		// Motion directly toward or away from the camera changes clip W but must leave a zero-projected-length flake round.
+		place_drop(pr::v4(0.5f, 0.5f, 0.25f, 1));
+		for (auto speed : {-1.6f, -4.0f})
+		{
+			// Compare mirrored pixel centres around the projected drop centre with different head and tail depths.
+			settings.m_camera_velocity = api::Vec4{ 0, 0, speed, 0 };
+			auto pixels = image();
+			Require(energy(pixels) > 1.0f, "A wide zero-length flake drew no light");
+			for (int offset = 0; offset != 6; ++offset)
+			{
+				// Both axes must remain symmetric; perspective interpolation used to shift the capsule along its fallback direction.
+				auto upper = Linear(pixels[4 * ((63 - offset) * ImageSize + 64)]);
+				auto lower = Linear(pixels[4 * ((64 + offset) * ImageSize + 64)]);
+				auto left = Linear(pixels[4 * (64 * ImageSize + 63 - offset)]);
+				auto right = Linear(pixels[4 * (64 * ImageSize + 64 + offset)]);
+				Require(std::abs(upper - lower) < 0.01f && std::abs(left - right) < 0.01f, std::format("Flake symmetry at speed {}, offset {}: upper {}, lower {}, left {}, right {}", speed, offset, upper, lower, left, right).c_str());
+			}
+		}
+
+		// A wide, short streak should keep its integrated light when sideways camera motion stretches its body beyond one half width.
+		settings.m_fall_velocity = api::Vec4{ 0.1f, 0, 0, 0 };
+		settings.m_camera_velocity = api::Vec4{};
+		auto still_energy = energy(image());
+		settings.m_camera_velocity = api::Vec4{ -2, 0, 0, 0 };
+		auto moving_energy = energy(image());
+		Require(still_energy > 1.0f, "A stationary-camera snowflake drew no light");
+		Require(moving_energy > 0.9f * still_energy && moving_energy < 1.15f * still_energy, std::format("Snow light changed from {} to {} with camera motion", still_energy, moving_energy).c_str());
+
+		// Cross the unswayed tile seam at several sway phases. Wrapping after displacement keeps both nearby camera positions continuous.
+		place_drop(pr::v4(0.5f, 0.5f, 0, 1));
+		settings.m_fall_velocity = api::Vec4{ 0.01f, 0, 0, 0 };
+		settings.m_camera_velocity = api::Vec4{};
+		settings.m_sway = 1.0f;
+		settings.m_sway_period = 100.0f;
+		settings.m_opacity = 1.0f;
+		auto visible_phases = 0;
+		for (int phase = 0; phase != 4; ++phase)
+		{
+			// A small camera displacement crosses the raw tile seam without materially moving the displaced flake on screen.
+			settings.m_time = phase * 25.0;
+			auto camera = api::Mat4x4{ {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, -0.001f, 1} };
+			View3D_CameraToWorldSet(fixture.m_window, camera);
+			auto before = energy(image());
+			camera.w.z = 0.001f;
+			View3D_CameraToWorldSet(fixture.m_window, camera);
+			auto after = energy(image());
+			visible_phases += before > 0.1f || after > 0.1f;
+			Require(std::abs(before - after) < 0.05f * std::max(1.0f, std::max(before, after)), std::format("A swaying flake popped across the tile seam: {} to {}", before, after).c_str());
+		}
+		Require(visible_phases > 0, "The sway seam test never drew a flake");
+		fixture.CheckDebugLayer();
+	}
 }
 
 namespace pr::unittests::game_systems
@@ -132,5 +254,10 @@ namespace pr::unittests::game_systems
 	PRUnitTest(GameSystems_RainRender, Extended | Serial)
 	{
 		render_tests::RainRenderTests();
+	}
+	PRUnitTest(GameSystems_RainSnowRender, Extended | Serial)
+	{
+		// Check the production rain material with isolated wide flakes, camera motion and nonzero sway.
+		render_tests::RainSnowRenderTests();
 	}
 }

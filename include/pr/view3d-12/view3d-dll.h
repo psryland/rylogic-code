@@ -929,7 +929,7 @@ namespace pr
 			int64_t m_instances_tested;      // Live instance slots tested by the GPU.
 			int64_t m_entries_emitted;       // Visible list entries written. An instance in a LOD transition writes two.
 			int64_t m_entries_per_lod[8];    // Visible list entries of each LOD.
-			int64_t m_indirect_draws;        // Indirect draws: one per (LOD, nugget) pair.
+			int64_t m_indirect_draws;        // Indirect draw records; steady and dithered lists draw separately when their shaders differ.
 			int64_t m_live_count_violations; // Visible blocks whose live count exceeded their capacity. The live count is clamped.
 		};
 		struct VICount

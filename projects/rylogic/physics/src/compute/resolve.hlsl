@@ -425,10 +425,52 @@ void ApplyAngularImpulse(inout_(GpuRigidBody) bodyA, inout_(GpuRigidBody) bodyB,
 	AddBodyMomentumWS(bodyB, +impulse_ws, float3(0, 0, 0));
 }
 
-// Return the change to the accumulated angular impulse 'old_impulse' (A space) that opposes the relative angular velocity 'w_rel' (B relative to A)
-// while keeping the accumulated rolling part (perpendicular to 'axis') within 'roll_limit' and the spin part (along 'axis') within 'spin_limit'.
+// Bound a tangent impulse by the curved rolling directions of both dynamic leaves, retaining the largest leaf radius as the total allowance.
+float3 ProjectRollingImpulse(float3 impulse, float3 axis, float4 support_a, float4 support_b, float limit)
+{
+	// Spheres and capsules allow every tangent direction. A cylinder supplies just its projected axial direction.
+	if (limit <= 0.0f)
+		return float3(0, 0, 0);
+
+	float3 tangent = any(support_a.xyz != float3(0, 0, 0)) ? support_a.xyz : support_b.xyz;
+	if (all(tangent == float3(0, 0, 0)))
+	{
+		float magnitude = length(impulse);
+		return magnitude > limit ? impulse * (limit / magnitude) : impulse;
+	}
+
+	// Average the two directional supports by their radii. Two round leaves retain the old circular allowance; parallel cylinders give a line.
+	// Distinct cylinder axes, or a cylinder against a round leaf, give a continuous ellipse rather than abruptly enabling an entire tangent plane.
+	float3 bitangent = cross(axis, tangent);
+	float2 a = float2(dot(support_a.xyz, tangent), dot(support_a.xyz, bitangent));
+	float2 b = float2(dot(support_b.xyz, tangent), dot(support_b.xyz, bitangent));
+	float3 metric_a = any(support_a.xyz != float3(0, 0, 0)) ? float3(a.x * a.x, a.x * a.y, a.y * a.y) : float3(1, 0, 1);
+	float3 metric_b = any(support_b.xyz != float3(0, 0, 0)) ? float3(b.x * b.x, b.x * b.y, b.y * b.y) : float3(1, 0, 1);
+	float3 metric = (support_a.w * metric_a + support_b.w * metric_b) / (support_a.w + support_b.w);
+	float2 candidate = float2(dot(impulse, tangent), dot(impulse, bitangent));
+	float determinant = metric.x * metric.z - metric.y * metric.y;
+	float trace = metric.x + metric.z;
+	if (determinant > 1e-12f * trace * trace)
+	{
+		// Scale back to the ellipse boundary without changing the candidate's direction.
+		float2 coordinates = float2(metric.z * candidate.x - metric.y * candidate.y, metric.x * candidate.y - metric.y * candidate.x) / determinant;
+		float magnitude = length(coordinates);
+		if (magnitude > limit)
+			candidate *= limit / magnitude;
+	}
+	else
+	{
+		// Numerically parallel cylinders have one supported direction. Remove tipping torque rather than dividing by a singular matrix.
+		float2 direction = normalize(metric.x >= metric.z ? metric.xy : float2(metric.y, metric.z));
+		candidate = clamp(dot(candidate, direction), -limit * trace, limit * trace) * direction;
+	}
+	return candidate.x * tangent + candidate.y * bitangent;
+}
+
+// Return the change to the accumulated angular impulse 'old_impulse' (A space) that opposes the relative angular velocity 'w_rel' (B relative to A),
+// bounded by the leaves' curved rolling supports and by 'spin_limit' along the contact normal.
 // 'K' is the sum of the two bodies' inverse inertias in A space, mapping angular impulse to change in relative angular velocity.
-float3 ComputeRollingResistanceImpulse(float3x3 K, float3 w_rel, float3 axis, float roll_limit, float spin_limit, float3 old_impulse)
+float3 ComputeRollingResistanceImpulse(float3x3 K, float3 w_rel, float3 axis, float4 support_a, float4 support_b, float roll_limit, float spin_limit, float3 old_impulse)
 {
 	// Split the relative angular velocity and the accumulator into spin (about the normal) and rolling (perpendicular to the normal) parts
 	float w_spin = dot(w_rel, axis);
@@ -437,27 +479,28 @@ float3 ComputeRollingResistanceImpulse(float3x3 K, float3 w_rel, float3 axis, fl
 	float3 old_roll = old_impulse - old_spin * axis;
 
 	// Spin: a scalar accumulated impulse about the normal, clamped to [-spin_limit, +spin_limit]
-	float new_spin = old_spin;
+	float new_spin = clamp(old_spin, -spin_limit, spin_limit);
 	float k_s = dot(axis, mul(K, axis));
 	if (spin_limit > 0.0f && k_s > 1e-12f)
 		new_spin = clamp(old_spin - w_spin / k_s, -spin_limit, spin_limit);
 
-	// Rolling: oppose the current rolling direction, then project the accumulated impulse back into a disc of radius 'roll_limit'.
-	// Using the current rolling direction (like the tangent friction solve) avoids inverting a possibly singular 2x2 block.
+	// Only curved rolling directions take part in the velocity solve. A cylinder's free tipping velocity must not dilute its axial braking.
+	float3 supported_a = any(support_a.xyz != float3(0, 0, 0)) ? dot(w_roll, support_a.xyz) * support_a.xyz : w_roll;
+	float3 supported_b = any(support_b.xyz != float3(0, 0, 0)) ? dot(w_roll, support_b.xyz) * support_b.xyz : w_roll;
+	float radius_sum = support_a.w + support_b.w;
+	float3 supported = radius_sum > 0.0f ? (support_a.w * supported_a + support_b.w * supported_b) / radius_sum : float3(0, 0, 0);
 	float3 new_roll = old_roll;
-	float w_roll_len = length(w_roll);
+	float w_roll_len = length(supported);
 	if (roll_limit > 0.0f && w_roll_len > 1e-6f)
 	{
-		float3 dir = w_roll / w_roll_len;
+		float3 dir = supported / w_roll_len;
 		float k_r = dot(dir, mul(K, dir));
 		if (k_r > 1e-12f)
 		{
-			new_roll = old_roll - (w_roll_len / k_r) * dir;
-			float len = length(new_roll);
-			if (len > roll_limit)
-				new_roll *= roll_limit / len;
+			new_roll = old_roll - (dot(w_roll, dir) / k_r) * dir;
 		}
 	}
+	new_roll = ProjectRollingImpulse(new_roll, axis, support_a, support_b, roll_limit);
 
 	return (new_roll + new_spin * axis) - old_impulse;
 }
@@ -1665,9 +1708,11 @@ void ResolveContact(uint idx)
 	float rolling_resistance = max(mat_a.rolling_resistance, mat_b.rolling_resistance);
 	float spin_resistance = max(mat_a.spin_resistance, mat_b.spin_resistance);
 	float Jn_total = max(dot(c.warmstart_impulse.xyz, axis), 0.0f);
-	float roll_radius = max(inv_mass_a > 0.0f ? c.rolling_radius_a : 0.0f, inv_mass_b > 0.0f ? c.rolling_radius_b : 0.0f);
+	float4 support_a = inv_mass_a > 0.0f ? c.rolling_support_a : float4(0, 0, 0, 0);
+	float4 support_b = inv_mass_b > 0.0f ? c.rolling_support_b : float4(0, 0, 0, 0);
+	float roll_radius = max(support_a.w, support_b.w);
 	PR_HLSL_BRANCH
-	if ((rolling_resistance * roll_radius > 0.0f || spin_resistance > 0.0f) && Jn_total > 0.0f)
+	if (((rolling_resistance * roll_radius > 0.0f || spin_resistance > 0.0f) && Jn_total > 0.0f) || any(c.angular_impulse != float3(0, 0, 0)))
 	{
 		// Static and kinematic bodies have no lever arm of their own; their motion is still included through the relative angular velocity
 		float3 pt = c.contact_point.xyz;
@@ -1678,7 +1723,7 @@ void ResolveContact(uint idx)
 		// Relative angular velocity of B with respect to A, and the angular response of both bodies, in A space
 		float3 w_rel = mul(rot_a, BodyTwistWS(bodyB).ang - BodyTwistWS(bodyA).ang);
 		float3x3 K = os_iinv_a + b2a_iinv_b;
-		float3 angular_impulse = ComputeRollingResistanceImpulse(K, w_rel, axis, rolling_resistance * Jn_total * roll_radius, spin_resistance * Jn_total * spin_radius, c.angular_impulse);
+		float3 angular_impulse = ComputeRollingResistanceImpulse(K, w_rel, axis, support_a, support_b, rolling_resistance * Jn_total * roll_radius, spin_resistance * Jn_total * spin_radius, c.angular_impulse);
 		if (any(angular_impulse != float3(0, 0, 0)))
 		{
 			// No energy guard, for the same reason as the point friction above: the projection bounds the accumulator, and a release when Jn_total shrinks

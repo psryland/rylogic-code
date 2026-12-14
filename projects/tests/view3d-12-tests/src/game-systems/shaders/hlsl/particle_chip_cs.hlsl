@@ -50,9 +50,9 @@ ParticleChipRecord ParticleProject(ParticleChipState state, ParticleChipConstant
 	record.pos_size = float4(state.p0 + state.v0 * state.age + 0.5f * c.gravity.xyz * state.age * state.age, state.size);
 	record.orientation = float4(state.axis * sin(half_angle), cos(half_angle));
 	record.colour = state.colour;
+	record.mesh_variant = 0;
+	record.mesh_variants = 1;
 	record.pad0 = 0;
-	record.pad1 = 0;
-	record.pad2 = 0;
 	return record;
 }
 

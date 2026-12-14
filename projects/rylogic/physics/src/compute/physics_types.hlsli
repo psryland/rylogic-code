@@ -396,10 +396,12 @@ struct GpuResolveContact
 	int child_idx_b;        // Leaf index within body B's compound shape (0 for a single-shape body)
 	float approach_speed;   // Pre-solve normal relative speed at the centroid (negative = closing). Written by CSComputeCollisionTimes; drives restitution.
 	float bias_impulse;     // Accumulated normal Baumgarte bias impulse on B for this solve. It changes momentum but is never cached for warm starting.
-	float rolling_radius_a; // Radius of A's curved support feature in metres, or zero when tipping on a flat or sharp feature.
+	float pad0;
 	float4 friction_impulses[GpuContactMaxPoints]; // Per-point physical tangent accumulators for this solve; not replayed across contact frames.
 	float3 angular_impulse; // Accumulated rolling and spin resistance angular impulse on B (A gets the negative) for this solve, in body A space; not replayed.
-	float rolling_radius_b; // Same convention as A; a shapeless world endpoint contributes zero.
+	float pad1;
+	float4 rolling_support_a; // xyz: allowed unit rolling axis in A space, or zero for unrestricted rolling. w: curved lever arm in metres.
+	float4 rolling_support_b; // Same convention as A; a shapeless world endpoint contributes zero.
 };
 struct GpuWarmStartEntry
 {
