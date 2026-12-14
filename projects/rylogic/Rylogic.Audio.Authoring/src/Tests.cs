@@ -474,7 +474,7 @@ public sealed class TestAuthoring
 	public void LatestJobsRejectStaleResults()
 	{
 		// The first job is held until the second has delivered, then released
-		var jobs = new LatestJobs(4);
+		var jobs = new LatestJobs(new object(), 4);
 		var release_first = new TaskCompletionSource();
 		var delivered = new List<string>();
 		var first = jobs.Run("slot", "first", async cancel =>
@@ -485,8 +485,15 @@ public sealed class TestAuthoring
 		}, delivered.Add, ex => delivered.Add("error"));
 		Assert.Equal(1, jobs.Pending.Count);
 
-		var second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), delivered.Add, ex => delivered.Add("error"));
+		// The newest job is still pending while its result is delivered, so an observer never sees it finished without its result
+		var pending_in_delivery = false;
+		var second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), r =>
+		{
+			delivered.Add(r);
+			pending_in_delivery = jobs.Pending.ContainsKey("slot");
+		}, ex => delivered.Add("error"));
 		Assert.Equal(EJobOutcome.Completed, second.GetAwaiter().GetResult());
+		Assert.True(pending_in_delivery);
 		release_first.SetResult();
 		Assert.Equal(EJobOutcome.Superseded, first.GetAwaiter().GetResult());
 		Assert.Equal(new[] { "second" }, delivered);
@@ -496,6 +503,58 @@ public sealed class TestAuthoring
 		var failed = jobs.Run<string>("slot", "fails", cancel => throw new InvalidDataException("bad"), delivered.Add, ex => delivered.Add(ex.Message));
 		Assert.Equal(EJobOutcome.Failed, failed.GetAwaiter().GetResult());
 		Assert.Equal("bad", delivered[^1]);
+	}
+
+	/// <summary>A replacement submitted under the publication lock prevents a blocked older result or error from being published.</summary>
+	[Test]
+	public void LatestJobsRecheckAfterPublicationLock()
+	{
+		// Exercise both delivery paths while the caller owns the lock that protects published state.
+		foreach (var fail_first in new[] { false, true })
+		{
+			var publication_lock = new object();
+			var jobs = new LatestJobs(publication_lock, 4);
+			using var work_finished = new ManualResetEventSlim();
+			Thread? worker = null;
+			var delivered = new List<string>();
+			Task<EJobOutcome> first;
+			Task<EJobOutcome> second;
+			lock (publication_lock)
+			{
+				// Stop the completed worker at publication before registering its replacement on this thread.
+				first = jobs.Run("slot", "first", cancel =>
+				{
+					worker = Thread.CurrentThread;
+					work_finished.Set();
+					return fail_first ? Task.FromException<string>(new InvalidDataException("stale error")) : Task.FromResult("first");
+				}, result =>
+				{
+					lock (publication_lock)
+						delivered.Add(result);
+				}, error =>
+				{
+					lock (publication_lock)
+						delivered.Add(error.Message);
+				});
+				Assert.True(work_finished.Wait(TimeSpan.FromSeconds(10)));
+				Assert.True(SpinWait.SpinUntil(() => (worker!.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(10)));
+				second = jobs.Run("slot", "second", cancel => Task.FromResult("second"), result =>
+				{
+					lock (publication_lock)
+						delivered.Add(result);
+				}, error =>
+				{
+					lock (publication_lock)
+						delivered.Add(error.Message);
+				});
+			}
+
+			// Only the replacement can publish, even though the old worker finished its work first.
+			Assert.Equal(EJobOutcome.Superseded, first.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+			Assert.Equal(EJobOutcome.Completed, second.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+			Assert.Equal(new[] { "second" }, delivered);
+			Assert.Equal(0, jobs.Pending.Count);
+		}
 	}
 
 	/// <summary>Wait up to 'seconds' for 'condition', returning whether it became true.</summary>
@@ -575,6 +634,30 @@ public sealed class TestAuthoring
 		Assert.Equal(ERecipeStep.LowPass, PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants[0].Recipe[0].Step);
 	}
 
+	/// <summary>Importing one candidate's original binds its source without accepting it.</summary>
+	[Test]
+	public void ImportOneCandidateOriginal()
+	{
+		// A project with one sound and one unheard Freesound candidate
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("wind.test")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\",\"fetched\":\"fetched\",\"freesound\":{\"credentials\":\"freesound.json\"}}");
+		File.WriteAllText(Path.Combine(temp.Path, "origins.json"), "{\"schema\":1,\"origins\":{\"freesound:1\":{\"title\":\"Test wind\",\"user\":\"someone\",\"licence\":\"CC0\"}}}");
+		File.WriteAllText(Path.Combine(temp.Path, "freesound.json"), $"{{\"client_id\":\"id\",\"client_secret\":\"secret\",\"access_token\":\"token\",\"refresh_token\":\"refresh\",\"expires_at\":{DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600}}}");
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		gate.SetResult();
+		using var http = new System.Net.Http.HttpClient(new GatedFreesound(gate, WavFile.Encode(Sine(440, 0.5, 2))));
+		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), TestFfmpeg(), http);
+		workspace.Apply(new System.Text.Json.Nodes.JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:1" });
+
+		// Importing the one variant fetches and renders its original, and it stays unheard
+		workspace.Apply(new System.Text.Json.Nodes.JsonObject { ["action"] = "prepare", ["id"] = "wind.test", ["variant"] = "v1", ["import"] = true });
+		Assert.True(WaitFor(() => workspace.Snapshot()["preps"]!["wind.test"]![0]!["render_url"] != null, 30));
+		var variant = PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants[0];
+		Assert.True(variant.Source != null);
+		Assert.Equal(EVariantStatus.Unheard, variant.Status);
+	}
+
 	/// <summary>Clips are separate recordings of a variant's original, each trimmed and processed by its own recipe, and cook as separate sounds.</summary>
 	[Test]
 	public void AddClipCreatesSeparateRecordings()
@@ -636,6 +719,148 @@ public sealed class TestAuthoring
 			Assert.Equal(new[] { 0.5, 0.75 }[i], actual.Seconds);
 		}
 	}
+
+	/// <summary>A mono recording of 'seconds' of faint noise, with a tone burst at amplitude 'amplitude' over each 'start' to 'end' region.</summary>
+	private static AudioBuffer Bursts(double seconds, params (double start, double end, double amplitude)[] bursts)
+	{
+		// The noise gives the recording a realistic background level rather than digital silence
+		var rng = new Random(1);
+		var samples = new float[(int)(seconds * AudioBuffer.SampleRate)];
+		for (int i = 0; i != samples.Length; ++i)
+			samples[i] = (float)(0.0005 * (rng.NextDouble() * 2 - 1));
+
+		foreach (var (start, end, amplitude) in bursts)
+		{
+			// Each burst replaces the noise over its region
+			for (int i = (int)Math.Round(start * AudioBuffer.SampleRate); i != (int)Math.Round(end * AudioBuffer.SampleRate); ++i)
+				samples[i] = (float)(amplitude * Math.Sin(2 * Math.PI * 300 * i / AudioBuffer.SampleRate));
+		}
+		return new AudioBuffer(samples, 1);
+	}
+
+	/// <summary>Splitting joins close sounds, keeps quiet ones, ignores clicks, and pads each clip without overlapping the next one.</summary>
+	[Test]
+	public void ClipSplitterFindsSeparateSounds()
+	{
+		// Two loud hits 0.2 s apart, a quiet hit, a hit just over the tail after it, and a 5 ms click
+		var audio = Bursts(4,
+			(0.5, 0.6, 0.5),
+			(0.8, 0.85, 0.5),
+			(2.0, 2.1, 0.02),
+			(2.61, 2.75, 0.5),
+			(3.5, 3.505, 0.5));
+
+		// The close hits are one clip; the quiet hit's tail stops at the next clip's lead; the click is dropped
+		var clips = ClipSplitter.Find(audio, new ClipSplitSettings());
+		var expected = new[] { (0.49, 1.35), (1.99, 2.60), (2.60, 3.25) };
+		Assert.Equal(expected.Length, clips.Count);
+		for (int i = 0; i != expected.Length; ++i)
+		{
+			Assert.True(Math.Abs(clips[i].start - expected[i].Item1) < 1e-6);
+			Assert.True(Math.Abs(clips[i].end - expected[i].Item2) < 1e-6);
+		}
+
+		// A shorter minimum gap separates the close hits, and the first one's tail stops at the second one's lead
+		clips = ClipSplitter.Find(audio, new ClipSplitSettings { MinGap = 0.1 });
+		Assert.Equal(4, clips.Count);
+		Assert.True(Math.Abs(clips[0].end - 0.79) < 1e-6);
+		Assert.True(Math.Abs(clips[1].start - 0.79) < 1e-6);
+
+		// A recording without anything clearly louder than its background has no clips
+		Assert.Equal(0, ClipSplitter.Find(Bursts(1), new ClipSplitSettings()).Count);
+
+		// Nearby clicks cannot qualify by merging, or bridge the gap between two real sounds
+		Assert.Equal(0, ClipSplitter.Find(Bursts(2, (0.5, 0.505, 0.5), (0.8, 0.805, 0.5)), new ClipSplitSettings()).Count);
+		var levels = Enumerable.Repeat(-80.0, 100).ToArray();
+		foreach (var i in new[] { 5, 6, 7, 15, 16, 17 })
+			levels[i] = -3;
+
+		// Long leads stop at the previous sound's end, preserving both sounds and nonnegative clip lengths
+		clips = ClipSplitter.Find(levels, 1, new ClipSplitSettings { MinGap = 0.01, Lead = 0.2 }).Clips;
+		Assert.Equal(2, clips.Count);
+		Assert.Equal(0.0, clips[0].start);
+		Assert.Equal(0.08, clips[0].end);
+		Assert.Equal(0.08, clips[1].start);
+		Assert.True(clips[1].end >= 0.18);
+	}
+
+	/// <summary>Non-finite window levels and floating-point WAV samples fail explicitly instead of hanging the split worker.</summary>
+	[Test]
+	public void ClipSplitterRejectsNonFiniteAudio()
+	{
+		// Invalid levels are rejected wherever they appear, before the threshold can make the sound scan stop advancing.
+		foreach (var invalid in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+		{
+			// Both direct level input and decoded external audio reach the same analysis boundary.
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find([invalid, -80.0, -3.0], 0.03, new ClipSplitSettings()));
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find([-80.0, -3.0, invalid], 0.03, new ClipSplitSettings()));
+			using var wav = new MemoryStream(WavFile.Encode(new AudioBuffer([(float)invalid], 1)));
+			var audio = WavFile.Decode(wav);
+			Assert.Throws<InvalidDataException>(() => ClipSplitter.Find(audio, new ClipSplitSettings()));
+		}
+	}
+
+	/// <summary>Splitting a variant's original adds a trimmed candidate clip per sound, and leaves the variant unchanged.</summary>
+	[Test]
+	public void SplitClipsAddsTrimmedCandidates()
+	{
+		// A sound whose only variant is an original with two separate hits
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("a")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), """{"schema":1,"catalog":"sounds.json","originals":"originals","prep":"prep","origins":"origins.json","cache":"cache"}""");
+		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
+		var ffmpeg = TestFfmpeg();
+		var store = new SourceStore(config.OriginalsFolder, null, ffmpeg);
+		var download = Path.Combine(temp.Path, "hits.wav");
+		File.WriteAllBytes(download, WavFile.Encode(Bursts(3, (0.5, 0.6, 0.5), (1.5, 1.6, 0.5))));
+		var sidecar = store.ImportAsync(download, new SourceSidecar { Kind = EOriginKind.Imported, Origin = "imported:test", Author = "Author", Licence = "CC0" }, CancellationToken.None).GetAwaiter().GetResult();
+		File.WriteAllText(config.OriginsPath, $"{{\"schema\":1,\"origins\":{{\"imported:test\":{{\"source\":\"{sidecar.Id}\",\"user\":\"Author\",\"licence\":\"CC0\"}}}}}}");
+		var prep = new PrepFile { Id = "a" };
+		var original = prep.AddVariant("imported:test", sidecar.Id, EVariantStatus.Accepted);
+		original.Recipe.Add(new RecipeStep { Step = ERecipeStep.Trim, Start = 0.3 });
+		original.Recipe.Add(new RecipeStep { Step = ERecipeStep.Gain, Db = -12 });
+		prep.Save(config.PrepFolder);
+		using var http = new System.Net.Http.HttpClient();
+		using var workspace = new Workspace(config, ffmpeg, http);
+
+		// The preview uses the settings from the page: a minimum gap longer than the quiet between the hits makes them one clip
+		var preview = workspace.SplitPreviewAsync(new JsonObject { ["id"] = "a", ["variant"] = "v1", ["settings"] = new JsonObject { ["min_gap"] = 2.0 } }, CancellationToken.None).GetAwaiter().GetResult();
+		Assert.Equal(1, preview["clips"]!.AsArray().Count);
+		Assert.True(preview["levels"]!.AsArray().Count > 0);
+
+		// The split runs in the background, is pending as soon as it is requested, and reports how many clips it added
+		workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" });
+		Assert.True(workspace.Snapshot()["preps"]!["a"]![0]!["split"]?["pending"]?.GetValue<bool>() == true);
+		Assert.True(WaitFor(() => workspace.Snapshot()["preps"]!["a"]![0]!["split"]?["notice"] != null, 30));
+		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
+
+		// Each hit is a new candidate of the same original that keeps the source recipe, then trims the processed audio to the hit and fades out.
+		// The source's own trim moves the hits 0.3 s earlier. The source variant keeps its recipe and status.
+		var a = PrepFile.Load(config.PrepFolder, "a");
+		Assert.Equal(3, a.Variants.Count);
+		Assert.Equal(EVariantStatus.Accepted, a.Variants[0].Status);
+		Assert.Equal(2, a.Variants[0].Recipe.Count);
+		var expected = new[] { (0.19, 0.8), (1.19, 1.8) };
+		for (int i = 0; i != expected.Length; ++i)
+		{
+			var clip = a.Variants[i + 1];
+			Assert.Equal(sidecar.Id, clip.Source);
+			Assert.Equal(EVariantStatus.Candidate, clip.Status);
+			Assert.Equal(new[] { ERecipeStep.Trim, ERecipeStep.Gain, ERecipeStep.Trim, ERecipeStep.FadeOut }, clip.Recipe.Select(x => x.Step));
+			Assert.Equal(0.3, clip.Recipe[0].Start);
+			Assert.Equal(-12.0, clip.Recipe[1].Db);
+			Assert.Equal(expected[i].Item1, clip.Recipe[2].Start);
+			Assert.Equal(expected[i].Item2, clip.Recipe[2].End);
+		}
+
+		// A loop region cannot be followed by the generated trims, so reject both the preview and split before any candidate is saved
+		workspace.Apply(JsonNode.Parse("""{"action":"recipe","id":"a","variant":"v1","recipe":[{"step":"loop","start":0.2,"duration":0.01}]}""")!.AsObject());
+		Assert.Throws<InvalidOperationException>(() => workspace.SplitPreviewAsync(new JsonObject { ["id"] = "a", ["variant"] = "v1" }, CancellationToken.None).GetAwaiter().GetResult());
+		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" }));
+		Assert.Equal(3, PrepFile.Load(config.PrepFolder, "a").Variants.Count);
+		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
+	}
+
 	/// <summary>Local files are found recursively, credited to their folder, and assigned to the folder's sound ID or else the one their path suggests.</summary>
 	[Test]
 	public void LocalFoldersCreditAndAssign()
@@ -711,11 +936,68 @@ public sealed class TestAuthoring
 		Assert.Equal("Me", record.User);
 		Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
 
-		// Rejecting the only use forgets the variant, the origin and the copied original
+		// An unassigned import has never been rejected, so reopening must preserve its origin and original
+		workspace.ImportFileAsync(null, mp3, "gale.mp3", new FileCredit { Title = "Gale", Author = "Someone", Licence = "CC0" }, CancellationToken.None).Wait();
+		var unassigned = OriginsFile.Load(config.OriginsPath).Origins.Single(x => x.Key != variant.Origin);
+		using (var check = new Workspace(config, ffmpeg, http))
+		{
+			// Startup cleanup is limited to origins with an actual rejected variant
+			Assert.True(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(unassigned.Key));
+			Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{unassigned.Value.Source}.json")));
+			Assert.True(WaitFor(() => check.Jobs.Pending.Count == 0, 30));
+		}
+
+		// Rejecting can be undone while the project is open, which restores the variant's status
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = variant.Id, ["status"] = "rejected" });
+		Assert.Equal(variant.Id, (string?)workspace.Snapshot()["undo"]?["variant"]);
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = variant.Id });
+		Assert.Equal(EVariantStatus.Unheard, PrepFile.Load(config.PrepFolder, "wind.test").Variants.Single().Status);
+		Assert.Null(workspace.Snapshot()["undo"]);
+
+		// A rejected only use is kept until the project is opened again, which forgets the variant, the origin and the copied original
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = variant.Id, ["status"] = "rejected" });
+		Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
+		using var reopened = new Workspace(config, ffmpeg, http);
 		Assert.Equal(0, PrepFile.Load(config.PrepFolder, "wind.test").Variants.Count);
 		Assert.False(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(variant.Origin));
 		Assert.False(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
+	}
+
+	/// <summary>Rejecting an imported recording does not discard the original while an edited recording still names it.</summary>
+	[Test]
+	public void RejectedImportsKeepEditOrigins()
+	{
+		// Persist a rejected import and a live edit whose lineage still needs the imported original.
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("wind.test")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\"}");
+		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
+		var ffmpeg = TestFfmpeg();
+		var sources = new SourceStore(config.OriginalsFolder, config.FetchedFolder, ffmpeg);
+		var wav = Path.Combine(temp.Path, "original.wav");
+		File.WriteAllBytes(wav, WavFile.Encode(Sine(440, 0.1, 0.1)));
+		var origin = $"imported:{SourceStore.SourceIdOf(SourceStore.Sha256Async(wav, CancellationToken.None).Result)}";
+		var original = sources.ImportAsync(wav, new SourceSidecar { Kind = EOriginKind.Imported, Origin = origin }, CancellationToken.None).Result;
+		File.WriteAllBytes(wav, WavFile.Encode(Sine(880, 0.1, 0.1)));
+		var edit_origin = $"edited:{SourceStore.SourceIdOf(SourceStore.Sha256Async(wav, CancellationToken.None).Result)}";
+		var edit = sources.ImportAsync(wav, new SourceSidecar { Kind = EOriginKind.Edited, Origin = edit_origin, EditOf = origin }, CancellationToken.None).Result;
+		var origins = new OriginsFile();
+		origins.Origins[origin] = new OriginRecord { Title = "Original", Source = original.Id };
+		origins.Origins[edit_origin] = new OriginRecord { Title = "Edit", Source = edit.Id, EditOf = origin };
+		File.WriteAllText(config.OriginsPath, System.Text.Json.JsonSerializer.Serialize(origins, AuthoringJson.Options));
+		var prep = new PrepFile { Id = "wind.test" };
+		prep.AddVariant(origin, original.Id, EVariantStatus.Rejected);
+		prep.AddVariant(edit_origin, edit.Id, EVariantStatus.Candidate);
+		prep.Save(config.PrepFolder);
+
+		// Startup must retain both the origin registry entry and the irreplaceable audio, not only the edit's copied credit.
+		using var http = new System.Net.Http.HttpClient();
+		using var reopened = new Workspace(config, ffmpeg, http);
+		Assert.True(WaitFor(() => reopened.Jobs.Pending.Count == 0, 30));
+		Assert.True(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(origin));
+		Assert.True(sources.Contains(original.Id));
+		Assert.True(File.Exists(sources.OriginalPath(original.Id)));
+		Assert.Equal(origin, OriginsFile.Load(config.OriginsPath).Origins[edit_origin].EditOf);
 	}
 
 	/// <summary>Playback matches the game: opening a project renders the recipes the game uses, and editing a recipe replaces a reference master.</summary>
@@ -929,6 +1211,16 @@ public sealed class TestAuthoring
 		workspace.Apply(new JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:2" });
 		workspace.Apply(new JsonObject { ["action"] = "note", ["id"] = "wind.test", ["variant"] = "v2", ["note"] = "too hissy" });
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "accepted" });
+
+		// Undoing the rejection of an accepted variant returns it to its runtime position
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v2", ["status"] = "accepted" });
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "rejected" });
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = "v1" });
+		var restored = PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants;
+		Assert.Equal("v1", restored[0].Id);
+		Assert.Equal(EVariantStatus.Accepted, restored[0].Status);
+		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = "v1" }));
+
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v2", ["status"] = "rejected" });
 
 		// Run the search to completion, with search terms that repeat one of the assistant's queries
@@ -1149,8 +1441,15 @@ public sealed class TestAuthoring
 		workspace.Apply(Action("edit_sound", "c", "t", BedSound("c").Replace("1.0", "0.25")));
 		Assert.Equal(0.25, Catalog.Read(config.CatalogPath).Single(x => x.Id == "c").Gain);
 
+		// A rejection's undo record follows its sound across a rename
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "a", ["variant"] = "v1", ["status"] = "rejected" });
+		Assert.Equal("a", (string?)workspace.Snapshot()["undo"]?["id"]);
+
 		// A rename moves the preparation file and the sound's own master, but not the shared one
 		Assert.Equal("Renamed a to z.", workspace.Apply(Action("edit_sound", "a", "s", BedSound("z"))));
+		Assert.Equal("z", (string?)workspace.Snapshot()["undo"]?["id"]);
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "z", ["variant"] = "v1" });
+		Assert.Equal(EVariantStatus.Accepted, PrepFile.Load(config.PrepFolder, "z").Find("v1")!.Status);
 		Assert.False(File.Exists(PrepFile.PathFor(config.PrepFolder, "a")));
 		var prep_z = PrepFile.Load(config.PrepFolder, "z");
 		Assert.True(prep_z.Variants.Select(x => x.ReferenceMaster).SequenceEqual(["masters/z.1.flac", "masters/shared.flac"]));
@@ -1248,7 +1547,7 @@ public sealed class TestAuthoring
 	public void GameActionsChangeTheGame()
 	{
 		// Catalog edits change what the game plays; notes, finalised flags, assignment and rendering only change the review
-		foreach (var action in new[] { "add_sound", "edit_sound", "delete_sound", "status", "move", "recipe" })
+		foreach (var action in new[] { "add_sound", "edit_sound", "delete_sound", "status", "undo_reject", "move", "recipe" })
 			Assert.True(Workspace.GameActions.Contains(action));
 
 		foreach (var action in new[] { "note", "finalised", "assign", "useful", "prepare", "add_freesound" })

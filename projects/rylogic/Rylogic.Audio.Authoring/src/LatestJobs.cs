@@ -21,7 +21,9 @@ public enum EJobOutcome
 
 /// <summary>
 /// Runs background work in named slots, where only the newest job of each slot may deliver a result. Submitting a job cancels the slot's previous job,
-/// and a superseded job can never replace a newer result, whatever order the jobs finish in.
+/// and a superseded job can never replace a newer result, whatever order the jobs finish in. A job is pending from the moment it is submitted until its
+/// result has been delivered. Registration and delivery share the caller's publication lock, so a replacement cannot overtake a result being published.
+/// Delivery callbacks run without this object's bookkeeping lock.
 /// </summary>
 public sealed class LatestJobs
 {
@@ -35,12 +37,15 @@ public sealed class LatestJobs
 	}
 
 	private readonly Dictionary<string, Slot> m_slots = [];
+	private readonly object m_publication_lock;
 	private readonly SemaphoreSlim m_concurrency;
 	private long m_next_generation;
 
-	/// <summary>Allow up to 'max_concurrency' jobs to do work at once; others wait their turn.</summary>
-	public LatestJobs(int max_concurrency)
+	/// <summary>Use the caller's state lock for registration and delivery; allow up to 'max_concurrency' background jobs at once.</summary>
+	public LatestJobs(object publication_lock, int max_concurrency)
 	{
+		// Share the publication boundary without holding it during background work.
+		m_publication_lock = publication_lock;
 		m_concurrency = new SemaphoreSlim(max_concurrency, max_concurrency);
 	}
 
@@ -55,8 +60,10 @@ public sealed class LatestJobs
 	}
 
 	/// <summary>
-	/// Run 'work' as the newest job in 'slot'. 'on_completed' or 'on_failed' is called only if no newer job has been submitted to the slot by then, and
-	/// is called while no other job of the slot can deliver, so callers can publish the result directly.
+	/// Run 'work' on the thread pool as the newest job in 'slot'. The job is registered, and appears in <see cref="Pending"/>, before this returns.
+	/// 'on_completed' or 'on_failed' is called under the publication lock only if no newer job has been submitted to the slot by then, so callers can
+	/// publish the result directly. The job stays pending until that call returns. Callers must acquire the publication lock before any other locks
+	/// shared by submission and delivery.
 	/// </summary>
 	public async Task<EJobOutcome> Run<T>(string slot, string description, Func<CancellationToken, Task<T>> work, Action<T> on_completed, Action<Exception> on_failed)
 	{
@@ -64,6 +71,7 @@ public sealed class LatestJobs
 		Slot state;
 		long generation;
 		CancellationToken cancel;
+		lock (m_publication_lock)
 		lock (m_slots)
 		{
 			if (!m_slots.TryGetValue(slot, out state!))
@@ -78,11 +86,12 @@ public sealed class LatestJobs
 			cancel = state.Cancel.Token;
 		}
 
-		// Do the work outside the lock; cancellation is how a superseded job stops early
+		// Do the work on the thread pool, outside the lock and away from the caller; cancellation is how a superseded job stops early
 		T result = default!;
 		Exception? error = null;
 		try
 		{
+			await Task.Yield();
 			await m_concurrency.WaitAsync(cancel);
 			try
 			{
@@ -98,20 +107,34 @@ public sealed class LatestJobs
 			error = ex;
 		}
 
-		// Deliver only if still newest; the check and the delivery share the lock so a newer job cannot deliver in between
-		lock (m_slots)
+		// Check freshness after acquiring the caller's publication lock, with the same lock order as registration.
+		lock (m_publication_lock)
 		{
-			if (state.Generation != generation)
-				return EJobOutcome.Superseded;
-
-			state.Running = false;
-			if (error != null)
+			lock (m_slots)
 			{
-				on_failed(error);
-				return EJobOutcome.Failed;
+				if (state.Generation != generation)
+					return EJobOutcome.Superseded;
 			}
-			on_completed(result);
-			return EJobOutcome.Completed;
+
+			// The job stays pending until its result is published, so an observer never sees it finished without its result
+			try
+			{
+				if (error != null)
+				{
+					on_failed(error);
+					return EJobOutcome.Failed;
+				}
+				on_completed(result);
+				return EJobOutcome.Completed;
+			}
+			finally
+			{
+				lock (m_slots)
+				{
+					if (state.Generation == generation)
+						state.Running = false;
+				}
+			}
 		}
 	}
 }

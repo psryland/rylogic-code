@@ -173,6 +173,21 @@ public static partial class Program
 			return Reply(notice, error);
 		});
 
+		// Preview how a variant would be split into clips, for the split dialog. Failures reply with an 'error' so the dialog can show it.
+		app.MapPost("/api/split/preview", async (HttpRequest request, CancellationToken cancel) =>
+		{
+			// Rendering errors are shown in the dialog rather than failing the request
+			try
+			{
+				var action = await JsonNode.ParseAsync(request.Body, cancellationToken: cancel) as JsonObject ?? throw new InvalidOperationException("The request must be a JSON object.");
+				return Results.Json(await workspace.SplitPreviewAsync(action, cancel));
+			}
+			catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or HttpRequestException or System.Text.Json.JsonException or IOException)
+			{
+				return Results.Json(new JsonObject { ["error"] = ex.Message });
+			}
+		});
+
 		// Suggest a credit for a file the user is about to add, read from its tags
 		app.MapPost("/api/import/credit", async (HttpRequest request, CancellationToken cancel) =>
 		{
