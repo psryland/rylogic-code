@@ -370,9 +370,14 @@ class RYLOGIC_OT_check_physics(bpy.types.Operator):
 
 	def execute(self, context):
 		"""Report the current export verdict without storing a result that geometry edits could invalidate."""
+		# Export reads the stored mesh, so include unsaved Edit Mode geometry in this explicit check
+		obj = context.active_object
+		if obj.mode == "EDIT":
+			obj.update_from_editmode()
+
 		# Validation is explicit because hull construction is too expensive for panel redraw
 		try:
-			summary = ShapeSummary(Describe(context.active_object))
+			summary = ShapeSummary(Describe(obj))
 		except ValueError as error:
 			self.report({"ERROR"}, str(error))
 			return {"CANCELLED"}

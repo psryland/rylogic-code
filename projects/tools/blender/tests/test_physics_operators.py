@@ -13,6 +13,7 @@ else:
 	import pytest
 	bpy = pytest.importorskip("bpy")
 from mathutils import Quaternion, Vector
+import bmesh
 
 # Load the add-on as a package so that Blender operators use its actual description module
 _PATH = Path(__file__).resolve().parents[1] / "rylogic-physics" / "__init__.py"
@@ -100,6 +101,30 @@ class PhysicsOperatorTests(unittest.TestCase):
 			physics.RYLOGIC_PT_physics.DrawObject(None, layout, obj)
 		describe.assert_not_called()
 		layout.box.return_value.operator.assert_called_once_with("rylogic.check_physics", icon="CHECKMARK")
+
+	def test_check_physics_reads_live_edit_mesh(self):
+		"""Checking in Edit Mode must validate the edited geometry without requiring a mode switch."""
+		# Keep the stored mesh valid while flattening only the live edit mesh
+		bpy.ops.mesh.primitive_cube_add()
+		obj = bpy.context.object
+		obj.name = "EXC_EditHull"
+		bpy.ops.rigidbody.object_add(type="PASSIVE")
+		obj.rigid_body.collision_shape = "CONVEX_HULL"
+		obj["exclude"] = "both"
+		operator = SimpleNamespace(report=Mock())
+		bpy.ops.object.mode_set(mode="EDIT")
+		try:
+			# The explicit check must copy the current BMesh before reading obj.data
+			for vertex in bmesh.from_edit_mesh(obj.data).verts:
+				vertex.co.z = 0.0
+			self.assertTrue(physics.RYLOGIC_OT_check_physics.poll(bpy.context))
+			self.assertEqual(physics.RYLOGIC_OT_check_physics.execute(operator, bpy.context), {"CANCELLED"})
+			self.assertEqual(operator.report.call_args.args[0], {"ERROR"})
+			self.assertIn("span a volume", operator.report.call_args.args[1])
+			self.assertEqual(obj.mode, "EDIT")
+		finally:
+			# Leave subsequent Blender operations in their expected mode even on failure
+			bpy.ops.object.mode_set(mode="OBJECT")
 
 	def test_material_items_retain_strings_across_redraws_and_reloads(self):
 		"""Every previously returned enum table must stay alive while Blender can reference its strings."""
