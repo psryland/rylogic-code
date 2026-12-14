@@ -963,6 +963,43 @@ public sealed class TestAuthoring
 		Assert.False(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
 	}
 
+	/// <summary>Rejecting an imported recording does not discard the original while an edited recording still names it.</summary>
+	[Test]
+	public void RejectedImportsKeepEditOrigins()
+	{
+		// Persist a rejected import and a live edit whose lineage still needs the imported original.
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("wind.test")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\"}");
+		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
+		var ffmpeg = TestFfmpeg();
+		var sources = new SourceStore(config.OriginalsFolder, config.FetchedFolder, ffmpeg);
+		var wav = Path.Combine(temp.Path, "original.wav");
+		File.WriteAllBytes(wav, WavFile.Encode(Sine(440, 0.1, 0.1)));
+		var origin = $"imported:{SourceStore.SourceIdOf(SourceStore.Sha256Async(wav, CancellationToken.None).Result)}";
+		var original = sources.ImportAsync(wav, new SourceSidecar { Kind = EOriginKind.Imported, Origin = origin }, CancellationToken.None).Result;
+		File.WriteAllBytes(wav, WavFile.Encode(Sine(880, 0.1, 0.1)));
+		var edit_origin = $"edited:{SourceStore.SourceIdOf(SourceStore.Sha256Async(wav, CancellationToken.None).Result)}";
+		var edit = sources.ImportAsync(wav, new SourceSidecar { Kind = EOriginKind.Edited, Origin = edit_origin, EditOf = origin }, CancellationToken.None).Result;
+		var origins = new OriginsFile();
+		origins.Origins[origin] = new OriginRecord { Title = "Original", Source = original.Id };
+		origins.Origins[edit_origin] = new OriginRecord { Title = "Edit", Source = edit.Id, EditOf = origin };
+		File.WriteAllText(config.OriginsPath, System.Text.Json.JsonSerializer.Serialize(origins, AuthoringJson.Options));
+		var prep = new PrepFile { Id = "wind.test" };
+		prep.AddVariant(origin, original.Id, EVariantStatus.Rejected);
+		prep.AddVariant(edit_origin, edit.Id, EVariantStatus.Candidate);
+		prep.Save(config.PrepFolder);
+
+		// Startup must retain both the origin registry entry and the irreplaceable audio, not only the edit's copied credit.
+		using var http = new System.Net.Http.HttpClient();
+		using var reopened = new Workspace(config, ffmpeg, http);
+		Assert.True(WaitFor(() => reopened.Jobs.Pending.Count == 0, 30));
+		Assert.True(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(origin));
+		Assert.True(sources.Contains(original.Id));
+		Assert.True(File.Exists(sources.OriginalPath(original.Id)));
+		Assert.Equal(origin, OriginsFile.Load(config.OriginsPath).Origins[edit_origin].EditOf);
+	}
+
 	/// <summary>Playback matches the game: opening a project renders the recipes the game uses, and editing a recipe replaces a reference master.</summary>
 	[Test]
 	public void RecipesPlayAsInTheGame()

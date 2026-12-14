@@ -602,7 +602,7 @@ public sealed partial class Workspace : IDisposable
 
 	/// <summary>
 	/// Remove the file-added 'origin' when it has a rejected variant and no non-rejected uses: a rejected recording that exists nowhere else is not worth keeping.
-	/// The variants go with it, and so does its original unless another origin shares it. Caller holds the lock.
+	/// An edit keeps the recording it was made from. Otherwise the variants go with it, and so does its original unless another origin shares it. Caller holds the lock.
 	/// </summary>
 	private void ForgetRejectedImport(string origin)
 	{
@@ -614,6 +614,10 @@ public sealed partial class Workspace : IDisposable
 			return;
 
 		if (m_catalog.Any(x => PrepOf(x.Id).Variants.Any(v => (v.Origin == origin && v.Status != EVariantStatus.Rejected) || v.MixInputs.Any(m => m.Origin == origin))))
+			return;
+
+		// An edit's lineage still refers to its original even after every direct variant has been rejected.
+		if (m_origins.Origins.Values.Any(x => x.EditOf == origin))
 			return;
 
 		// Remove the rejected variants, and the renders shown for them, so no variant refers to a missing original
