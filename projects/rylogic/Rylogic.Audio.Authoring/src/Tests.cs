@@ -705,6 +705,7 @@ public sealed class TestAuthoring
 		File.WriteAllText(config.OriginsPath, $"{{\"schema\":1,\"origins\":{{\"imported:test\":{{\"source\":\"{sidecar.Id}\",\"user\":\"Author\",\"licence\":\"CC0\"}}}}}}");
 		var prep = new PrepFile { Id = "a" };
 		var original = prep.AddVariant("imported:test", sidecar.Id, EVariantStatus.Accepted);
+		original.Recipe.Add(new RecipeStep { Step = ERecipeStep.Trim, Start = 0.3 });
 		original.Recipe.Add(new RecipeStep { Step = ERecipeStep.Gain, Db = -12 });
 		prep.Save(config.PrepFolder);
 		using var http = new System.Net.Http.HttpClient();
@@ -716,23 +717,26 @@ public sealed class TestAuthoring
 		Assert.True(WaitFor(() => workspace.Snapshot()["preps"]!["a"]![0]!["split"]?["notice"] != null, 30));
 		Assert.True(WaitFor(() => workspace.Jobs.Pending.Count == 0, 30));
 
-		// Each hit is a new candidate of the same original, trimmed to it and faded out; the source variant keeps its recipe and status
+		// Each hit is a new candidate of the same original that keeps the source recipe, then trims the processed audio to the hit and fades out.
+		// The source's own trim moves the hits 0.3 s earlier. The source variant keeps its recipe and status.
 		var a = PrepFile.Load(config.PrepFolder, "a");
 		Assert.Equal(3, a.Variants.Count);
 		Assert.Equal(EVariantStatus.Accepted, a.Variants[0].Status);
-		Assert.Equal(-12.0, a.Variants[0].Recipe.Single().Db);
-		var expected = new[] { (0.49, 1.1), (1.49, 2.1) };
+		Assert.Equal(2, a.Variants[0].Recipe.Count);
+		var expected = new[] { (0.19, 0.8), (1.19, 1.8) };
 		for (int i = 0; i != expected.Length; ++i)
 		{
 			var clip = a.Variants[i + 1];
 			Assert.Equal(sidecar.Id, clip.Source);
 			Assert.Equal(EVariantStatus.Candidate, clip.Status);
-			Assert.Equal(ERecipeStep.Trim, clip.Recipe[0].Step);
-			Assert.Equal(expected[i].Item1, clip.Recipe[0].Start);
-			Assert.Equal(expected[i].Item2, clip.Recipe[0].End);
-			Assert.Equal(ERecipeStep.FadeOut, clip.Recipe[1].Step);
+			Assert.Equal(new[] { ERecipeStep.Trim, ERecipeStep.Gain, ERecipeStep.Trim, ERecipeStep.FadeOut }, clip.Recipe.Select(x => x.Step));
+			Assert.Equal(0.3, clip.Recipe[0].Start);
+			Assert.Equal(-12.0, clip.Recipe[1].Db);
+			Assert.Equal(expected[i].Item1, clip.Recipe[2].Start);
+			Assert.Equal(expected[i].Item2, clip.Recipe[2].End);
 		}
 	}
+
 	/// <summary>Local files are found recursively, credited to their folder, and assigned to the folder's sound ID or else the one their path suggests.</summary>
 	[Test]
 	public void LocalFoldersCreditAndAssign()

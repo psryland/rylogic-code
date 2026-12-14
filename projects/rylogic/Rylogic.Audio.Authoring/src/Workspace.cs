@@ -668,31 +668,34 @@ public sealed partial class Workspace : IDisposable
 	}
 
 	/// <summary>
-	/// Find the separate sounds in the original of 'variant' and add a clip of each: a new candidate variant of the same original whose recipe trims it
-	/// to that sound (see <see cref="ClipSplitter"/>). The original is read in the background; 'variant' itself is unchanged. Caller holds the lock.
+	/// Find the separate sounds in the processed audio of 'variant' and add a clip of each: a new candidate variant of the same original whose recipe
+	/// is the recipe of 'variant' followed by a trim to that sound and a short fade-out (see <see cref="ClipSplitter"/>). The audio is rendered in
+	/// the background; 'variant' itself is unchanged. Caller holds the lock.
 	/// </summary>
 	private string SplitClips(string sound_id, Variant variant)
 	{
-		// The split reads the unprocessed original, so the variant needs one
+		// The split renders the variant's recipe from its original, so the variant needs one
 		if (variant.Source == null)
 			throw new InvalidOperationException("Import the original before splitting it.");
 
-		// Capture the inputs, and clear the previous result so the new one is not confused with it
+		// Capture the inputs, and clear the previous result so the new one is not confused with it.
+		// The clips use the captured recipe, because the clip times refer to the audio it produces.
 		var slot = SplitSlot(sound_id, variant.Id);
 		var origin = variant.Origin;
-		var record = CopyOf(OriginRecordOf(origin));
 		var source = variant.Source;
 		var variant_id = variant.Id;
+		var recipe = CopyOf(variant.Recipe);
+		var render = RenderJob(origin, source, recipe);
 		m_splits.Remove(slot);
 		QueueJob(slot, $"Split {sound_id} {variant_id} into clips", async cancel =>
 		{
-			// Read the original as 48 kHz float audio, fetching it again first if it is not kept locally
-			await Fetcher.EnsureAsync(origin, record, source, cancel);
-			var audio = await Ffmpeg.DecodeAsync(Sources.OriginalPath(source), cancel);
+			// Find the sounds in the processed audio, so trims, cuts and gain in the recipe are taken into account
+			var (_, path) = await render(cancel);
+			var audio = await Ffmpeg.DecodeAsync(path, cancel);
 			return ClipSplitter.Find(audio);
 		}, clips =>
 		{
-			// Add the clips at the end of the sound's variants; the source variant may have been removed while the original was read
+			// Add the clips at the end of the sound's variants; the source variant may have been removed while the audio was rendered
 			lock (m_lock)
 			{
 				var prep = PrepOf(sound_id);
@@ -707,11 +710,13 @@ public sealed partial class Workspace : IDisposable
 					return;
 				}
 
-				// Each clip trims the original to its sound, and fades out briefly in case its end is cut short by the next sound
+				// Each clip processes the original as the source variant does, trims the result to its sound, and fades out briefly in case its end
+				// is cut short by the next sound
 				var added = new List<string>(clips.Count);
 				foreach (var (start, end) in clips)
 				{
 					var clip = prep.AddVariant(origin, source, EVariantStatus.Candidate);
+					clip.Recipe.AddRange(CopyOf(recipe));
 					clip.Recipe.Add(new RecipeStep { Step = ERecipeStep.Trim, Start = Math.Round(start, 3), End = Math.Round(end, 3) });
 					clip.Recipe.Add(new RecipeStep { Step = ERecipeStep.FadeOut, Duration = Math.Round(Math.Min(SplitFadeOut, (end - start) / 2), 3), Curve = EFadeCurve.Sine });
 					added.Add(clip.Id);
@@ -728,6 +733,32 @@ public sealed partial class Workspace : IDisposable
 				m_splits[slot] = (null, error.Message);
 		});
 		return $"Splitting the {sound_id} {variant_id} original into clips.";
+	}
+
+	/// <summary>A deep copy of 'recipe', so the copy can be changed or read in the background without affecting the original.</summary>
+	private static List<RecipeStep> CopyOf(IReadOnlyList<RecipeStep> recipe)
+	{
+		return JsonSerializer.Deserialize<List<RecipeStep>>(AuthoringJson.ToCanonicalString(recipe), AuthoringJson.Options)!;
+	}
+
+	/// <summary>
+	/// A background job that renders 'recipe' from the original 'source' of 'origin', or finds the render in the cache. 'recipe' must not change
+	/// after this call. Caller holds the lock.
+	/// </summary>
+	private Func<CancellationToken, Task<(string key, string path)>> RenderJob(string origin, string source, List<RecipeStep> recipe)
+	{
+		// Capture the provenance now, because the registry may change while the job runs
+		var record = CopyOf(OriginRecordOf(origin));
+		var mixed = recipe.Where(x => !x.Bypass).SelectMany(x => x.Inputs ?? []).Where(x => x.Source != null).Select(x => (x.Origin, record: CopyOf(OriginRecordOf(x.Origin)), source: x.Source!)).ToList();
+		return async cancel =>
+		{
+			// Originals missing from the fetched folder are fetched again before rendering
+			await Fetcher.EnsureAsync(origin, record, source, cancel);
+			foreach (var input in mixed)
+				await Fetcher.EnsureAsync(input.Origin, input.record, input.source, cancel);
+
+			return await Cache.GetOrRenderAsync(source, recipe, cancel);
+		};
 	}
 
 	/// <summary>Assign 'origin' to 'sound_id' and describe its other uses. Caller holds the lock.</summary>
@@ -997,20 +1028,8 @@ public sealed partial class Workspace : IDisposable
 	{
 		// Copy the inputs so later edits cannot change a render in progress
 		var slot = RenderSlot(sound_id, variant.Id);
-		var source = variant.Source!;
-		var origin = variant.Origin;
-		var record = CopyOf(OriginRecordOf(origin));
-		var recipe = JsonSerializer.Deserialize<List<RecipeStep>>(AuthoringJson.ToCanonicalString(variant.Recipe), AuthoringJson.Options)!;
-		var mixed = recipe.Where(x => !x.Bypass).SelectMany(x => x.Inputs ?? []).Where(x => x.Source != null).Select(x => (x.Origin, record: CopyOf(OriginRecordOf(x.Origin)), source: x.Source!)).ToList();
-		QueueJob(slot, $"Render {sound_id} {variant.Id}", async cancel =>
-		{
-			// Originals missing from the fetched folder are fetched again before rendering
-			await Fetcher.EnsureAsync(origin, record, source, cancel);
-			foreach (var input in mixed)
-				await Fetcher.EnsureAsync(input.Origin, input.record, input.source, cancel);
-
-			return await Cache.GetOrRenderAsync(source, recipe, cancel);
-		}, result =>
+		var render = RenderJob(variant.Origin, variant.Source!, CopyOf(variant.Recipe));
+		QueueJob(slot, $"Render {sound_id} {variant.Id}", render, result =>
 		{
 			// The newest render replaces the previous one
 			lock (m_lock)

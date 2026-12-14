@@ -173,6 +173,8 @@
 	.decide { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 	.decide input.note { flex: 1 1 140px; width: auto; min-width: 120px; }
 	.decide select { flex: 0 1 auto; max-width: 180px; }
+	/* The render state always takes the same space, so the columns do not resize when it appears */
+	td.rec .prep { display: inline-block; width: 7.5em; margin-left: 6px; white-space: nowrap; vertical-align: middle; }
 	td.rec .vid { font-size: 11px; color: var(--muted); background: var(--raised); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
 	.seg.status button.on.s-accepted { background: var(--good-bg); border-color: var(--good); color: #a6e8bf; }
 	.seg.status button.on.s-candidate { background: var(--accent-bg); border-color: var(--accent); }
@@ -1435,7 +1437,7 @@ function render_row(v, index, count)
 	// The recording, with the state of its preparation
 	const td_name = document.createElement("td");
 	td_name.className = "rec";
-	const prep_state = v.render_pending ? ` <span class="muted">rendering...</span>` : v.render_error ? ` <span class="error" title="${esc(v.render_error)}">render failed</span>` : "";
+	const prep_state = `<span class="prep">${v.render_pending ? `<span class="muted">rendering...</span>` : v.render_error ? `<span class="error" title="${esc(v.render_error)}">render failed</span>` : ""}</span>`;
 	const reference = v.reference_master ? ` <span class="warn" title="The game plays ${esc(v.reference_master)} until the recipe is edited">reference master</span>` : "";
 	const unheard = v.status === "unheard" ? ` <span class="badge new">new</span>` : "";
 	td_name.innerHTML = `<span class="vid">${esc(v.id)}</span>${name_html(v.origin)}${unheard}${reference}${prep_state}`;
@@ -1559,7 +1561,7 @@ function render_recipe()
 	const split = button("\u2702 Split into clips", "", () => post({ action: "split_clips", id: edit.id, variant: v.id }));
 	split.disabled = !v.source || !!v.split?.pending;
 	split.title = !v.source ? "Import the original first."
-		: "Find the separate sounds in this variant's unprocessed original and add each as a new candidate clip, trimmed to 0.01 s before the sound and 0.5 s after it. Sounds less than 0.5 s apart stay in one clip. This variant is unchanged.";
+		: "Find the separate sounds in this variant's processed audio and add each as a new candidate clip, trimmed to 0.01 s before the sound and 0.5 s after it. Sounds less than 0.5 s apart stay in one clip. Each clip keeps this variant's whole recipe, then adds its own trim and fade-out. This variant is unchanged.";
 	bar.appendChild(split);
 	el.appendChild(bar);
 
