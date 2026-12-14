@@ -78,6 +78,8 @@
 	#status { flex: 1; display: flex; align-items: center; gap: 16px; min-width: 0; font-size: 12.5px; }
 	#status > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	#status #message { flex: 1; min-width: 0; text-align: right; }
+	#undoreject { flex: none; white-space: nowrap; }
+	#undoreject[hidden] { display: none; }
 	#fssetup { display: inline-flex; gap: 6px; align-items: center; }
 	#fssetup[hidden] { display: none; }
 	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
@@ -156,6 +158,27 @@
 	tr.section th button { margin-left: 10px; text-transform: none; letter-spacing: 0; font-weight: normal; }
 	#scatter { display: inline-flex; align-items: center; gap: 8px; margin-left: 4px; text-transform: none; letter-spacing: 0; font-weight: normal; }
 	#scatter input[type=range] { width: 140px; }
+
+	/* Split into clips dialog */
+	#splitdlg
+	{
+		background: var(--panel); color: var(--text); border: 1px solid var(--border2); border-radius: var(--radius); padding: 14px 16px;
+		width: min(960px, 92vw); box-shadow: 0 12px 40px #0008;
+	}
+	#splitdlg::backdrop { background: #0009; }
+	#splitdlg h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+	#sd_canvas { display: block; width: 100%; height: 220px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+	.sd_legend { display: flex; gap: 16px; font-size: 12px; margin: 6px 0 12px; align-items: center; }
+	.sd_legend .sw { display: inline-block; width: 16px; height: 0; border-top: 2px solid; margin-right: 5px; vertical-align: middle; }
+	.sd_legend .sw_thr { border-color: var(--warn); }
+	.sd_legend .sw_floor { border-color: var(--muted); border-top-style: dashed; }
+	.sd_legend .sw_range { border-color: var(--bad); border-top-style: dotted; }
+	#sd_status { margin-left: auto; }
+	.sd_grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; }
+	.sd_grid label { display: grid; grid-template-columns: 130px 1fr 64px; align-items: center; gap: 8px; }
+	.sd_grid label span { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+	.sd_buttons { display: flex; gap: 8px; margin-top: 14px; }
+	.sd_buttons .grow { flex: 1; }
 	tr.row.fired td { background: var(--good-bg); }
 	tr.cols th { font-size: 11px; color: #6c727b; font-weight: 500; padding-top: 0; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 	tr.row td { border-bottom: 1px solid var(--border); }
@@ -244,6 +267,7 @@
 		<span class="muted" id="pending"></span>
 		<span id="publish"></span>
 		<span id="message"></span>
+		<button id="undoreject" hidden>&#8630; Undo reject</button>
 	</div>
 	<button id="apply" hidden>Cook now</button>
 </header>
@@ -325,6 +349,28 @@
 	</section>
 	<section id="recipe" class="card" hidden></section>
 </main>
+<dialog id="splitdlg">
+	<h3>Split into clips <span class="muted" id="sd_name"></span></h3>
+	<canvas id="sd_canvas" title="The loudness of the processed audio. Shaded regions are the clips; click one to hear it. The solid line is the level a sound must exceed."></canvas>
+	<div class="sd_legend muted">
+		<span><i class="sw sw_thr"></i>sound threshold</span><span><i class="sw sw_floor"></i>background</span><span><i class="sw sw_range"></i>peak &minus; range</span>
+		<span id="sd_status"></span>
+	</div>
+	<div class="sd_grid">
+		<label title="How far above the background a sound must be. Lower it to find quieter sounds; raise it to ignore background noise.">Sensitivity margin<input type="range" id="sd_margin_db" min="0" max="40" step="0.5"><span></span></label>
+		<label title="Audio more than this far below the loudest sound is never a sound, however quiet the background is. Raise it to keep quiet sounds in a recording with loud ones.">Range<input type="range" id="sd_range_db" min="6" max="80" step="1"><span></span></label>
+		<label title="Sounds separated by less quiet than this stay in one clip. Lower it to separate sounds that follow each other closely.">Minimum gap<input type="range" id="sd_min_gap" min="0" max="2" step="0.01"><span></span></label>
+		<label title="Louder stretches shorter than this are treated as clicks and dropped.">Minimum sound<input type="range" id="sd_min_sound" min="0" max="0.5" step="0.01"><span></span></label>
+		<label title="The audio kept before each sound.">Lead-in<input type="range" id="sd_lead" min="0" max="0.2" step="0.005"><span></span></label>
+		<label title="The audio kept after each sound, unless the next clip starts first.">Tail<input type="range" id="sd_tail" min="0" max="2" step="0.01"><span></span></label>
+	</div>
+	<div class="row sd_buttons">
+		<button id="sd_reset" title="Restore the default settings">Reset defaults</button>
+		<span class="grow"></span>
+		<button id="sd_cancel">Cancel</button>
+		<button id="sd_split" class="primary"></button>
+	</div>
+</dialog>
 <footer id="player">
 	<button id="play" title="Play or stop the current sound (Space)">&#9654;</button>
 	<div class="np">
@@ -1486,6 +1532,16 @@ function render_row(v, index, count)
 	return tr;
 }
 
+// The import state the recipe editor was last drawn with
+var recipe_import_key = null;
+
+// A key that changes when a variant's original is imported, or when its import starts or fails
+function import_key(v)
+{
+	const o = state.origins[v.origin] ?? {};
+	return `${!!v.source}|${!!o.import_pending}|${o.import_error ?? ""}`;
+}
+
 // Draw the recipe editor. It is redrawn only for structural changes, so typing in a parameter keeps focus.
 function render_recipe()
 {
@@ -1493,6 +1549,7 @@ function render_recipe()
 	const v = edit && variant_of(edit.id, edit.variant);
 	el.hidden = !v;
 	el.innerHTML = "";
+	recipe_import_key = v ? import_key(v) : null;
 	if (!v)
 		return;
 
@@ -1557,11 +1614,11 @@ function render_recipe()
 		: "Add a separate recording of this variant's original, with its own empty recipe. Use a Trim step to choose its part of the original.";
 	bar.appendChild(clip);
 
-	// Splitting makes one trimmed clip per separate sound in the original, such as each hit in a series
-	const split = button("\u2702 Split into clips", "", () => post({ action: "split_clips", id: edit.id, variant: v.id }));
+	// Splitting makes one trimmed clip per separate sound in the original, such as each hit in a series. The dialog tunes how sounds are found.
+	const split = button("\u2702 Split into clips...", "", () => split_open(edit.id, v.id));
 	split.disabled = !v.source || !!v.split?.pending;
 	split.title = !v.source ? "Import the original first."
-		: "Find the separate sounds in this variant's processed audio and add each as a new candidate clip, trimmed to 0.01 s before the sound and 0.5 s after it. Sounds less than 0.5 s apart stay in one clip. Each clip keeps this variant's whole recipe, then adds its own trim and fade-out. This variant is unchanged.";
+		: "Find the separate sounds in this variant's processed audio and add each as a new candidate clip. A dialog previews the clips and lets you tune how sounds are found. Each clip keeps this variant's whole recipe, then adds its own trim and fade-out. This variant is unchanged.";
 	bar.appendChild(split);
 	el.appendChild(bar);
 
@@ -1570,7 +1627,22 @@ function render_recipe()
 	{
 		const p = document.createElement("p");
 		p.className = "warn note";
-		p.textContent = v.origin.startsWith("hand_made:") ? "Hand-made: import its file into the originals folder to edit a recipe." : "The original has not been imported yet. Accept the variant or use 'Import originals'.";
+		p.textContent = v.origin.startsWith("hand_made:") ? "Hand-made: import its file into the originals folder to edit a recipe." : "The original has not been imported yet. ";
+		if (!v.origin.startsWith("hand_made:"))
+		{
+			// Fetch just this variant's original so its recipe can be edited without accepting it. The button follows the server's import state.
+			const id = edit.id;
+			const o = state.origins[v.origin] ?? {};
+			const imp = button(o.import_pending ? "Importing..." : o.import_error ? "\u2B07 Retry import" : "\u2B07 Import original",
+				o.import_error ? `The last import failed: ${o.import_error}` : "Fetch this variant's original recording so its recipe can be edited. Its status is unchanged.", async () =>
+			{
+				imp.disabled = true;
+				imp.textContent = "Importing...";
+				await post({ action: "prepare", id, variant: v.id, import: true });
+			});
+			imp.disabled = !!o.import_pending;
+			p.appendChild(imp);
+		}
 		el.appendChild(p);
 	}
 
@@ -1794,6 +1866,13 @@ function update_recipe_state()
 	if (!el || !v)
 		return;
 
+	// Importing the original enables recipe editing, so redraw the editor when the import state changes
+	if (import_key(v) !== recipe_import_key)
+	{
+		render_recipe();
+		return update_recipe_state();
+	}
+
 	if (edit_timer !== null)
 		el.innerHTML = ` <span class="muted">editing...</span>`;
 	else if (v.render_pending)
@@ -1841,8 +1920,32 @@ function render()
 	render_player();
 	render_status();
 	render_find();
+	render_undo();
 	update_recipe_state();
 }
+
+// Offer to undo the newest rejection that can still be undone. Rejections can be undone until the tool is restarted.
+function render_undo()
+{
+	const b = document.getElementById("undoreject");
+	const u = state.undo;
+	b.hidden = !u;
+	if (u)
+		b.title = `Restore ${u.variant} of ${u.id} as ${u.status} (Ctrl+Z)`;
+}
+
+// Undo the newest rejection, and show the sound it belongs to so the restored variant is in view
+async function undo_reject()
+{
+	const u = state.undo;
+	if (!u)
+		return;
+
+	const s = await post({ action: "undo_reject", id: u.id, variant: u.variant });
+	if (!s.error && sel_id !== u.id)
+		select_id(u.id);
+}
+document.getElementById("undoreject").onclick = undo_reject;
 
 // Offer an AI search for new candidates for the selected sound. It needs the assistant and Freesound credentials, and shows how to enable whichever is missing.
 function render_find()
@@ -1991,10 +2094,278 @@ document.getElementById("sf_placement").onchange = update_form;
 document.getElementById("sf_save").onclick = save_form;
 document.getElementById("sf_delete").onclick = delete_form;
 document.getElementById("sf_cancel").onclick = () => select_id(sel_id);
+// The split dialog previews how its settings divide a variant's processed audio into clips, then splits the variant with them. Settings are remembered
+// between uses. A preview is requested after a short pause in slider movement, and a newer request cancels an older one.
+const SPLIT_DEFAULTS = { margin_db: 12, range_db: 40, min_gap: 0.5, min_sound: 0.02, lead: 0.01, tail: 0.5 };
+const SPLIT_SETTINGS_KEY = "audio_authoring.split_settings";
+const SPLIT_PREVIEW_DELAY_MS = 150;
+const split_dlg = { id: null, variant: null, preview: null, sent: null, error: null, timer: null, abort: null, voice: null };
+
+// The settings chosen with the sliders, by their server names
+function split_settings()
+{
+	// Each slider's ID is its setting name with a prefix
+	const s = {};
+	for (const k of Object.keys(SPLIT_DEFAULTS))
+		s[k] = Number(document.getElementById("sd_" + k).value);
+
+	return s;
+}
+
+// Set the sliders to 's', and show each value with the precision of its slider step
+function show_split_settings(s)
+{
+	// The value label follows its slider
+	for (const k of Object.keys(SPLIT_DEFAULTS))
+	{
+		const el = document.getElementById("sd_" + k);
+		if (s)
+			el.value = s[k] ?? SPLIT_DEFAULTS[k];
+
+		const decimals = (el.step.split(".")[1] ?? "").length;
+		el.nextElementSibling.textContent = Number(el.value).toFixed(decimals) + (k.endsWith("_db") ? " dB" : " s");
+	}
+}
+
+// Open the dialog for one variant with the remembered settings
+function split_open(id, variant_id)
+{
+	// Start without a preview, so an earlier variant's clips are never shown for this one
+	split_dlg.id = id;
+	split_dlg.variant = variant_id;
+	split_dlg.preview = null;
+	split_dlg.error = null;
+	document.getElementById("sd_name").textContent = `${id} \u00B7 ${variant_id}`;
+	show_split_settings({ ...SPLIT_DEFAULTS, ...JSON.parse(localStorage.getItem(SPLIT_SETTINGS_KEY) ?? "{}") });
+	document.getElementById("splitdlg").showModal();
+	draw_split();
+	split_request(0);
+}
+
+// Ask for a new preview after 'delay' ms, replacing any request that is still waiting. Splitting waits for it, so the split matches what is shown.
+function split_request(delay)
+{
+	document.getElementById("sd_split").disabled = true;
+	clearTimeout(split_dlg.timer);
+	split_dlg.timer = setTimeout(split_fetch, delay);
+}
+
+// Fetch the preview for the current settings. The first one may wait while the server renders the variant's recipe.
+async function split_fetch()
+{
+	// Cancel the previous request, whose settings are out of date
+	split_dlg.abort?.abort();
+	const abort = split_dlg.abort = new AbortController();
+	const sent = split_settings();
+	show_split_status(split_dlg.preview ? "Updating..." : "Rendering...", false);
+	try
+	{
+		// An error reply keeps the last preview visible, but disables splitting until a preview succeeds
+		const body = JSON.stringify({ id: split_dlg.id, variant: split_dlg.variant, settings: sent });
+		const r = await fetch("/api/split/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: abort.signal });
+		const p = await r.json();
+		if (abort !== split_dlg.abort)
+			return;
+
+		split_dlg.error = p.error ?? null;
+		if (!p.error)
+		{
+			split_dlg.preview = p;
+			split_dlg.sent = sent;
+		}
+	}
+	catch (e)
+	{
+		// A cancelled request is replaced by a newer one, which shows its own result
+		if (e.name === "AbortError")
+			return;
+
+		split_dlg.error = e.message;
+	}
+	draw_split();
+}
+
+// Show a status message next to the legend
+function show_split_status(text, is_error)
+{
+	const el = document.getElementById("sd_status");
+	el.textContent = text;
+	el.className = is_error ? "error" : "";
+}
+
+// Draw the preview: the loudness envelope, the levels that decide what is a sound, and the clips. Also update the status and the split button.
+function draw_split()
+{
+	// Size the canvas to its displayed size, for sharp lines on high-DPI screens
+	const canvas = document.getElementById("sd_canvas");
+	const dpr = window.devicePixelRatio || 1;
+	const w = canvas.clientWidth, h = canvas.clientHeight;
+	canvas.width = Math.round(w * dpr);
+	canvas.height = Math.round(h * dpr);
+	const g = canvas.getContext("2d");
+	g.scale(dpr, dpr);
+	g.clearRect(0, 0, w, h);
+
+	// The split button names how many clips it will add, and is only available with a current, successful preview
+	const p = split_dlg.preview;
+	const go = document.getElementById("sd_split");
+	const n = p?.clips.length ?? 0;
+	go.textContent = p ? `Split into ${n} clip${n === 1 ? "" : "s"}` : "Split";
+	go.disabled = !p || !n || !!split_dlg.error;
+	if (split_dlg.error)
+		show_split_status(split_dlg.error, true);
+	else if (p)
+		show_split_status(`${n} clip${n === 1 ? "" : "s"} \u00B7 ${p.seconds.toFixed(2)} s \u00B7 threshold ${p.threshold.toFixed(1)} dB`, false);
+
+	if (!p)
+		return;
+
+	// Map time across the width, and decibels from just above the peak to just below the lowest marked level
+	const range_line = p.peak - split_dlg.sent.range_db;
+	const top_db = p.peak + 3;
+	const bottom_db = Math.min(p.floor, range_line) - 6;
+	const x_of = t => t / p.seconds * w;
+	const y_of = db => Math.min(h, Math.max(0, (top_db - db) / (top_db - bottom_db) * h));
+
+	// Shade each clip and number it, so the clips can be matched to the sounds they hold
+	g.font = "11px Segoe UI, sans-serif";
+	p.clips.forEach(([s, e], i) =>
+	{
+		// Alternate shades so adjacent clips are distinct
+		const x0 = x_of(s), x1 = x_of(e);
+		g.fillStyle = i % 2 ? "#5b8def30" : "#5b8def48";
+		g.fillRect(x0, 0, x1 - x0, h);
+		g.fillStyle = "#5b8def";
+		g.fillRect(x0, 0, 1, h);
+		g.fillStyle = "#cfe0ff";
+		g.fillText(String(i + 1), x0 + 3, 12);
+	});
+
+	// The envelope, using the loudest window in each pixel column so short sounds stay visible however long the recording is
+	const per_px = p.levels.length / w;
+	g.beginPath();
+	g.moveTo(0, h);
+	for (let px = 0; px < w; ++px)
+	{
+		// The windows that fall in this column, always at least one
+		const beg = Math.floor(px * per_px);
+		const end = Math.max(beg + 1, Math.floor((px + 1) * per_px));
+		let top = -Infinity;
+		for (let i = beg; i < end && i < p.levels.length; ++i)
+			top = Math.max(top, p.levels[i]);
+
+		g.lineTo(px, y_of(top));
+	}
+	g.lineTo(w, h);
+	g.closePath();
+	g.fillStyle = "#8b919b40";
+	g.fill();
+	g.strokeStyle = "#c9ced6";
+	g.lineWidth = 1;
+	g.stroke();
+
+	// The levels: windows above the threshold hold sound, which is the higher of 'background + margin' and 'peak - range'
+	const level_line = (db, colour, dash) =>
+	{
+		// A full-width horizontal line at 'db'
+		g.beginPath();
+		g.setLineDash(dash);
+		g.strokeStyle = colour;
+		g.moveTo(0, y_of(db) + 0.5);
+		g.lineTo(w, y_of(db) + 0.5);
+		g.stroke();
+	};
+	level_line(p.floor, "#8b919b", [5, 4]);
+	level_line(range_line, "#e5675c", [2, 3]);
+	level_line(p.threshold, "#e5b04a", []);
+	g.setLineDash([]);
+}
+
+// Play the clip under a click on the preview, from the processed audio that was split
+async function split_audition(e)
+{
+	// The last clip that contains the click time, since clips are in time order and do not overlap
+	const p = split_dlg.preview;
+	if (!p)
+		return;
+
+	const t = e.offsetX / e.currentTarget.clientWidth * p.seconds;
+	const clip = p.clips.findLast(([s, end]) => s <= t && t < end);
+	if (!clip)
+		return;
+
+	// One audition at a time, and none over the main player
+	split_stop_voice();
+	stop();
+	const { buf } = await buffer_for(p.render_url);
+	await ctx.resume();
+	const voice = split_dlg.voice = ctx.createBufferSource();
+	voice.buffer = buf;
+	voice.connect(ctx.destination);
+	voice.start(0, clip[0], clip[1] - clip[0]);
+}
+
+// Stop the clip being auditioned, if any
+function split_stop_voice()
+{
+	split_dlg.voice?.stop();
+	split_dlg.voice = null;
+}
+
+// Wire up the dialog. Every slider change is remembered and previewed.
+for (const k of Object.keys(SPLIT_DEFAULTS))
+{
+	document.getElementById("sd_" + k).oninput = () =>
+	{
+		// Show the value at once; the preview follows after a pause
+		show_split_settings(null);
+		localStorage.setItem(SPLIT_SETTINGS_KEY, JSON.stringify(split_settings()));
+		split_request(SPLIT_PREVIEW_DELAY_MS);
+	};
+}
+document.getElementById("sd_reset").onclick = () =>
+{
+	// Forget the remembered settings, so later changes to the defaults apply
+	localStorage.removeItem(SPLIT_SETTINGS_KEY);
+	show_split_settings(SPLIT_DEFAULTS);
+	split_request(0);
+};
+document.getElementById("sd_cancel").onclick = () => document.getElementById("splitdlg").close();
+document.getElementById("sd_split").onclick = async () =>
+{
+	// Split with the settings of the preview shown; the button is disabled while a newer preview is pending
+	const { id, variant, sent } = split_dlg;
+	document.getElementById("splitdlg").close();
+	await post({ action: "split_clips", id, variant, settings: sent });
+};
+document.getElementById("sd_canvas").onclick = split_audition;
+document.getElementById("splitdlg").addEventListener("close", () =>
+{
+	// Stop any work for the closed dialog
+	clearTimeout(split_dlg.timer);
+	split_dlg.abort?.abort();
+	split_dlg.abort = null;
+	split_stop_voice();
+});
+window.addEventListener("resize", () =>
+{
+	// The canvas follows the dialog's width
+	if (document.getElementById("splitdlg").open)
+		draw_split();
+});
+
 document.addEventListener("keydown", e =>
 {
-	// Space plays or stops, except while typing
-	if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT")
+	// Ctrl+Z undoes the newest rejection, except while typing, where it undoes the typing
+	if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z" && e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA" && e.target.tagName !== "SELECT" && !document.getElementById("splitdlg").open)
+	{
+		e.preventDefault();
+		undo_reject();
+		return;
+	}
+
+	// Space plays or stops, except while typing or while a dialog is open
+	if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT" && !document.getElementById("splitdlg").open)
 	{
 		e.preventDefault();
 		if (source || waiting)

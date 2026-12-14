@@ -582,6 +582,30 @@ public sealed class TestAuthoring
 		Assert.Equal(ERecipeStep.LowPass, PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants[0].Recipe[0].Step);
 	}
 
+	/// <summary>Importing one candidate's original binds its source without accepting it.</summary>
+	[Test]
+	public void ImportOneCandidateOriginal()
+	{
+		// A project with one sound and one unheard Freesound candidate
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"Wind\",\"sounds\":[{BedSound("wind.test")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\",\"fetched\":\"fetched\",\"freesound\":{\"credentials\":\"freesound.json\"}}");
+		File.WriteAllText(Path.Combine(temp.Path, "origins.json"), "{\"schema\":1,\"origins\":{\"freesound:1\":{\"title\":\"Test wind\",\"user\":\"someone\",\"licence\":\"CC0\"}}}");
+		File.WriteAllText(Path.Combine(temp.Path, "freesound.json"), $"{{\"client_id\":\"id\",\"client_secret\":\"secret\",\"access_token\":\"token\",\"refresh_token\":\"refresh\",\"expires_at\":{DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600}}}");
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		gate.SetResult();
+		using var http = new System.Net.Http.HttpClient(new GatedFreesound(gate, WavFile.Encode(Sine(440, 0.5, 2))));
+		var workspace = new Workspace(AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json")), TestFfmpeg(), http);
+		workspace.Apply(new System.Text.Json.Nodes.JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:1" });
+
+		// Importing the one variant fetches and renders its original, and it stays unheard
+		workspace.Apply(new System.Text.Json.Nodes.JsonObject { ["action"] = "prepare", ["id"] = "wind.test", ["variant"] = "v1", ["import"] = true });
+		Assert.True(WaitFor(() => workspace.Snapshot()["preps"]!["wind.test"]![0]!["render_url"] != null, 30));
+		var variant = PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants[0];
+		Assert.True(variant.Source != null);
+		Assert.Equal(EVariantStatus.Unheard, variant.Status);
+	}
+
 	/// <summary>Clips are separate recordings of a variant's original, each trimmed and processed by its own recipe, and cook as separate sounds.</summary>
 	[Test]
 	public void AddClipCreatesSeparateRecordings()
@@ -675,7 +699,7 @@ public sealed class TestAuthoring
 			(3.5, 3.505, 0.5));
 
 		// The close hits are one clip; the quiet hit's tail stops at the next clip's lead; the click is dropped
-		var clips = ClipSplitter.Find(audio);
+		var clips = ClipSplitter.Find(audio, new ClipSplitSettings());
 		var expected = new[] { (0.49, 1.35), (1.99, 2.60), (2.60, 3.25) };
 		Assert.Equal(expected.Length, clips.Count);
 		for (int i = 0; i != expected.Length; ++i)
@@ -684,8 +708,14 @@ public sealed class TestAuthoring
 			Assert.True(Math.Abs(clips[i].end - expected[i].Item2) < 1e-6);
 		}
 
+		// A shorter minimum gap separates the close hits, and the first one's tail stops at the second one's lead
+		clips = ClipSplitter.Find(audio, new ClipSplitSettings { MinGap = 0.1 });
+		Assert.Equal(4, clips.Count);
+		Assert.True(Math.Abs(clips[0].end - 0.79) < 1e-6);
+		Assert.True(Math.Abs(clips[1].start - 0.79) < 1e-6);
+
 		// A recording without anything clearly louder than its background has no clips
-		Assert.Equal(0, ClipSplitter.Find(Bursts(1)).Count);
+		Assert.Equal(0, ClipSplitter.Find(Bursts(1), new ClipSplitSettings()).Count);
 	}
 
 	/// <summary>Splitting a variant's original adds a trimmed candidate clip per sound, and leaves the variant unchanged.</summary>
@@ -710,6 +740,11 @@ public sealed class TestAuthoring
 		prep.Save(config.PrepFolder);
 		using var http = new System.Net.Http.HttpClient();
 		using var workspace = new Workspace(config, ffmpeg, http);
+
+		// The preview uses the settings from the page: a minimum gap longer than the quiet between the hits makes them one clip
+		var preview = workspace.SplitPreviewAsync(new JsonObject { ["id"] = "a", ["variant"] = "v1", ["settings"] = new JsonObject { ["min_gap"] = 2.0 } }, CancellationToken.None).GetAwaiter().GetResult();
+		Assert.Equal(1, preview["clips"]!.AsArray().Count);
+		Assert.True(preview["levels"]!.AsArray().Count > 0);
 
 		// The split runs in the background, is pending as soon as it is requested, and reports how many clips it added
 		workspace.Apply(new JsonObject { ["action"] = "split_clips", ["id"] = "a", ["variant"] = "v1" });
@@ -812,8 +847,17 @@ public sealed class TestAuthoring
 		Assert.Equal("Me", record.User);
 		Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
 
-		// Rejecting the only use forgets the variant, the origin and the copied original
+		// Rejecting can be undone while the project is open, which restores the variant's status
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = variant.Id, ["status"] = "rejected" });
+		Assert.Equal(variant.Id, (string?)workspace.Snapshot()["undo"]?["variant"]);
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = variant.Id });
+		Assert.Equal(EVariantStatus.Unheard, PrepFile.Load(config.PrepFolder, "wind.test").Variants.Single().Status);
+		Assert.Null(workspace.Snapshot()["undo"]);
+
+		// A rejected only use is kept until the project is opened again, which forgets the variant, the origin and the copied original
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = variant.Id, ["status"] = "rejected" });
+		Assert.True(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
+		using var reopened = new Workspace(config, ffmpeg, http);
 		Assert.Equal(0, PrepFile.Load(config.PrepFolder, "wind.test").Variants.Count);
 		Assert.False(OriginsFile.Load(config.OriginsPath).Origins.ContainsKey(variant.Origin));
 		Assert.False(File.Exists(Path.Combine(config.OriginalsFolder, $"{record.Source}.json")));
@@ -1030,6 +1074,16 @@ public sealed class TestAuthoring
 		workspace.Apply(new JsonObject { ["action"] = "assign", ["id"] = "wind.test", ["origin"] = "freesound:2" });
 		workspace.Apply(new JsonObject { ["action"] = "note", ["id"] = "wind.test", ["variant"] = "v2", ["note"] = "too hissy" });
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "accepted" });
+
+		// Undoing the rejection of an accepted variant returns it to its runtime position
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v2", ["status"] = "accepted" });
+		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v1", ["status"] = "rejected" });
+		workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = "v1" });
+		var restored = PrepFile.Load(workspace.Config.PrepFolder, "wind.test").Variants;
+		Assert.Equal("v1", restored[0].Id);
+		Assert.Equal(EVariantStatus.Accepted, restored[0].Status);
+		Assert.Throws<InvalidOperationException>(() => workspace.Apply(new JsonObject { ["action"] = "undo_reject", ["id"] = "wind.test", ["variant"] = "v1" }));
+
 		workspace.Apply(new JsonObject { ["action"] = "status", ["id"] = "wind.test", ["variant"] = "v2", ["status"] = "rejected" });
 
 		// Run the search to completion, with search terms that repeat one of the assistant's queries
@@ -1349,7 +1403,7 @@ public sealed class TestAuthoring
 	public void GameActionsChangeTheGame()
 	{
 		// Catalog edits change what the game plays; notes, finalised flags, assignment and rendering only change the review
-		foreach (var action in new[] { "add_sound", "edit_sound", "delete_sound", "status", "move", "recipe" })
+		foreach (var action in new[] { "add_sound", "edit_sound", "delete_sound", "status", "undo_reject", "move", "recipe" })
 			Assert.True(Workspace.GameActions.Contains(action));
 
 		foreach (var action in new[] { "note", "finalised", "assign", "useful", "prepare", "add_freesound" })

@@ -29,6 +29,9 @@ public sealed partial class Workspace : IDisposable
 	/// <summary>The size and write time of a file, which change whenever the file is written.</summary>
 	private readonly record struct FileStamp(long Length, DateTime Modified);
 
+	/// <summary>A rejection made while the project is open: the variant's status before it was rejected, and its index in the variant list.</summary>
+	private sealed record Rejection(string SoundId, string VariantId, EVariantStatus Previous, int Index);
+
 	/// <summary>
 	/// A variant's working copy, opened in the external editor. 'Seen' is the stamp of the last version imported or written by the tool, and 'Candidate'
 	/// is the stamp found by the previous poll. A new version is imported once its stamp has stopped changing for one poll.
@@ -52,6 +55,8 @@ public sealed partial class Workspace : IDisposable
 	private readonly Dictionary<string, (string? notice, string? error)> m_finds = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, EditSession> m_edits = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, (string? notice, string? error)> m_splits = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, (double[] levels, double seconds)> m_levels = new(StringComparer.Ordinal);
+	private readonly List<Rejection> m_rejections = [];
 	private readonly CancellationTokenSource m_shutdown = new();
 	private Task? m_edit_poll;
 	private readonly OriginsFile m_origins;
@@ -75,6 +80,10 @@ public sealed partial class Workspace : IDisposable
 		// Render every recipe the game uses, so playback matches the game from the start. Renders already in the cache finish at once.
 		lock (m_lock)
 		{
+			// Rejections can only be undone while the project is open, so file-added recordings rejected in an earlier session are forgotten now
+			foreach (var origin in m_origins.Origins.Keys.ToList())
+				ForgetRejectedImport(origin);
+
 			foreach (var sound in m_catalog)
 			{
 				foreach (var variant in PrepOf(sound.Id).Variants.Where(x => x.Source != null && x.ReferenceMaster == null && x.Status != EVariantStatus.Rejected))
@@ -133,7 +142,7 @@ public sealed partial class Workspace : IDisposable
 	public static IReadOnlyList<string> LocalTypes { get; } = [".wav", ".mp3", ".flac", ".ogg", ".opus"];
 
 	/// <summary>The review actions that change what the project's game plays for the action's sound 'id'. Other actions only change the review state.</summary>
-	public static IReadOnlySet<string> GameActions { get; } = new HashSet<string>(["add_sound", "edit_sound", "delete_sound", "status", "move", "recipe"], StringComparer.Ordinal);
+	public static IReadOnlySet<string> GameActions { get; } = new HashSet<string>(["add_sound", "edit_sound", "delete_sound", "status", "undo_reject", "move", "recipe"], StringComparer.Ordinal);
 
 	/// <summary>The sound ID an action changes: the new ID of an added or edited sound, otherwise the action's 'id', or null when it names none.</summary>
 	public static string? SoundIdOf(JsonObject action)
@@ -222,6 +231,7 @@ public sealed partial class Workspace : IDisposable
 				["freesound"] = new JsonObject { ["configured"] = freesound.Configured, ["connected"] = freesound.Connected },
 				["assistant"] = new JsonObject { ["available"] = assistant.Available, ["description"] = assistant.Description },
 				["finds"] = finds,
+				["undo"] = UndoableRejection() is { } undo ? new JsonObject { ["id"] = undo.SoundId, ["variant"] = undo.VariantId, ["status"] = JsonSerializer.SerializeToNode(undo.Previous, AuthoringJson.Options) } : null,
 				["editor"] = new JsonObject
 				{
 					["available"] = Config.Editor != null,
@@ -311,7 +321,7 @@ public sealed partial class Workspace : IDisposable
 				case "split_clips":
 				{
 					var (prep, variant) = VariantOf(action);
-					return SplitClips(prep.Id, variant);
+					return SplitClips(prep.Id, variant, SplitSettingsOf(action));
 				}
 				case "find_candidates":
 				{
@@ -365,14 +375,36 @@ public sealed partial class Workspace : IDisposable
 						var last_accepted = prep.Variants.FindLastIndex(x => x.Status == EVariantStatus.Accepted);
 						prep.Variants.Insert(last_accepted + 1, variant);
 					}
+
+					// Remember what a rejection replaced, so it can be undone. Rejected file-added recordings are only forgotten when the project is next opened.
+					if (status == EVariantStatus.Rejected && variant.Status != EVariantStatus.Rejected)
+						m_rejections.Add(new Rejection(prep.Id, variant.Id, variant.Status, prep.Variants.IndexOf(variant)));
+
 					variant.Status = status;
 					prep.Save(Config.PrepFolder);
 					if (status == EVariantStatus.Accepted)
 						Prepare(prep.Id, variant);
-					else if (status == EVariantStatus.Rejected)
-						ForgetRejectedImport(variant.Origin);
 
 					return null;
+				}
+				case "undo_reject":
+				{
+					// Restore the variant's earlier status and its place in the list, which is its runtime position if it was accepted
+					var (prep, variant) = VariantOf(action);
+					var index = m_rejections.FindLastIndex(x => x.SoundId == prep.Id && x.VariantId == variant.Id);
+					if (index < 0 || variant.Status != EVariantStatus.Rejected)
+						throw new InvalidOperationException($"The rejection of {variant.Id} for {prep.Id} cannot be undone.");
+
+					var rejection = m_rejections[index];
+					m_rejections.RemoveAt(index);
+					prep.Variants.Remove(variant);
+					prep.Variants.Insert(Math.Min(rejection.Index, prep.Variants.Count), variant);
+					variant.Status = rejection.Previous;
+					prep.Save(Config.PrepFolder);
+					if (variant.Status == EVariantStatus.Accepted)
+						Prepare(prep.Id, variant);
+
+					return $"Restored {variant.Id} of {prep.Id}.";
 				}
 				case "move":
 				{
@@ -423,10 +455,18 @@ public sealed partial class Workspace : IDisposable
 				}
 				case "prepare":
 				{
-					// Import or render every variant of a sound that has been accepted or is under review
+					// Import or render one named variant, or every variant of a sound that has been accepted or is under review
+					var import = action["import"]?.GetValue<bool>() == true;
+					if (action["variant"] != null)
+					{
+						var (one_prep, one) = VariantOf(action);
+						Prepare(one_prep.Id, one, import: import || one.Status == EVariantStatus.Accepted);
+						return null;
+					}
+
 					var prep = PrepOf(Text(action, "id"));
 					foreach (var variant in prep.Variants.Where(x => x.Status != EVariantStatus.Rejected))
-						Prepare(prep.Id, variant, import: variant.Status == EVariantStatus.Accepted || action["import"]?.GetValue<bool>() == true);
+						Prepare(prep.Id, variant, import: variant.Status == EVariantStatus.Accepted || import);
 
 					return null;
 				}
@@ -542,6 +582,22 @@ public sealed partial class Workspace : IDisposable
 			}
 			return sound_id != null ? Assign(sound_id, origin) : $"Added '{file_name}' to the unassigned recordings.";
 		}
+	}
+
+	/// <summary>
+	/// The newest rejection that can still be undone: its variant still exists and is still rejected. Rejections that something else has since
+	/// changed are skipped. Caller holds the lock.
+	/// </summary>
+	private Rejection? UndoableRejection()
+	{
+		// Search from the newest, because undo restores rejections in reverse order
+		for (var i = m_rejections.Count; i-- != 0;)
+		{
+			var rejection = m_rejections[i];
+			if (m_catalog.Any(x => x.Id == rejection.SoundId) && PrepOf(rejection.SoundId).Find(rejection.VariantId)?.Status == EVariantStatus.Rejected)
+				return rejection;
+		}
+		return null;
 	}
 
 	/// <summary>
@@ -668,11 +724,11 @@ public sealed partial class Workspace : IDisposable
 	}
 
 	/// <summary>
-	/// Find the separate sounds in the processed audio of 'variant' and add a clip of each: a new candidate variant of the same original whose recipe
-	/// is the recipe of 'variant' followed by a trim to that sound and a short fade-out (see <see cref="ClipSplitter"/>). The audio is rendered in
-	/// the background; 'variant' itself is unchanged. Caller holds the lock.
+	/// Find the separate sounds in the processed audio of 'variant' with 'settings' and add a clip of each: a new candidate variant of the same original
+	/// whose recipe is the recipe of 'variant' followed by a trim to that sound and a short fade-out (see <see cref="ClipSplitter"/>). The audio is
+	/// rendered in the background; 'variant' itself is unchanged. Caller holds the lock.
 	/// </summary>
-	private string SplitClips(string sound_id, Variant variant)
+	private string SplitClips(string sound_id, Variant variant, ClipSplitSettings settings)
 	{
 		// The split renders the variant's recipe from its original, so the variant needs one
 		if (variant.Source == null)
@@ -690,9 +746,9 @@ public sealed partial class Workspace : IDisposable
 		QueueJob(slot, $"Split {sound_id} {variant_id} into clips", async cancel =>
 		{
 			// Find the sounds in the processed audio, so trims, cuts and gain in the recipe are taken into account
-			var (_, path) = await render(cancel);
-			var audio = await Ffmpeg.DecodeAsync(path, cancel);
-			return ClipSplitter.Find(audio);
+			var (key, path) = await render(cancel);
+			var (levels, seconds) = await LevelsOf(key, path, cancel);
+			return ClipSplitter.Find(levels, seconds, settings).Clips;
 		}, clips =>
 		{
 			// Add the clips at the end of the sound's variants; the source variant may have been removed while the audio was rendered
@@ -733,6 +789,79 @@ public sealed partial class Workspace : IDisposable
 				m_splits[slot] = (null, error.Message);
 		});
 		return $"Splitting the {sound_id} {variant_id} original into clips.";
+	}
+
+	/// <summary>
+	/// Preview how 'request' would split the processed audio of a variant into clips, without changing anything. 'request' names the sound ('id'),
+	/// the variant ('variant') and optional 'settings' (see <see cref="ClipSplitSettings"/>). The reply holds the 'render_url' of the processed audio,
+	/// its length in 'seconds', the loudness in decibels of each 'window' in 'levels', the 'peak', 'floor' and 'threshold' levels, and the start and
+	/// end of each of the 'clips'. Throws <see cref="InvalidOperationException"/> when the variant cannot be split.
+	/// </summary>
+	public async Task<JsonObject> SplitPreviewAsync(JsonObject request, CancellationToken cancel)
+	{
+		// Capture the render of the variant's current recipe while the variant cannot change
+		var settings = SplitSettingsOf(request);
+		Func<CancellationToken, Task<(string key, string path)>> render;
+		lock (m_lock)
+		{
+			var (_, variant) = VariantOf(request);
+			if (variant.Source == null)
+				throw new InvalidOperationException("Import the original before splitting it.");
+
+			render = RenderJob(variant.Origin, variant.Source, CopyOf(variant.Recipe));
+		}
+
+		// Find the clips as the split would. Levels are rounded because the preview only draws them.
+		var (key, path) = await render(cancel);
+		var (levels, seconds) = await LevelsOf(key, path, cancel);
+		var split = ClipSplitter.Find(levels, seconds, settings);
+		return new JsonObject
+		{
+			["render_url"] = $"/render/{key}.wav",
+			["seconds"] = seconds,
+			["window"] = ClipSplitter.Window,
+			["levels"] = new JsonArray(levels.Select(x => (JsonNode)Math.Round(Math.Max(x, -200), 1)).ToArray()),
+			["peak"] = Math.Round(split.Peak, 1),
+			["floor"] = Math.Round(split.Floor, 1),
+			["threshold"] = Math.Round(split.Threshold, 1),
+			["clips"] = new JsonArray(split.Clips.Select(x => (JsonNode)new JsonArray(Math.Round(x.start, 3), Math.Round(x.end, 3))).ToArray()),
+		};
+	}
+
+	/// <summary>The split settings in the optional 'settings' property of 'action', or the defaults. Throws when a setting is invalid.</summary>
+	private static ClipSplitSettings SplitSettingsOf(JsonObject action)
+	{
+		// The settings come from the page, so they are checked here
+		var settings = action["settings"] is JsonObject node ? node.Deserialize<ClipSplitSettings>(AuthoringJson.Options)! : new ClipSplitSettings();
+		settings.Validate();
+		return settings;
+	}
+
+	/// <summary>
+	/// The window levels (see <see cref="ClipSplitter.Levels"/>) and length in seconds of the rendered audio at 'path' with render key 'key'.
+	/// Levels are kept for the most recent renders, so moving a preview slider does not decode the audio again.
+	/// </summary>
+	private async Task<(double[] levels, double seconds)> LevelsOf(string key, string path, CancellationToken cancel)
+	{
+		// A render key names fixed audio, so cached levels never go stale
+		lock (m_lock)
+		{
+			if (m_levels.TryGetValue(key, out var cached))
+				return cached;
+		}
+
+		// Decode outside the lock; a concurrent decode of the same audio just stores the same result
+		var audio = await Ffmpeg.DecodeAsync(path, cancel);
+		var entry = (ClipSplitter.Levels(audio), audio.Seconds);
+		lock (m_lock)
+		{
+			// Keep only a few entries, since each one is only needed while its variant is being split
+			if (m_levels.Count >= 8)
+				m_levels.Clear();
+
+			m_levels[key] = entry;
+		}
+		return entry;
 	}
 
 	/// <summary>A deep copy of 'recipe', so the copy can be changed or read in the background without affecting the original.</summary>
