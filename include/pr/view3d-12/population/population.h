@@ -319,7 +319,7 @@ namespace pr::rdr12
 			D3DPtr<ID3D12Resource> m_res; // The upload buffer.
 			std::byte* m_mem;             // The persistent CPU mapping of 'm_res'. The CPU only writes it.
 			int64_t m_capacity;           // The size of 'm_res': one small-upload page, or a power of two for a large upload.
-			D3DPtr<ID3D12Fence> m_fence;  // The fence of the last flush that recorded work reading this page. Null while the page is free.
+			D3DPtr<ID3D12Fence> m_fence;  // The fence of the flush that recorded the work reading this page. Null while the page is free.
 			uint64_t m_sync_point;        // The value of 'm_fence' after which the GPU no longer reads this page.
 			int64_t m_freed_at;           // The flush count when the page became free. Used to retire idle pages.
 		};
@@ -342,9 +342,8 @@ namespace pr::rdr12
 		std::vector<Proxy> m_proxies;                // One per list. Sized once, so instance addresses are stable.
 		std::unordered_map<uint64_t, ViewScratch> m_views; // Classification scratch, keyed by consuming view.
 		std::vector<PendingWork> m_pending;          // Uploads and producer dispatches recorded by the next 'Flush', in submission order.
-		UploadPage m_stage = {};                     // The active small-upload page, or a null resource. Appended to; a reserved range is not written again until the page is recycled.
+		UploadPage m_stage = {};                     // The active small-upload page that pending work reads, or a null resource. Appended to until the next flush seals it.
 		int64_t m_stage_used = 0;                    // The bytes of 'm_stage' already reserved.
-		bool m_stage_unflushed = false;              // True if pending work reads 'm_stage'.
 		std::vector<UploadPage> m_pages_unflushed;   // Full small pages and large pages that pending work reads.
 		std::vector<UploadPage> m_pages_in_flight;   // Pages that recorded commands read until their sync point.
 		std::vector<UploadPage> m_pages_free;        // Pages ready for reuse, the most recently freed last.
@@ -439,7 +438,7 @@ namespace pr::rdr12
 		// Return a free upload page of exactly 'capacity' bytes, creating one if none is free. Callers hold 'm_mutex' or have exclusive access.
 		UploadPage AcquireUploadPage(int64_t capacity);
 
-		// Mark the staging pages as read by work that executes with the next sync point on 'gsync', free the pages that the GPU has finished
+		// Seal the active staging page, mark the staging pages as read by work that executes with the next sync point on 'gsync', free the pages that the GPU has finished
 		// reading, and destroy free pages that have been idle for a long time. Callers hold 'm_mutex'.
 		void RecycleUploadPages(GpuSync const& gsync);
 

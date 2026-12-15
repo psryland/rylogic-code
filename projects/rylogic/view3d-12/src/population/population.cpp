@@ -903,7 +903,7 @@ namespace pr::rdr12
 		std::memcpy(mem, data.data(), data.size());
 	}
 
-	// Reserve write-only bytes in an immutable queue entry. The active small page is appended to, never rewound, until it is recycled.
+	// Reserve write-only bytes in an immutable queue entry. The active small page is appended to, never rewound, until the next flush seals it.
 	std::byte* Population::Stage(PendingWork work, int64_t size, int alignment)
 	{
 		// Pack ordinary uploads into pages of the minimum committed buffer granularity.
@@ -920,17 +920,14 @@ namespace pr::rdr12
 		}
 		else
 		{
-			// Start a new active page when the upload does not fit. A full page that pending work still reads waits for the next flush to tag it;
-			// otherwise it already carries the tag of the last flush that read it.
+			// Start a new active page when the upload does not fit. The full page is read by pending work, so it waits for the next flush to tag it.
 			ofs = PadTo<int64_t>(m_stage_used, alignment);
 			if (m_stage.m_res == nullptr || size > page_size - ofs)
 			{
 				if (m_stage.m_res != nullptr)
-					(m_stage_unflushed ? m_pages_unflushed : m_pages_in_flight).push_back(std::move(m_stage));
+					m_pages_unflushed.push_back(std::move(m_stage));
 
 				m_stage = AcquireUploadPage(page_size);
-				m_stage_used = 0;
-				m_stage_unflushed = false;
 				ofs = 0;
 			}
 
@@ -938,7 +935,6 @@ namespace pr::rdr12
 			mem = m_stage.m_mem;
 			work.m_src = m_stage.m_res;
 			m_stage_used = ofs + size;
-			m_stage_unflushed = true;
 		}
 
 		// Reserve the immutable range before returning writable bytes; no window, speculative fence value or managed pointer is stored.
@@ -977,15 +973,23 @@ namespace pr::rdr12
 		};
 	}
 
-	// Tag the staging pages with the next sync point of 'gsync', free the pages that the GPU has finished reading, and retire idle free pages.
+	// Seal the active page, tag the staging pages with the next sync point of 'gsync', free the pages that the GPU has finished reading, and retire idle free pages.
 	void Population::RecycleUploadPages(GpuSync const& gsync)
 	{
 		// Free pages that stay unused for this many flushes are destroyed, so a burst of uploads does not keep its memory forever.
 		constexpr int64_t IdleFlushLimit = 300;
 
+		// Seal the active page, so later uploads go to a new page. Each page is tagged once, by the only flush that reads it. Re-tagging a page
+		// with a later flush would drop this flush's dependency, because flushes for different windows may submit in a different order than they record.
+		if (m_stage.m_res != nullptr)
+		{
+			m_pages_unflushed.push_back(std::move(m_stage));
+			m_stage = {};
+			m_stage_used = 0;
+		}
+
 		// The commands recorded by this flush execute before the next sync point is added to 'gsync', so that sync point marks when the GPU has
-		// finished reading these pages. A page may be re-tagged on a different window's fence. That is safe because every window submits to the
-		// same graphics queue in order, so a later sync point on any fence completes after all earlier work on the queue.
+		// finished reading these pages.
 		auto sync_point = gsync.NextSyncPoint();
 		for (auto& page : m_pages_unflushed)
 		{
@@ -994,12 +998,6 @@ namespace pr::rdr12
 			m_pages_in_flight.push_back(std::move(page));
 		}
 		m_pages_unflushed.clear();
-		if (m_stage_unflushed)
-		{
-			m_stage.m_fence = gsync.m_fence;
-			m_stage.m_sync_point = sync_point;
-			m_stage_unflushed = false;
-		}
 		++m_flush_count;
 
 		// Free the in-flight pages that the GPU has finished reading. Neighbouring pages usually share a fence, so its completed value is read

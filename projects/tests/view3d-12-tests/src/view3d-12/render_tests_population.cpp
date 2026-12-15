@@ -108,6 +108,89 @@ namespace render_tests
 		fixture.CheckDebugLayer();
 	}
 
+	// Bytes read by one timeline's recorded but unsubmitted flush must survive another timeline's later flushes completing on the GPU.
+	void PopulationDelayedSubmission()
+	{
+		// Native objects only, so every container is allocated and freed by this executable's heap (see 'RayCastLifetimeNativeTests').
+		namespace rdr = pr::rdr12;
+		namespace gpu = pr::compute;
+		auto settings = rdr::RdrSettings(GetModuleHandleW(nullptr)).DebugLayer(true, false, false).DefaultAdapter();
+		auto renderer = rdr::Renderer(settings);
+		auto info = Microsoft::WRL::ComPtr<ID3D12InfoQueue>{};
+		pr::Check(renderer.d3d()->QueryInterface(IID_PPV_ARGS(info.GetAddressOf())));
+		info->ClearStoredMessages();
+		{
+			// Two timelines on the renderer's graphics queue, as used by two windows that share one population.
+			auto gsync_a = gpu::GpuSync(renderer.d3d());
+			auto gsync_b = gpu::GpuSync(renderer.d3d());
+			auto pool_a = gpu::GfxCmdAllocPool(gsync_a);
+			auto pool_b = gpu::GfxCmdAllocPool(gsync_b);
+			auto heap = gpu::GpuDescriptorHeap<D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV>(16, gsync_a);
+
+			// A one-slot population with a payload large enough that a few payload updates fill and replace small upload pages.
+			auto prototypes = std::vector<rdr::PopulationPrototypePtr>{};
+			{
+				auto factory = rdr::ResourceFactory(renderer);
+				auto lod = rdr::PopulationLod{ .m_model = rdr::ModelGenerator::Box(factory, 1.0f), .m_material = {}, .m_min_size = 0, .m_transition = 0 };
+				factory.FlushToGpu(rdr::EGpuFlush::Block);
+				prototypes.push_back(rdr::PopulationPrototypePtr(new rdr::PopulationPrototype({ &lod, 1 }, 0, {}, {}), true));
+			}
+			auto pop = rdr::PopulationPtr(new rdr::Population(renderer, prototypes, 1, 1, 40000, rdr::ESortGroup::Default), true);
+			auto instance = rdr::PopulationInstance{};
+			instance.o2w[0] = pr::v4(1, 0, 0, 3);
+			instance.o2w[1] = pr::v4(0, 1, 0, 5);
+			instance.o2w[2] = pr::v4(0, 0, 1, 7);
+			instance.tint = pr::Colour32Green;
+			pop->UpdateInstances(0, { &instance, 1 });
+
+			// Record timeline A's flush of the instance upload, then read back the instance buffer, but hold back the submission.
+			auto readback = Microsoft::WRL::ComPtr<ID3D12Resource>{};
+			{
+				auto heap_props = D3D12_HEAP_PROPERTIES{ .Type = D3D12_HEAP_TYPE_READBACK };
+				auto desc = D3D12_RESOURCE_DESC{ .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = sizeof(rdr::PopulationInstance), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = { 1, 0 }, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+				pr::Check(renderer.d3d()->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(readback.GetAddressOf())));
+			}
+			auto cmd_a = gpu::GfxCmdList(renderer.d3d(), pool_a.Get(), nullptr, "PopulationDelayedSubmissionA", 0xFF00FF00);
+			pop->Flush(cmd_a, heap, gsync_a);
+			{
+				gpu::BarrierBatch barriers(cmd_a);
+				barriers.Transition(pop->m_instances.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+				barriers.Commit();
+			}
+			cmd_a.CopyBufferRegion(readback.Get(), 0, pop->m_instances.get(), 0, sizeof(rdr::PopulationInstance));
+
+			// Overwrite the payload through timeline B, completing each flush, so any page that B's sync points alone protect is freed and reused.
+			auto payload = std::vector<uint8_t>(40000, 0);
+			for (auto i = 0; i != 4; ++i)
+			{
+				pop->UpdatePayload(0, payload);
+				auto cmd_b = gpu::GfxCmdList(renderer.d3d(), pool_b.Get(), nullptr, "PopulationDelayedSubmissionB", 0xFF0000FF);
+				pop->Flush(cmd_b, heap, gsync_b);
+				Require(SUCCEEDED(cmd_b.Close()), "Timeline B command list failed to close");
+				renderer.ExecuteGfxCommandLists({ cmd_b });
+				cmd_b.SyncPoint(gsync_b.AddSyncPoint(renderer.GfxQueue()));
+				gsync_b.Wait();
+			}
+			pop->UpdatePayload(0, payload);
+
+			// Submit timeline A's held-back work. Its copy must still read the staged instance, not the zeroed payload.
+			Require(SUCCEEDED(cmd_a.Close()), "Timeline A command list failed to close");
+			renderer.ExecuteGfxCommandLists({ cmd_a });
+			cmd_a.SyncPoint(gsync_a.AddSyncPoint(renderer.GfxQueue()));
+			gsync_a.Wait();
+			{
+				auto range = D3D12_RANGE{ 0, sizeof(rdr::PopulationInstance) };
+				void* mapped = nullptr;
+				pr::Check(readback->Map(0, &range, &mapped));
+				auto same = std::memcmp(mapped, &instance, sizeof(instance)) == 0;
+				auto none = D3D12_RANGE{};
+				readback->Unmap(0, &none);
+				Require(same, "Timeline A's delayed copy read an upload page that timeline B recycled");
+			}
+		}
+		CheckLifetimeDebug(*info.Get());
+	}
+
 	// A failed transform does not prevent independent time and placement changes; omitted fields retain their old values.
 	void ObjectPresentationBatch()
 	{
@@ -1213,6 +1296,11 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::PopulationMultiPrototypeTests(1);
 		render_tests::PopulationMultiPrototypeTests(4);
+	}
+	PRUnitTest(View3d12_PopulationDelayedSubmission, Extended | Serial)
+	{
+		// Interleave two timelines' flushes and submissions on the shared upload pages.
+		render_tests::PopulationDelayedSubmission();
 	}
 	PRUnitTest(View3d12_PopulationReference, Extended | Serial)
 	{
