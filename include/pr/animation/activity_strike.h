@@ -452,8 +452,8 @@ namespace pr::animation
 				// The elbow points down and out to the hand's side, turning with the chest
 				target.pole = Normalise(Rotate(carry.rot, v4(hand.side * 0.5f, 0, -1, 0)));
 
-				// A hand holding a tool closes onto its handle, and a bare hand makes a fist
-				if (hand.tool)
+				// A hand holding a tool with a handle radius closes onto its handle. A bare hand, or a tool without a radius, makes a fist.
+				if (hand.tool && hand.tool->wrap > 0)
 					output.wrap[hand.limb->chain] = hand.tool->wrap;
 				else
 					output.curl[hand.limb->chain] = GripCurl;

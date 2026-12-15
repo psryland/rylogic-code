@@ -98,16 +98,18 @@ def Frames(armature_obj: bpy.types.Object, params: Any) -> StrikeFrames:
 		shoulders.append(joints[0])
 		reaches.append(sum((joints[i + 1] - joints[i]).length for i in range(len(joints) - 1)))
 
-	# The body frame is on the shoulders' centre. The strike frame faces it from the target, or from where the blow lands without one.
+	# The body frame is on the shoulders' centre. The strike frame faces it from the target, or from where the blow lands without one. Only a lone
+	# hand holds the tool, so a two-hand blow lands at the wrists, as in 'Strikes::PlanBlow'.
 	strike = armature.rylogic_rig.strike
 	shoulder = sum(shoulders, Vector()) / len(shoulders)
 	reach = sum(reaches) / len(reaches)
 	point = strike.target.matrix_world.to_translation() if strike.target is not None else None
 	radius = strike.target_radius if point is not None else 0.0
+	tool_length = strike.tool_length if len(sides) == 1 else 0.0
 	return StrikeFrames(
 		hands=params.hands,
 		body=strike_path.BodyFrame(tuple(shoulder)),
-		strike=strike_path.StrikeFrame(tuple(point) if point is not None else None, radius, tuple(shoulder), reach, strike.tool_length),
+		strike=strike_path.StrikeFrame(tuple(point) if point is not None else None, radius, tuple(shoulder), reach, tool_length),
 		shoulder=shoulder,
 		reach=reach,
 		target_point=point,
@@ -150,9 +152,8 @@ def CaptureKey(armature_obj: bpy.types.Object) -> int:
 	frames = Frames(armature_obj, params)
 	key = strike_path.CaptureKey(strike.time, strike.frame, ObjectPose(strike.head), frames.hands, frames.body, frames.strike)
 
-	# Replace a key at the same time, so that a key can be refined by capturing it again, and keep the keys in time order
-	keys = [k for k in ReadKeys(params) if abs(k.time - key.time) >= KEY_TIME_TOLERANCE]
-	keys = strike_path.SortKeys([*keys, key])
+	# Replace the nearest key in time, so that capturing again refines a key, and keep the keys in time order
+	keys = strike_path.InsertKey(ReadKeys(params), key, KEY_TIME_TOLERANCE)
 	WriteKeys(params, keys)
 	index = next(i for i, k in enumerate(keys) if k is key)
 	params.active_keys = index
@@ -180,8 +181,9 @@ def SnapHead(armature_obj: bpy.types.Object) -> None:
 		raise ValueError("Set the strike's Tool Head object first")
 
 	keys = ReadKeys(params)
-	if len(keys) < 2:
-		raise ValueError("The strike needs at least two keys")
+	errors = strike_path.KeyOrderErrors(keys)
+	if errors:
+		raise ValueError(f"The strike's keys cannot form a path: {errors[0]}")
 
 	SetObjectPose(strike.head, PathPose(Frames(armature_obj, params), keys, strike.time))
 
@@ -194,7 +196,8 @@ def AddHead(context: bpy.types.Context, armature_obj: bpy.types.Object) -> bpy.t
 	head.empty_display_size = 0.1
 	context.collection.objects.link(head)
 	armature_obj.data.rylogic_rig.strike.head = head
-	if ActiveStrike(armature_obj) is not None and len(ActiveStrike(armature_obj).keys) >= 2:
+	params = ActiveStrike(armature_obj)
+	if params is not None and not strike_path.KeyOrderErrors(ReadKeys(params)):
 		SnapHead(armature_obj)
 
 	return head
@@ -219,9 +222,13 @@ def AddTarget(context: bpy.types.Context, armature_obj: bpy.types.Object) -> bpy
 
 def DrawLines(armature_obj: bpy.types.Object, add: Any) -> None:
 	"""Add the overlay lines of the armature's active strike by calling add(colour_name, width_name, points). Draws nothing if it cannot be evaluated."""
-	# Only a strike with a valid rig and at least two keys has a path
+	# Only a strike with a valid rig and keys that form a path has one. Keys being edited may be out of order for a while.
 	params = ActiveStrike(armature_obj)
-	if params is None or len(params.keys) < 2:
+	if params is None:
+		return
+
+	keys = ReadKeys(params)
+	if strike_path.KeyOrderErrors(keys):
 		return
 	try:
 		frames = Frames(armature_obj, params)
@@ -229,7 +236,6 @@ def DrawLines(armature_obj: bpy.types.Object, add: Any) -> None:
 		return
 
 	# The path as a closed loop
-	keys = ReadKeys(params)
 	poses = KeyPoses(frames, keys)
 	path = [Vector(strike_path.SamplePath(keys, poses, i / PATH_SAMPLES)[0]) for i in range(PATH_SAMPLES)]
 	add("PATH", "NORMAL", [p for i in range(PATH_SAMPLES) for p in (path[i], path[(i + 1) % PATH_SAMPLES])])

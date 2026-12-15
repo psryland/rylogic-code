@@ -81,3 +81,44 @@ def test_path_passes_through_the_keys():
 	# Before the first key the head is on the segment that wraps from the last key, so the path is continuous at the loop
 	before, after = strike_path.SamplePath(keys, poses, 0.0), strike_path.SamplePath(keys, poses, 0.999)
 	assert math.dist(before[0], after[0]) < 0.01
+
+
+def _Keys(*times_frames):
+	"""Return keys at the given (time, frame) pairs, at the origin with no rotation."""
+	return [strike_path.Key(time=t, frame=f, pos=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)) for t, f in times_frames]
+
+
+def test_validate_keys_accepts_ordered_keys_with_a_contact_key():
+	"""Increasing times with a strike-frame key at the contact time are valid."""
+	keys = _Keys((0.0, "body"), (0.45, "body"), (0.6, "strike"), (0.8, "body"))
+	assert strike_path.ValidateKeys(keys, 0.6) == []
+
+
+def test_validate_keys_rejects_out_of_order_keys():
+	"""Keys out of time order, which would give the path a segment with no duration, are reported for the preview and the export."""
+	keys = _Keys((0.0, "body"), (0.45, "body"), (0.8, "body"), (0.6, "strike"), (0.8, "body"))
+	assert strike_path.KeyOrderErrors(keys)
+	assert strike_path.ValidateKeys(keys, 0.6)
+
+
+def test_validate_keys_needs_a_strike_key_at_contact():
+	"""A missing contact key, or one in the body frame or away from the contact time, is reported."""
+	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.6, "body")), 0.6)
+	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.61, "strike")), 0.6)
+	assert strike_path.KeyOrderErrors(_Keys((0.0, "body"), (0.61, "strike"))) == []
+
+
+def test_insert_key_replaces_the_nearest_key_at_its_time():
+	"""Capturing near a key replaces only the nearest one, and keeps its time, so the contact key stays at the contact time."""
+	keys = _Keys((0.0, "body"), (0.598, "body"), (0.6, "strike"), (0.8, "body"))
+	captured = strike_path.Key(time=0.6015, frame="strike", pos=(1.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0))
+	result = strike_path.InsertKey(keys, captured, 0.005)
+	assert [k.time for k in result] == [0.0, 0.598, 0.6, 0.8]
+	assert result[2] is captured and result[1].frame == "body"
+	assert strike_path.ValidateKeys(result, 0.6) == []
+
+
+def test_insert_key_adds_a_key_away_from_others():
+	"""A capture away from every key adds a key in time order."""
+	result = strike_path.InsertKey(_Keys((0.0, "body"), (0.6, "strike")), strike_path.Key(time=0.3, frame="body", pos=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)), 0.005)
+	assert [k.time for k in result] == [0.0, 0.3, 0.6]

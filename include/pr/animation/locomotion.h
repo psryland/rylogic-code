@@ -4603,13 +4603,15 @@ namespace pr::animation::tests
 			return outside;
 			};
 
-			// The tool's handle stops the fingers on its skin, which the fist's fixed curl does not find
+			// The tool's handle stops the fingers on its skin, which the fist's fixed curl does not find. A tool without a handle radius makes the fist.
 			auto fist = measure(std::nullopt);
 			auto held = measure(Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()), .wrap = wrap });
+			auto bare = measure(Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()) });
 			for (int i = 0; i != 2; ++i)
 			{
 			PR_EXPECT(held[i] > -2e-3f && held[i] < 0.01f);
 			PR_EXPECT(std::abs(fist[i] - held[i]) > 0.01f);
+			PR_EXPECT(std::abs(fist[i] - bare[i]) < 0.01f);
 			}
 		}
 		PRUnitTestMethod(StrikeToolFollowsKeys, Quick)

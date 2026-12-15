@@ -23,6 +23,9 @@ IDENTITY: Quat = (1.0, 0.0, 0.0, 0.0)
 DEFAULT_AHEAD = 0.75
 DEFAULT_DROP = 0.3
 
+# The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
+CONTACT_KEY_TOLERANCE = 1e-4
+
 
 @dataclass
 class Key:
@@ -125,6 +128,45 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 def SortKeys(keys: list[Key]) -> list[Key]:
 	"""Return the keys in time order, as the runtime requires."""
 	return sorted(keys, key=lambda k: k.time)
+
+
+def InsertKey(keys: list[Key], key: Key, tolerance: float) -> list[Key]:
+	"""Return 'keys' in time order with 'key' added. 'key' replaces the key nearest in time within 'tolerance', and takes that key's time.
+
+	'key' keeps the time of the key it replaces so that a key, such as the one at the contact time, does not move when it is captured again.
+	"""
+	# Find the nearest key within the tolerance; only that key is replaced
+	match = min((k for k in keys if abs(k.time - key.time) < tolerance), key=lambda k: abs(k.time - key.time), default=None)
+	if match is not None:
+		key.time = match.time
+		keys = [k for k in keys if k is not match]
+
+	return SortKeys([*keys, key])
+
+
+def KeyOrderErrors(keys: list[Key]) -> list[str]:
+	"""Check the rules that 'SamplePath' needs: at least two keys, with times in [0,1) that increase. Returns a description of each problem."""
+	# Equal or decreasing times make a segment with no duration
+	errors: list[str] = []
+	if len(keys) < 2:
+		errors.append("needs at least two keys")
+	for k, key in enumerate(keys):
+		if not 0 <= key.time < 1:
+			errors.append(f"key {k + 1} needs a time in [0, 1)")
+		if k != 0 and not key.time > keys[k - 1].time:
+			errors.append(f"key {k + 1} needs a time later than the key before it")
+
+	return errors
+
+
+def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
+	"""Check the keys against the rules of 'Strikes::Validate', for a strike whose blow lands at 'contact'. Returns a description of each problem."""
+	# The order rules, and a key in the strike frame at the contact time
+	errors = KeyOrderErrors(keys)
+	if not any(key.frame == "strike" and abs(key.time - contact) < CONTACT_KEY_TOLERANCE for key in keys):
+		errors.append(f"needs a key in the strike frame at the contact time ({contact:g})")
+
+	return errors
 
 
 def Compose(a: Pose, b: Pose) -> Pose:
