@@ -668,11 +668,25 @@ namespace pr::physics
 		auto const& cfg = m_config;
 		auto integrator = std::async(std::launch::async, [&] { return GpuIntegratorPtr(new GpuIntegrator(gpu, cfg)); });
 		auto sleep_manager = std::async(std::launch::async, [&] { return GpuSleepManagerPtr(new GpuSleepManager(gpu, cfg)); });
-		auto sort_and_sweep = std::async(std::launch::async, [&] { return GpuSortAndSweepPtr(new GpuSortAndSweep(gpu, cfg, shader_cache)); });
-		auto collision_detector = std::async(std::launch::async, [&] { return GpuCollisionDetectorPtr(new GpuCollisionDetector(gpu, cfg)); });
-		auto resolvers = std::async(std::launch::async, [&]
+		// The broadphase and the resolvers build the same sorter pipelines. Build them once first, so both tasks load them from the shader cache instead
+		// of compiling them twice at the same time. Each task waits on its own copy of the shared future, because a shared future object is not thread-safe.
+		auto sorter_ready = std::async(std::launch::async, [&]
 		{
-			// The selective resolver reuses the main resolver's cached pipelines.
+			// Without a shader cache nothing is shared, so prewarming would only add work
+			if (shader_cache != nullptr)
+				ContactSorter(gpu.m_gpu, ContactSorter::TuningParams{}, shader_cache);
+		}).share();
+		auto sort_and_sweep = std::async(std::launch::async, [&, sorter_ready]
+		{
+			// Wait for the shared sorter pipelines
+			sorter_ready.get();
+			return GpuSortAndSweepPtr(new GpuSortAndSweep(gpu, cfg, shader_cache));
+		});
+		auto collision_detector = std::async(std::launch::async, [&] { return GpuCollisionDetectorPtr(new GpuCollisionDetector(gpu, cfg)); });
+		auto resolvers = std::async(std::launch::async, [&, sorter_ready]
+		{
+			// The resolvers use the shared sorter pipelines, and the selective resolver reuses the main resolver's cached pipelines
+			sorter_ready.get();
 			auto main = GpuResolverPtr(new GpuResolver(gpu, cfg, shader_cache));
 			auto selective = GpuResolverPtr(new GpuResolver(gpu, cfg, shader_cache));
 			return std::pair{ std::move(main), std::move(selective) };
