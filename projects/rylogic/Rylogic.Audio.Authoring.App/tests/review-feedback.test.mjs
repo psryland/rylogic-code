@@ -195,3 +195,54 @@ for (const input of ["source", "recipe"])
 		assert.equal(button.disabled, false);
 	});
 }
+
+// A minimal DOM element with enough behaviour for the sound list.
+function FakeElement(document, tag)
+{
+	return {
+		tag, children: [], dataset: {}, attributes: {}, parent: null, html: "",
+		get innerHTML() { return this.html; },
+		set innerHTML(value) { this.html = value; this.children = []; },
+		setAttribute(name, value) { this.attributes[name] = value; },
+		appendChild(child) { child.parent = this; this.children.push(child); return child; },
+		insertAdjacentHTML() {},
+		focus() { document.activeElement = this; },
+		contains(node) { for (; node; node = node.parent) if (node === this) return true; return false; },
+	};
+}
+
+test("sound list sections toggle from a focusable disclosure button that keeps focus and Space across redraws", () =>
+{
+	// Two sections, one collapsed, in a fake document
+	const document = { activeElement: null };
+	const list = FakeElement(document, "div"), filter = { value: "" };
+	document.getElementById = id => id === "ids" ? list : filter;
+	document.createElement = tag => FakeElement(document, tag);
+	const saved = [];
+	const context = Context(["render_ids", "toggle_section"], {
+		document, state: { ids: [{ id: "a", section: "Birds" }, { id: "b", section: "Wind" }] }, collapsed_sections: new Set(["Wind"]),
+		localStorage: { setItem: (_, value) => saved.push(value) }, sel_id: null, POOL: "pool",
+		pool_origins: () => ({ open: [], not_useful: [] }), variants_of: () => [], esc: x => x, select_id() {},
+	});
+	const disclosure = section => list.children.find(x => x.tag === "h3" && x.children[0].dataset.section === section).children[0];
+
+	// Each heading holds a button that reports its expanded state
+	context.render_ids();
+	assert.equal(disclosure("Birds").tag, "button");
+	assert.equal(disclosure("Birds").type, "button");
+	assert.equal(disclosure("Birds").attributes["aria-expanded"], "true");
+	assert.equal(disclosure("Wind").attributes["aria-expanded"], "false");
+
+	// Space on the button stays away from the document's playback shortcut, other keys still bubble
+	let stopped = 0;
+	disclosure("Wind").onkeydown({ code: "Space", stopPropagation: () => ++stopped });
+	disclosure("Wind").onkeydown({ code: "Enter", stopPropagation: () => ++stopped });
+	assert.equal(stopped, 1);
+
+	// Activating the focused button expands the section and gives focus to the redrawn button
+	disclosure("Wind").focus();
+	disclosure("Wind").onclick();
+	assert.equal(disclosure("Wind").attributes["aria-expanded"], "true");
+	assert.equal(document.activeElement, disclosure("Wind"));
+	assert.deepEqual(saved, ["[]"]);
+});
