@@ -13,6 +13,7 @@
 ConstantBuffer<View3DForwardFrame> g_frame : register(VIEW3D_FORWARD_FRAME_REGISTER);
 ConstantBuffer<View3DElementIndex> g_element : register(VIEW3D_FORWARD_ELEMENT_INDEX_REGISTER);
 StructuredBuffer<View3DForwardElement> g_elements : register(VIEW3D_FORWARD_ELEMENTS_REGISTER);
+StructuredBuffer<Light> g_lights : register(VIEW3D_FORWARD_LIGHTS_REGISTER);
 static const View3DForwardElement g_nugget = g_elements[g_element.index];
 
 // The particle system's records buffer, one ParticleSpriteRecord per instance.
@@ -22,7 +23,7 @@ ByteAddressBuffer g_records : register(VIEW3D_PROCEDURAL_BUFFER0_REGISTER);
 ByteAddressBuffer g_instances : register(VIEW3D_INDIRECT_INSTANCES_REGISTER);
 
 // Generate one vertex of the sprite drawn by 'instance_id'. 'vertex_id' is the logical vertex: 0-7 on the rim, 8 at the centre.
-View3DForwardVertexOut Main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
+View3DForwardVertexOut Generate(uint vertex_id, uint instance_id)
 {
 	// Read the record.
 	uint offset = View3DIndirectInstance(g_instances, instance_id) * 32;
@@ -78,5 +79,21 @@ View3DForwardVertexOut Main(uint vertex_id : SV_VertexID, uint instance_id : SV_
 	output.ws_vert.xyz = mid_ws + offset_cs.x * g_frame.cam.c2w[0].xyz + offset_cs.y * g_frame.cam.c2w[1].xyz;
 	output.ws_norm = float4(g_frame.cam.c2w[2].xyz, 0.0f);
 	output.ss_vert = mul(output.ws_vert, g_frame.cam.w2s);
+	return output;
+}
+
+// Entry point for self-lit sprites, whose colour is drawn as it is.
+View3DForwardVertexOut Main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
+{
+	// The generated vertex is final.
+	return Generate(vertex_id, instance_id);
+}
+
+// Entry point for lit sprites, whose colour is scaled by the scene light at each vertex, so they darken at night and brighten near lights.
+View3DForwardVertexOut MainLit(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
+{
+	// Light the generated vertex's colour without changing its transparency.
+	View3DForwardVertexOut output = Generate(vertex_id, instance_id);
+	output.diff.rgb = saturate(output.diff.rgb * View3DProceduralVertexLight(g_lights, g_frame, output.ws_vert));
 	return output;
 }

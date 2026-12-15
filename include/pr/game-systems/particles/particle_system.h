@@ -29,8 +29,9 @@ namespace pr::game_systems::particles
 		// The simulation shaders of the stock sprite type. The data is static.
 		static pr::view3d::ParticleSimShaders SpriteSimShaders();
 
-		// The drawing shaders of the stock sprite batch. The data is static.
-		static pr::view3d::ParticleDrawShaders SpriteDrawShaders();
+		// The drawing shaders of the stock sprite batch. Lit sprites scale their colour by the scene light at their vertices, as for a surface facing each light,
+		// without shadows (see View3DProceduralVertexLight). Unlit sprites draw their colour as it is, which suits glowing effects. The data is static.
+		static pr::view3d::ParticleDrawShaders SpriteDrawShaders(bool lit);
 
 		// The shaders, outputs and vertex stride of the stock mesh batch (see particle_mesh.hlsli). The meshes are shaded as matte surfaces. The caller supplies the mesh: its
 		// ParticleMeshVertex array as 'm_vertex_data', its triangle list as 'm_indices', and their counts. The data is static.
@@ -43,8 +44,9 @@ namespace pr::game_systems::particles
 		// sprite batch (see AtlasSpriteDrawShaders). The data is static.
 		static pr::view3d::ParticleSimShaders AtlasSpriteSimShaders();
 
-		// The drawing shaders of a batch of stock atlas sprite records. The batch needs a texture: the atlas of cells. The data is static.
-		static pr::view3d::ParticleDrawShaders AtlasSpriteDrawShaders();
+		// The drawing shaders of a batch of stock atlas sprite records. The batch needs a texture: the atlas of cells. 'lit' is as for SpriteDrawShaders.
+		// The data is static.
+		static pr::view3d::ParticleDrawShaders AtlasSpriteDrawShaders(bool lit);
 
 		// The simulation shaders of the stock debris type (see particle_debris.hlsli). It draws with the stock mesh batch. The data is static.
 		static pr::view3d::ParticleSimShaders DebrisSimShaders();

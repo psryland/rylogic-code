@@ -128,7 +128,7 @@ namespace pr::rdr12::shaders
 			.UAV(EReg::AlphaDepth, 1)
 			.UAV(EReg::AlphaRtAttrs, 1)
 			.SRV(EReg::SkyTexture, 4)
-			.SRV(EReg::Lights, D3D12_SHADER_VISIBILITY_PIXEL)
+			.SRV(EReg::Lights, D3D12_SHADER_VISIBILITY_ALL)
 			.SRV(EReg::ShadowViews, D3D12_SHADER_VISIBILITY_PIXEL)
 			.SRV(EReg::ProceduralBuffer0, D3D12_SHADER_VISIBILITY_ALL)
 			.SRV(EReg::ProceduralBuffer1, D3D12_SHADER_VISIBILITY_ALL)

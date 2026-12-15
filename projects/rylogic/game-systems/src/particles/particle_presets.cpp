@@ -426,13 +426,13 @@ namespace pr::game_systems::particles
 			return texels;
 		}
 
-		// A preset of the stepped sprite type, drawn by the stock sprite batch.
-		ParticlePreset SteppedSprite(ParticleSpriteConstants const& constants, ParticleSteppedSpriteEmitter const& params, EParticleBlend blend, float rate, int burst)
+		// A preset of the stepped sprite type, drawn by the stock sprite batch. 'lit' is as for ParticleSystem::SpriteDrawShaders.
+		ParticlePreset SteppedSprite(ParticleSpriteConstants const& constants, ParticleSteppedSpriteEmitter const& params, EParticleBlend blend, float rate, int burst, bool lit)
 		{
 			// 'constants' and 'params' are static, so the pointers stay valid.
 			return ParticlePreset{
 				.m_sim = ParticleSystem::SteppedSpriteSimShaders(),
-				.m_draw = ParticleSystem::SpriteDrawShaders(),
+				.m_draw = ParticleSystem::SpriteDrawShaders(lit),
 				.m_blend = blend,
 				.m_record_stride = sizeof(ParticleSpriteRecord),
 				.m_state_stride = sizeof(ParticleSteppedSpriteState),
@@ -497,7 +497,7 @@ namespace pr::game_systems::particles
 					.gravity = 0.0f,
 					.die_on_contact = 0,
 				};
-				return SteppedSprite(constants, params, EParticleBlend::Weighted, 60.0f, 0);
+				return SteppedSprite(constants, params, EParticleBlend::Weighted, 60.0f, 0, false);
 			}
 			case EParticlePreset::Sparks:
 			{
@@ -522,7 +522,7 @@ namespace pr::game_systems::particles
 					.gravity = 1.0f,
 					.die_on_contact = 0,
 				};
-				return SteppedSprite(constants, params, EParticleBlend::Sorted, 30.0f, 80);
+				return SteppedSprite(constants, params, EParticleBlend::Sorted, 30.0f, 80, false);
 			}
 			case EParticlePreset::Smoke:
 			{
@@ -549,7 +549,7 @@ namespace pr::game_systems::particles
 					.gravity = 0.0f,
 					.die_on_contact = 0,
 				};
-				auto smoke = SteppedSprite(constants, params, EParticleBlend::Weighted, 8.0f, 0);
+				auto smoke = SteppedSprite(constants, params, EParticleBlend::Weighted, 8.0f, 0, true);
 				auto const& texels = SmokePuffTexels();
 				smoke.m_texels = texels.data();
 				smoke.m_texture_size = SmokePuffTextureSize;
@@ -585,7 +585,7 @@ namespace pr::game_systems::particles
 					.swirl = 1.5f,
 					.variety = 0.6f,
 				};
-				auto dust = SteppedSprite(constants, params, EParticleBlend::Weighted, 0.0f, 400);
+				auto dust = SteppedSprite(constants, params, EParticleBlend::Weighted, 0.0f, 400, true);
 				auto const& texels = SmokePuffTexels();
 				dust.m_texels = texels.data();
 				dust.m_texture_size = SmokePuffTextureSize;
@@ -614,7 +614,7 @@ namespace pr::game_systems::particles
 					.gravity = 1.0f,
 					.die_on_contact = 1,
 				};
-				return SteppedSprite(constants, params, EParticleBlend::Weighted, 1000.0f, 0);
+				return SteppedSprite(constants, params, EParticleBlend::Weighted, 1000.0f, 0, false);
 			}
 			case EParticlePreset::Snow:
 			{
@@ -639,7 +639,7 @@ namespace pr::game_systems::particles
 					.gravity = 1.0f,
 					.die_on_contact = 1,
 				};
-				return SteppedSprite(constants, params, EParticleBlend::Weighted, 400.0f, 0);
+				return SteppedSprite(constants, params, EParticleBlend::Weighted, 400.0f, 0, false);
 			}
 			case EParticlePreset::Leaves:
 			{
@@ -785,7 +785,7 @@ namespace pr::game_systems::particles
 				};
 				return ParticlePreset{
 					.m_sim = ParticleSystem::SpraySimShaders(),
-					.m_draw = ParticleSystem::SpriteDrawShaders(),
+					.m_draw = ParticleSystem::SpriteDrawShaders(false),
 					.m_blend = EParticleBlend::Weighted,
 					.m_record_stride = sizeof(ParticleSpriteRecord),
 					.m_state_stride = sizeof(ParticleSteppedSpriteState),

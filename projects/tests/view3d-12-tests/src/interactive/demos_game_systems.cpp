@@ -140,7 +140,7 @@ namespace view3d_test
 
 				auto sim = api::ParticleSimShaders{};
 				auto draw = api::ParticleDrawShaders{};
-				if (!View3D_ParticleSpriteShaders(&sim, &draw))
+				if (!View3D_ParticleSpriteShaders(FALSE, &sim, &draw))
 					throw std::runtime_error("Particle sprite shaders unavailable");
 
 				// Weighted transparency blends overlapping soft sprites, such as smoke, smoothly in any order. The K-buffer keeps only the nearest layers.
@@ -502,7 +502,7 @@ namespace view3d_test
 				using namespace pr::game_systems::particles;
 				auto sim = api::ParticleSimShaders{};
 				auto draw = api::ParticleDrawShaders{};
-				if (!View3D_ParticleSteppedSpriteShaders(&sim, &draw))
+				if (!View3D_ParticleSteppedSpriteShaders(FALSE, &sim, &draw))
 					throw std::runtime_error("Particle stepped sprite shaders unavailable");
 
 				auto constants = ParticleSpriteConstants{};

@@ -3493,7 +3493,7 @@ VIEW3D_API void __stdcall View3D_ParticleSystemDestroy(view3d::ParticleSystem sy
 	}
 	CatchAndReport(View3D_ParticleSystemDestroy, , );
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3502,7 +3502,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(view3d::ParticleSimShader
 			throw std::invalid_argument("Particle sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::SpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleSpriteShaders, , FALSE);
@@ -3627,7 +3627,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleStats(view3d::ParticleSystem system, in
 	}
 	CatchAndReport(View3D_ParticleStats, , FALSE);
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3636,12 +3636,12 @@ VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(view3d::ParticleSi
 			throw std::invalid_argument("Particle stepped sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::SteppedSpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleSteppedSpriteShaders, , FALSE);
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3650,7 +3650,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(view3d::ParticleSimS
 			throw std::invalid_argument("Particle atlas sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::AtlasSpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::AtlasSpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::AtlasSpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleAtlasSpriteShaders, , FALSE);
