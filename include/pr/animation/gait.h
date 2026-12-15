@@ -785,11 +785,11 @@ namespace pr::animation::tests
 			PR_EXPECT(list.size() == 4 && list[1].hand == ESide::Left && list[1].kind == EPunchKind::Hook && list[2].duration == 0.7f && list[3].kind == EPunchKind::BodyJab);
 			auto const* strikes = dynamic_cast<Strikes const*>(read.activities[1].activity.get());
 			PR_EXPECT(read.activities[1].name == "chop" && strikes != nullptr);
-			PR_EXPECT(strikes->swing().hands == EStrikeHands::Left && strikes->swing().duration == 1.0f && strikes->swing().cock == StrikeSwing{}.cock);
+			PR_EXPECT(strikes->swing().hands == EStrikeHands::Left && strikes->swing().duration == 1.0f && strikes->swing().keys.size() == StrikeSwing{}.keys.size() && strikes->swing().keys[3].frame == EStrikeFrame::Strike);
 
 			// A strike's phases must be in order
 			auto shuffled = gait;
-			shuffled.activities[1].activity = std::make_shared<Strikes const>(StrikeSwing{ .hands = EStrikeHands::Left, .contact = 0.3f });
+			shuffled.activities[1].activity = std::make_shared<Strikes const>(StrikeSwing{ .hands = EStrikeHands::Left, .windup = 0.65f });
 			PR_EXPECT(Validate(shuffled, rig).size() == 1);
 
 			// A right hand has no arm in the test rig, the posture must be a family, and names must be unique

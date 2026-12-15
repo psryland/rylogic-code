@@ -76,6 +76,18 @@ cycles. Under Locomotion > Activities, add an activity, choose its type, and set
 The editor below shows the parameters of the chosen type, e.g. the sequence of punches for a 'punches' activity. The types and their parameters are
 owned by the runtime (see 'pr/animation/activities.h'); 'activity_types.json' is a copy of their description, from which the editors are built.
 
+A 'strike' activity (chopping, mining, hammering, and later weapon blows) moves the head of the held tool along a path of keys, and the arms reach for
+the tool with IK. Each key is a tool-head pose at a time through the cycle, measured in the 'body' frame on the striking shoulder or the 'strike' frame
+on the target's surface, facing the shoulder. Keys near the blow use the strike frame so that the blow follows the target wherever it is. The Strike
+Path section, under Activities when the active activity is a strike, authors the keys (see 'strike_tool.py'):
+	1. Press 'Add Tool Head' to create an Arrows empty for the head of the tool: -Y is the striking face and +Z runs along the handle. Parent a tool
+	   mesh to it to see the tool. Optionally press 'Add Target' for an empty at the centre of what is struck, and set its radius.
+	2. Set the time and the frame, pose the head, and press 'Capture Key'. Capturing at a key's time replaces it. The keys are kept in time order,
+	   and 'Go to Key' puts the head back at the selected key's pose.
+	3. The overlay draws the path that the runtime follows. Move the target near and far to check the blow, and scrub the time, or turn on 'Use
+	   Timeline' and play the scene's frame range as one cycle, to watch the head follow the path.
+Keys are authored for the left hand; a right-handed strike mirrors them, so the head is captured for the strike's own hands.
+
 A ragdoll replaces the animated character with linked rigid capsules when it goes limp, e.g. when it dies. Under Skeleton > Ragdoll, select the
 'link' bones (e.g. hips, chest, head and the limb bones) and press 'Generate Ragdoll Capsules'. Each link bone gets a capsule object, 'RAG_<bone>',
 parented to the bone in the chosen physics collection. A capsule also covers the bones that continue its bone end-to-end up to the next link, and its
@@ -93,7 +105,7 @@ Scripted use, e.g. from an asset exporter:
 bl_info = {
 	"name": "Rylogic Procedural Animation",
 	"author": "Paul Ryland",
-	"version": (2, 3, 0),
+	"version": (2, 4, 0),
 	"blender": (4, 2, 0),
 	"description": "Author and export rig and gait descriptions for the Rylogic procedural animation system",
 	"location": "Properties > Armature > Rylogic Rig (including Movement Cycles), and Properties > Bone > Rylogic Rig Joint",
@@ -106,12 +118,12 @@ import bpy
 # Dependencies come before the modules that import names from them.
 if "operators" in locals():
 	import importlib
-	for _name in ("activity_types", "limits", "rig_desc", "props", "gait_desc", "gait_template", "validate", "pin", "ragdoll", "operators", "ui", "draw"):
+	for _name in ("activity_types", "limits", "rig_desc", "strike_path", "strike_tool", "props", "gait_desc", "gait_template", "validate", "pin", "ragdoll", "operators", "ui", "draw"):
 		# A module added since the last load has not been imported yet, and is imported below
 		if _name in locals():
 			importlib.reload(locals()[_name])
 
-from . import draw, operators, pin, props, ui
+from . import draw, operators, pin, props, strike_tool, ui
 from .gait_desc import BuildGaitDesc, ValidateGaitDesc, WriteGaitDesc
 from .operators import WriteGait, WriteRig
 from .ragdoll import GenerateRagdoll
@@ -126,6 +138,7 @@ def register() -> None:
 	# The overlay needs a viewport, so it is skipped when Blender runs without a user interface
 	props.Register()
 	pin.Register()
+	strike_tool.Register()
 	operators.Register()
 	ui.Register()
 	if not bpy.app.background:
@@ -137,5 +150,6 @@ def unregister() -> None:
 	draw.Unregister()
 	ui.Unregister()
 	operators.Unregister()
+	strike_tool.Unregister()
 	pin.Unregister()
 	props.Unregister()

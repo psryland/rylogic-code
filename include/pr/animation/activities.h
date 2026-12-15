@@ -15,7 +15,10 @@
 //  { "name": "...", "kind": "int", "min": <number>, "max": <number>, "default": <number> }
 //  { "name": "...", "kind": "bool", "default": true | false }
 //  { "name": "...", "kind": "enum", "items": ["...", ...], "default": "..." }
-//  { "name": "...", "kind": "list", "min_items": <number>, "fields": [ <param>... ] }   // A list of objects, each with the given fields
+//  { "name": "...", "kind": "list", "min_items": <number>, "fields": [ <param>... ], "default": [ {...}, ... ] }  // A list of objects, each with
+//                                                                                                               // the given fields. "default" is optional;
+//                                                                                                               // without it a new list has 'min_items' items
+//                                                                                                               // of field defaults.
 // Each parameter appears in the activity's "params" object under its name.
 #pragma once
 #include "pr/animation/forward.h"
