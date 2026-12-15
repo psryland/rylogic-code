@@ -2,34 +2,49 @@
 // Procedural animation - the strike activity
 //  Copyright (c) Rylogic Ltd 2026
 //*****************************************************************************
-// A "strike" activity loops one swinging blow, such as an overhead chop with an axe or a two-fisted hammer blow. Each cycle has four phases:
-//  - Wind-up: the arm swings up and back from its ready position, bending at the elbow, and the torso turns and leans back.
-//  - Strike: the arm swings forward and down, speeding up all the way, and the torso leans and turns into the blow. The tool point (the axe
-//    head, or the fist without a tool) reaches the strike target at the "contact" mark.
-//  - Follow-through: the arm carries on past the contact a little, while the body stays leaned into the blow.
-//  - Recovery: the arm and torso return to the ready position, where the next cycle starts.
-// The arm and the held tool swing as one rigid piece about the shoulder, in a plane through the shoulder and the contact point. The feet stay
-// planted, with the foot opposite the striking hand a little forward. The hips sink during the wind-up and sink further into the blow. To reach a
-// low target, the torso leans (stoops) further forward at contact until the wrist is within the arm's reach. The striking hands clench. The free
-// hand of a one-hand strike moves with the chest and balances the blow: it swings forward during the wind-up and back into the strike.
+// A "strike" activity loops one swinging blow, such as an overhead chop with an axe or a two-fisted hammer blow. The path of the tool head (the
+// axe head, or the fist without a tool) is keyed: each key gives the head's position and orientation at one moment of the cycle, and the head
+// moves smoothly through the keys. The arm reaches for the head's pose with IK, so the wrist and elbow bend as the path needs. Each key is
+// measured in one of two frames, so the same keys suit targets at different places:
+//  - "body": relative to the striking shoulder, turning and leaning with the torso. Use it for poses that do not depend on the target, such
+//    as the ready position and the top of the wind-up.
+//  - "strike": relative to the contact point on the target's surface. Use it for the contact pose, and for poses just before or after contact
+//    that must line up with the target.
+// The cycle has four phases for the torso:
+//  - Wind-up: the torso turns and leans back, and the hips sink.
+//  - Strike: the torso leans and turns into the blow, and the hips sink further. The tool head reaches the target at the "contact" mark,
+//    where a key in the strike frame must be.
+//  - Follow-through: the body stays leaned into the blow.
+//  - Recovery: the torso returns to its ready position, where the next cycle starts.
+// The feet stay planted, with the foot opposite the striking hand a little forward. To reach a low target, the torso leans (stoops) further
+// forward at contact until the wrist is within the arm's reach. The striking hands clench. The free hand of a one-hand strike moves with the
+// chest and balances the blow: it swings forward during the wind-up and back into the strike.
 //
-// Parameters ('.gait' file, see activities.h). Angles are in radians. Every parameter is required.
+// Key frames. Both frames have Z up. In the body frame, -Y is the body's forward direction. In the strike frame, +Y points from the target
+// towards the body, horizontally. In both, +X points out to the striking hand's side when keys are authored for the left hand: keys for a
+// right-hand strike are the mirror image of the keys (X negated), so one set of keys suits either hand. Two-hand strikes are not mirrored.
+//  - The body frame's origin is the striking shoulder (the centre of both shoulders for a two-hand strike) and it turns with the chest. In the
+//    guide pose it has the model's axes, so its keys are model-space offsets from the shoulder.
+//  - The strike frame's origin is the point where the tool head meets the target's surface. It does not move during the blow.
+// The tool head's frame has its handle direction (from the hand to the head) along +Z and its striking face along -Y. A key's rotation turns
+// the head's frame from the key frame's axes. For example, a rotation of pi/2 about X lays the handle forward along -Y with the face down.
+// The fists of a two-hand strike are either side of the keyed position, along the key frame's X axis, and share its orientation.
+//
+// Parameters ('.gait' file, see activities.h). Positions are in metres and angles are in radians. Every parameter is required.
 //  "params": {
 //    "hands": "left" | "right" | "both",  // the striking arm(s). The rig must have an arm chain on each striking side.
 //    "duration": 1.2,       // > 0. The seconds for one cycle.
-//    "windup": 0.45,        // the fraction of the cycle at which the wind-up ends and the strike starts
-//    "contact": 0.6,        // the fraction of the cycle at which the tool point reaches the target. windup < contact.
+//    "windup": 0.45,        // the fraction of the cycle at which the torso's wind-up ends and its strike starts
+//    "contact": 0.6,        // the fraction of the cycle at which the tool head reaches the target. windup < contact.
 //    "follow": 0.75,        // the fraction of the cycle at which the follow-through ends and the recovery starts. contact < follow < 1.
-//    "ready_angle": 0.6,    // the arm's swing angle in the ready position, up and back from its angle at contact
-//    "ready_bend": 0.8,     // in (0,1]. The wrist's distance from the shoulder in the ready position, as a fraction of its distance at contact.
-//    "windup_angle": 2.2,   // the arm's swing angle at the top of the wind-up
-//    "windup_bend": 0.65,   // in (0,1]. The wrist's distance from the shoulder at the top of the wind-up, as a fraction of its distance at contact.
-//    "follow_angle": 0.4,   // the arm's swing angle past the contact at the end of the follow-through
-//    "cock": 1.0,           // the wrist's turn at contact from a thumb-up grip towards the arm's line, which puts the tool's handle along the arm
-//    "windup_cock": 0.0,    // the wrist's extra turn at the top of the wind-up, in the swing's direction, which lays the tool's handle back over the
-//                           // shoulder. The wrist releases it during the strike, so the hand reaches contact with only 'cock'.
-//    "swing_tilt": 0.0,     // the turn of the swing plane about the arm's line at contact, tilting the swing across the body. Negative tilts
-//                           // the wind-up out to the striking hand's side; near -pi/2 the swing is a sideways cut. One-hand strikes only.
+//    "keys": [              // >= 2 keys in increasing time order. One must be in the strike frame at the 'contact' time.
+//      {
+//        "time": 0.0,       // in [0,1). The fraction of the cycle at which the tool head has this pose.
+//        "frame": "body" | "strike",  // the frame that the pose is measured in (see above)
+//        "x": 0.05, "y": -0.25, "z": 0.02,  // the head's position in the frame
+//        "rx": 0.5, "ry": 0.0, "rz": 0.0    // the head's orientation in the frame: a rotation axis scaled by its angle
+//      }, ...
+//    ],
 //    "spacing": 0.3,        // the distance between the fists of a two-hand strike, as a fraction of the arm's reach
 //    "lean": 0.25,          // the torso's forward lean at contact
 //    "windup_lean": 0.15,   // the torso's backward lean at the top of the wind-up
@@ -46,10 +61,9 @@
 // Timeline: the length is 'duration' and the activity loops. Each cycle has one "contact" mark, 'contact' of the way through it.
 //
 // Targets:
-//  - 'strike': the tool point meets the target's surface at contact, on the side facing the body and at the height of the target's centre. The
-//    fists of a two-hand strike meet the surface either side of that point. Without a strike, the blow lands straight ahead of the shoulders,
-//    a little below them.
-//  - 'tool': the tool that a one-hand strike holds. Its head is the tool point. Without a tool, or for a two-hand strike, the tool point is the
+//  - 'strike': the tool head meets the target's surface at contact, on the side facing the body and at the height of the target's centre.
+//    Without a strike, the blow lands straight ahead of the shoulders, a little below them.
+//  - 'tool': the tool that a one-hand strike holds. Its head is the tool head. Without a tool, or for a two-hand strike, the tool head is the
 //    origin of the hand's hold frame.
 #pragma once
 #include "pr/animation/forward.h"
@@ -72,6 +86,38 @@ namespace pr::animation
 	// The names of 'EStrikeHands' values in the file, in enum order
 	inline constexpr std::array<std::string_view, 3> StrikeHandsNames = { "left", "right", "both" };
 
+	// The frame that a strike key's pose is measured in. See the top of activity_strike.h.
+	enum class EStrikeFrame
+	{
+		Body,
+		Strike,
+	};
+
+	// The names of 'EStrikeFrame' values in the file, in enum order
+	inline constexpr std::array<std::string_view, 2> StrikeFrameNames = { "body", "strike" };
+
+	// One pose of the tool head on its path, authored for a left-hand strike. See the top of activity_strike.h.
+	struct StrikeKey
+	{
+		float time;          // The fraction of the cycle, in [0,1)
+		EStrikeFrame frame;  // The frame that 'pos' and 'rot' are measured in
+		v4 pos;              // The head's position in the frame (metres, w = 1)
+		v4 rot;              // The head's orientation in the frame: a rotation axis scaled by its angle in radians (w = 0)
+	};
+
+	// The default keys: an overhead chop sized for a small biped, with the wind-up ending at 0.45, contact at 0.6, and the follow-through ending at 0.75
+	inline std::vector<StrikeKey> DefaultStrikeKeys()
+	{
+		// Ready, the top of the wind-up with the tool laid back over the shoulder, mid-swing, contact, and the follow-through
+		return {
+			StrikeKey{ .time = 0.00f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.25f, 0.02f, 1), .rot = v4(0.52f, 0, 0, 0) },
+			StrikeKey{ .time = 0.45f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, 0.25f, 0.22f, 1), .rot = v4(-1.75f, 0, 0, 0) },
+			StrikeKey{ .time = 0.53f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.17f, 0.44f, 1), .rot = v4(0.35f, 0, 0, 0) },
+			StrikeKey{ .time = 0.60f, .frame = EStrikeFrame::Strike, .pos = v4(0, 0, 0, 1), .rot = v4(1.92f, 0, 0, 0) },
+			StrikeKey{ .time = 0.75f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.30f, -0.30f, 1), .rot = v4(2.62f, 0, 0, 0) },
+		};
+	}
+
 	// The shape and timing of a strike activity's blow. See the top of activity_strike.h for each parameter's meaning.
 	struct StrikeSwing
 	{
@@ -80,14 +126,7 @@ namespace pr::animation
 		float windup = 0.45f;
 		float contact = 0.6f;
 		float follow = 0.75f;
-		float ready_angle = 0.6f;
-		float ready_bend = 0.8f;
-		float windup_angle = 2.2f;
-		float windup_bend = 0.65f;
-		float follow_angle = 0.4f;
-		float cock = 1.0f;
-		float windup_cock = 0.0f;
-		float swing_tilt = 0.0f;
+		std::vector<StrikeKey> keys = DefaultStrikeKeys();
 		float spacing = 0.3f;
 		float lean = 0.25f;
 		float windup_lean = 0.15f;
@@ -122,9 +161,12 @@ namespace pr::animation
 		// around the tool's handle instead (see 'Tool::wrap').
 		static constexpr float GripCurl = 1.2f;
 
+		// The largest difference between the contact key's time and 'contact'
+		static constexpr float ContactKeyTolerance = 1e-4f;
+
 		// Construct from the blow's shape. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
-			: m_swing(swing)
+			: m_swing(std::move(swing))
 			, m_timeline()
 		{
 			// One contact per cycle
@@ -150,20 +192,34 @@ namespace pr::animation
 				auto ctx = std::format("{}.{}", context, name);
 				return ReadFloat(Member(params, name, context), ctx);
 			};
+
+			// Each key names its frame and gives a position and rotation
+			std::vector<StrikeKey> keys;
+			auto const& list = ReadArray(Member(params, "keys", context), context + ".keys");
+			for (size_t k = 0; k != list.size(); ++k)
+			{
+				auto kctx = std::format("{}.keys[{}]", context, k);
+				auto const& kobj = ReadObject(list[k], kctx);
+				auto field = [&](std::string_view name)
+				{
+					// Read one number of the key
+					return ReadFloat(Member(kobj, name, kctx), std::format("{}.{}", kctx, name));
+				};
+				keys.push_back(StrikeKey{
+					.time = field("time"),
+					.frame = ParseEnum<EStrikeFrame>(ReadString(Member(kobj, "frame", kctx), kctx + ".frame"), StrikeFrameNames, kctx + ".frame"),
+					.pos = v4(field("x"), field("y"), field("z"), 1),
+					.rot = v4(field("rx"), field("ry"), field("rz"), 0),
+				});
+			}
+
 			auto swing = StrikeSwing{
 				.hands = ParseEnum<EStrikeHands>(ReadString(Member(params, "hands", context), context + ".hands"), StrikeHandsNames, context + ".hands"),
 				.duration = real("duration"),
 				.windup = real("windup"),
 				.contact = real("contact"),
 				.follow = real("follow"),
-				.ready_angle = real("ready_angle"),
-				.ready_bend = real("ready_bend"),
-				.windup_angle = real("windup_angle"),
-				.windup_bend = real("windup_bend"),
-				.follow_angle = real("follow_angle"),
-				.cock = real("cock"),
-				.windup_cock = real("windup_cock"),
-				.swing_tilt = real("swing_tilt"),
+				.keys = std::move(keys),
 				.spacing = real("spacing"),
 				.lean = real("lean"),
 				.windup_lean = real("windup_lean"),
@@ -175,13 +231,30 @@ namespace pr::animation
 				.stagger = real("stagger"),
 				.counter_swing = real("counter_swing"),
 			};
-			return std::make_shared<Strikes const>(swing);
+			return std::make_shared<Strikes const>(std::move(swing));
+		}
+
+		// The keys as they appear in the parameters: a list of objects (see the top of this file)
+		static json::Array WriteKeys(std::vector<StrikeKey> const& keys)
+		{
+			// One object per key
+			json::Array list;
+			for (auto const& key : keys)
+			{
+				list.push_back(json::Object{
+					{ "time", key.time },
+					{ "frame", rig_json::EnumName(key.frame, StrikeFrameNames) },
+					{ "x", key.pos.x }, { "y", key.pos.y }, { "z", key.pos.z },
+					{ "rx", key.rot.x }, { "ry", key.rot.y }, { "rz", key.rot.z },
+				});
+			}
+			return list;
 		}
 
 		// Describe the parameters for editors: their names, kinds, ranges and defaults (see activities.h)
 		static json::Object Describe()
 		{
-			// The hands, then one number per shape parameter
+			// The hands, the timing, the keys, then one number per torso parameter
 			auto defaults = StrikeSwing{};
 			json::Array hands;
 			for (auto name : StrikeHandsNames)
@@ -198,14 +271,22 @@ namespace pr::animation
 			real("windup", 0.05f, 0.9f, defaults.windup);
 			real("contact", 0.1f, 0.95f, defaults.contact);
 			real("follow", 0.15f, 0.99f, defaults.follow);
-			real("ready_angle", -1.0f, 3.0f, defaults.ready_angle);
-			real("ready_bend", 0.3f, 1.0f, defaults.ready_bend);
-			real("windup_angle", 0.0f, 3.1f, defaults.windup_angle);
-			real("windup_bend", 0.3f, 1.0f, defaults.windup_bend);
-			real("follow_angle", 0.0f, 1.5f, defaults.follow_angle);
-			real("cock", -0.5f, 1.6f, defaults.cock);
-			real("windup_cock", 0.0f, 2.0f, defaults.windup_cock);
-			real("swing_tilt", -1.6f, 1.6f, defaults.swing_tilt);
+
+			// The keys are a list of poses
+			json::Array frames;
+			for (auto name : StrikeFrameNames)
+				frames.push_back(name);
+
+			json::Array fields;
+			fields.push_back(json::Object{ { "name", "time" }, { "kind", "float" }, { "min", 0.0f }, { "max", 0.999f }, { "default", 0.0f } });
+			fields.push_back(json::Object{ { "name", "frame" }, { "kind", "enum" }, { "items", std::move(frames) }, { "default", "body" } });
+			for (auto name : { "x", "y", "z" })
+				fields.push_back(json::Object{ { "name", name }, { "kind", "float" }, { "min", -2.0f }, { "max", 2.0f }, { "default", 0.0f } });
+			for (auto name : { "rx", "ry", "rz" })
+				fields.push_back(json::Object{ { "name", name }, { "kind", "float" }, { "min", -6.3f }, { "max", 6.3f }, { "default", 0.0f } });
+
+			params.push_back(json::Object{ { "name", "keys" }, { "kind", "list" }, { "min_items", 2 }, { "fields", std::move(fields) }, { "default", WriteKeys(defaults.keys) } });
+
 			real("spacing", 0.0f, 1.0f, defaults.spacing);
 			real("lean", 0.0f, 1.0f, defaults.lean);
 			real("windup_lean", 0.0f, 0.6f, defaults.windup_lean);
@@ -264,21 +345,34 @@ namespace pr::animation
 			return v4(0, SideSign(rig.chains[chain].side) * HandSign() * m_swing.stagger * leg_reach, 0, 0);
 		}
 
-		// The phases must be in order and the striking arms must exist
+		// The phases and keys must be in order and the striking arms must exist
 		void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const override
 		{
-			// Check the timing and the shape
+			// Check the timing and the torso
 			auto const& s = m_swing;
 			if (!(s.duration > 0))
 				errors.push_back(std::format("{} needs a duration greater than zero", context));
 			if (!(0 < s.windup && s.windup < s.contact && s.contact < s.follow && s.follow < 1))
 				errors.push_back(std::format("{} needs 0 < windup < contact < follow < 1", context));
-			if (!(s.ready_bend > 0 && s.ready_bend <= 1 && s.windup_bend > 0 && s.windup_bend <= 1))
-				errors.push_back(std::format("{} needs ready_bend and windup_bend in (0, 1]", context));
 			if (!(s.max_stoop >= 0))
 				errors.push_back(std::format("{} needs a max_stoop of zero or more", context));
 			if (!(s.counter_swing >= 0))
 				errors.push_back(std::format("{} needs a counter_swing of zero or more", context));
+
+			// The keys must be in time order within one cycle, with the contact pose measured from the target
+			if (s.keys.size() < 2)
+				errors.push_back(std::format("{} needs at least two keys", context));
+			for (size_t k = 0; k != s.keys.size(); ++k)
+			{
+				auto t = s.keys[k].time;
+				if (!(t >= 0 && t < 1))
+					errors.push_back(std::format("{} key {} needs a time in [0, 1)", context, k));
+				if (k != 0 && !(t > s.keys[k - 1].time))
+					errors.push_back(std::format("{} key {} needs a time later than the key before it", context, k));
+			}
+			auto contact_key = std::ranges::find_if(s.keys, [&](StrikeKey const& key) { return key.frame == EStrikeFrame::Strike && std::abs(key.time - s.contact) < ContactKeyTolerance; });
+			if (contact_key == s.keys.end())
+				errors.push_back(std::format("{} needs a key in the strike frame at the contact time ({})", context, s.contact));
 
 			// Each striking side needs an arm, whose hand has a hold frame: an attachment on the arm's end bone
 			for (auto side : HandSides())
@@ -302,14 +396,7 @@ namespace pr::animation
 				{ "windup", s.windup },
 				{ "contact", s.contact },
 				{ "follow", s.follow },
-				{ "ready_angle", s.ready_angle },
-				{ "ready_bend", s.ready_bend },
-				{ "windup_angle", s.windup_angle },
-				{ "windup_bend", s.windup_bend },
-				{ "follow_angle", s.follow_angle },
-				{ "cock", s.cock },
-				{ "windup_cock", s.windup_cock },
-				{ "swing_tilt", s.swing_tilt },
+				{ "keys", WriteKeys(s.keys) },
 				{ "spacing", s.spacing },
 				{ "lean", s.lean },
 				{ "windup_lean", s.windup_lean },
@@ -323,13 +410,14 @@ namespace pr::animation
 			};
 		}
 
-		// Pose the body 'time' seconds into the cycle. The blow is planned at contact first: where each tool point lands, how far the torso stoops to
-		// reach it, and how each hand and its tool are held there. Then the arm and tool swing about the shoulder from that pose by the phase's angle,
-		// with the wrist pulled in by the phase's bend, while the torso blends between its wind-up and contact drives.
+		// Pose the body 'time' seconds into the cycle. The blow is planned at contact first: where the strike frame is, and how far the torso stoops
+		// for the arms to reach the contact pose. The torso blends between its wind-up and contact drives, and each striking hand reaches for the
+		// tool head's pose on the keyed path.
 		void Evaluate(float time, ActivityInput const& input, ActivityOutput const& output) const override
 		{
 			// Find the phase, and plan the blow
-			auto phase = PhaseAt(Clamp(time / m_swing.duration, 0.0f, 1.0f));
+			auto u = Clamp(time / m_swing.duration, 0.0f, 1.0f);
+			auto phase = PhaseAt(u);
 			auto plan = PlanBlow(input);
 
 			// Blend the torso's drives. At contact the contact drive applies alone, so the shoulders are where the plan put them.
@@ -347,26 +435,26 @@ namespace pr::animation
 				ApplyTorsoDrive(output.targets[input.spine], drive, PelvisShare);
 			}
 
-			// Swing each striking arm and its tool as one piece about its shoulder
+			// The body frame sits on the striking shoulders and turns with the chest
 			auto chest = input.spine >= 0 ? output.targets[input.spine].frame : xform::Identity();
+			auto carry = input.spine >= 0 ? chest * Invert(input.guide[input.spine].frame) : xform::Identity();
+			auto body = BodyFrame(input, plan, chest, carry.rot);
+
+			// Each striking hand reaches for its tool head's pose on the path
 			for (auto const& hand : plan.hands)
 			{
-				// The elbow bends below the arm in the swing plane, and out to the arm's side
-				auto root = LimbRoot(input, hand.limb->chain, chest);
-				auto swing = quat(hand.axis, phase.angle);
+				// The wrist is placed so that the held tool's head (or the fist) has the path's pose
+				auto head = SamplePath(hand, body, plan.strike, plan.reach, u);
 				auto& target = output.targets[hand.limb->chain];
+				target.frame = head * Invert(ToolHead(*hand.limb, hand.tool));
+				target.frame.rot = Normalise(target.frame.rot);
 
-				// The wrist cocks further back as the arm winds up, so the tool trails behind the arm, and releases late in the strike
-				auto cock = quat(hand.axis, phase.windup_weight * m_swing.windup_cock);
-				target.frame = xform(root + Rotate(swing, hand.wrist - hand.shoulder) * phase.bend, Normalise(swing * cock * hand.orientation));
-				// The elbow points away from the swing's 'up' direction, out to the hand's side. A tilted swing plane also lowers the elbow, so a
-				// sideways cut keeps its elbow down instead of pointing it across the chest.
-				auto droop = std::abs(std::sin(m_swing.swing_tilt));
-				target.pole = Normalise(Rotate(swing, -hand.up) + v4(hand.side * 0.5f, 0, -droop, 0));
+				// The elbow points down and out to the hand's side, turning with the chest
+				target.pole = Normalise(Rotate(carry.rot, v4(hand.side * 0.5f, 0, -1, 0)));
 
-				// A hand holding a tool closes onto its handle, and a bare hand makes a fist
-				if (hand.wrap > 0)
-					output.wrap[hand.limb->chain] = hand.wrap;
+				// A hand holding a tool with a handle radius closes onto its handle. A bare hand, or a tool without a radius, makes a fist.
+				if (hand.tool && hand.tool->wrap > 0)
+					output.wrap[hand.limb->chain] = hand.tool->wrap;
 				else
 					output.curl[hand.limb->chain] = GripCurl;
 			}
@@ -375,45 +463,71 @@ namespace pr::animation
 			// blow: forward at the top of the wind-up and back at contact, following the torso's blend between its two drives.
 			if (auto free = FreeArm(input.rig); free >= 0)
 			{
-				auto carry = chest * Invert(chest_goal);
+				auto free_carry = chest * Invert(chest_goal);
 				auto& target = output.targets[free];
-				auto back = Rotate(carry.rot, v4::YAxis());
+				auto back = Rotate(free_carry.rot, v4::YAxis());
 				auto travel = (phase.contact_weight - phase.windup_weight) * m_swing.counter_swing * WristReach(input.rig, free);
-				target.frame = carry * target.frame;
+				target.frame = free_carry * target.frame;
 				target.frame.pos += back * travel;
-				target.pole = Rotate(carry.rot, target.pole);
+				target.pole = Rotate(free_carry.rot, target.pole);
+			}
+		}
+
+		// The model-space pose of the tool head of the hand on 'side' for 'key', given the body and strike frames, and the arm's reach (which sets
+		// the spacing of two fists). Keys of a right-hand strike are mirrored.
+		xform KeyPose(StrikeKey const& key, ESide side, xform const& body, xform const& strike, float reach) const
+		{
+			// Mirror the key for a right-hand strike: negate X, and the rotation's components about the other axes
+			auto pos = key.pos;
+			auto rot = key.rot;
+			if (m_swing.hands == EStrikeHands::Right)
+			{
+				pos.x = -pos.x;
+				rot.y = -rot.y;
+				rot.z = -rot.z;
+			}
+
+			// Spread two fists across the frame
+			if (m_swing.hands == EStrikeHands::Both)
+				pos.x += SideSign(side) * 0.5f * m_swing.spacing * reach;
+
+			// Measure the pose in its frame
+			auto local = xform(pos, RotationVector(rot));
+			switch (key.frame)
+			{
+				case EStrikeFrame::Body: { return body * local; }
+				case EStrikeFrame::Strike: { return strike * local; }
+				default: throw std::runtime_error("Unknown strike frame");
 			}
 		}
 
 	private:
 
-		// Where the swing is at one moment of the cycle
+		// The torso's blend at one moment of the cycle
 		struct Phase
 		{
-			float angle;           // The arm's swing angle about the swing axis, positive up and back from its angle at contact
-			float bend;            // The wrist's distance from the shoulder as a fraction of its distance at contact
 			float windup_weight;   // How much of the wind-up drive the torso has
 			float contact_weight;  // How much of the contact drive the torso has
 		};
 
-		// How one striking hand meets the target at contact. Positions and directions are in model space.
+		// One striking hand. Positions are in model space.
 		struct HandPlan
 		{
-			ActivityLimb const* limb;  // The striking arm
-			float side;                // The arm's side sign (see 'SideSign')
-			v4 shoulder;               // The arm's root joint at contact
-			v4 wrist;                  // The end bone's origin at contact
-			quat orientation;          // The end bone's orientation at contact
-			v4 axis;                   // The swing axis. Turning about it by a positive angle lifts the arm up and back.
-			v4 up;                     // The direction in the swing plane, perpendicular to the arm's line, that a positive turn moves the tool point
-			float wrap;                // The radius of the held tool's handle, which the digits close around, or zero for a bare fist
+			ActivityLimb const* limb;   // The striking arm
+			ESide side_id;              // The arm's side
+			float side;                 // The arm's side sign (see 'SideSign')
+			std::optional<Tool> tool;   // The tool that the hand holds, if any
+			v4 shoulder;                // The arm's root joint at contact
+			v4 wrist;                   // The end bone's origin at contact
 		};
 
-		// The blow at contact: the torso's drives, and each striking hand
+		// The blow at contact: the torso's drives, the strike frame, and each striking hand
 		struct BlowPlan
 		{
 			TorsoDrive windup;
 			TorsoDrive contact;
+			xform strike;                // The strike frame (see the top of this file)
+			float reach;                 // The striking arms' mean reach
 			std::vector<HandPlan> hands;
 		};
 
@@ -457,35 +571,113 @@ namespace pr::animation
 			}
 		}
 
-		// The swing at 'u' in [0,1] through the cycle. Each phase starts where the previous one ends, and the recovery ends where the wind-up starts,
-		// so the loop has no jumps. The strike phase speeds up all the way to contact, where the angle is exactly zero, the bend exactly one, and the
-		// contact drive applies alone.
+		// The rotation given by an axis scaled by its angle
+		static quat RotationVector(v4 const& rot)
+		{
+			// A tiny rotation is no rotation
+			auto angle = Length(rot.w0());
+			return angle > 1e-6f ? quat(rot.w0() / angle, angle) : quat::Identity();
+		}
+
+		// The torso's blend at 'u' in [0,1] through the cycle. Each phase starts where the previous one ends, and the recovery ends where the wind-up
+		// starts, so the loop has no jumps. The contact drive applies alone from contact to the end of the follow-through.
 		Phase PhaseAt(float u) const
 		{
 			auto const& s = m_swing;
 			if (u < s.windup)
 			{
-				// Ease from the ready position up to the top of the wind-up, leaning back
-				auto e = Ease(0, s.windup, u);
-				return Phase{ .angle = Lerp(s.ready_angle, s.windup_angle, e), .bend = Lerp(s.ready_bend, s.windup_bend, e), .windup_weight = e, .contact_weight = 0 };
+				// Ease into the wind-up, leaning back
+				return Phase{ .windup_weight = Ease(0, s.windup, u), .contact_weight = 0 };
 			}
 			if (u < s.contact)
 			{
-				// Swing down, speeding up, while the torso turns from leaning back to leaning into the blow
+				// Turn from leaning back to leaning into the blow, speeding up towards contact
 				auto x = (u - s.windup) / (s.contact - s.windup);
 				auto x2 = x * x;
-				return Phase{ .angle = s.windup_angle * (1 - x2), .bend = Lerp(s.windup_bend, 1.0f, x2), .windup_weight = 1 - x2, .contact_weight = x2 };
+				return Phase{ .windup_weight = 1 - x2, .contact_weight = x2 };
 			}
 			if (u < s.follow)
 			{
-				// Carry on past the contact, slowing down
-				auto x = (u - s.contact) / (s.follow - s.contact);
-				return Phase{ .angle = -s.follow_angle * x * (2 - x), .bend = 1, .windup_weight = 0, .contact_weight = 1 };
+				// Stay in the blow through the follow-through
+				return Phase{ .windup_weight = 0, .contact_weight = 1 };
 			}
 
 			// Ease back to the ready position
-			auto e = Ease(s.follow, 1, u);
-			return Phase{ .angle = Lerp(-s.follow_angle, s.ready_angle, e), .bend = Lerp(1.0f, s.ready_bend, e), .windup_weight = 0, .contact_weight = 1 - e };
+			return Phase{ .windup_weight = 0, .contact_weight = 1 - Ease(s.follow, 1, u) };
+		}
+
+		// The body frame: on the striking shoulders of a body whose chest is at 'chest', turned by 'carry' from the guide pose
+		static xform BodyFrame(ActivityInput const& input, BlowPlan const& plan, xform const& chest, quat const& carry)
+		{
+			// The centre of the striking shoulders
+			auto origin = v4::Zero();
+			for (auto const& hand : plan.hands)
+				origin += LimbRoot(input, hand.limb->chain, chest).w0();
+
+			origin = plan.hands.empty() ? v4::Origin() : (origin / static_cast<float>(plan.hands.size())).w1();
+			return xform(origin, carry);
+		}
+
+		// The tool head's pose for 'hand' at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
+		// them on a smooth looping curve, with each key's speed set by its neighbours, and turns between them at an even rate.
+		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float u) const
+		{
+			// The key poses in model space
+			auto const& keys = m_swing.keys;
+			auto n = static_cast<int>(keys.size());
+			std::vector<xform> poses;
+			poses.reserve(n);
+			for (auto const& key : keys)
+				poses.push_back(KeyPose(key, hand.side_id, body, strike, reach));
+
+			// Unroll the loop so that key 'j' of any cycle has a time and pose. Cycles before and after this one are a whole cycle earlier or later.
+			auto index = [n](int j)
+			{
+				// Wrap the key index into the cycle
+				return ((j % n) + n) % n;
+			};
+			auto time_of = [&](int j)
+			{
+				// The key's time plus the cycles it is offset by
+				auto cycles = j < 0 ? -1.0f : j >= n ? 1.0f : 0.0f;
+				return keys[index(j)].time + cycles;
+			};
+			auto pos_of = [&](int j)
+			{
+				// The key's position, which is the same in every cycle
+				return poses[index(j)].pos;
+			};
+			auto tangent = [&](int j)
+			{
+				// The rate of change through key 'j', from its neighbours
+				return (pos_of(j + 1) - pos_of(j - 1)) / (time_of(j + 1) - time_of(j - 1));
+			};
+
+			// Find the segment that 'u' is in. Before the first key, 'u' is in the last segment, which wraps into the next cycle.
+			auto i = n - 1;
+			if (u < keys[0].time)
+			{
+				u += 1.0f;
+			}
+			else
+			{
+				for (; i != 0 && u < keys[i].time; --i) {}
+			}
+
+			// Blend the segment's ends and tangents with cubic Hermite weights
+			auto h = time_of(i + 1) - time_of(i);
+			auto s = Clamp((u - time_of(i)) / h, 0.0f, 1.0f);
+			auto s2 = s * s;
+			auto s3 = s2 * s;
+			auto pos =
+				(2 * s3 - 3 * s2 + 1) * pos_of(i) +
+				(s3 - 2 * s2 + s) * h * tangent(i) +
+				(-2 * s3 + 3 * s2) * pos_of(i + 1) +
+				(s3 - s2) * h * tangent(i + 1);
+
+			// Turn evenly between the segment's ends
+			auto rot = Slerp(poses[index(i)].rot, poses[index(i + 1)].rot, s);
+			return xform(pos.w1(), Normalise(rot));
 		}
 
 		// The torso drives at the top of the wind-up and at contact, with 'stoop' extra forward lean at contact
@@ -495,6 +687,8 @@ namespace pr::animation
 			auto plan = BlowPlan{
 				.windup = TorsoDrive{ .yaw = 0.5f * HandSign() * m_swing.twist, .lean = -m_swing.windup_lean },
 				.contact = TorsoDrive{ .yaw = -HandSign() * m_swing.twist, .lean = m_swing.lean + stoop, .tilt = HandSign() * m_swing.side_bend },
+				.strike = xform::Identity(),
+				.reach = 0.0f,
 				.hands = {},
 			};
 			if (input.spine >= 0)
@@ -542,8 +736,8 @@ namespace pr::animation
 			if (arms.empty())
 				return Drives(input, 0);
 
-			// Choose the contact points from the shoulders before any stoop. The tool point lands on the target's surface, on the side facing the
-			// shoulders, at the height of the target's centre. Two fists land either side of that point, across the line to the body.
+			// Choose the contact point from the shoulders before any stoop. The tool head lands on the target's surface, on the side facing the
+			// shoulders, at the height of the target's centre.
 			auto chest = ContactChest(input, Drives(input, 0));
 			auto centre = v4::Zero();
 			auto reach = 0.0f;
@@ -556,7 +750,7 @@ namespace pr::animation
 			reach /= static_cast<float>(arms.size());
 
 			// Without a target the wrist lands at the default place, so a held tool's head reaches beyond it by the tool's length along the same line.
-			// Only a lone hand swings the tool.
+			// Only a lone hand holds the tool.
 			auto tool = arms.size() == 1 ? input.targets.tool : std::nullopt;
 			auto ahead = v4(0, -DefaultAhead, -DefaultDrop, 0);
 			auto tool_length = tool ? Length(tool->head.pos.w0()) : 0.0f;
@@ -568,31 +762,34 @@ namespace pr::animation
 				point = input.world_to_model * input.targets.strike->point;
 				radius = input.targets.strike->radius;
 			}
+
+			// The strike frame faces the body from the target's surface, upright
 			auto toward = v4(centre.x - point.x, centre.y - point.y, 0, 0);
 			toward = LengthSq(toward) > 1e-8f ? Normalise(toward) : v4::YAxis();
 			auto across = Cross(toward, v4::ZAxis());
-			auto contacts = std::vector<v4>{};
-			for (auto const& arm : arms)
-			{
-				// A lone hand lands at the centre of its side of the target. Paired fists are spread across, then put back on the surface.
-				auto offset = arms.size() > 1 ? across * (SideSign(arm.side) * 0.5f * m_swing.spacing * reach) : v4::Zero();
-				auto flat = toward * radius + offset;
-				if (radius > 0 && LengthSq(flat) > 1e-8f)
-					flat = Normalise(flat) * radius;
+			auto strike = xform((point + toward * radius).w1(), quat(m3x3(across, toward, v4::ZAxis())));
 
-				contacts.push_back(point + flat);
-			}
-
-			// Plan each hand at contact for a given stoop. The wrist goes where the tool point meets the target.
+			// The contact key places each wrist relative to the strike frame, which does not move with the body
+			auto const& contact_key = *std::ranges::find_if(m_swing.keys, [&](StrikeKey const& key) { return key.frame == EStrikeFrame::Strike && std::abs(key.time - m_swing.contact) < ContactKeyTolerance; });
 			auto plan_hands = [&](float stoop)
 			{
 				// The shoulders move with the stooping chest
 				auto plan = Drives(input, stoop);
 				auto stooped = ContactChest(input, plan);
-				for (int i = 0, iend = static_cast<int>(arms.size()); i != iend; ++i)
+				plan.strike = strike;
+				plan.reach = reach;
+				for (auto const& arm : arms)
 				{
-					auto shoulder = LimbRoot(input, arms[i].limb->chain, stooped);
-					plan.hands.push_back(PlanHand(*arms[i].limb, arms[i].side, shoulder, contacts[i], tool));
+					auto head = KeyPose(contact_key, arm.side, xform::Identity(), strike, reach);
+					auto wrist = (head * Invert(ToolHead(*arm.limb, tool))).pos;
+					plan.hands.push_back(HandPlan{
+						.limb = arm.limb,
+						.side_id = arm.side,
+						.side = SideSign(arm.side),
+						.tool = tool,
+						.shoulder = LimbRoot(input, arm.limb->chain, stooped),
+						.wrist = wrist,
+					});
 				}
 				return plan;
 			};
@@ -628,27 +825,6 @@ namespace pr::animation
 					lo = mid;
 			}
 			return plan_hands(hi);
-		}
-
-		// Plan one hand on 'side', whose shoulder is at 'shoulder' at contact, so that its tool point is at 'contact'
-		HandPlan PlanHand(ActivityLimb const& limb, ESide side, v4 const& shoulder, v4 const& contact, std::optional<Tool> const& tool) const
-		{
-			// The swing plane contains the line from the shoulder to the contact, and is upright unless tilted. A target directly above or below
-			// the shoulder swings in the body's side-to-side axis.
-			auto sign = SideSign(side);
-			auto line = Normalise((contact - shoulder).w0());
-			auto axis = Cross(line, v4::ZAxis());
-			axis = LengthSq(axis) > 1e-6f ? Normalise(axis) : -v4::XAxis();
-			axis = Rotate(quat(line, HandSign() * m_swing.swing_tilt), axis);
-			auto up = Cross(axis, line);
-
-			// At contact the hand points a held handle up, turned towards the line by the cock, so the handle runs out beyond the hand and its face
-			// points along the blow. A bare fist is oriented the same way through its hold frame.
-			auto handle = up * std::cos(m_swing.cock) + line * std::sin(m_swing.cock);
-			auto face = line * std::cos(m_swing.cock) - up * std::sin(m_swing.cock);
-			auto orientation = HandOrientation(limb, tool, face, handle);
-			auto wrist = contact - Rotate(orientation, ToolHead(limb, tool).pos.w0());
-			return HandPlan{ .limb = &limb, .side = sign, .shoulder = shoulder, .wrist = wrist, .orientation = orientation, .axis = axis, .up = up, .wrap = tool ? tool->wrap : 0.0f };
 		}
 
 		// The length of the arm 'chain' from its root joint to its wrist: every bone except the end bone

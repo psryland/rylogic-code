@@ -22,6 +22,7 @@ class EditorField:
 
 	'kind' is the parameter's kind in the description: "float", "int", "bool", "enum" or "list". 'options' are the keyword arguments for the
 	Blender property that edits it, e.g. its label, range and default. A "list" field is edited as a list of items, each with the 'fields' editors.
+	A new list starts with the 'default_items' (each a mapping from field name to value) if there are any, otherwise with 'min_items' items.
 	"""
 
 	name: str
@@ -29,6 +30,7 @@ class EditorField:
 	options: dict[str, Any]
 	fields: list["EditorField"] = field(default_factory=list)
 	min_items: int = 0
+	default_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 def LoadDescription(path: Path = DESCRIPTION_PATH) -> dict[str, Any]:
@@ -109,11 +111,17 @@ def _EditorField(param: dict[str, Any]) -> EditorField:
 			fields = [_EditorField(f) for f in param["fields"]]
 			if any(f.kind == "list" for f in fields):
 				raise ValueError(f"Parameter '{name}' is a list of lists, which has no editor")
-			return EditorField(name=name, kind=kind, options=options, fields=fields, min_items=int(param["min_items"]))
+			return EditorField(name=name, kind=kind, options=options, fields=fields, min_items=int(param["min_items"]), default_items=_DefaultItems(fields, param.get("default", [])))
 		case _:
 			raise ValueError(f"Parameter '{name}' has an unknown kind '{kind}'")
 
 	return EditorField(name=name, kind=kind, options=options)
+
+
+def _DefaultItems(fields: list[EditorField], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+	"""Return a list parameter's default items, with floats rounded to single precision as Blender stores them."""
+	kinds = {f.name: f.kind for f in fields}
+	return [{name: _Single(value) if kinds[name] == "float" else value for name, value in item.items()} for item in items]
 
 
 def _Label(name: str) -> str:

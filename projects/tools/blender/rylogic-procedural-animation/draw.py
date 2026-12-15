@@ -1,4 +1,4 @@
-"""Viewport overlay that draws joint limits, limb poles, neck facing directions and contacts.
+"""Viewport overlay that draws joint limits, limb poles, neck facing directions, contacts and the active strike's tool-head path.
 
 Limits are drawn about each bone's rest direction under its parent's current pose, which is how the solver applies them, so the overlay stays correct
 while the armature is posed. The swing limit is the outline that the bone's tip may reach, with spokes to its extremes on the bone's X and Z axes. The
@@ -12,6 +12,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
+from . import strike_tool
 from .limits import LIMIT_TOLERANCE, LimitExcess, PoseRotation, SwingRotation
 
 COLOUR_SWING = (1.0, 0.45, 0.1, 1.0)
@@ -20,6 +21,12 @@ COLOUR_POLE = (0.9, 0.2, 0.9, 1.0)
 COLOUR_FORWARD = (0.1, 0.85, 0.95, 1.0)
 COLOUR_CONTACT = (0.2, 0.95, 0.3, 1.0)
 COLOUR_VIOLATION = (1.0, 0.1, 0.1, 1.0)
+STRIKE_COLOURS = {
+	"PATH": (0.95, 0.95, 0.95, 1.0),
+	"KEY_BODY": (0.3, 0.9, 0.4, 1.0),
+	"KEY_STRIKE": (1.0, 0.55, 0.15, 1.0),
+	"FRAME": (0.6, 0.6, 1.0, 1.0),
+}
 WIDTH = 2.0
 WIDTH_ACTIVE = 5.0
 SEGMENTS = 24
@@ -116,6 +123,12 @@ def _AddArmature(obj: bpy.types.Object, lines: dict[tuple, list[Vector]]) -> Non
 		side = normal.orthogonal().normalized() * size * 0.3
 		other = normal.cross(side)
 		lines.setdefault((COLOUR_CONTACT, WIDTH_ACTIVE if index == rig.active_contact else WIDTH), []).extend([point, point + normal * size, point - side, point + side, point - other, point + other])
+	# The active strike activity's tool-head path
+	if rig.strike.show_path:
+		def AddStrike(colour: str, width: str, points: list[Vector]) -> None:
+			# Map the strike tool's named colours and widths to the overlay's
+			lines.setdefault((STRIKE_COLOURS[colour], WIDTH_ACTIVE if width == "ACTIVE" else WIDTH), []).extend(points)
+		strike_tool.DrawLines(obj, AddStrike)
 
 
 def _IsFull(low: float, high: float) -> bool:

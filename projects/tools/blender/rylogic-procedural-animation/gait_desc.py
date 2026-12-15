@@ -22,7 +22,7 @@ from typing import Any
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import activity_types
+from . import activity_types, strike_path
 from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
@@ -168,6 +168,12 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 		if activity["posture"] not in names:
 			errors.append(f"{ctx} needs a posture that names an exported family, not '{activity['posture']}'")
 		errors.extend(activity_types.ValidateParams(ACTIVITY_FIELDS[activity["type"]], activity["params"], ctx))
+
+		# A strike's keys must be in time order, with a contact key, which the parameter ranges do not check
+		if activity["type"] == "strike":
+			params = activity["params"]
+			keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(k["x"], k["y"], k["z"]), rot=(k["rx"], k["ry"], k["rz"])) for k in params["keys"]]
+			errors.extend(f"{ctx} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
 
 	for family in desc["families"]:
 		# Families are chosen by name, so names must be unique and not empty

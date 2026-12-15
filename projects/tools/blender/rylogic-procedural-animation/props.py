@@ -12,7 +12,7 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import PropertyGroup
 
-from . import activity_types
+from . import activity_types, strike_tool
 
 # Enum items. The identifiers are the lower-case '.rig' names in upper case, so the export is a simple mapping.
 CHAIN_ROLES = [
@@ -218,6 +218,20 @@ class RYLOGIC_PG_GaitActivity(PropertyGroup):
 	}
 
 
+class RYLOGIC_PG_StrikeTool(PropertyGroup):
+	"""Authoring settings for the tool-head path of the active 'strike' activity. They are not exported. See 'strike_tool.py'."""
+
+	head: PointerProperty(name="Tool Head", type=bpy.types.Object, description="The object posed where the head of the tool is. Its -Y axis is the striking face and its +Z axis runs along the handle. A tool mesh can be parented to it")
+	target: PointerProperty(name="Target", type=bpy.types.Object, description="Optional. The centre of what is struck. The strike frame faces the shoulder from its surface, so moving the target shows how the path adapts. Without a target, the blow lands ahead of and below the shoulder")
+	target_radius: FloatProperty(name="Target Radius", default=0.0, min=0.0, subtype="DISTANCE", description="The target's radius. The strike frame is on its surface")
+	tool_length: FloatProperty(name="Tool Length", default=0.5, min=0.0, subtype="DISTANCE", description="Without a target, how far the tool head reaches beyond the wrist where the blow lands")
+	time: FloatProperty(name="Time", default=0.0, min=0.0, max=0.999, update=lambda strike, context: strike_tool.OnTimeChanged(strike, context), description="The time through the strike cycle at which keys are captured and the head is shown")
+	frame: EnumProperty(name="Frame", items=[("body", "Body", "Measure the key from the striking shoulder, with the model's axes. Use it for the wind-up and recovery"), ("strike", "Strike", "Measure the key from the target's surface, facing the shoulder. Use it for keys near the contact, so that they follow the target")], default="body", description="The frame that captured keys are measured in")
+	follow_path: BoolProperty(name="Follow Path", default=True, description="Move the tool head along the path as the time changes")
+	use_timeline: BoolProperty(name="Use Timeline", default=False, description="Set the time from the scene's current frame, with the scene's frame range as one cycle, so playing the timeline plays the strike")
+	show_path: BoolProperty(name="Strike Path", default=True, description="Draw the active strike's tool-head path (white), its keys (body keys in green, strike keys in orange, with the head's face and handle axes), the shoulder and the strike frame")
+
+
 class RYLOGIC_PG_Rig(PropertyGroup):
 	"""The chains, contacts, families and movement cycles of an armature."""
 
@@ -241,6 +255,7 @@ class RYLOGIC_PG_Rig(PropertyGroup):
 	active_cycle: IntProperty(name="Active Cycle", default=0)
 	activities: CollectionProperty(name="Activities", type=RYLOGIC_PG_GaitActivity)
 	active_activity: IntProperty(name="Active Activity", default=0)
+	strike: PointerProperty(name="Strike Tool", type=RYLOGIC_PG_StrikeTool)
 	pin_live: BoolProperty(name="Live Pin", default=False, update=lambda rig, context: _OnPinLiveChanged(rig, context), description="In Pose Mode, hold the selected chain bones still as the frame changes, bending the chains above them with IK. With Auto Key on, each frame change keys the solved pose")
 
 
@@ -286,6 +301,7 @@ CLASSES = (
 	RYLOGIC_PG_GaitCycle,
 	*(cls for classes in _ACTIVITY_PARAM_CLASSES.values() for cls in classes),
 	RYLOGIC_PG_GaitActivity,
+	RYLOGIC_PG_StrikeTool,
 	RYLOGIC_PG_Rig,
 )
 

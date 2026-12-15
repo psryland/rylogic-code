@@ -4603,59 +4603,67 @@ namespace pr::animation::tests
 			return outside;
 			};
 
-			// The tool's handle stops the fingers on its skin, which the fist's fixed curl does not find
+			// The tool's handle stops the fingers on its skin, which the fist's fixed curl does not find. A tool without a handle radius makes the fist.
 			auto fist = measure(std::nullopt);
 			auto held = measure(Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()), .wrap = wrap });
+			auto bare = measure(Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()) });
 			for (int i = 0; i != 2; ++i)
 			{
 			PR_EXPECT(held[i] > -2e-3f && held[i] < 0.01f);
 			PR_EXPECT(std::abs(fist[i] - held[i]) > 0.01f);
+			PR_EXPECT(std::abs(fist[i] - bare[i]) < 0.01f);
 			}
 		}
-		PRUnitTestMethod(SideStrikesWindUpBesideTheBody, Quick)
+		PRUnitTestMethod(StrikeToolFollowsKeys, Quick)
 		{
-			// A strike with a swing tilt near a right angle is a sideways cut: the arm winds up out to the striking hand's side rather than overhead,
-			// and the blow still lands on the target at contact
+			// The tool head follows the keyed path: at the top of the wind-up key it is above and behind the shoulder, and a right-hand strike mirrors
+			// the keys across the body
 			auto rig = TestRig();
 			auto gait = TestActivityGait();
-			auto swing = StrikeSwing{ .hands = EStrikeHands::Left, .duration = 1.0f, .swing_tilt = -1.5f };
-			gait.activities.push_back(GaitActivity{ .name = "side-chop", .posture = "bipedal", .activity = std::make_shared<Strikes const>(swing) });
-			auto overhead = ActivityIndex(gait, "chop");
-			auto side = ActivityIndex(gait, "side-chop");
+			auto chop = ActivityIndex(gait, "chop");
 			auto ground = TestGround();
 			auto dt = 1.0f / 60;
 			auto probe = Locomotion(rig, gait);
 			auto const& arm = probe.limbs()[1];
+			auto limb = ActivityLimb{ .chain = arm.chain, .reach = arm.reach, .stance_rot = arm.stance_rot, .sole_up = arm.sole_up, .hold = arm.hold };
 			auto hand = rig.chains[arm.chain].bones.back();
 			auto shoulder = rig.rest_model[rig.chains[arm.chain].bones.front()].pos;
-			auto target = Strike{ .point = shoulder + v4(0, -0.6f * arm.reach, -0.5f * arm.reach, 0), .radius = 0.1f };
-			auto wrist_at = [&](int activity, float fraction)
-			{
-				// The model-space wrist 'fraction' of the way through the third blow, once the activity has faded in and the feet have settled
-				auto loco = Locomotion(rig, gait);
-				auto body = BodyState{ .gravity = v4(0, 0, -9.8f, 0) };
-				loco.StartActivity(activity, 0.0, 0.25f);
-				loco.SetActivityTargets(activity, ActivityTargets{ .strike = target });
-				auto when = 2.0 + fraction * swing.duration;
-				for (; body.time < when - 0.5 * dt; body.time += dt)
-					loco.Step(dt, body, ground);
+			auto axe = Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()) };
+			auto target = Strike{ .point = shoulder + v4(0, -0.55f * arm.reach, -0.45f * arm.reach, 0), .radius = 0.1f };
+			auto const& swing = dynamic_cast<Strikes const&>(*gait.activities[chop].activity).swing();
 
-				body.time = when;
+			// The model-space tool head at the wind-up key of the third blow, once the activity has faded in and the feet have settled
+			auto top = swing.keys[1];
+			PR_EXPECT(top.frame == EStrikeFrame::Body && top.pos.y > 0 && top.pos.z > 0);
+			auto loco = Locomotion(rig, gait);
+			auto body = BodyState{ .gravity = v4(0, 0, -9.8f, 0) };
+			loco.StartActivity(chop, 0.0, 0.25f);
+			loco.SetActivityTargets(chop, ActivityTargets{ .strike = target, .tool = axe });
+			auto when = 2.0 + top.time * swing.duration;
+			for (; body.time < when - 0.5 * dt; body.time += dt)
 				loco.Step(dt, body, ground);
-				return loco.pose().model[hand].pos;
+
+			body.time = when;
+			loco.Step(dt, body, ground);
+			auto head = (loco.pose().model[hand] * ToolHead(limb, axe)).pos;
+			PR_EXPECT(head.y > shoulder.y + 0.5f * top.pos.y);
+			PR_EXPECT(head.z > shoulder.z + 0.5f * top.pos.z);
+
+			// Mirroring negates the key's X offset and its rotation about the Y and Z axes
+			auto right = swing;
+			right.hands = EStrikeHands::Right;
+			auto key = StrikeKey{ .time = 0, .frame = EStrikeFrame::Body, .pos = v4(0.1f, -0.2f, 0.3f, 1), .rot = v4(0.4f, 0.5f, 0.6f, 0) };
+			auto left_pose = Strikes(swing).KeyPose(key, ESide::Left, xform::Identity(), xform::Identity(), 0.3f);
+			auto right_pose = Strikes(right).KeyPose(key, ESide::Right, xform::Identity(), xform::Identity(), 0.3f);
+			PR_EXPECT(FEqlAbsolute(right_pose.pos, v4(-0.1f, -0.2f, 0.3f, 1), 1e-6f));
+			auto mirror_x = [](v4 v)
+			{
+				// Reflect across the body's YZ plane
+				v.x = -v.x;
+				return v;
 			};
-
-			// At the top of the wind-up the side cut's wrist is further out to the left (+X) and lower than the overhead chop's
-			auto side_top = wrist_at(side, swing.windup);
-			auto overhead_top = wrist_at(overhead, swing.windup);
-			PR_EXPECT(side_top.x > overhead_top.x + 0.2f * arm.reach);
-			PR_EXPECT(side_top.z < overhead_top.z - 0.2f * arm.reach);
-
-			// At contact the fist is on the target's surface, at the height of its centre
-			auto side_hit = wrist_at(side, swing.contact);
-			auto out = (side_hit - target.point).w0();
-			PR_EXPECT(std::abs(side_hit.z - target.point.z) < 0.05f);
-			PR_EXPECT(std::abs(Length(v4(out.x, out.y, 0, 0)) - target.radius) < 0.15f);
+			for (auto axis : { v4::XAxis(), v4::YAxis(), v4::ZAxis() })
+				PR_EXPECT(FEqlAbsolute(Rotate(right_pose.rot, mirror_x(axis)), mirror_x(Rotate(left_pose.rot, axis)), 1e-5f));
 		}
 	};
 }

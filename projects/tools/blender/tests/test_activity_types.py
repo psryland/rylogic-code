@@ -76,14 +76,33 @@ def test_shipped_description_has_punches():
 	assert punches.fields[2].options["default"] == 0.6
 
 def test_shipped_description_has_strike():
-	"""The shipped description gives a strike its hands and a flat set of numbers for the blow's shape and timing, ready to edit with their defaults."""
+	"""The shipped description gives a strike its hands, numbers for the blow's timing and body motion, and a default list of tool-head keys, all valid."""
 	desc = activity_types.LoadDescription()
 	assert [item[0] for item in activity_types.TypeItems(desc)] == ["punches", "strike"]
 	fields = activity_types.EditorFields(desc, "strike")
 	assert fields[0].name == "hands" and fields[0].options["default"] == "right"
 	assert [item[0] for item in fields[0].options["items"]] == ["left", "right", "both"]
-	assert all(f.kind == "float" for f in fields[1:])
+	assert all(f.kind == "float" for f in fields[1:] if f.name != "keys")
 	contact = next(f for f in fields if f.name == "contact")
 	assert contact.options["default"] == 0.6
-	values = SimpleNamespace(**{f.name: f.options["default"] for f in fields})
+
+	# The keys start with their defaults, which include a strike-frame key at the contact time
+	keys = next(f for f in fields if f.name == "keys")
+	assert keys.kind == "list" and keys.min_items == 2
+	assert [f.name for f in keys.fields] == ["time", "frame", "x", "y", "z", "rx", "ry", "rz"]
+	assert any(item["frame"] == "strike" and item["time"] == contact.options["default"] for item in keys.default_items)
+
+	# Every default, including the default keys, passes validation
+	values = SimpleNamespace(**{f.name: f.options["default"] for f in fields if f.kind != "list"})
+	values.keys = [SimpleNamespace(**item) for item in keys.default_items]
 	assert activity_types.ValidateParams(fields, activity_types.ReadParams(fields, values), "Activity 'chop'") == []
+
+
+def test_list_default_items_are_rounded():
+	"""A list's default items have their floats rounded to the digits that single precision holds, so that 0.6000000238418579 is shown as 0.6."""
+	desc = {"d": {"root_mode": "free", "params": [{"name": "l", "kind": "list", "min_items": 1, "default": [{"a": 0.6000000238418579, "b": "x"}], "fields": [
+		{"name": "a", "kind": "float", "min": 0.0, "max": 1.0, "default": 0.0},
+		{"name": "b", "kind": "enum", "items": ["x", "y"], "default": "y"},
+	]}]}}
+	field = activity_types.EditorFields(desc, "d")[0]
+	assert field.default_items == [{"a": 0.6, "b": "x"}]

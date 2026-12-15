@@ -14,7 +14,7 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Vector
 from mathutils.interpolate import poly_3d_calc
 
-from . import activity_types, gait_desc, gait_template, limits, props, ragdoll, rig_desc, validate
+from . import activity_types, gait_desc, gait_template, limits, props, ragdoll, rig_desc, strike_tool, validate
 
 # The result of the most recent validation, shown in the Rig panel
 LAST_REPORT: list[str] = []
@@ -452,11 +452,18 @@ def _ActivityParamList(rig: Any, param: str) -> tuple[Any, str] | None:
 
 
 def _AddListItems(group: Any, fields: list[activity_types.EditorField]) -> None:
-	"""Give each list parameter of 'group' its fewest allowed items, so that a new activity is valid without editing."""
+	"""Give each empty list parameter of 'group' its default items, or else its fewest allowed items, so that a new activity is valid without editing."""
 	for f in fields:
 		if f.kind == "list":
-			while len(getattr(group, f.name)) < f.min_items:
-				getattr(group, f.name).add()
+			# The type's default items, then blank items up to the fewest allowed
+			items = getattr(group, f.name)
+			if len(items) == 0:
+				for values in f.default_items:
+					item = items.add()
+					for name, value in values.items():
+						setattr(item, name, value)
+			while len(items) < f.min_items:
+				items.add()
 
 
 class RYLOGIC_OT_gait_validate(_ArmatureOperator):
@@ -735,6 +742,90 @@ def _ExportSkinnedGlb(context: bpy.types.Context, armature_obj: bpy.types.Object
 		view_layer.objects.active = saved_active
 
 
+class _StrikeOperator(_ArmatureOperator):
+	"""Base class for operators that author the tool-head path of the active armature's active 'strike' activity."""
+
+	bl_options = {"REGISTER", "UNDO"}
+
+	@classmethod
+	def poll(cls, context):
+		armature_obj = ActiveArmature(context)
+		return armature_obj is not None and strike_tool.ActiveStrike(armature_obj) is not None
+
+	def execute(self, context):
+		# Report a failure, such as a missing tool head, instead of raising
+		try:
+			message = self.Run(context, ActiveArmature(context))
+		except ValueError as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+
+		if message:
+			self.report({"INFO"}, message)
+
+		_RedrawViews(context)
+		return {"FINISHED"}
+
+	def Run(self, context: bpy.types.Context, armature_obj: bpy.types.Object) -> str:
+		"""Do the operator's work and return a message for the status bar. Raises ValueError on failure."""
+		raise NotImplementedError
+
+
+class RYLOGIC_OT_strike_add_head(_StrikeOperator):
+	"""Create an Arrows empty for the head of the tool, on the path at the strike time. -Y is the striking face and +Z runs along the handle"""
+
+	bl_idname = "rylogic_rig.strike_add_head"
+	bl_label = "Add Tool Head"
+
+	def Run(self, context, armature_obj):
+		head = strike_tool.AddHead(context, armature_obj)
+		return f"Added tool head '{head.name}'"
+
+
+class RYLOGIC_OT_strike_add_target(_StrikeOperator):
+	"""Create an empty for the centre of what is struck, where a blow without a target lands"""
+
+	bl_idname = "rylogic_rig.strike_add_target"
+	bl_label = "Add Target"
+
+	def Run(self, context, armature_obj):
+		target = strike_tool.AddTarget(context, armature_obj)
+		return f"Added target '{target.name}'"
+
+
+class RYLOGIC_OT_strike_capture_key(_StrikeOperator):
+	"""Capture the tool head's pose as a key at the strike time, measured in the chosen frame. A key at the same time is replaced"""
+
+	bl_idname = "rylogic_rig.strike_capture_key"
+	bl_label = "Capture Key"
+
+	def Run(self, context, armature_obj):
+		index = strike_tool.CaptureKey(armature_obj)
+		return f"Captured key {index + 1}"
+
+
+class RYLOGIC_OT_strike_go_to_key(_StrikeOperator):
+	"""Set the strike time and frame to the selected key's, and put the tool head at its pose"""
+
+	bl_idname = "rylogic_rig.strike_go_to_key"
+	bl_label = "Go to Key"
+
+	def Run(self, context, armature_obj):
+		strike_tool.GoToKey(armature_obj)
+		return ""
+
+
+class RYLOGIC_OT_strike_snap_head(_StrikeOperator):
+	"""Put the tool head on the path at the strike time"""
+
+	bl_idname = "rylogic_rig.strike_snap_head"
+	bl_label = "Snap Head to Path"
+
+	def Run(self, context, armature_obj):
+		strike_tool.SnapHead(armature_obj)
+		return ""
+
+
 class RYLOGIC_AP_preferences(bpy.types.AddonPreferences):
 	"""Add-on settings."""
 
@@ -763,6 +854,11 @@ CLASSES = (
 	RYLOGIC_OT_rig_item_remove,
 	RYLOGIC_OT_rig_chain_assign,
 	RYLOGIC_OT_ragdoll_generate,
+	RYLOGIC_OT_strike_add_head,
+	RYLOGIC_OT_strike_add_target,
+	RYLOGIC_OT_strike_capture_key,
+	RYLOGIC_OT_strike_go_to_key,
+	RYLOGIC_OT_strike_snap_head,
 	RYLOGIC_AP_preferences,
 )
 

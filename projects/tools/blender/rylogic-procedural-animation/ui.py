@@ -6,7 +6,7 @@ from typing import Any
 import bpy
 from bpy.types import Panel, UIList
 
-from . import activity_types, operators, pin, props, ragdoll
+from . import activity_types, operators, pin, props, ragdoll, strike_tool
 
 
 class RYLOGIC_UL_rig_chains(UIList):
@@ -134,6 +134,7 @@ class RYLOGIC_PT_rig_overlay(_RigSubPanel, Panel):
 		row.prop(rig, "show_poles", toggle=True)
 		row.prop(rig, "show_facing", toggle=True)
 		row.prop(rig, "show_contacts", toggle=True)
+		row.prop(rig.strike, "show_path", toggle=True)
 
 
 class RYLOGIC_PT_rig_skeleton(_RigSubPanel, Panel):
@@ -390,6 +391,48 @@ def _DrawParams(layout: bpy.types.UILayout, group: Any, fields: list[activity_ty
 		remove.collection, remove.param = "ACTIVITY_LIST", f.name
 
 
+class RYLOGIC_PT_rig_strike(_RigSubPanel, Panel):
+	"""Authoring of the active strike activity's tool-head path. See 'strike_tool.py'."""
+
+	bl_label = "Strike Path"
+	bl_parent_id = "RYLOGIC_PT_rig_activities"
+
+	@classmethod
+	def poll(cls, context):
+		armature_obj = operators.ActiveArmature(context)
+		return armature_obj is not None and strike_tool.ActiveStrike(armature_obj) is not None
+
+	def draw(self, context):
+		# The tool head and the optional target, each with a button that creates one
+		layout = self.layout
+		strike = context.active_object.data.rylogic_rig.strike
+		row = layout.row(align=True)
+		row.prop(strike, "head")
+		row.operator("rylogic_rig.strike_add_head", icon="EMPTY_ARROWS", text="")
+		row = layout.row(align=True)
+		row.prop(strike, "target")
+		row.operator("rylogic_rig.strike_add_target", icon="SPHERE", text="")
+		column = layout.column(align=True)
+		column.prop(strike, "target_radius")
+		column.active = strike.target is not None
+		if strike.target is None:
+			layout.prop(strike, "tool_length")
+
+		# Where on the path the head is, and how it moves with the time
+		column = layout.column(align=True)
+		column.prop(strike, "time", slider=True)
+		row = column.row(align=True)
+		row.prop(strike, "follow_path", toggle=True)
+		row.prop(strike, "use_timeline", toggle=True)
+
+		# Capturing keys and returning to them
+		layout.prop(strike, "frame", expand=True)
+		row = layout.row(align=True)
+		row.operator("rylogic_rig.strike_capture_key", icon="KEY_HLT")
+		row.operator("rylogic_rig.strike_go_to_key", icon="RESTRICT_SELECT_OFF")
+		row.operator("rylogic_rig.strike_snap_head", icon="SNAP_ON", text="")
+
+
 class RYLOGIC_PT_rig_bone(Panel):
 	"""The active bone's joint limit."""
 
@@ -435,6 +478,7 @@ CLASSES = (
 	RYLOGIC_PT_rig_families,
 	RYLOGIC_PT_rig_cycles,
 	RYLOGIC_PT_rig_activities,
+	RYLOGIC_PT_rig_strike,
 	RYLOGIC_PT_rig_bone,
 )
 
