@@ -1022,7 +1022,8 @@ namespace Rylogic.Gfx
 			/// Draw the model of 'source' (not its children) into shadow maps in place of the model of this object (or child objects matching 'name';
 			/// see ColourSet). Null 'source' restores the object's own shadow. A simpler model makes shadow drawing cheaper while the object keeps its
 			/// detail on screen. A skinned shadow model is posed by this object's pose, so it must use the same skeleton. Instances created from this
-			/// object copy the setting. Set it before adding the object to a scene, or remove and re-add the object after changing it.
+			/// object copy the setting. Remove the object from every scene before calling this, then re-add it, because this call may release the
+			/// last reference to the previous shadow model and that model must not be in any drawlist.
 			/// </summary>
 			public void ShadowModelSet(Object? source, string? name = null)
 			{
