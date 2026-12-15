@@ -65,6 +65,13 @@ def test_strike_frame_without_a_target():
 	assert origin[0] == pytest.approx(_SHOULDER[0]) and origin[1] < _SHOULDER[1] and origin[2] < _SHOULDER[2]
 
 
+def test_strike_frame_below_the_shoulder_uses_the_runtime_cutoff():
+	"""A target less than 1e-4 m sideways from below the shoulder falls back to +Y, as 'Strikes::PlanBlow' does."""
+	origin, rotation = strike_path.StrikeFrame((_SHOULDER[0] + 1e-5, _SHOULDER[1], 0.3), 0.1, _SHOULDER, 0.6, 0.5)
+	assert _Close(origin, (_SHOULDER[0] + 1e-5, _SHOULDER[1] + 0.1, 0.3))
+	assert _Close(strike_path.Rotate(rotation, (0, 1, 0)), (0, 1, 0))
+
+
 def test_path_passes_through_the_keys():
 	"""The sampled path has each key's pose at its time, including across the loop from the last key to the first."""
 	keys = [

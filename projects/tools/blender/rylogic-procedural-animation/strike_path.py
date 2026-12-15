@@ -84,8 +84,14 @@ def StrikeFrame(point: Vec | None, radius: float, shoulder: Vec, reach: float, t
 
 	# The horizontal direction from the target to the shoulder, which is forward (-Y) when they are level
 	toward = (shoulder[0] - point[0], shoulder[1] - point[1], 0.0)
-	length = math.hypot(toward[0], toward[1])
-	toward = (toward[0] / length, toward[1] / length, 0.0) if length > 1e-6 else (0.0, 1.0, 0.0)
+	# Use the same squared-length cutoff as the runtime, so both pick the fallback direction for the same targets
+	length_sq = toward[0] * toward[0] + toward[1] * toward[1]
+	if length_sq > 1e-8:
+		length = math.sqrt(length_sq)
+		toward = (toward[0] / length, toward[1] / length, 0.0)
+	else:
+		toward = (0.0, 1.0, 0.0)
+
 	across = _Cross(toward, (0.0, 0.0, 1.0))
 	origin = _Add(point, _Scale(toward, radius))
 	return (origin, FromMatrix(across, toward, (0.0, 0.0, 1.0)))
