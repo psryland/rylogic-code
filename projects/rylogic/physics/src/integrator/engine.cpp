@@ -636,20 +636,20 @@ namespace pr::physics
 		: m_config(ValidatedConfig(config))
 		, m_shader_cache(shader_cache)
 		, m_gpu(new Gpu(existing_device, existing_queue, config.device_debug ? ::pr::compute::EGpuOptions::DeviceDebug : ::pr::compute::EGpuOptions::None))
-		, m_gpu_integrator(new GpuIntegrator(*m_gpu, m_config))
-		, m_gpu_sleep_manager(new GpuSleepManager(*m_gpu, m_config))
-		, m_gpu_sort_and_sweep(new GpuSortAndSweep(*m_gpu, m_config, shader_cache))
-		, m_gpu_collision_detector(new GpuCollisionDetector(*m_gpu, m_config))
-		, m_gpu_resolver(new GpuResolver(*m_gpu, m_config, shader_cache))
+		, m_gpu_integrator()
+		, m_gpu_sleep_manager()
+		, m_gpu_sort_and_sweep()
+		, m_gpu_collision_detector()
+		, m_gpu_resolver()
 		, m_gpu_constraint_solver()
 		, m_gpu_coupled_constraint_solver()
 		, m_gpu_coupled_contact_solver()
 		, m_gpu_articulation_force_aba()
 		, m_gpu_articulation_link_proxies()
 		, m_gpu_articulation_midpoint()
-		, m_gpu_frame_output(new GpuFrameOutput(*m_gpu))
-		, m_gpu_selective_resolver(new GpuResolver(*m_gpu, m_config, shader_cache))
-		, m_gpu_selective_refresher(new GpuSelectiveRefresher(*m_gpu, m_config))
+		, m_gpu_frame_output()
+		, m_gpu_selective_resolver()
+		, m_gpu_selective_refresher()
 		, m_materials(new MaterialMap)
 		, m_cache(new EngineBufferCache())
 		, m_pending_step()
@@ -660,6 +660,49 @@ namespace pr::physics
 		, m_last_collision_stats()
 		, m_last_feature_stats()
 	{
+		// Build the GPU stages concurrently. Each stage only creates its root signatures and pipelines, and the driver compiles every pipeline
+		// when its disk cache is cold, which takes tens of seconds in sequence. The device and the shader cache accept concurrent pipeline creation.
+		// The selective resolver follows the main resolver on the same task, so its identical pipelines load from the shader cache instead of
+		// being compiled twice at the same time.
+		auto& gpu = *m_gpu;
+		auto const& cfg = m_config;
+		auto integrator = std::async(std::launch::async, [&] { return GpuIntegratorPtr(new GpuIntegrator(gpu, cfg)); });
+		auto sleep_manager = std::async(std::launch::async, [&] { return GpuSleepManagerPtr(new GpuSleepManager(gpu, cfg)); });
+		// The broadphase and the resolvers build the same sorter pipelines. Build them once first, so both tasks load them from the shader cache instead
+		// of compiling them twice at the same time. Each task waits on its own copy of the shared future, because a shared future object is not thread-safe.
+		auto sorter_ready = std::async(std::launch::async, [&]
+		{
+			// Without a shader cache nothing is shared, so prewarming would only add work
+			if (shader_cache != nullptr)
+				ContactSorter(gpu.m_gpu, ContactSorter::TuningParams{}, shader_cache);
+		}).share();
+		auto sort_and_sweep = std::async(std::launch::async, [&, sorter_ready]
+		{
+			// Wait for the shared sorter pipelines
+			sorter_ready.get();
+			return GpuSortAndSweepPtr(new GpuSortAndSweep(gpu, cfg, shader_cache));
+		});
+		auto collision_detector = std::async(std::launch::async, [&] { return GpuCollisionDetectorPtr(new GpuCollisionDetector(gpu, cfg)); });
+		auto resolvers = std::async(std::launch::async, [&, sorter_ready]
+		{
+			// The resolvers use the shared sorter pipelines, and the selective resolver reuses the main resolver's cached pipelines
+			sorter_ready.get();
+			auto main = GpuResolverPtr(new GpuResolver(gpu, cfg, shader_cache));
+			auto selective = GpuResolverPtr(new GpuResolver(gpu, cfg, shader_cache));
+			return std::pair{ std::move(main), std::move(selective) };
+		});
+		auto selective_refresher = std::async(std::launch::async, [&] { return GpuSelectiveRefresherPtr(new GpuSelectiveRefresher(gpu, cfg)); });
+
+		// Frame output registers a readback buffer with the shared GPU sync, which is not thread-safe, so it is built here while the others compile.
+		m_gpu_frame_output = GpuFrameOutputPtr(new GpuFrameOutput(gpu));
+
+		// Collect the stages. A stage that threw rethrows here, and the futures of the other stages wait for their tasks as they are destroyed.
+		m_gpu_integrator = integrator.get();
+		m_gpu_sleep_manager = sleep_manager.get();
+		m_gpu_sort_and_sweep = sort_and_sweep.get();
+		m_gpu_collision_detector = collision_detector.get();
+		std::tie(m_gpu_resolver, m_gpu_selective_resolver) = resolvers.get();
+		m_gpu_selective_refresher = selective_refresher.get();
 	}
 
 	// Access the physics material properties for a given material ID.
