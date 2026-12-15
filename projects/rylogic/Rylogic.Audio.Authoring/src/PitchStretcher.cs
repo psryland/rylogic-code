@@ -8,11 +8,14 @@ namespace Rylogic.Audio.Authoring;
 /// </summary>
 public static class PitchStretcher
 {
-	/// <summary>The length of each overlapping grain used by the time stretch, in frames (32 ms).</summary>
+	/// <summary>
+	/// The length of each overlapping grain used by the time stretch, in frames (32 ms). Buffers too short to hold several grains use shorter grains,
+	/// down to <see cref="MinGrainFrames"/>.
+	/// </summary>
 	public const int GrainFrames = 1536;
 
-	/// <summary>How far, in frames, a grain may move from its nominal position to line up with the audio before it (8 ms).</summary>
-	public const int SearchFrames = 384;
+	/// <summary>The shortest grain the time stretch uses, in frames.</summary>
+	public const int MinGrainFrames = 32;
 
 	/// <summary>The number of zero crossings each side of the resampling filter's centre. More gives a sharper filter at a higher cost.</summary>
 	private const int FilterZeroCrossings = 16;
@@ -31,8 +34,8 @@ public static class PitchStretcher
 
 	/// <summary>
 	/// 'buffer' made 'factor' times longer without changing its pitch. Grains of the input are overlap-added at a fixed spacing in the output. Each grain
-	/// is read near where the output time maps to in the input, at the offset that best matches the audio that would naturally have followed the
-	/// previous grain, so waveforms join without phase jumps.
+	/// is read with its centre near where the output grain's centre maps to in the input, at the offset that best matches the audio that would naturally
+	/// have followed the previous grain, so waveforms join without phase jumps.
 	/// </summary>
 	private static AudioBuffer Stretch(AudioBuffer buffer, double factor)
 	{
@@ -43,15 +46,20 @@ public static class PitchStretcher
 		if (out_frames == in_frames)
 			return buffer;
 
+		// Short buffers use shorter (even length) grains, so at least four hops fit in both the input and the output and the content is spread across the
+		// whole output rather than copied in place. The alignment search range scales with the grain.
+		var grain = Math.Clamp((Math.Min(in_frames, out_frames) / 2) & ~1, MinGrainFrames, GrainFrames);
+		var search = grain / 4;
+
 		// Grains overlap by half; a periodic Hann window at that spacing sums to one, so overlap-adding keeps the level
-		var hop = GrainFrames / 2;
-		var window = new double[GrainFrames];
-		for (int i = 0; i != GrainFrames; ++i)
-			window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / GrainFrames);
+		var hop = grain / 2;
+		var window = new double[grain];
+		for (int i = 0; i != grain; ++i)
+			window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / grain);
 
 		// The alignment search compares every channel, padded with silence so grains near either end can be read without bounds checks.
 		// A mono mix would cancel out channels in opposite phase and leave nothing to align.
-		var pad = GrainFrames + SearchFrames + hop;
+		var pad = grain + search + hop;
 		var padded = new double[(in_frames + 2 * pad) * channels];
 		for (int i = 0; i != in_frames * channels; ++i)
 			padded[pad * channels + i] = buffer.Samples[i];
@@ -63,12 +71,13 @@ public static class PitchStretcher
 		var previous = -hop;
 		for (var out_start = -hop; out_start < out_frames; out_start += hop)
 		{
-			// Later grains search around the input time this output time maps to, for the best match with what followed the previous grain
-			var source = out_start == -hop ? -hop : BestOffset(padded, channels, pad, previous + hop, (int)Math.Round(out_start / factor));
+			// Later grains search around where this grain's centre maps to in the input, for the best match with what followed the previous grain
+			var nominal = (int)Math.Round((out_start + hop) / factor) - hop;
+			var source = out_start == -hop ? -hop : BestOffset(padded, channels, pad, grain, search, previous + hop, nominal);
 			previous = source;
 
 			// Overlap-add the grain, reading silence outside the input
-			for (int i = 0; i != GrainFrames; ++i)
+			for (int i = 0; i != grain; ++i)
 			{
 				// Output frames past either end are dropped
 				var o = out_start + i;
@@ -98,22 +107,22 @@ public static class PitchStretcher
 	}
 
 	/// <summary>
-	/// The input frame near 'nominal' (within <see cref="SearchFrames"/>) where a grain best matches the grain at 'target'. The score is the sum of
+	/// The input frame within 'search' frames of 'nominal' where a grain of 'grain' frames best matches the grain at 'target'. The score is the sum of
 	/// each channel's correlation over the padded, interleaved samples 'padded', whose frame 0 is at frame 'pad'; all channels share the offset.
 	/// </summary>
-	private static int BestOffset(double[] padded, int channels, int pad, int target, int nominal)
+	private static int BestOffset(double[] padded, int channels, int pad, int grain, int search, int target, int nominal)
 	{
 		// Positions are clamped so every compared sample lies in the padded input; every second frame is enough to find the alignment
-		var limit = padded.Length / channels - pad - GrainFrames;
+		var limit = padded.Length / channels - pad - grain;
 		target = Math.Clamp(target, -pad, limit);
-		var best = Math.Clamp(nominal, -pad + SearchFrames, limit - SearchFrames);
+		var best = Math.Clamp(nominal, -pad + search, limit - search);
 		var best_score = double.NegativeInfinity;
-		for (int offset = -SearchFrames; offset <= SearchFrames; ++offset)
+		for (int offset = -search; offset <= search; ++offset)
 		{
 			// Unnormalised correlation, which favours both a matching shape and a similar level
 			var candidate = Math.Clamp(nominal + offset, -pad, limit);
 			var score = 0.0;
-			for (int i = 0; i < GrainFrames; i += 2)
+			for (int i = 0; i < grain; i += 2)
 			{
 				// Each channel is matched against itself, so channels in opposite phase add to the score rather than cancelling
 				var a = (pad + candidate + i) * channels;

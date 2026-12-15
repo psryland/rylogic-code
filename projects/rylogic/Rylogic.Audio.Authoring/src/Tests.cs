@@ -225,6 +225,25 @@ public sealed class TestAuthoring
 			var mid = result.Frames / 2 * 2;
 			Assert.Equal(-result.Samples[mid], result.Samples[mid + 1], 1e-6);
 		}
+
+		// Clips shorter than a full grain are still stretched across the whole output, rather than copied in place and padded or cut
+		{
+			// A 240-frame 1 kHz tone made twice as long keeps its pitch, and its level in the second half
+			var tone = new AudioBuffer(Enumerable.Range(0, 240).Select(i => (float)(0.5 * Math.Sin(2 * Math.PI * 1000 * i / AudioBuffer.SampleRate))).ToArray(), 1);
+			var longer = RecipeRenderer.Render(tone, [new() { Step = ERecipeStep.PitchLength, Semitones = 0, Stretch = 2 }]);
+			Assert.Equal(480, longer.Frames);
+			Assert.Equal(1000, FrequencyOf(longer), 50.0);
+			Assert.Equal(Rms(tone), Rms(longer, 240), 0.05);
+
+			// An impulse at frame 400 of 480, compressed to half the length, appears near frame 200. Grain windowing reduces its height.
+			var click = new float[480];
+			click[400] = 1;
+			var shorter = RecipeRenderer.Render(new AudioBuffer(click, 1), [new() { Step = ERecipeStep.PitchLength, Semitones = 0, Stretch = 0.5 }]);
+			var peak = Enumerable.Range(0, shorter.Frames).MaxBy(i => Math.Abs(shorter.Samples[i]));
+			Assert.Equal(240, shorter.Frames);
+			Assert.Equal(200.0, peak, 20.0);
+			Assert.True(Math.Abs(shorter.Samples[peak]) > 0.03);
+		}
 	}
 
 	/// <summary>Denoise turns down hiss by about its reduction where there is only hiss, leaves a sound clearly above the hiss unchanged, and keeps the length.</summary>
