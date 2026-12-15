@@ -54,7 +54,7 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
   holding `{ "schema", "note", "entry": { "time", "change": "added" | "renamed" | "deleted", "id", "new_id" } }` (`new_id` only for a rename), so
   whoever maintains the code that names sounds, such as a coding agent, can see what to update. The tool only creates new files. The reader deletes each
   file once it has handled it, so the tool and the reader never overwrite each other's changes. While the folder has change files, the tool shows a
-  reminder in its top bar.
+  reminder in its top bar. If a change cannot be logged, the change is still made and the action's message says so.
 - `local` (optional): folders of recordings on this machine (generated, recorded or collected), each searched recursively for `.wav`, `.mp3`, `.flac`,
   `.ogg` and `.opus` files. Every file is an origin `local:<name>/<relative path>` credited to the folder's `author`, `licence` and optional `url`. The authoring
   tool adds new files as unheard variants of the sound ID named by their subfolder (`lab-radio/`, `lab_radio/` or `lab.radio/` all name `lab.radio`;

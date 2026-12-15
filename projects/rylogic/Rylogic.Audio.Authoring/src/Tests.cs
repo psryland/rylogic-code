@@ -1473,7 +1473,7 @@ public sealed class TestAuthoring
 
 	/// <summary>
 	/// A project with a change log records each added, renamed and deleted sound ID as its own file, and the snapshot counts the files. An edit that keeps
-	/// the ID and an action that fails record nothing.
+	/// the ID and an action that fails record nothing. A change that cannot be logged is still saved, and the action's message reports the failure.
 	/// </summary>
 	[Test]
 	public void SoundIdChangesAreLogged()
@@ -1514,6 +1514,14 @@ public sealed class TestAuthoring
 		File.Delete(files[1]);
 		Assert.True(SoundChangeLog.Read(config.ChangesFolder!).Select(x => (x.Change, x.Id)).SequenceEqual([(ESoundChange.Deleted, "b"), (ESoundChange.Added, "c")]));
 		Directory.Delete(config.ChangesFolder!, recursive: true);
+		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// A log that cannot be written does not undo the saved change; the action's message reports the failure instead
+		File.WriteAllText(config.ChangesFolder!, "not a folder");
+		Assert.True(workspace.Apply(Edit("add_sound", null, BedSound("d")))!.StartsWith("Added d. The change could not be logged"));
+		Assert.True(workspace.Apply(Edit("edit_sound", "d", BedSound("e")))!.StartsWith("Renamed d to e. The change could not be logged"));
+		Assert.True(workspace.Apply(new JsonObject { ["action"] = "delete_sound", ["id"] = "c" })!.StartsWith("Deleted c. The change could not be logged"));
+		Assert.True(Catalog.Read(config.CatalogPath).Select(x => x.Id).SequenceEqual(["z", "e"]));
 		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
 	}
 

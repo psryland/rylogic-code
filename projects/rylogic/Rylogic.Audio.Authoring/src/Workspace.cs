@@ -342,8 +342,7 @@ public sealed partial class Workspace : IDisposable
 						throw new InvalidOperationException($"A preparation file for '{sound.Id}' already exists. Remove it, or add the sound under another ID.");
 
 					SaveCatalog(catalog);
-					LogChange(ESoundChange.Added, sound.Id, null);
-					return $"Added {sound.Id}.";
+					return LogChange(ESoundChange.Added, sound.Id, null, $"Added {sound.Id}.");
 				}
 				case "edit_sound":
 				{
@@ -358,8 +357,7 @@ public sealed partial class Workspace : IDisposable
 					if (sound.Id == id)
 						return null;
 
-					LogChange(ESoundChange.Renamed, id, sound.Id);
-					return $"Renamed {id} to {sound.Id}.";
+					return LogChange(ESoundChange.Renamed, id, sound.Id, $"Renamed {id} to {sound.Id}.");
 				}
 				case "delete_sound":
 				{
@@ -368,8 +366,7 @@ public sealed partial class Workspace : IDisposable
 					var catalog = Catalog.Remove(m_catalog, id);
 					DeleteFiles(id);
 					SaveCatalog(catalog);
-					LogChange(ESoundChange.Deleted, id, null);
-					return $"Deleted {id}.";
+					return LogChange(ESoundChange.Deleted, id, null, $"Deleted {id}.");
 				}
 				case "status":
 				{
@@ -1312,14 +1309,27 @@ public sealed partial class Workspace : IDisposable
 		m_catalog = Catalog.Read(Config.CatalogPath);
 	}
 
-	/// <summary>Record a sound ID change in the project's change log, if it keeps one. Caller holds the lock.</summary>
-	private void LogChange(ESoundChange change, string id, string? new_id)
+	/// <summary>
+	/// Record a sound ID change in the project's change log, if it keeps one, and return 'message' for the user. When the change cannot be logged,
+	/// the returned message says so. Caller holds the lock.
+	/// </summary>
+	private string LogChange(ESoundChange change, string id, string? new_id, string message)
 	{
 		// Projects without a log have no code to keep in step
 		if (Config.ChangesFolder == null)
-			return;
+			return message;
 
-		SoundChangeLog.Append(Config.ChangesFolder, new SoundChangeEntry { Time = DateTimeOffset.UtcNow, Change = change, Id = id, NewId = new_id });
+		// The sound change is already saved, so a logging failure is reported rather than thrown. Throwing would hide the saved change and skip the work
+		// that follows a successful action.
+		try
+		{
+			SoundChangeLog.Append(Config.ChangesFolder, new SoundChangeEntry { Time = DateTimeOffset.UtcNow, Change = change, Id = id, NewId = new_id });
+			return message;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return $"{message} The change could not be logged in '{Config.ChangesFolder}': {ex.Message}";
+		}
 	}
 
 	/// <summary>
