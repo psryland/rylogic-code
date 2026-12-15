@@ -271,30 +271,50 @@ namespace render_tests
 		shadow_difference("Point light cube shadow missing");
 
 		// A shadow model replaces only the caster's shadow geometry. A strip at x in [20,21] casts its shadow at x in [10,12], outside the tested region,
-		// and clearing the shadow model restores the caster's own shadow. Shadow geometry is captured when an object joins the scene, so the caster is re-added.
+		// and clearing the shadow model restores the caster's own shadow. The caster leaves the scene while its shadow model changes and is then re-added.
 		{
-			auto strip = fixture.QuadRect(20, 21, 40);
-			View3D_WindowRemoveObject(fixture.m_window, strip);
-			auto readd_caster = [&]
+			auto set_shadow_model = [&](api::Object source)
 			{
-				// Recapture the caster's shadow geometry
+				// Change the shadow model only while the caster is out of the scene
 				View3D_WindowRemoveObject(fixture.m_window, caster);
+				View3D_ObjectShadowModelSet(caster, source, nullptr);
 				View3D_WindowAddObject(fixture.m_window, caster);
+			};
+			auto delete_source = [&](api::Object source)
+			{
+				// Delete a source object so the caster holds the last reference to its model
+				std::erase(fixture.m_objects, source);
+				View3D_ObjectDelete(source);
 			};
 
 			// Reference images without any caster shadow, with the strip's shadow, then with the caster's own shadow again
+			auto strip = fixture.QuadRect(20, 21, 40);
+			View3D_WindowRemoveObject(fixture.m_window, strip);
 			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, TRUE, nullptr);
 			auto without_shadow = fixture.Image();
 			View3D_ObjectFlagsSet(caster, api::ELdrFlags::ShadowCastExclude, FALSE, nullptr);
-			View3D_ObjectShadowModelSet(caster, strip, nullptr);
-			readd_caster();
+			set_shadow_model(strip);
 			auto strip_shadow = fixture.Image();
-			View3D_ObjectShadowModelSet(caster, nullptr, nullptr);
-			readd_caster();
+			set_shadow_model(nullptr);
 			auto own_shadow = fixture.Image();
 			fixture.CheckErrors();
 			Require(std::abs(shadow_region(strip_shadow) - shadow_region(without_shadow)) < 0.02f, "Shadow model did not replace the caster's shadow geometry");
 			Require(shadow_region(own_shadow) < 0.5f * shadow_region(without_shadow), "Clearing the shadow model did not restore the caster's shadow");
+
+			// Replacing and clearing a drawn shadow model whose source was deleted releases its last reference only after the caster leaves the scene
+			set_shadow_model(strip);
+			fixture.Image();
+			delete_source(strip);
+			auto replacement = fixture.QuadRect(20, 21, 40);
+			View3D_WindowRemoveObject(fixture.m_window, replacement);
+			set_shadow_model(replacement);
+			auto replaced_shadow = fixture.Image();
+			delete_source(replacement);
+			set_shadow_model(nullptr);
+			auto restored_shadow = fixture.Image();
+			fixture.CheckErrors();
+			Require(std::abs(shadow_region(replaced_shadow) - shadow_region(without_shadow)) < 0.02f, "Replacement shadow model was not drawn");
+			Require(shadow_region(restored_shadow) < 0.5f * shadow_region(without_shadow), "Clearing a deleted source's shadow model did not restore the caster's shadow");
 		}
 
 		// Spot lights render one perspective view

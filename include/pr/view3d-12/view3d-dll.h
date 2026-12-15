@@ -2948,7 +2948,8 @@ extern "C"
 	// Set the model drawn into shadow maps in place of the model of 'object' or child objects matching 'name' (see LdrObject::Apply). The shadow model
 	// is the model of 'source' (not its children); null 'source' restores the object's own shadow. A simpler model makes shadow drawing cheaper while
 	// the object keeps its detail on screen. A skinned shadow model is posed by the object's pose, so it must use the same skeleton. Objects created
-	// as instances of 'object' copy the setting. Set it before adding the object to a scene, or remove and re-add the object after changing it.
+	// as instances of 'object' copy the setting. Remove the object from every scene before setting this, then re-add it, because this call may release
+	// the last reference to the previous shadow model and that model must not be in any drawlist.
 	VIEW3D_API void __stdcall View3D_ObjectShadowModelSet(pr::view3d::Object object, pr::view3d::Object source, char const* name);
 
 	// Resource batches ******************************
