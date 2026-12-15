@@ -91,4 +91,7 @@ namespace render_tests
 {
 	// Exercise native RayCast cancellation and teardown independently of DLL-owned resources.
 	void RayCastLifetimeNativeTests();
+
+	// Reject D3D12 errors and corruption messages stored in 'info'.
+	void CheckLifetimeDebug(ID3D12InfoQueue& info);
 }
