@@ -49,18 +49,12 @@ public static class PitchStretcher
 		for (int i = 0; i != GrainFrames; ++i)
 			window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / GrainFrames);
 
-		// The alignment search compares a mono mix, padded with silence so grains near either end can be read without bounds checks
+		// The alignment search compares every channel, padded with silence so grains near either end can be read without bounds checks.
+		// A mono mix would cancel out channels in opposite phase and leave nothing to align.
 		var pad = GrainFrames + SearchFrames + hop;
-		var mono = new double[in_frames + 2 * pad];
-		for (int f = 0; f != in_frames; ++f)
-		{
-			// Channels are summed; the scale does not matter for finding the best match
-			var sum = 0.0;
-			for (int c = 0; c != channels; ++c)
-				sum += buffer.Samples[f * channels + c];
-
-			mono[pad + f] = sum;
-		}
+		var padded = new double[(in_frames + 2 * pad) * channels];
+		for (int i = 0; i != in_frames * channels; ++i)
+			padded[pad * channels + i] = buffer.Samples[i];
 
 		// The first grain starts half a grain before the output and is read from the same place in the input, so the start is unchanged.
 		// The output accumulates grains plus the window weight at each frame, which corrects the level where fewer grains overlap, at the ends.
@@ -70,7 +64,7 @@ public static class PitchStretcher
 		for (var out_start = -hop; out_start < out_frames; out_start += hop)
 		{
 			// Later grains search around the input time this output time maps to, for the best match with what followed the previous grain
-			var source = out_start == -hop ? -hop : BestOffset(mono, pad, previous + hop, (int)Math.Round(out_start / factor));
+			var source = out_start == -hop ? -hop : BestOffset(padded, channels, pad, previous + hop, (int)Math.Round(out_start / factor));
 			previous = source;
 
 			// Overlap-add the grain, reading silence outside the input
@@ -104,13 +98,13 @@ public static class PitchStretcher
 	}
 
 	/// <summary>
-	/// The input frame near 'nominal' (within <see cref="SearchFrames"/>) where a grain best matches the grain at 'target', judged by the correlation of
-	/// the padded mono mix 'mono', whose frame 0 is at index 'pad'.
+	/// The input frame near 'nominal' (within <see cref="SearchFrames"/>) where a grain best matches the grain at 'target'. The score is the sum of
+	/// each channel's correlation over the padded, interleaved samples 'padded', whose frame 0 is at frame 'pad'; all channels share the offset.
 	/// </summary>
-	private static int BestOffset(double[] mono, int pad, int target, int nominal)
+	private static int BestOffset(double[] padded, int channels, int pad, int target, int nominal)
 	{
-		// Positions are clamped so every compared sample lies in the padded mix; every second sample is enough to find the alignment
-		var limit = mono.Length - pad - GrainFrames;
+		// Positions are clamped so every compared sample lies in the padded input; every second frame is enough to find the alignment
+		var limit = padded.Length / channels - pad - GrainFrames;
 		target = Math.Clamp(target, -pad, limit);
 		var best = Math.Clamp(nominal, -pad + SearchFrames, limit - SearchFrames);
 		var best_score = double.NegativeInfinity;
@@ -120,8 +114,13 @@ public static class PitchStretcher
 			var candidate = Math.Clamp(nominal + offset, -pad, limit);
 			var score = 0.0;
 			for (int i = 0; i < GrainFrames; i += 2)
-				score += mono[pad + candidate + i] * mono[pad + target + i];
-
+			{
+				// Each channel is matched against itself, so channels in opposite phase add to the score rather than cancelling
+				var a = (pad + candidate + i) * channels;
+				var b = (pad + target + i) * channels;
+				for (int c = 0; c != channels; ++c)
+					score += padded[a + c] * padded[b + c];
+			}
 			if (score > best_score)
 			{
 				best_score = score;

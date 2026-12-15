@@ -213,6 +213,18 @@ public sealed class TestAuthoring
 		var same = RecipeRenderer.Render(original, [RecipeStep.CreateDefault(ERecipeStep.PitchLength)]);
 		Assert.True(same.Samples.AsSpan().SequenceEqual(original.Samples));
 		Assert.Throws<InvalidDataException>(() => RecipeRenderer.Render(original, [new() { Step = ERecipeStep.PitchLength, Semitones = 0, Stretch = 0 }]));
+
+		// Channels in opposite phase still align, keeping the pitch and level when only the length changes
+		var opposite = new AudioBuffer(original.Samples.Select((s, i) => i % 2 == 0 ? s : -s).ToArray(), 2);
+		foreach (var stretch in new[] { 0.5, 1.7 })
+		{
+			// Both channels keep the tone and stay in opposite phase
+			var result = RecipeRenderer.Render(opposite, [new() { Step = ERecipeStep.PitchLength, Semitones = 0, Stretch = stretch }]);
+			Assert.Equal(440, FrequencyOf(result), 2.0);
+			Assert.Equal(Rms(original), Rms(result, result.Frames / 5), 0.03);
+			var mid = result.Frames / 2 * 2;
+			Assert.Equal(-result.Samples[mid], result.Samples[mid + 1], 1e-6);
+		}
 	}
 
 	/// <summary>Denoise turns down hiss by about its reduction where there is only hiss, leaves a sound clearly above the hiss unchanged, and keeps the length.</summary>
