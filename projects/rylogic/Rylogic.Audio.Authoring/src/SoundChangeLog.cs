@@ -53,11 +53,17 @@ public static class SoundChangeLog
 	/// <summary>The entries in the log at 'path', oldest first. A missing file is an empty log.</summary>
 	public static IReadOnlyList<SoundChangeEntry> Read(string path)
 	{
-		// The log is deleted or emptied once every change is handled, so a missing file is normal
-		if (!File.Exists(path))
+		// The log is deleted or emptied once every change is handled, possibly while the tool runs, so a missing file is normal.
+		// Open it directly rather than checking first, so a deletion between the check and the open cannot fail the read.
+		FileData data;
+		try
+		{
+			data = AuthoringJson.Read<FileData>(path);
+		}
+		catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+		{
 			return [];
-
-		var data = AuthoringJson.Read<FileData>(path);
+		}
 		if (data.Schema != 1)
 			throw new InvalidDataException($"'{path}' must be a schema 1 sound change log.");
 
