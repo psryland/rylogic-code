@@ -763,7 +763,8 @@ namespace render_tests
 	}
 
 	// Atlas sprites stand on their positions, keep one cell of their range for life, and burn away from their faint parts as they age.
-	void ParticleAtlasSpriteTests()
+	// 'lit' draws them with the lit atlas shaders under white ambient light, which leaves their colour unchanged, and also checks the scene light scales them.
+	void ParticleAtlasSpriteTests(bool lit)
 	{
 		auto fixture = Fixture(1);
 		{
@@ -786,7 +787,7 @@ namespace render_tests
 			auto particles = SpriteParticles(fixture, 16, 4);
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleAtlasSpriteShaders(FALSE, &sim, &draw) != FALSE, "Particle atlas sprite shaders unavailable");
+			Require(View3D_ParticleAtlasSpriteShaders(lit ? TRUE : FALSE, &sim, &draw) != FALSE, "Particle atlas sprite shaders unavailable");
 			auto options = api::ParticleBatchOptions
 			{
 				.m_struct_size = sizeof(api::ParticleBatchOptions),
@@ -870,6 +871,22 @@ namespace render_tests
 				return std::pair{ red, green };
 			};
 
+			// White ambient light with a black light scales lit sprites by one, so lit sprites must pass the same colour checks as unlit ones.
+			auto light = SceneLightingGet(fixture.m_window);
+			if (lit)
+			{
+				// No facing for sprites, so the light direction does not matter.
+				light.m_type = api::ELight::Directional;
+				light.m_direction = api::Vec4{ 0, 0, -1, 0 };
+				light.m_ambient = 0xFFFFFFFF;
+				light.m_diffuse = 0xFF000000;
+				light.m_specular = 0xFF000000;
+				light.m_intensity = 1;
+				light.m_cast_shadow = 0;
+				light.m_on = TRUE;
+				SceneLightingSet(fixture.m_window, light);
+			}
+
 			// A new eroding sprite shows only its cell, whole.
 			auto emitter = particles.EmitterCreate(eroding, &params, sizeof(params), 0.0f, 1);
 			particles.Burst(emitter, 1);
@@ -877,6 +894,33 @@ namespace render_tests
 			Require(particles.Stats(eroding).m_live == 1, "Atlas sprite count is wrong");
 			auto [red0, green0] = colour_at_centre(fixture.Image());
 			Require(green0 > 0.1f && red0 < 0.01f, "A new atlas sprite does not show its cell");
+
+			// A lit atlas sprite is black with no light, dimmer under half ambient light, and brighter again when a light is added.
+			if (lit)
+			{
+				// No ambient light and a black light.
+				light.m_ambient = 0xFF000000;
+				SceneLightingSet(fixture.m_window, light);
+				auto [red_dark, green_dark] = colour_at_centre(fixture.Image());
+				Require(green_dark < 0.01f && red_dark < 0.01f, "A lit atlas sprite should be black with no light");
+
+				// Half ambient light alone.
+				light.m_ambient = 0xFF808080;
+				SceneLightingSet(fixture.m_window, light);
+				auto [red_ambient, green_ambient] = colour_at_centre(fixture.Image());
+				Require(green_ambient > 0.01f && green_ambient < green0 - 0.01f && red_ambient < 0.01f, "Half ambient light should dim a lit atlas sprite");
+
+				// A light adds to the ambient light.
+				light.m_diffuse = 0xFFFFFFFF;
+				SceneLightingSet(fixture.m_window, light);
+				auto [red_direct, green_direct] = colour_at_centre(fixture.Image());
+				Require(green_direct > green_ambient + 0.02f && red_direct < 0.01f, "A light should brighten a lit atlas sprite");
+
+				// Back to white ambient light for the remaining checks.
+				light.m_ambient = 0xFFFFFFFF;
+				light.m_diffuse = 0xFF000000;
+				SceneLightingSet(fixture.m_window, light);
+			}
 
 			// Near its death the threshold is above the cell's alpha, so the eroding sprite has burnt away.
 			particles.Step(1.8);
@@ -1919,7 +1963,11 @@ namespace pr::unittests::game_systems
 	}
 	PRUnitTest(GameSystems_ParticleAtlasSprite, Extended | Serial)
 	{
-		render_tests::ParticleAtlasSpriteTests();
+		render_tests::ParticleAtlasSpriteTests(false);
+	}
+	PRUnitTest(GameSystems_ParticleLitAtlasSprite, Extended | Serial)
+	{
+		render_tests::ParticleAtlasSpriteTests(true);
 	}
 	PRUnitTest(GameSystems_ParticleCollision, Extended | Serial)
 	{
