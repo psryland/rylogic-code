@@ -96,7 +96,7 @@ are stored in `originals`, because they cannot be downloaded again.
 ## Recipes
 
 A recipe is an ordered list of built-in steps, each of which can be bypassed: `trim`, `cut`, `fade_in`, `fade_out`, `gain`, `loudness`, `high_pass`,
-`low_pass`, `eq`, `denoise`, `loop` and `mix`. `RecipeRenderer.Render` applies them to 48 kHz float audio. Rendering always starts from the
+`low_pass`, `eq`, `denoise`, `loop`, `mix` and `pitch_length`. `RecipeRenderer.Render` applies them to 48 kHz float audio. Rendering always starts from the
 original. A variant may start with a reference master, an existing prepared file that stands in for the recipe. The first recipe edit replaces it, so
 playback in the tool always matches the game; bypass every step to hear the original.
 
@@ -109,7 +109,12 @@ is better there.
 gets `duration` seconds shorter. With `start`, the sound keeps its length and plays once from the beginning, then only the region from `start` to the
 end repeats, like an engine starting and then idling. The end crossfades into the audio just before `start`, so `start` must be at least `duration`,
 and `duration` at most half the region. The prepared WAV records the loop start in a `smpl` chunk, which the game and the tool's playback both use.
-Steps that change the length (`trim`, `cut`, `loop`, `mix`) cannot follow a loop with a `start`.
+Steps that change the length (`trim`, `cut`, `loop`, `mix`, `pitch_length`) cannot follow a loop with a `start`.
+
+`pitch_length` shifts the pitch by `semitones` and multiplies the length by `stretch`, independently: `semitones` 12 with `stretch` 1 is an octave
+higher at the same length, and `semitones` 0 with `stretch` 0.5 is twice as fast at the same pitch. The audio is first stretched in time by
+overlapping short grains, then resampled. When `stretch` is the inverse of the pitch ratio (+12 semitones with `stretch` 0.5, like a tape played
+twice as fast), the grain stage is skipped, which sounds cleanest. Large stretches of tonal sounds can sound slightly 'phasey' or echoey.
 
 ## Resolving prepared audio
 

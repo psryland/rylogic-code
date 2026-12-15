@@ -85,6 +85,7 @@ public static class RecipeRenderer
 			case ERecipeStep.Cut:
 			case ERecipeStep.Loop:
 			case ERecipeStep.Mix:
+			case ERecipeStep.PitchLength:
 			{
 				return true;
 			}
@@ -226,6 +227,12 @@ public static class RecipeRenderer
 					throw new InvalidDataException("Add at least one recording to mix.");
 
 				return Mix(parts);
+			}
+			case ERecipeStep.PitchLength:
+			{
+				// A semitone is a frequency ratio of the twelfth root of two
+				var pitch = Math.Pow(2.0, Required(step.Semitones, "semitones") / 12.0);
+				return PitchStretcher.Process(buffer, pitch, Positive(step.Stretch, "stretch"));
 			}
 			default:
 			{
