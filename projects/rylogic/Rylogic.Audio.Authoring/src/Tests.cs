@@ -1471,6 +1471,82 @@ public sealed class TestAuthoring
 		Assert.True(Catalog.Read(config.CatalogPath).Select(x => x.Id).SequenceEqual(["b", "c"]));
 	}
 
+	/// <summary>
+	/// A project with a change log records each added, renamed and deleted sound ID as its own file, and the snapshot counts the files. An edit that keeps
+	/// the ID and an action that fails record nothing. A change that cannot be logged is still saved, and the action's message reports the failure. A log
+	/// that cannot be listed is reported in the state.
+	/// </summary>
+	[Test]
+	public void SoundIdChangesAreLogged()
+	{
+		// A project with one sound and a change log setting
+		using var temp = new TempFolder();
+		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"s\",\"sounds\":[{BedSound("a")}]}}]}}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\",\"changes\":\"changes\"}");
+		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
+		Directory.CreateDirectory(config.PrepFolder);
+		using var http = new System.Net.Http.HttpClient();
+		var workspace = new Workspace(config, TestFfmpeg(), http);
+		JsonObject Edit(string action, string? id, string? sound) => new()
+		{
+			["action"] = action,
+			["id"] = id,
+			["section"] = "s",
+			["sound"] = sound != null ? JsonNode.Parse(sound) : null,
+		};
+		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// Add, a gain edit, a rename, a failed add and a delete
+		workspace.Apply(Edit("add_sound", null, BedSound("b")));
+		workspace.Apply(Edit("edit_sound", "b", BedSound("b").Replace("1.0", "0.5")));
+		workspace.Apply(Edit("edit_sound", "a", BedSound("z")));
+		Assert.Throws<InvalidDataException>(() => workspace.Apply(Edit("add_sound", null, BedSound("z"))));
+		workspace.Apply(new JsonObject { ["action"] = "delete_sound", ["id"] = "b" });
+
+		// Only the ID changes are logged, oldest first
+		var log = SoundChangeLog.Read(config.ChangesFolder!);
+		Assert.True(log.Select(x => (x.Change, x.Id, x.NewId)).SequenceEqual([(ESoundChange.Added, "b", (string?)null), (ESoundChange.Renamed, "a", "z"), (ESoundChange.Deleted, "b", null)]));
+		Assert.Equal(3, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// A reader handles a change by deleting its file. A change logged after the reader listed the folder is kept, and a missing folder is an empty log.
+		var files = Directory.GetFiles(config.ChangesFolder!, "*.json").Order(StringComparer.Ordinal).ToArray();
+		File.Delete(files[0]);
+		workspace.Apply(Edit("add_sound", null, BedSound("c")));
+		File.Delete(files[1]);
+		Assert.True(SoundChangeLog.Read(config.ChangesFolder!).Select(x => (x.Change, x.Id)).SequenceEqual([(ESoundChange.Deleted, "b"), (ESoundChange.Added, "c")]));
+		Directory.Delete(config.ChangesFolder!, recursive: true);
+		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// A log that cannot be written does not undo the saved change; the action's message reports the failure instead
+		File.WriteAllText(config.ChangesFolder!, "not a folder");
+		Assert.True(workspace.Apply(Edit("add_sound", null, BedSound("d")))!.StartsWith("Added d. The change could not be logged"));
+		Assert.True(workspace.Apply(Edit("edit_sound", "d", BedSound("e")))!.StartsWith("Renamed d to e. The change could not be logged"));
+		Assert.True(workspace.Apply(new JsonObject { ["action"] = "delete_sound", ["id"] = "c" })!.StartsWith("Deleted c. The change could not be logged"));
+		Assert.True(Catalog.Read(config.CatalogPath).Select(x => x.Id).SequenceEqual(["z", "e"]));
+		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// A log folder that cannot be listed is reported in the state instead of failing it
+		File.Delete(config.ChangesFolder!);
+		var folder = new DirectoryInfo(config.ChangesFolder!);
+		folder.Create();
+		var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+		var acl = folder.GetAccessControl();
+		acl.AddAccessRule(deny);
+		folder.SetAccessControl(acl);
+		try
+		{
+			var changes = workspace.Snapshot()["changes"];
+			Assert.Equal(0, (int?)changes?["count"]);
+			Assert.True(changes?["error"] != null);
+		}
+		finally
+		{
+			// Restore access so the temporary folder can be deleted
+			acl.RemoveAccessRule(deny);
+			folder.SetAccessControl(acl);
+		}
+	}
+
 	/// <summary>A minimal valid looping bed in catalog form.</summary>
 	private static string BedSound(string id)
 	{

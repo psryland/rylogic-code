@@ -22,6 +22,7 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
 	"cache": "../../artifacts/sound-prep",
 	"fetched": "../../artifacts/sound-fetched",
 	"previews": "../../artifacts/sound-candidates",
+	"changes": "../../artifacts/sound-changes",
 	"local": [
 		{ "name": "generated", "path": "../../artifacts/generated-sounds", "author": "ElevenLabs", "licence": "generated" },
 		{ "name": "archive", "path": "D:/Recordings/Archive", "author": "Example Archive", "licence": "Public domain", "url": "https://example.org" }
@@ -39,7 +40,8 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
   `channels` (`mono` or `stereo`), `load` (`memory` or `stream`), `group` and `gain`, and optionally `length_s` (`[min, max]`), `priority` (a whole
   number from 0 to 100; higher wins when the game has too few voices), `active` and `retrigger` (objects passed through unchanged) and `description`. Unknown properties are rejected. The authoring tool adds, edits, renames and deletes sounds, writing the
   whole file in one standard layout with one line per sound. Renaming a sound renames its preparation file and the reference masters named
-  `<id>.*` that only it uses; deleting a sound deletes them. Game code that names a renamed or deleted ID must be changed by hand.
+  `<id>.*` that only it uses; deleting a sound deletes them. Game code that names a renamed or deleted ID must be changed by hand; the `changes`
+  log records what to change.
 - `originals`: one `<source-id>.<type>` per recording with a `<source-id>.json` provenance sidecar. FLAC, MP3, Ogg and Opus downloads are kept byte-for-byte;
   any other type is converted to lossless FLAC. Keep this folder in version control.
 - `fetched` (optional): the same, for recordings that can be downloaded again (Freesound). This folder need not be version controlled: a missing
@@ -48,6 +50,11 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
   this folder in version control.
 - `origins`: the registry of every recording that has been browsed, and the source each has been imported as.
 - `cache`: disposable renders, named by a hash of everything that can change them. Delete it at any time.
+- `changes` (optional): a version-controlled folder logging sound ID changes, one JSON file per change. Adding, renaming or deleting a sound adds a file
+  holding `{ "schema", "note", "entry": { "time", "change": "added" | "renamed" | "deleted", "id", "new_id" } }` (`new_id` only for a rename), so
+  whoever maintains the code that names sounds, such as a coding agent, can see what to update. The tool only creates new files. The reader deletes each
+  file once it has handled it, so the tool and the reader never overwrite each other's changes. While the folder has change files, the tool shows a
+  reminder in its top bar. If a change cannot be logged, the change is still made and the action's message says so.
 - `local` (optional): folders of recordings on this machine (generated, recorded or collected), each searched recursively for `.wav`, `.mp3`, `.flac`,
   `.ogg` and `.opus` files. Every file is an origin `local:<name>/<relative path>` credited to the folder's `author`, `licence` and optional `url`. The authoring
   tool adds new files as unheard variants of the sound ID named by their subfolder (`lab-radio/`, `lab_radio/` or `lab.radio/` all name `lab.radio`;
