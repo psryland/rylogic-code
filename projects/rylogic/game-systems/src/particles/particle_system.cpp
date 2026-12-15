@@ -44,6 +44,7 @@ namespace pr::game_systems::particles
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_stepped_sprite_emit_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_stepped_sprite_update_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_sprite_vs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_sprite_lit_vs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_vs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps0.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_mesh_ps1.h)
@@ -63,6 +64,7 @@ namespace pr::game_systems::particles
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_emit_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_update_cs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_vs.h)
+		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_lit_vs.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps0.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps1.h)
 		#include PR_GAME_SYSTEMS_SHADER_COMPILED_DIR(particle_atlas_sprite_ps2.h)
@@ -1224,10 +1226,12 @@ namespace pr::game_systems::particles
 	}
 
 	// The draw shaders of a batch of stock atlas sprite records. The cells come from the batch's texture.
-	pr::view3d::ParticleDrawShaders ParticleSystem::AtlasSpriteDrawShaders()
+	pr::view3d::ParticleDrawShaders ParticleSystem::AtlasSpriteDrawShaders(bool lit)
 	{
 		return pr::view3d::ParticleDrawShaders{
-			.m_vertex = { compiled::particle_atlas_sprite_vs, sizeof(compiled::particle_atlas_sprite_vs) },
+			.m_vertex = lit
+				? pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_lit_vs, sizeof(compiled::particle_atlas_sprite_lit_vs) }
+				: pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_vs, sizeof(compiled::particle_atlas_sprite_vs) },
 			.m_pixel =
 			{
 				pr::view3d::ShaderByteCode{ compiled::particle_atlas_sprite_ps0, sizeof(compiled::particle_atlas_sprite_ps0) },
@@ -1245,10 +1249,12 @@ namespace pr::game_systems::particles
 	}
 
 	// The draw shaders of a batch of stock sprite records. Sprites carry texture coordinates, so a batch with a texture draws it on each sprite.
-	pr::view3d::ParticleDrawShaders ParticleSystem::SpriteDrawShaders()
+	pr::view3d::ParticleDrawShaders ParticleSystem::SpriteDrawShaders(bool lit)
 	{
 		return pr::view3d::ParticleDrawShaders{
-			.m_vertex = { compiled::particle_sprite_vs, sizeof(compiled::particle_sprite_vs) },
+			.m_vertex = lit
+				? pr::view3d::ShaderByteCode{ compiled::particle_sprite_lit_vs, sizeof(compiled::particle_sprite_lit_vs) }
+				: pr::view3d::ShaderByteCode{ compiled::particle_sprite_vs, sizeof(compiled::particle_sprite_vs) },
 			.m_indices = SpriteIndices.data(),
 			.m_index_count = static_cast<int>(SpriteIndices.size()),
 			.m_vertex_count = static_cast<int>(ParticleSpriteVertexCount),

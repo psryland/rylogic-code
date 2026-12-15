@@ -2507,20 +2507,22 @@ extern "C"
 	VIEW3D_API void __stdcall View3D_ParticleSystemDestroy(pr::view3d::ParticleSystem system);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock sprite type and its batch (see pr/game-systems/particles/particle_sprite.hlsli).
-	// The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// A lit batch scales the sprite colours by the scene light at their vertices, without shadows; an unlit batch draws them as they are, which suits
+	// glowing effects. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_draw' with the stock mesh batch's vertex shader and its outputs (see pr/game-systems/particles/particle_mesh.hlsli). The caller
 	// supplies the mesh: its ParticleMeshVertex array as the vertex data, and its triangle list as the indices. The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticleMeshShaders(pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock stepped sprite type (see pr/game-systems/particles/particle_stepped_sprite.hlsli).
-	// Its particles draw with the stock sprite batch. The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// Its particles draw with the stock sprite batch, lit or not as for View3D_ParticleSpriteShaders. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock atlas sprite type (see pr/game-systems/particles/particle_atlas_sprite.hlsli). It uses
-	// the stepped sprite's emitter parameters followed by a distortion rate, and its batch needs a texture: the atlas of cells. The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// the stepped sprite's emitter parameters followed by a distortion rate, and its batch needs a texture: the atlas of cells. 'lit' is as for
+	// View3D_ParticleSpriteShaders. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_preset' with the settings of a stock particle effect (see pr/game-systems/particles/particle_presets.h). The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticlePresetGet(pr::view3d::EParticlePreset preset, pr::view3d::ParticlePreset* out_preset);

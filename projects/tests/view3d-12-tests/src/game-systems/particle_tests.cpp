@@ -73,13 +73,14 @@ namespace render_tests
 		int m_type = -1;
 
 		// Create the system, a sprite batch of 'batch_capacity' records (or 'capacity' when zero), and a sprite type of 'capacity' particles in it.
-		SpriteParticles(Fixture& fixture, int capacity, int max_emitters = 64, api::EParticleBlend blend = api::EParticleBlend::Sorted, int batch_capacity = 0)
+		// A 'lit' batch scales the sprite colours by the scene light.
+		SpriteParticles(Fixture& fixture, int capacity, int max_emitters = 64, api::EParticleBlend blend = api::EParticleBlend::Sorted, int batch_capacity = 0, bool lit = false)
 			: m_fixture(fixture)
 		{
 			// The system, its first batch, and the stock sprite type drawn by that batch.
 			m_system = View3D_ParticleSystemCreate("TestParticles");
 			Require(m_system != nullptr, "Particle system creation failed");
-			m_batch = BatchCreate(batch_capacity != 0 ? batch_capacity : capacity, blend, m_object);
+			m_batch = BatchCreate(batch_capacity != 0 ? batch_capacity : capacity, blend, m_object, lit);
 			m_type = SpriteTypeCreate(m_batch, capacity, max_emitters);
 		}
 		~SpriteParticles()
@@ -88,13 +89,13 @@ namespace render_tests
 			View3D_ParticleSystemDestroy(m_system);
 		}
 
-		// Add a batch drawn by the stock sprite vertex shader to the fixture's window, returning its index and its object in 'out_object'.
-		int BatchCreate(int capacity, api::EParticleBlend blend, api::Object& out_object)
+		// Add a batch drawn by the stock sprite vertex shader, lit or not, to the fixture's window, returning its index and its object in 'out_object'.
+		int BatchCreate(int capacity, api::EParticleBlend blend, api::Object& out_object, bool lit = false)
 		{
 			// The stock sprite draw shaders, with no batch constants.
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleSpriteShaders(&sim, &draw) != FALSE, "Particle sprite shaders unavailable");
+			Require(View3D_ParticleSpriteShaders(lit ? TRUE : FALSE, &sim, &draw) != FALSE, "Particle sprite shaders unavailable");
 			return BatchCreate(draw, sizeof(pr::game_systems::particles::ParticleSpriteRecord), nullptr, 0, capacity, blend, out_object);
 		}
 
@@ -133,7 +134,7 @@ namespace render_tests
 			// The stock sprite simulation shaders.
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleSpriteShaders(&sim, &draw) != FALSE, "Particle sprite shaders unavailable");
+			Require(View3D_ParticleSpriteShaders(FALSE, &sim, &draw) != FALSE, "Particle sprite shaders unavailable");
 			return TypeCreate(api::ParticleTypeOptions
 			{
 				.m_struct_size = sizeof(api::ParticleTypeOptions),
@@ -214,7 +215,7 @@ namespace render_tests
 			// Stepped sprites share the sprite record and constants, so they draw with the sprite batch.
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleSteppedSpriteShaders(&sim, &draw) != FALSE, "Particle stepped sprite shaders unavailable");
+			Require(View3D_ParticleSteppedSpriteShaders(FALSE, &sim, &draw) != FALSE, "Particle stepped sprite shaders unavailable");
 			auto constants = ParticleSpriteConstants{};
 			return TypeCreate(api::ParticleTypeOptions
 			{
@@ -785,7 +786,7 @@ namespace render_tests
 			auto particles = SpriteParticles(fixture, 16, 4);
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleAtlasSpriteShaders(&sim, &draw) != FALSE, "Particle atlas sprite shaders unavailable");
+			Require(View3D_ParticleAtlasSpriteShaders(FALSE, &sim, &draw) != FALSE, "Particle atlas sprite shaders unavailable");
 			auto options = api::ParticleBatchOptions
 			{
 				.m_struct_size = sizeof(api::ParticleBatchOptions),
@@ -914,7 +915,7 @@ namespace render_tests
 			auto particles = SpriteParticles(fixture, 64, 4, api::EParticleBlend::Sorted, 80);
 			auto sim = api::ParticleSimShaders{};
 			auto draw = api::ParticleDrawShaders{};
-			Require(View3D_ParticleSpriteShaders(&sim, &draw) != FALSE, "Particle sprite shaders unavailable");
+			Require(View3D_ParticleSpriteShaders(FALSE, &sim, &draw) != FALSE, "Particle sprite shaders unavailable");
 			auto constants = ParticleSpriteConstants{};
 			auto options = api::ParticleTypeOptions
 			{
@@ -1829,11 +1830,63 @@ namespace render_tests
 	}
 }
 
+namespace render_tests
+{
+	// Lit sprites take their brightness from the scene light, while unlit sprites keep their colour.
+	void ParticleLitSpriteTests()
+	{
+		auto fixture = Fixture(1);
+		{
+			// The same red sprite from an unlit batch on the left and a lit batch on the right.
+			auto unlit = SpriteParticles(fixture, 16);
+			auto lit = SpriteParticles(fixture, 16, 64, api::EParticleBlend::Sorted, 0, true);
+			unlit.Burst(unlit.Emitter(-20.0f), 1);
+			lit.Burst(lit.Emitter(20.0f), 1);
+			unlit.Step(BirthStep);
+			lit.Step(BirthStep);
+
+			// With no ambient light and a black light, only the unlit sprite shows.
+			auto light = SceneLightingGet(fixture.m_window);
+			light.m_type = api::ELight::Directional;
+			light.m_direction = api::Vec4{ 0, 0, -1, 0 };
+			light.m_ambient = 0xFF000000;
+			light.m_diffuse = 0xFF000000;
+			light.m_specular = 0xFF000000;
+			light.m_intensity = 1;
+			light.m_cast_shadow = 0;
+			light.m_on = TRUE;
+			SceneLightingSet(fixture.m_window, light);
+			auto dark = fixture.Image();
+			Require(RedAt(dark, -20.0f) > 0.25f, "The unlit sprite should keep its colour in the dark");
+			Require(RedAt(dark, 20.0f) < 0.01f, "The lit sprite should be black with no light");
+
+			// Ambient light alone brightens the lit sprite, but half ambient leaves it darker than the unlit one.
+			light.m_ambient = 0xFF808080;
+			SceneLightingSet(fixture.m_window, light);
+			auto ambient = fixture.Image();
+			Require(RedAt(ambient, 20.0f) > 0.05f, "Ambient light should brighten the lit sprite");
+			Require(RedAt(ambient, 20.0f) < RedAt(ambient, -20.0f), "Half ambient light should leave the lit sprite darker than the unlit one");
+			Require(std::abs(RedAt(ambient, -20.0f) - RedAt(dark, -20.0f)) < 0.01f, "The unlit sprite should ignore the scene light");
+
+			// A light adds to the ambient light. Sprites have no facing, so its direction does not matter.
+			light.m_diffuse = 0xFFFFFFFF;
+			SceneLightingSet(fixture.m_window, light);
+			Require(RedAt(fixture.Image(), 20.0f) > RedAt(ambient, 20.0f) + 0.02f, "A light should brighten the lit sprite");
+		}
+		fixture.CheckErrors();
+		fixture.CheckDebugLayer();
+	}
+}
+
 namespace pr::unittests::game_systems
 {
 	PRUnitTest(GameSystems_ParticleRender, Extended | Serial)
 	{
 		render_tests::ParticleRenderTests();
+	}
+	PRUnitTest(GameSystems_ParticleLitSprite, Extended | Serial)
+	{
+		render_tests::ParticleLitSpriteTests();
 	}
 	PRUnitTest(GameSystems_ParticleTimeStep, Extended | Serial)
 	{
