@@ -88,6 +88,7 @@ public sealed class TestAuthoring
 			new() { Step = ERecipeStep.Gain, Db = -1 },
 			new() { Step = ERecipeStep.FadeIn, Duration = 0.2, Curve = EFadeCurve.Linear },
 			new() { Step = ERecipeStep.FadeOut, Duration = 0.2 },
+			new() { Step = ERecipeStep.PitchLength, Semitones = 3, Stretch = 0.8 },
 			new() { Step = ERecipeStep.Loop, Duration = 0.5 },
 		};
 		var a = WavFile.Encode(RecipeRenderer.Render(original, recipe));
@@ -175,6 +176,43 @@ public sealed class TestAuthoring
 		Assert.Throws<InvalidDataException>(() => RecipeRenderer.Render(Ramp(rate), [new() { Step = ERecipeStep.Loop, Start = 0.05, Duration = 0.1 }]));
 		Assert.Throws<InvalidDataException>(() => RecipeRenderer.Render(Ramp(rate), [new() { Step = ERecipeStep.Loop, Start = 0.9, Duration = 0.1 }]));
 		Assert.Throws<InvalidDataException>(() => RecipeRenderer.Render(Ramp(rate), [new() { Step = ERecipeStep.Loop, Start = 0.5, Duration = 0.1 }, new() { Step = ERecipeStep.Trim, Start = 0.1 }]));
+	}
+
+	/// <summary>Pitch/length changes the pitch and the length independently, and keeps the level of a steady tone.</summary>
+	[Test]
+	public void PitchLengthStep()
+	{
+		// The frequency of the left channel, from rising zero crossings over the middle of the sound, away from the ends
+		static double FrequencyOf(AudioBuffer buffer)
+		{
+			// Counting whole cycles between the first and last crossing avoids a partial-cycle error
+			var first = buffer.Frames / 5;
+			var last = buffer.Frames * 4 / 5;
+			var crossings = new List<int>();
+			for (int f = first; f != last; ++f)
+			{
+				if (buffer.Samples[(f - 1) * buffer.Channels] < 0 && buffer.Samples[f * buffer.Channels] >= 0)
+					crossings.Add(f);
+			}
+			return (crossings.Count - 1) * (double)AudioBuffer.SampleRate / (crossings[^1] - crossings[0]);
+		}
+
+		// Each case checks the length factor, the frequency ratio and that the level of the tone is kept
+		var original = Sine(440, 0.5, 2);
+		foreach (var (semitones, stretch) in new[] { (12.0, 1.0), (0.0, 0.5), (0.0, 1.7), (7.0, 0.6), (-5.0, 1.3), (12.0, 0.5) })
+		{
+			// The pitch ratio of 'semitones' is exact to within the cycle count resolution
+			var result = RecipeRenderer.Render(original, [new() { Step = ERecipeStep.PitchLength, Semitones = semitones, Stretch = stretch }]);
+			Assert.Equal((int)Math.Round(original.Frames * stretch), result.Frames);
+			Assert.Equal(2, result.Channels);
+			Assert.Equal(440 * Math.Pow(2, semitones / 12), FrequencyOf(result), 2.0);
+			Assert.Equal(Rms(original), Rms(result, result.Frames / 5), 0.03);
+		}
+
+		// No change gives the original, and the stretch must be positive
+		var same = RecipeRenderer.Render(original, [RecipeStep.CreateDefault(ERecipeStep.PitchLength)]);
+		Assert.True(same.Samples.AsSpan().SequenceEqual(original.Samples));
+		Assert.Throws<InvalidDataException>(() => RecipeRenderer.Render(original, [new() { Step = ERecipeStep.PitchLength, Semitones = 0, Stretch = 0 }]));
 	}
 
 	/// <summary>Denoise turns down hiss by about its reduction where there is only hiss, leaves a sound clearly above the hiss unchanged, and keeps the length.</summary>

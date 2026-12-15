@@ -446,6 +446,7 @@ const STEPS = {
 	denoise: { label: "Denoise", params: { start: "s", end: "s", db: "dB" }, init: { start: 0, end: 0.5, db: 12 } },
 	loop: { label: "Loop", params: { duration: "s", start: "s" }, names: { duration: "crossfade", start: "loop start" }, init: { duration: 3 } },
 	mix: { label: "Mix", params: { db: "dB" }, init: { db: 0, inputs: [] } },
+	pitch_length: { label: "Pitch/length", params: { semitones: "semitones", stretch: "\u00D7" }, names: { semitones: "pitch", stretch: "length" }, init: { semitones: 0, stretch: 1 } },
 };
 
 // Apply a new state from the server, then poll while background work or publishing is pending, or while an external editor may export an edit.
@@ -1762,7 +1763,7 @@ function render_step(step, i)
 		{
 			input = document.createElement("input");
 			input.type = "number";
-			input.step = unit === "Hz" ? "10" : unit === "s" ? "0.05" : "0.5";
+			input.step = unit === "Hz" ? "10" : unit === "s" || unit === "\u00D7" ? "0.05" : "0.5";
 			input.value = step[name] ?? "";
 			input.placeholder = name === "end" ? "end" : "";
 			input.oninput = () =>
