@@ -239,7 +239,7 @@ public sealed partial class Workspace : IDisposable
 					["hint"] = Config.Editor == null ? $"Install Audacity, or set 'editor.command' in '{Config.ConfigPath}', then restart the tool." : null,
 				},
 				["apply"] = Config.Apply?.Display,
-				["changes"] = Config.ChangesFolder != null ? new JsonObject { ["count"] = SoundChangeLog.Count(Config.ChangesFolder), ["path"] = Config.ChangesFolder } : null,
+				["changes"] = Config.ChangesFolder != null ? ChangesState(Config.ChangesFolder) : null,
 				["send"] = Config.Send?.Display,
 			};
 		}
@@ -1307,6 +1307,20 @@ public sealed partial class Workspace : IDisposable
 	{
 		Catalog.Write(Config.CatalogPath, catalog);
 		m_catalog = Catalog.Read(Config.CatalogPath);
+	}
+
+	/// <summary>The state of the change log in 'folder': the number of unhandled changes, or the reason the log cannot be listed.</summary>
+	private static JsonObject ChangesState(string folder)
+	{
+		// An unlistable log is reported rather than thrown, so the rest of the state, and the reply to an action that is already saved, still reach the user
+		try
+		{
+			return new JsonObject { ["count"] = SoundChangeLog.Count(folder), ["path"] = folder };
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return new JsonObject { ["count"] = 0, ["path"] = folder, ["error"] = ex.Message };
+		}
 	}
 
 	/// <summary>

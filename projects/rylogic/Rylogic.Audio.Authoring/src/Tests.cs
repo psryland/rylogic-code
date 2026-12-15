@@ -1473,7 +1473,8 @@ public sealed class TestAuthoring
 
 	/// <summary>
 	/// A project with a change log records each added, renamed and deleted sound ID as its own file, and the snapshot counts the files. An edit that keeps
-	/// the ID and an action that fails record nothing. A change that cannot be logged is still saved, and the action's message reports the failure.
+	/// the ID and an action that fails record nothing. A change that cannot be logged is still saved, and the action's message reports the failure. A log
+	/// that cannot be listed is reported in the state.
 	/// </summary>
 	[Test]
 	public void SoundIdChangesAreLogged()
@@ -1523,6 +1524,27 @@ public sealed class TestAuthoring
 		Assert.True(workspace.Apply(new JsonObject { ["action"] = "delete_sound", ["id"] = "c" })!.StartsWith("Deleted c. The change could not be logged"));
 		Assert.True(Catalog.Read(config.CatalogPath).Select(x => x.Id).SequenceEqual(["z", "e"]));
 		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
+
+		// A log folder that cannot be listed is reported in the state instead of failing it
+		File.Delete(config.ChangesFolder!);
+		var folder = new DirectoryInfo(config.ChangesFolder!);
+		folder.Create();
+		var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+		var acl = folder.GetAccessControl();
+		acl.AddAccessRule(deny);
+		folder.SetAccessControl(acl);
+		try
+		{
+			var changes = workspace.Snapshot()["changes"];
+			Assert.Equal(0, (int?)changes?["count"]);
+			Assert.True(changes?["error"] != null);
+		}
+		finally
+		{
+			// Restore access so the temporary folder can be deleted
+			acl.RemoveAccessRule(deny);
+			folder.SetAccessControl(acl);
+		}
 	}
 
 	/// <summary>A minimal valid looping bed in catalog form.</summary>
