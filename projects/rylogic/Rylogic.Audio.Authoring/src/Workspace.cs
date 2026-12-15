@@ -239,6 +239,7 @@ public sealed partial class Workspace : IDisposable
 					["hint"] = Config.Editor == null ? $"Install Audacity, or set 'editor.command' in '{Config.ConfigPath}', then restart the tool." : null,
 				},
 				["apply"] = Config.Apply?.Display,
+				["changes"] = Config.ChangesPath != null ? new JsonObject { ["count"] = SoundChangeLog.Read(Config.ChangesPath).Count, ["path"] = Config.ChangesPath } : null,
 				["send"] = Config.Send?.Display,
 			};
 		}
@@ -341,6 +342,7 @@ public sealed partial class Workspace : IDisposable
 						throw new InvalidOperationException($"A preparation file for '{sound.Id}' already exists. Remove it, or add the sound under another ID.");
 
 					SaveCatalog(catalog);
+					LogChange(ESoundChange.Added, sound.Id, null);
 					return $"Added {sound.Id}.";
 				}
 				case "edit_sound":
@@ -353,7 +355,11 @@ public sealed partial class Workspace : IDisposable
 						RenameFiles(id, sound.Id);
 
 					SaveCatalog(catalog);
-					return sound.Id != id ? $"Renamed {id} to {sound.Id}." : null;
+					if (sound.Id == id)
+						return null;
+
+					LogChange(ESoundChange.Renamed, id, sound.Id);
+					return $"Renamed {id} to {sound.Id}.";
 				}
 				case "delete_sound":
 				{
@@ -362,6 +368,7 @@ public sealed partial class Workspace : IDisposable
 					var catalog = Catalog.Remove(m_catalog, id);
 					DeleteFiles(id);
 					SaveCatalog(catalog);
+					LogChange(ESoundChange.Deleted, id, null);
 					return $"Deleted {id}.";
 				}
 				case "status":
@@ -1303,6 +1310,16 @@ public sealed partial class Workspace : IDisposable
 	{
 		Catalog.Write(Config.CatalogPath, catalog);
 		m_catalog = Catalog.Read(Config.CatalogPath);
+	}
+
+	/// <summary>Record a sound ID change in the project's change log, if it keeps one. Caller holds the lock.</summary>
+	private void LogChange(ESoundChange change, string id, string? new_id)
+	{
+		// Projects without a log have no code to keep in step
+		if (Config.ChangesPath == null)
+			return;
+
+		SoundChangeLog.Append(Config.ChangesPath, new SoundChangeEntry { Time = DateTimeOffset.UtcNow, Change = change, Id = id, NewId = new_id });
 	}
 
 	/// <summary>

@@ -80,6 +80,8 @@
 	#status #message { flex: 1; min-width: 0; text-align: right; }
 	#undoreject { flex: none; white-space: nowrap; }
 	#undoreject[hidden] { display: none; }
+	#status > #codechanges { flex: none; color: var(--warn); cursor: help; }
+	#codechanges[hidden] { display: none; }
 	#fssetup { display: inline-flex; gap: 6px; align-items: center; }
 	#fssetup[hidden] { display: none; }
 	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
@@ -268,6 +270,7 @@
 		<span class="muted" id="pending"></span>
 		<span id="publish"></span>
 		<span id="message"></span>
+		<span id="codechanges" hidden></span>
 		<button id="undoreject" hidden>&#8630; Undo reject</button>
 	</div>
 	<button id="apply" hidden>Cook now</button>
@@ -1985,7 +1988,18 @@ function render()
 	render_status();
 	render_find();
 	render_undo();
+	render_code_changes();
 	update_recipe_state();
+}
+
+// Remind the user that added, renamed or deleted sounds may need code changes, until the logged changes are handled and removed from the log
+function render_code_changes()
+{
+	const e = document.getElementById("codechanges");
+	const n = state.changes?.count ?? 0;
+	e.hidden = n === 0;
+	e.textContent = `\u26A0 ${n} sound ID change${n === 1 ? "" : "s"} for code`;
+	e.title = n ? `Sounds were added, renamed or deleted. Ask the coding agent to update the code that names them; the changes are logged in ${state.changes.path}` : "";
 }
 
 // Offer to undo the newest rejection that can still be undone. Rejections can be undone until the tool is restarted.
