@@ -97,10 +97,10 @@ public sealed partial class AuthoringConfig
 	public string? PreviewsFolder { get; }
 
 	/// <summary>
-	/// The log of sound ID changes (see <see cref="SoundChangeLog"/>), or null if the project does not log them. Adding, renaming or deleting a sound
-	/// appends an entry, so the code that names sounds can be updated to match.
+	/// The folder of logged sound ID changes (see <see cref="SoundChangeLog"/>), or null if the project does not log them. Adding, renaming or deleting a
+	/// sound adds a file, so the code that names sounds can be updated to match.
 	/// </summary>
-	public string? ChangesPath { get; }
+	public string? ChangesFolder { get; }
 
 	/// <summary>The folders of local recordings (generated, recorded or collected), in configuration order. Names are unique.</summary>
 	public IReadOnlyList<LocalFolder> LocalFolders { get; }
@@ -156,7 +156,7 @@ public sealed partial class AuthoringConfig
 		CacheFolder = Resolve(data.Cache, "cache")!;
 		FetchedFolder = Resolve(data.Fetched, null);
 		PreviewsFolder = Resolve(data.Previews, null);
-		ChangesPath = Resolve(data.Changes, null);
+		ChangesFolder = Resolve(data.Changes, null);
 		FreesoundCredentialsPath = Resolve(data.Freesound?.Credentials, null);
 
 		// Project commands are run as given; only their working directory is a project path

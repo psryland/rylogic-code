@@ -1472,8 +1472,8 @@ public sealed class TestAuthoring
 	}
 
 	/// <summary>
-	/// A project with a change log records each added, renamed and deleted sound ID, and the snapshot counts the entries. An edit that keeps the ID and an
-	/// action that fails record nothing.
+	/// A project with a change log records each added, renamed and deleted sound ID as its own file, and the snapshot counts the files. An edit that keeps
+	/// the ID and an action that fails record nothing.
 	/// </summary>
 	[Test]
 	public void SoundIdChangesAreLogged()
@@ -1481,7 +1481,7 @@ public sealed class TestAuthoring
 		// A project with one sound and a change log setting
 		using var temp = new TempFolder();
 		File.WriteAllText(Path.Combine(temp.Path, "sounds.json"), $"{{\"schema\":1,\"sections\":[{{\"name\":\"s\",\"sounds\":[{BedSound("a")}]}}]}}");
-		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\",\"changes\":\"changes.json\"}");
+		File.WriteAllText(Path.Combine(temp.Path, "authoring.json"), "{\"schema\":1,\"catalog\":\"sounds.json\",\"originals\":\"originals\",\"prep\":\"prep\",\"origins\":\"origins.json\",\"cache\":\"cache\",\"changes\":\"changes\"}");
 		var config = AuthoringConfig.Load(Path.Combine(temp.Path, "authoring.json"));
 		Directory.CreateDirectory(config.PrepFolder);
 		using var http = new System.Net.Http.HttpClient();
@@ -1503,12 +1503,17 @@ public sealed class TestAuthoring
 		workspace.Apply(new JsonObject { ["action"] = "delete_sound", ["id"] = "b" });
 
 		// Only the ID changes are logged, oldest first
-		var log = SoundChangeLog.Read(config.ChangesPath!);
+		var log = SoundChangeLog.Read(config.ChangesFolder!);
 		Assert.True(log.Select(x => (x.Change, x.Id, x.NewId)).SequenceEqual([(ESoundChange.Added, "b", (string?)null), (ESoundChange.Renamed, "a", "z"), (ESoundChange.Deleted, "b", null)]));
 		Assert.Equal(3, (int?)workspace.Snapshot()["changes"]?["count"]);
 
-		// Handled entries are removed by editing the file; a missing file is an empty log
-		File.Delete(config.ChangesPath!);
+		// A reader handles a change by deleting its file. A change logged after the reader listed the folder is kept, and a missing folder is an empty log.
+		var files = Directory.GetFiles(config.ChangesFolder!, "*.json").Order(StringComparer.Ordinal).ToArray();
+		File.Delete(files[0]);
+		workspace.Apply(Edit("add_sound", null, BedSound("c")));
+		File.Delete(files[1]);
+		Assert.True(SoundChangeLog.Read(config.ChangesFolder!).Select(x => (x.Change, x.Id)).SequenceEqual([(ESoundChange.Deleted, "b"), (ESoundChange.Added, "c")]));
+		Directory.Delete(config.ChangesFolder!, recursive: true);
 		Assert.Equal(0, (int?)workspace.Snapshot()["changes"]?["count"]);
 	}
 

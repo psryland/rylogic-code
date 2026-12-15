@@ -239,7 +239,7 @@ public sealed partial class Workspace : IDisposable
 					["hint"] = Config.Editor == null ? $"Install Audacity, or set 'editor.command' in '{Config.ConfigPath}', then restart the tool." : null,
 				},
 				["apply"] = Config.Apply?.Display,
-				["changes"] = Config.ChangesPath != null ? new JsonObject { ["count"] = SoundChangeLog.Read(Config.ChangesPath).Count, ["path"] = Config.ChangesPath } : null,
+				["changes"] = Config.ChangesFolder != null ? new JsonObject { ["count"] = SoundChangeLog.Count(Config.ChangesFolder), ["path"] = Config.ChangesFolder } : null,
 				["send"] = Config.Send?.Display,
 			};
 		}
@@ -1316,10 +1316,10 @@ public sealed partial class Workspace : IDisposable
 	private void LogChange(ESoundChange change, string id, string? new_id)
 	{
 		// Projects without a log have no code to keep in step
-		if (Config.ChangesPath == null)
+		if (Config.ChangesFolder == null)
 			return;
 
-		SoundChangeLog.Append(Config.ChangesPath, new SoundChangeEntry { Time = DateTimeOffset.UtcNow, Change = change, Id = id, NewId = new_id });
+		SoundChangeLog.Append(Config.ChangesFolder, new SoundChangeEntry { Time = DateTimeOffset.UtcNow, Change = change, Id = id, NewId = new_id });
 	}
 
 	/// <summary>

@@ -22,7 +22,7 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
 	"cache": "../../artifacts/sound-prep",
 	"fetched": "../../artifacts/sound-fetched",
 	"previews": "../../artifacts/sound-candidates",
-	"changes": "changes.json",
+	"changes": "../../artifacts/sound-changes",
 	"local": [
 		{ "name": "generated", "path": "../../artifacts/generated-sounds", "author": "ElevenLabs", "licence": "generated" },
 		{ "name": "archive", "path": "D:/Recordings/Archive", "author": "Example Archive", "licence": "Public domain", "url": "https://example.org" }
@@ -50,10 +50,11 @@ A project supplies an `authoring.json` file. Relative paths are resolved against
   this folder in version control.
 - `origins`: the registry of every recording that has been browsed, and the source each has been imported as.
 - `cache`: disposable renders, named by a hash of everything that can change them. Delete it at any time.
-- `changes` (optional): a version-controlled log of sound ID changes. Adding, renaming or deleting a sound appends an entry
-  (`{ "time", "change": "added" | "renamed" | "deleted", "id", "new_id" }`, with `new_id` only for a rename), so whoever maintains the code that names
-  sounds, such as a coding agent, can see what to update. The tool only appends entries. The reader deletes each entry once it has handled it, and may
-  delete the file when it is empty. While the log has entries, the tool shows a reminder in its top bar.
+- `changes` (optional): a version-controlled folder logging sound ID changes, one JSON file per change. Adding, renaming or deleting a sound adds a file
+  holding `{ "schema", "note", "entry": { "time", "change": "added" | "renamed" | "deleted", "id", "new_id" } }` (`new_id` only for a rename), so
+  whoever maintains the code that names sounds, such as a coding agent, can see what to update. The tool only creates new files. The reader deletes each
+  file once it has handled it, so the tool and the reader never overwrite each other's changes. While the folder has change files, the tool shows a
+  reminder in its top bar.
 - `local` (optional): folders of recordings on this machine (generated, recorded or collected), each searched recursively for `.wav`, `.mp3`, `.flac`,
   `.ogg` and `.opus` files. Every file is an origin `local:<name>/<relative path>` credited to the folder's `author`, `licence` and optional `url`. The authoring
   tool adds new files as unheard variants of the sound ID named by their subfolder (`lab-radio/`, `lab_radio/` or `lab.radio/` all name `lab.radio`;
