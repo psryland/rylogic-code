@@ -301,12 +301,13 @@ namespace render_tests
 			Require(std::abs(shadow_region(strip_shadow) - shadow_region(without_shadow)) < 0.02f, "Shadow model did not replace the caster's shadow geometry");
 			Require(shadow_region(own_shadow) < 0.5f * shadow_region(without_shadow), "Clearing the shadow model did not restore the caster's shadow");
 
-			// Replacing and clearing a drawn shadow model whose source was deleted releases its last reference only after the caster leaves the scene
+			// Replacing and clearing a drawn shadow model whose source was deleted releases its last reference only after the caster leaves the scene.
+			// The replacement leaves the scene before the render so that only the caster's removal clears the old shadow model's drawlist nuggets.
+			auto replacement = fixture.QuadRect(20, 21, 40);
+			View3D_WindowRemoveObject(fixture.m_window, replacement);
 			set_shadow_model(strip);
 			fixture.Image();
 			delete_source(strip);
-			auto replacement = fixture.QuadRect(20, 21, 40);
-			View3D_WindowRemoveObject(fixture.m_window, replacement);
 			set_shadow_model(replacement);
 			auto replaced_shadow = fixture.Image();
 			delete_source(replacement);
