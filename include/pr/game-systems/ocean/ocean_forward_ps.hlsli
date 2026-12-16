@@ -256,13 +256,16 @@ PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, 
 		return result;
 
 	// The elements are in order of increasing wavelength, so if the pixel shows the shortest wave in full it shows them all, and the costly sea lookup
-	// is skipped.
-	if (asfloat(g_ocean_buffer.Load(36)) >= 6.0f * footprint)
+	// is skipped. A sharp crest carries detail down to a third of its wavelength (see OceanWaves), so the shortest wave must be three times longer
+	// than the plain wave limit.
+	if (asfloat(g_ocean_buffer.Load(36)) >= 18.0f * footprint)
 		return result;
 
 	// Total the mean square slope of each drawn wave and of the part of it the pixel shows. The waves are depth corrected and limited at breaking
 	// exactly as the vertex shader draws them (see OceanWaves), so shallow water near the shore, whose waves shrink, gets no roughness from waves
-	// it does not have. A wave of amplitude 'a' and wavelength 'L' has a largest slope of 2 pi a / L, and a mean square slope of half its square.
+	// it does not have. A sine wave of amplitude 'a' and wavelength 'L' has a largest slope of 2 pi a / L, and a mean square slope of half its square.
+	// A crest of sharpness 'r' adds harmonics that raise the mean square slope by (1 + r^2) / (1 - r^2) (see WaterFieldWaveProfile). The lattice
+	// and the pixel each soften the crest where they cannot show its detail, so each total uses the sharpness that it shows.
 	float wave_depth = g_ocean.level_radii.x - OceanTerrainHeight(ws_xy) + g_ocean.waves.x;
 	if (wave_depth <= 0.0f)
 		return result;
@@ -294,8 +297,12 @@ PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, 
 		WaterFieldElement element = WaterFieldDepthCorrected(source.Element(i), correction_depth, breaking_scale, min_sharpness);
 		float pixel = min(lattice, OceanWaveFilter(wavelength, footprint));
 		float slope = 6.28318530718f * element.wave.x * wave_fade / wavelength;
-		drawn += 0.5f * slope * slope * lattice * lattice;
-		shown += 0.5f * slope * slope * pixel * pixel;
+		float lattice_sharpness = element.timing.x * OceanWaveFilter(wavelength / 3.0f, vertex_spacing);
+		float pixel_sharpness = lattice_sharpness * OceanWaveFilter(wavelength / 3.0f, footprint);
+		float lattice_r2 = lattice_sharpness * lattice_sharpness;
+		float pixel_r2 = pixel_sharpness * pixel_sharpness;
+		drawn += 0.5f * slope * slope * lattice * lattice * (1.0f + lattice_r2) / (1.0f - lattice_r2);
+		shown += 0.5f * slope * slope * pixel * pixel * (1.0f + pixel_r2) / (1.0f - pixel_r2);
 	}
 
 	// The wave normal's tilt scales with the RMS slope that the pixel shows. The waves are independent, so the tilt scale is an estimate on average.
