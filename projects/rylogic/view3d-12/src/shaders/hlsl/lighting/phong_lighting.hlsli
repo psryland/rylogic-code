@@ -28,15 +28,16 @@ float LightSpecular(in float4 ws_light_direction, in float specular_power, in fl
 
 // Return the facing cosine 'cos_angle' between a mean surface normal and a direction, softened for a surface whose RMS slope is 'width'. It equals
 // 'cos_angle' from 'width' up, falls smoothly to zero at '-width', and is zero below that. The value and slope are continuous, so a highlight that uses
-// it fades out, rather than stopping, as the direction passes behind the mean surface.
+// it fades out, rather than stopping, as the direction passes behind the mean surface. The result is in [0, 1], like a facing cosine, even for widths above 1.
 float MicrofacetFacing(float cos_angle, float width)
 {
 	// The blend is the quadratic that meets the line with the same value and slope at 'width', and is zero with zero slope at '-width'.
+	// A width above 1 is never reached by 'cos_angle', and the quadratic would then exceed 1, so it stops at 1.
 	if (cos_angle >= width)
 		return cos_angle;
 
 	float t = max(cos_angle + width, 0.0f);
-	return t * t / (4.0f * width);
+	return min(t * t / (4.0f * width), 1.0f);
 }
 
 // Returns the specular light, per unit of light intensity, that a surface made of many tiny mirrors reflects towards the eye from a light travelling
@@ -48,13 +49,14 @@ float MicrofacetFacing(float cos_angle, float width)
 float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, in float4 ws_toeye_norm, in float fresnel_f0, in float slope_variance, in float light_radius)
 {
 	// The mirrors tilt from the mean normal by about their RMS slope, so light and views up to that far behind the mean surface still reach some of them.
-	// Beyond that nothing reflects.
+	// Beyond that nothing reflects. The light is tested after a disc picks its point nearest the mirror direction, since that point can face the
+	// mirrors while the disc's centre does not.
 	float3 n = normalize(ws_norm.xyz);
 	float3 l0 = -ws_light_direction.xyz;
 	float3 v = ws_toeye_norm.xyz;
 	float n_dot_v = dot(n, v);
 	float rms_slope = sqrt(slope_variance);
-	if (dot(n, l0) <= -rms_slope || n_dot_v <= -rms_slope)
+	if (n_dot_v <= -rms_slope)
 		return 0.0f;
 
 	// A light with a disc is treated as a point light at the point of its disc closest to the mirror direction. Inside the disc's reflection the
@@ -74,6 +76,10 @@ float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, i
 			l = l0 * cos(light_radius) + (towards / towards_len) * sin(light_radius);
 	}
 	float n_dot_l = MicrofacetFacing(dot(n, l), rms_slope);
+	if (n_dot_l <= 0.0f)
+		return 0.0f;
+
+	// The view's facing is softened in the same way.
 	float n_dot_v_soft = MicrofacetFacing(n_dot_v, rms_slope);
 
 	// The mirrors that reflect the light to the eye face along the half vector. Their share comes from the Beckmann distribution, in which the mirror
@@ -98,7 +104,11 @@ float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, i
 	// facings keep this finite and positive while the light or the eye is slightly behind the mean surface.
 	float k = sqrt(m2 * (4.0f / tau));
 	float masking = (n_dot_l / (n_dot_l * (1.0f - k) + k)) * (n_dot_v_soft / (n_dot_v_soft * (1.0f - k) + k));
-	return distribution * fresnel * masking / (4.0f * max(n_dot_v_soft, TINY));
+
+	// The view's softened facing in 'masking' cancels against the 1/N.V term, so it does not fade the highlight. A separate fade, from full while the
+	// eye is in front of the mean surface to zero at the RMS slope behind it, makes moving wave normals lose the highlight gradually.
+	float view_fade = smoothstep(-rms_slope, 0.0f, n_dot_v);
+	return distribution * fresnel * masking * view_fade / (4.0f * max(n_dot_v_soft, TINY));
 }
 
 // Return the colour due to scene lighting. Returns 'unlit_diff' if 'ws_norm' is zero.
