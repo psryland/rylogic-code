@@ -235,6 +235,78 @@ float PixelCrest(float2 ws_xy, float distance, float footprint, float vertex_ste
 	return sum;
 }
 
+// The share of the drawn waves' slope that a pixel can show, and the slope the pixel cannot show.
+struct PixelWaveFilter
+{
+	float normal_scale;    // Scale for the tilt of the wave normal, in [0, 1]: 1 where the pixel shows every wave the lattice draws.
+	float slope_variance;  // Mean square slope of the drawn waves too short for the pixel to show.
+};
+
+// Return how much of the vertices' wave normal a pixel 'footprint' metres across can show, at world position 'ws_xy', 'distance' metres horizontally
+// from the camera, on a lattice with 'vertex_spacing' metres between vertices. The lattice draws every wave longer than a few vertex spacings (see
+// OceanWaveFilter), but a pixel larger than the lattice cells cannot show the shortest of them: one pixel covers several of their crests, so their
+// interpolated normal flickers and aliases. The pixel keeps only the waves it can show, and the slope of the rest becomes roughness, so the pixel
+// reflects the average of the surface it covers. The total mean square slope is kept, so far water reflects a broad, steady highlight.
+PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, float vertex_spacing)
+{
+	// Pixels no larger than the lattice cells show every drawn wave, as does a calm sea or water beyond the wave radius.
+	PixelWaveFilter result = { 1.0f, 0.0f };
+	float wave_fade = OceanWaveFade(distance, g_ocean.level_radii.w);
+	if (wave_fade <= 0.0f || footprint <= vertex_spacing || OceanCalm(g_ocean.waves.y) || g_ocean.layout.z == 0)
+		return result;
+
+	// The elements are in order of increasing wavelength, so if the pixel shows the shortest wave in full it shows them all, and the costly sea lookup
+	// is skipped.
+	if (asfloat(g_ocean_buffer.Load(36)) >= 6.0f * footprint)
+		return result;
+
+	// Total the mean square slope of each drawn wave and of the part of it the pixel shows. The waves are depth corrected and limited at breaking
+	// exactly as the vertex shader draws them (see OceanWaves), so shallow water near the shore, whose waves shrink, gets no roughness from waves
+	// it does not have. A wave of amplitude 'a' and wavelength 'L' has a largest slope of 2 pi a / L, and a mean square slope of half its square.
+	float wave_depth = g_ocean.level_radii.x - OceanTerrainHeight(ws_xy) + g_ocean.waves.x;
+	if (wave_depth <= 0.0f)
+		return result;
+
+	OceanSeaData data;
+	OceanBufferSource source;
+	source.sea = OceanSeaAt(data, g_ocean.wind_sea, ws_xy);
+	float correction_depth = (g_ocean.layout.y & OceanFlagDepthEffects) != 0 ? wave_depth : WaterFieldDeepWater;
+	float total_amplitude = 0.0f;
+	for (uint j = 0; j != g_ocean.layout.z; ++j)
+	{
+		// The breaking limit depends on the unfiltered total of the shoaled amplitudes, as in OceanWaves.
+		WaterFieldElement element = source.Element(j);
+		total_amplitude += WaterFieldElementAmplitudeBound(element) * WaterFieldShoaling(element, correction_depth);
+	}
+	float min_sharpness = WaterFieldShoreSharpness(total_amplitude, correction_depth, g_ocean.mesh.z, g_ocean.waves.z);
+	float breaking_scale = WaterFieldBreakingScale(total_amplitude, min_sharpness, correction_depth, g_ocean.mesh.z);
+
+	float drawn = 0.0f;
+	float shown = 0.0f;
+	for (uint i = 0; i != g_ocean.layout.z; ++i)
+	{
+		// Waves the lattice does not draw are not in the wave normal.
+		float wavelength = asfloat(g_ocean_buffer.Load(i * 64 + 36));
+		float lattice = OceanWaveFilter(wavelength, vertex_spacing);
+		if (lattice <= 0.0f)
+			continue;
+
+		WaterFieldElement element = WaterFieldDepthCorrected(source.Element(i), correction_depth, breaking_scale, min_sharpness);
+		float pixel = min(lattice, OceanWaveFilter(wavelength, footprint));
+		float slope = 6.28318530718f * element.wave.x * wave_fade / wavelength;
+		drawn += 0.5f * slope * slope * lattice * lattice;
+		shown += 0.5f * slope * slope * pixel * pixel;
+	}
+
+	// The wave normal's tilt scales with the RMS slope that the pixel shows. The waves are independent, so the tilt scale is an estimate on average.
+	if (drawn > 0.0f)
+	{
+		result.normal_scale = sqrt(shown / drawn);
+		result.slope_variance = drawn - shown;
+	}
+	return result;
+}
+
 // The most coarse reflection march samples per water pixel (see g_env_map_max_lane_steps). A 2x2 pixel group tests four times as many.
 static const int WaterReflectionLaneSteps = 2;
 
@@ -487,15 +559,22 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	if (g_frame.cam.c2w[3].z > g_ocean.level_radii.x)
 		g_reflection_plane_weight = 1.0f - smoothstep(ReflectionFadeWinds.x, ReflectionFadeWinds.y, length(ripple.zw));
 
-	// Tilt the normal by the detail layers, and measure the pixel's extent while the control flow is still uniform. The wave normal without the
-	// detail layers is kept, because foam floats over the ripples and hides them. The rain rings tilt the normal further, at any wind.
+	// Measure the pixel's extent while the control flow is still uniform. Pixels larger than the lattice cells keep only the waves they can show (see
+	// FilterPixelWaves): the wave normal tilts less, and the hidden slope roughens the reflection and the highlight instead.
+	float2 ws_dx = ddx(In.ws_vert.xy);
+	float2 ws_dy = ddy(In.ws_vert.xy);
+	float footprint = length(fwidth(In.ws_vert.xyz));
+	PixelWaveFilter wave_filter = FilterPixelWaves(In.ws_vert.xy, length(In.ws_vert.xy - g_frame.cam.c2w[3].xy), footprint, In.idx0.y);
+	float3 vertex_normal = normalize(In.ws_norm.xyz);
+	In.ws_norm = float4(normalize(float3(vertex_normal.xy * wave_filter.normal_scale, vertex_normal.z)), 0.0f);
+	g_filtered_slope_variance = wave_filter.slope_variance;
+
+	// Tilt the normal by the detail layers. The wave normal without the detail layers is kept, because foam floats over the ripples and hides them.
+	// The rain rings tilt the normal further, at any wind.
 	float3 wave_normal = normalize(In.ws_norm.xyz);
 	if ((g_ocean.layout.y & OceanFlagRipples) != 0)
 		In = ApplyDetailNormals(In, ripple);
 
-	float2 ws_dx = ddx(In.ws_vert.xy);
-	float2 ws_dy = ddy(In.ws_vert.xy);
-	float footprint = length(fwidth(In.ws_vert.xyz));
 	ApplyRainRings(In, footprint);
 
 	// Without foam the water has only the stock shading, and none of the foam's costs.
