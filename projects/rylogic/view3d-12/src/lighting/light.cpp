@@ -65,6 +65,7 @@ namespace pr::rdr12
 		x(Diff ,= rdr12::ldraw::HashI("Diff"))\
 		x(Spec ,= rdr12::ldraw::HashI("Spec"))\
 		x(SPwr ,= rdr12::ldraw::HashI("SPwr"))\
+		x(SScl ,= rdr12::ldraw::HashI("SScl"))\
 		x(Intensity ,= rdr12::ldraw::HashI("Intensity"))\
 		x(Ang0 ,= rdr12::ldraw::HashI("Ang0"))\
 		x(Ang1 ,= rdr12::ldraw::HashI("Ang1"))\
@@ -94,6 +95,7 @@ namespace pr::rdr12
 			<< "  *" << ELightKW::Spec << "{" << m_specular.argb << "}\n"
 			<< std::dec
 			<< "  *" << ELightKW::SPwr << "{" << m_specular_power << "}\n"
+			<< "  *" << ELightKW::SScl << "{" << m_specular_scale << "}\n"
 			<< "  *" << ELightKW::Intensity << "{" << m_intensity << "}\n"
 			<< "  *" << ELightKW::Ang0 << "{" << m_inner_angle << "}\n"
 			<< "  *" << ELightKW::Ang1 << "{" << m_outer_angle << "}\n"
@@ -127,6 +129,7 @@ namespace pr::rdr12
 				case ELightKW::Diff: light.m_diffuse = reader.Int<uint32_t>(16); break;
 				case ELightKW::Spec: light.m_specular = reader.Int<uint32_t>(16); break;
 				case ELightKW::SPwr: light.m_specular_power = reader.Real<float>(); break;
+				case ELightKW::SScl: light.m_specular_scale = reader.Real<float>(); break;
 				case ELightKW::Intensity: light.m_intensity = reader.Real<float>(); break;
 				case ELightKW::Ang0: light.m_inner_angle = reader.Real<float>(); break;
 				case ELightKW::Ang1: light.m_outer_angle = reader.Real<float>(); break;
