@@ -295,14 +295,16 @@ PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, 
 		if (lattice <= 0.0f)
 			continue;
 
-		// The lattice draws the wave with its amplitude and crest sharpness filtered for the vertex spacing. The pixel shows it filtered again for
-		// its footprint. Waves the pixel shows as drawn remove nothing.
+		// The lattice draws the wave with its amplitude and crest sharpness filtered for the vertex spacing. The pixel shows them filtered for its
+		// footprint instead, which is larger, so the shown wave equals the drawn wave when the footprint shrinks to the vertex spacing. Waves the
+		// pixel shows as drawn remove nothing.
 		WaterFieldElement drawn = WaterFieldDepthCorrected(source.Element(i), correction_depth, breaking_scale, min_sharpness);
+		float sharpness = drawn.timing.x;
 		drawn.wave.x *= wave_fade * lattice;
-		drawn.timing.x *= OceanWaveFilter(wavelength / 3.0f, vertex_spacing);
+		drawn.timing.x = sharpness * OceanWaveFilter(wavelength / 3.0f, vertex_spacing);
 		WaterFieldElement shown = drawn;
 		shown.wave.x *= saturate(OceanWaveFilter(wavelength, footprint) / lattice);
-		shown.timing.x *= OceanWaveFilter(wavelength / 3.0f, footprint);
+		shown.timing.x = sharpness * OceanWaveFilter(wavelength / 3.0f, footprint);
 		if (shown.wave.x == drawn.wave.x && shown.timing.x == drawn.timing.x)
 			continue;
 
