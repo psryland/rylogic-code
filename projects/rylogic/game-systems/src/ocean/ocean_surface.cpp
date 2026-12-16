@@ -90,12 +90,9 @@ namespace pr::game_systems::ocean
 		std::vector<float2> m_winds;
 		bool m_has_frame = false;
 
-		// RMS slope of the waves of each table row's band, averaged over the wind direction, and the mean square slope of the elements outside the wind
-		// sea. These change only with the elements and table. From them, each wind-grid node gets the mean square slope of all the waves its winds raise,
-		// which the shader reads from the buffer (see OceanSeaSlopeVariance).
-		std::vector<float> m_row_rms_slope;
-		float m_fixed_slope_variance = 0.0f;
-		std::vector<float> m_node_slope_variance;
+		// RMS wave slopes, averaged over the wind direction: the elements outside the wind sea first, then each table row's band in table order.
+		// These change only with the elements and table. The shader reads them from the buffer at each band's local wind (see OceanSeaSlopeVariance).
+		std::vector<float> m_rms_slope;
 
 		// Height limits of the stored wind sea before shore sharpening (see WindSeaLimits), which each frame's shore sharpness raises.
 		float m_wave_swash_m = 0.0f;
@@ -137,7 +134,7 @@ namespace pr::game_systems::ocean
 				throw std::invalid_argument("Water surface lattice requires an odd vertex count per side between 3 and 4097");
 
 			// The buffer regions have fixed sizes, so later wind-sea data is written in place: room for the most elements, then the bathymetry
-			// heights, then the table rows on a 16-byte boundary, then the winds, then the node slope variances, then the foam history on a 16-byte
+			// heights, then the table rows on a 16-byte boundary, then the winds, then the RMS wave slopes, then the foam history on a 16-byte
 			// boundary, then the static and dynamic water exclusion blobs.
 			auto const element_region = size_t{OceanMaxElements} * sizeof(WaterFieldElement);
 			auto const node_count = CheckedMul(static_cast<size_t>(options.m_bathymetry_width), static_cast<size_t>(options.m_bathymetry_height), "Water surface bathymetry is too large");
@@ -147,10 +144,10 @@ namespace pr::game_systems::ocean
 			auto const winds_offset = CheckedAdd(table_offset, table_bytes, "Water surface buffer is too large");
 			auto const wind_count = CheckedMul(static_cast<size_t>(wind_sea_grid.dims.x) * static_cast<size_t>(wind_sea_grid.dims.y), static_cast<size_t>(wind_sea_grid.level_count), "Water surface wind grid is too large");
 			auto const winds_end = CheckedAdd(winds_offset, CheckedMul(wind_count, sizeof(float2), "Water surface wind grid is too large"), "Water surface buffer is too large");
-			auto const wind_node_count = static_cast<size_t>(wind_sea_grid.dims.x) * static_cast<size_t>(wind_sea_grid.dims.y);
-			auto const slope_variance_offset = winds_end;
-			auto const slope_variance_end = CheckedAdd(slope_variance_offset, CheckedMul(wind_node_count, sizeof(float), "Water surface wind grid is too large"), "Water surface buffer is too large");
-			auto const history_offset = (slope_variance_end + 15) & ~size_t{15};
+			auto const rms_slope_count = size_t{1} + table_bytes / sizeof(WindSeaTableRow);
+			auto const rms_slope_offset = winds_end;
+			auto const rms_slope_end = CheckedAdd(rms_slope_offset, rms_slope_count * sizeof(float), "Water surface buffer is too large");
+			auto const history_offset = (rms_slope_end + 15) & ~size_t{15};
 			auto const history_bytes = size_t{4} * OceanFoamHistorySide * OceanFoamHistorySide * sizeof(float);
 			auto const exclusions_offset = CheckedAdd(history_offset, history_bytes, "Water surface buffer is too large");
 			auto const buffer_size = CheckedAdd(exclusions_offset, size_t{2} * OceanExclusionRegionSize, "Water surface buffer is too large");
@@ -166,14 +163,13 @@ namespace pr::game_systems::ocean
 			owner->m_constants.bathymetry = pr::hlsl::float4(static_cast<float>(options.m_bathymetry_origin_x_m), static_cast<float>(options.m_bathymetry_origin_y_m), static_cast<float>(options.m_bathymetry_cell_m), 0.0f);
 			owner->m_constants.bathymetry_dims = pr::hlsl::uint4(static_cast<uint32_t>(options.m_bathymetry_width), static_cast<uint32_t>(options.m_bathymetry_height), 0U, 0U);
 			owner->m_constants.wind_sea = wind_sea_grid;
-			owner->m_constants.wind_sea_offsets = pr::hlsl::uint4(static_cast<uint32_t>(table_offset), static_cast<uint32_t>(winds_offset), static_cast<uint32_t>(slope_variance_offset), 0U);
+			owner->m_constants.wind_sea_offsets = pr::hlsl::uint4(static_cast<uint32_t>(table_offset), static_cast<uint32_t>(winds_offset), static_cast<uint32_t>(rms_slope_offset), 0U);
 			owner->m_constants.foam_history = pr::hlsl::uint4(static_cast<uint32_t>(history_offset), 0U, 0U, 0U);
 			owner->m_constants.exclusions = pr::hlsl::uint4(static_cast<uint32_t>(exclusions_offset), static_cast<uint32_t>(exclusions_offset + OceanExclusionRegionSize), 0U, 0U);
 			owner->SetFoam(DefaultFoam);
 			owner->m_table.resize(table_bytes / sizeof(WindSeaTableRow));
 			owner->m_winds.resize(wind_count);
-			owner->m_row_rms_slope.resize(owner->m_table.size());
-			owner->m_node_slope_variance.resize(wind_node_count);
+			owner->m_rms_slope.resize(rms_slope_count);
 			owner->StoreWindSea(options.m_wind_sea);
 
 			// Fill the buffer from the stored copies. The foam history starts empty, and the exclusion blobs start as zeroed headers, which hold no volumes.
@@ -182,7 +178,7 @@ namespace pr::game_systems::ocean
 			std::memcpy(buffer.data() + element_region, options.m_bathymetry_heights, bathymetry_bytes);
 			std::memcpy(buffer.data() + table_offset, owner->m_table.data(), table_bytes);
 			std::memcpy(buffer.data() + winds_offset, owner->m_winds.data(), wind_count * sizeof(float2));
-			std::memcpy(buffer.data() + slope_variance_offset, owner->m_node_slope_variance.data(), wind_node_count * sizeof(float));
+			std::memcpy(buffer.data() + rms_slope_offset, owner->m_rms_slope.data(), rms_slope_count * sizeof(float));
 
 			// The lattice indices depend only on the vertex count, so they are built once and shared by every surface.
 			auto const side = static_cast<uint32_t>(options.m_vertices_per_side);
@@ -363,9 +359,9 @@ namespace pr::game_systems::ocean
 			{
 				View3D_ObjectProceduralBufferWrite(object, 0, m_elements.data(), m_elements.size() * sizeof(WaterFieldElement));
 				View3D_ObjectProceduralBufferWrite(object, m_constants.wind_sea_offsets.x, m_table.data(), m_table.size() * sizeof(WindSeaTableRow));
+				View3D_ObjectProceduralBufferWrite(object, m_constants.wind_sea_offsets.z, m_rms_slope.data(), m_rms_slope.size() * sizeof(float));
 			}
 			View3D_ObjectProceduralBufferWrite(object, m_constants.wind_sea_offsets.y, m_winds.data(), m_winds.size() * sizeof(float2));
-			View3D_ObjectProceduralBufferWrite(object, m_constants.wind_sea_offsets.z, m_node_slope_variance.data(), m_node_slope_variance.size() * sizeof(float));
 			View3D_ObjectProceduralConstantsSet(object, &m_constants, sizeof(m_constants));
 		}
 
@@ -1130,10 +1126,9 @@ namespace pr::game_systems::ocean
 				});
 				std::memcpy(m_table.data(), wind_sea.m_table, m_table.size() * sizeof(WindSeaTableRow));
 				m_constants.layout.z = static_cast<uint32_t>(wind_sea.m_element_count);
-				StoreRowSlopeVariance();
+				StoreRmsSlopes();
 			}
 			std::memcpy(m_winds.data(), wind_sea.m_winds, m_winds.size() * sizeof(float2));
-			StoreNodeSlopeVariance();
 
 			// The strongest wind of each level bounds every blend of its node winds, and so bounds the waves.
 			auto level_speed = std::array<float, OceanMaxBands>{};
@@ -1156,22 +1151,21 @@ namespace pr::game_systems::ocean
 			return 0.5f * slope * slope * (1.0f + r2) / (1.0f - r2);
 		}
 
-		// Store the RMS slope of each table row's band and the mean square slope of the elements outside the wind sea, from the stored elements and table.
-		void StoreRowSlopeVariance()
+		// Store the RMS slopes of the elements outside the wind sea and of each table row's band (see m_rms_slope), from the stored elements and table.
+		void StoreRmsSlopes()
 		{
 			// Each band's waves have fixed directions, so their total slope depends a little on the wind direction. The total is averaged over
 			// evenly spaced wind directions, which makes it depend on the wind speed only. Elements outside the wind sea have fixed waves.
 			constexpr int DirectionCount = 16;
 			auto const& grid = m_constants.wind_sea;
-			std::ranges::fill(m_row_rms_slope, 0.0f);
-			m_fixed_slope_variance = 0.0f;
+			std::ranges::fill(m_rms_slope, 0.0f);
 			for (auto const& element : m_elements)
 			{
-				// Elements outside the wind sea add their own slope to every node.
+				// Elements outside the wind sea add their own slope everywhere.
 				auto const band = WaterFieldWindSeaBand(element);
 				if (band < 0)
 				{
-					m_fixed_slope_variance += WaveSlopeVariance(element.wave.x, element.wave.y, element.timing.x);
+					m_rms_slope[0] += WaveSlopeVariance(element.wave.x, element.wave.y, element.timing.x);
 					continue;
 				}
 
@@ -1190,42 +1184,14 @@ namespace pr::game_systems::ocean
 						auto const direction = float2(element.position.x, element.position.y);
 						sum += WaveSlopeVariance(WindSeaAmplitude(direction, state), element.wave.y, WindSeaSharpness(direction, state));
 					}
-					m_row_rms_slope[index] += sum / DirectionCount;
+					m_rms_slope[1 + index] += sum / DirectionCount;
 				}
 			}
 
-			// Keep each row's RMS slope rather than its mean square slope. The rows' amplitudes are interpolated before they are squared (see
+			// Keep RMS slopes rather than mean square slopes. The rows' amplitudes are interpolated before they are squared (see
 			// WindSeaBandState), so the RMS slope, which is proportional to the amplitude, interpolates between rows as the waves do.
-			for (auto& slope : m_row_rms_slope)
+			for (auto& slope : m_rms_slope)
 				slope = std::sqrt(slope);
-		}
-
-		// Store the mean square slope of the waves at each wind-grid node, from its winds and the rows' RMS slopes.
-		void StoreNodeSlopeVariance()
-		{
-			// Each band reads the table rows at its wind speed, which interpolates between the band's two wind levels, as the shader does.
-			auto const& grid = m_constants.wind_sea;
-			auto const level_count = static_cast<size_t>(grid.level_count);
-			for (auto n = size_t{}; n != m_node_slope_variance.size(); ++n)
-			{
-				// Total the slope of every band at this node.
-				auto const* winds = m_winds.data() + n * level_count;
-				auto total = m_fixed_slope_variance;
-				for (auto b = 0; b != grid.band_count; ++b)
-				{
-					// Interpolate the band's wind between its levels, then its RMS slope between the rows that bracket the wind speed, as the shader
-					// interpolates the rows' amplitudes.
-					auto l1 = 0;
-					auto level_frac = 0.0f;
-					auto const l0 = WindSeaLevelIndex(grid, b, l1, level_frac);
-					auto const wind = lerp(winds[l0], winds[l1], level_frac);
-					auto row_frac = 0.0f;
-					auto const row = static_cast<size_t>(WindSeaTableRowIndex(grid, b, length(wind), row_frac));
-					auto const rms_slope = std::lerp(m_row_rms_slope[row], m_row_rms_slope[row + 1], row_frac);
-					total += rms_slope * rms_slope;
-				}
-				m_node_slope_variance[n] = total;
-			}
 		}
 
 		// Return the 'waves' constants for the stored wind sea with crests sharpened towards 'shore_sharpness' near the breaking height.
