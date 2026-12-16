@@ -2024,6 +2024,7 @@ namespace pr::rdr12
 		if (Any(prev.m_direction != light.m_direction)) settings |= view3d::ESettings::Lighting_Direction;
 		if (prev.m_diffuse != light.m_diffuse) settings |= view3d::ESettings::Lighting_Colour;
 		if (prev.m_specular != light.m_specular) settings |= view3d::ESettings::Lighting_Colour;
+		if (prev.m_specular_scale != light.m_specular_scale) settings |= view3d::ESettings::Lighting_Colour;
 		if (prev.m_intensity != light.m_intensity) settings |= view3d::ESettings::Lighting_Colour;
 		if (prev.m_specular_power != light.m_specular_power) settings |= view3d::ESettings::Lighting_Range;
 		if (prev.m_range != light.m_range) settings |= view3d::ESettings::Lighting_Range;

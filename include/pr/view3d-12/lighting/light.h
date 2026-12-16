@@ -18,6 +18,7 @@ namespace pr::rdr12
 		Colour32 m_diffuse;        // Main light colour
 		Colour32 m_specular;       // Specular light colour
 		float    m_specular_power; // Specular power (controls specular spot size)
+		float    m_specular_scale; // Scale for the specular colour, for factors too small or too finely graded for the 8-bit 'm_specular' channels
 		float    m_intensity;      // Light intensity scale
 		float    m_range;          // Light range. Point and spot lights do not illuminate surfaces beyond this distance
 		float    m_falloff;        // Intensity falloff per unit distance
@@ -61,6 +62,7 @@ namespace pr::rdr12
 				lhs.m_diffuse == rhs.m_diffuse &&
 				lhs.m_specular == rhs.m_specular &&
 				lhs.m_specular_power == rhs.m_specular_power &&
+				lhs.m_specular_scale == rhs.m_specular_scale &&
 				lhs.m_intensity == rhs.m_intensity &&
 				lhs.m_range == rhs.m_range &&
 				lhs.m_falloff == rhs.m_falloff &&

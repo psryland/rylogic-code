@@ -2442,6 +2442,7 @@ static view3d::Light ToDllLight(rdr12::Light const& light)
 		.m_diffuse        = light.m_diffuse.argb,
 		.m_specular       = light.m_specular.argb,
 		.m_specular_power = light.m_specular_power,
+		.m_specular_scale = light.m_specular_scale,
 		.m_intensity      = light.m_intensity,
 		.m_range          = light.m_range,
 		.m_falloff        = light.m_falloff,
@@ -2471,6 +2472,7 @@ static rdr12::Light ToRdrLight(view3d::Light const& light)
 	result.m_diffuse        = light.m_diffuse;
 	result.m_specular       = light.m_specular;
 	result.m_specular_power = light.m_specular_power;
+	result.m_specular_scale = light.m_specular_scale;
 	result.m_intensity      = light.m_intensity;
 	result.m_range          = light.m_range;
 	result.m_falloff        = light.m_falloff;

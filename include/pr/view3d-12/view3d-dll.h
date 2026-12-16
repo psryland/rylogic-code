@@ -986,6 +986,7 @@ namespace pr
 			Colour m_diffuse;
 			Colour m_specular;
 			float m_specular_power;
+			float m_specular_scale;    // Scale for the specular colour, for factors too small or too finely graded for the 8-bit 'm_specular' channels
 			float m_intensity;
 			float m_range;
 			float m_falloff;
