@@ -1009,6 +1009,9 @@ namespace Rylogic.Gfx
 			/// <summary>Specular power (controls specular spot size)</summary>
 			public float SpecularPower;
 
+			/// <summary>Scale for the specular colour, for factors too small or too finely graded for the 8-bit 'SpecularColour' channels</summary>
+			public float SpecularScale;
+
 			/// <summary>Light intensity scale</summary>
 			public float Intensity;
 
@@ -1057,6 +1060,7 @@ namespace Rylogic.Gfx
 					DiffuseColour = 0xFFFFFFFF,
 					SpecularColour = 0xFF101010,
 					SpecularPower = 64f,
+					SpecularScale = 1f,
 					Intensity = 1f,
 					InnerAngle = Math_.TauBy4F,
 					OuterAngle = Math_.TauBy4F,

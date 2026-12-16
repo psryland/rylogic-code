@@ -15,6 +15,7 @@ namespace pr::rdr12
 		,m_diffuse(1.0f, 1.0f, 1.0f, 1.0f)
 		,m_specular(0.0625f, 0.0625f, 0.0625f, 0.0f)
 		,m_specular_power(64.0f)
+		,m_specular_scale(1.0f)
 		,m_intensity(1.0f)
 		,m_range(100.0f)
 		,m_falloff(0.0f)

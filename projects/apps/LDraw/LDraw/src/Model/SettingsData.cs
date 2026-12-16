@@ -708,6 +708,7 @@ namespace LDraw
 				DiffuseColour = DiffuseColour,
 				SpecularColour = SpecularColour,
 				SpecularPower = SpecularPower,
+				SpecularScale = 1f,
 				Intensity = Intensity,
 				Range = Range,
 				Falloff = Falloff,

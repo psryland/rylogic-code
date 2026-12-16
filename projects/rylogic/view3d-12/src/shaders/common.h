@@ -333,12 +333,16 @@ namespace pr::rdr12
 	{
 		static_assert(shaders::MaxLights == rdr12::MaxLights, "Shader and renderer light limits must match");
 		static_assert(sizeof(shaders::Light) % 16 == 0, "Shader lights are stored in a structured buffer with 16 byte aligned elements");
+
+		// The specular scale is folded into the specular colour here, so shaders see one colour and pay nothing for it.
+		auto specular = Colour(light.m_specular, light.m_specular_power);
+		specular.rgb *= light.m_specular_scale;
 		return shaders::Light{
 			.info = iv4(int(light.m_type), shadow_views.x, shadow_views.y, 0),
 			.ws_direction = light.m_direction,
 			.ws_position = light.m_position,
 			.colour = Colour(light.m_diffuse, light.m_intensity).rgba,
-			.specular = Colour(light.m_specular, light.m_specular_power).rgba,
+			.specular = specular.rgba,
 			.spot = v4(light.m_inner_angle, light.m_outer_angle, light.m_range, light.m_falloff),
 			.shadow = v4(Clamp(light.m_cast_shadow, 0.0f, 1.0f), 0, 0, 0),
 		};
