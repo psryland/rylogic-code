@@ -124,6 +124,24 @@ public sealed partial class View3d
 		/// <summary>The steepest slope of a new ring's ripples, finite and non-negative. It falls to zero as the ring spreads.</summary>
 		public double RainRingSlope;
 
+		/// <summary>
+		/// Scale of the lights' highlights on the water, finite and non-negative: 1 for the physical brightness, 0 for none. The water reflects the lights
+		/// like many tiny mirrors whose slopes come from the ripples and other surface detail.
+		/// </summary>
+		public double SunHighlightStrength;
+
+		/// <summary>Scale of the surface detail's mean square slope for the highlights only, finite and non-negative. Larger values give wider, dimmer highlights.</summary>
+		public double SunHighlightRoughness;
+
+		/// <summary>The smallest mean square slope of the highlights, finite and positive. It sets the highlight's width on calm water.</summary>
+		public double SunHighlightMinRoughness;
+
+		/// <summary>
+		/// Angular radius, in radians, of directional lights' discs for the highlights, finite and non-negative. A mirror-calm surface reflects an image
+		/// of the disc this wide, and rougher water spreads it further.
+		/// </summary>
+		public double SunHighlightDiscRadius;
+
 		/// <summary>Surface tint; alpha is the opacity when viewed from directly above.</summary>
 		public uint ColourArgb;
 
@@ -624,7 +642,7 @@ public class OceanTests
 	public void Layouts()
 	{
 		Assert.Equal(56, Marshal.SizeOf<View3d.OceanWindSeaGrid>());
-		Assert.Equal(120, Marshal.SizeOf<View3d.OceanFrame>());
+		Assert.Equal(152, Marshal.SizeOf<View3d.OceanFrame>());
 		Assert.Equal(112, Marshal.SizeOf<View3d.OceanFoam>());
 	}
 }

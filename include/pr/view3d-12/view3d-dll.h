@@ -1218,6 +1218,12 @@ namespace pr
 			double m_rain_ring_wavelength_m; // The wavelength (m) of a new ring's ripples, finite and non-negative. It doubles as the ring spreads. Rings show only where pixels are a few times smaller.
 			double m_rain_ring_slope;        // The steepest slope of a new ring's ripples, finite and non-negative. It falls to zero as the ring spreads.
 
+			// The lights' highlights on the water, which reflect them like many tiny mirrors whose slopes come from the ripples and other detail.
+			double m_sun_highlight_strength;       // Scale of the highlights, finite and non-negative: 1 for the physical brightness, 0 for none.
+			double m_sun_highlight_roughness;      // Scale of the detail's mean square slope for the highlights only, finite and non-negative. Larger values give wider, dimmer highlights.
+			double m_sun_highlight_min_roughness;  // The smallest mean square slope of the highlights, finite and positive. It sets the highlight's width on calm water.
+			double m_sun_highlight_disc_radius;    // Angular radius (radians) of directional lights' discs for the highlights, finite and non-negative. A mirror reflects an image this wide.
+
 			uint32_t m_colour_argb;      // Surface tint. Alpha is the opacity when viewed from directly above.
 			uint32_t m_depth_effects;    // Non-zero to apply shoaling and breaking.
 		};

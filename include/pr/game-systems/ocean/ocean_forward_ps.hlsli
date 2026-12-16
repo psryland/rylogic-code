@@ -432,6 +432,13 @@ float4 RippleShade(inout PSIn In, bool is_front_face)
 	if (OceanWaterExcluded(In.ws_vert.xyz))
 		discard;
 
+	// Water is a smooth dielectric, so the sun's highlight follows its reflectivity and ripple roughness, matching its reflection.
+	g_specular_microfacet = true;
+	g_specular_scale = g_ocean.sun_highlight.x;
+	g_specular_roughness_scale = g_ocean.sun_highlight.y;
+	g_specular_min_slope_variance = g_ocean.sun_highlight.z;
+	g_specular_light_radius = g_ocean.sun_highlight.w;
+
 	// Keep the tilted normal in 'In' so the reflection attributes use it too.
 	float4 strength = RippleStrength(In.ws_vert.xy);
 	if ((g_ocean.layout.y & OceanFlagRipples) != 0)
@@ -458,6 +465,13 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	g_env_map_max_refine_steps = WaterReflectionRefineSteps;
 	g_env_map_near_miss_search = false;
 	g_shadow_filter_max = 1;
+
+	// Water is a smooth dielectric, so the sun's highlight follows its reflectivity and ripple roughness, matching its reflection.
+	g_specular_microfacet = true;
+	g_specular_scale = g_ocean.sun_highlight.x;
+	g_specular_roughness_scale = g_ocean.sun_highlight.y;
+	g_specular_min_slope_variance = g_ocean.sun_highlight.z;
+	g_specular_light_radius = g_ocean.sun_highlight.w;
 
 	// The water lies on the window's reflection plane, so it reflects the opaque scene on screen, including the trees, and uses the environment
 	// map only where the reflected surface is off screen or hidden.
