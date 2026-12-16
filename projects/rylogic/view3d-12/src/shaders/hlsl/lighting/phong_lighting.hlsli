@@ -49,13 +49,14 @@ float MicrofacetFacing(float cos_angle, float width)
 float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, in float4 ws_toeye_norm, in float fresnel_f0, in float slope_variance, in float light_radius)
 {
 	// The mirrors tilt from the mean normal by about their RMS slope, so light and views up to that far behind the mean surface still reach some of them.
-	// Beyond that nothing reflects.
+	// Beyond that nothing reflects. The light is tested after a disc picks its point nearest the mirror direction, since that point can face the
+	// mirrors while the disc's centre does not.
 	float3 n = normalize(ws_norm.xyz);
 	float3 l0 = -ws_light_direction.xyz;
 	float3 v = ws_toeye_norm.xyz;
 	float n_dot_v = dot(n, v);
 	float rms_slope = sqrt(slope_variance);
-	if (dot(n, l0) <= -rms_slope || n_dot_v <= -rms_slope)
+	if (n_dot_v <= -rms_slope)
 		return 0.0f;
 
 	// A light with a disc is treated as a point light at the point of its disc closest to the mirror direction. Inside the disc's reflection the
@@ -75,6 +76,10 @@ float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, i
 			l = l0 * cos(light_radius) + (towards / towards_len) * sin(light_radius);
 	}
 	float n_dot_l = MicrofacetFacing(dot(n, l), rms_slope);
+	if (n_dot_l <= 0.0f)
+		return 0.0f;
+
+	// The view's facing is softened in the same way.
 	float n_dot_v_soft = MicrofacetFacing(n_dot_v, rms_slope);
 
 	// The mirrors that reflect the light to the eye face along the half vector. Their share comes from the Beckmann distribution, in which the mirror
