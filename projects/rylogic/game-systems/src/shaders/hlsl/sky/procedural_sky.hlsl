@@ -128,14 +128,16 @@ static const float SunRadius = 0.0065;
 static const float SunAdaptation = 0.75;
 
 // Add the sun disc and its glow to the sky radiance 'sky' along 'view_dir', and darken views below the horizon. 'pixel_angle' is the angle one
-// pixel covers. 'time' is in seconds, wrapped at PR_SKY_TIME_PERIOD, and slowly moves the soft rays in the glow.
-float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_light, float pixel_angle, float time)
+// pixel covers. 'time' is in seconds, wrapped at PR_SKY_TIME_PERIOD, and slowly moves the soft rays in the glow. 'sunset_glow' (>= 0, 1 is normal)
+// scales the extra glow around a low sun.
+float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_light, float pixel_angle, float time, float sunset_glow)
 {
 	// The angle from the sun (radians) is approximated by the chord length, which is accurate near the sun where the disc and glow matter.
 	// The sun is reddened by the same path through the atmosphere as sunlight on the ground. A low sun is seen through much more haze,
 	// so its glow is wider and stronger, which also keeps it visible against the bright twilight sky.
-	// The sun is drawn at every time of day. Below the horizon it keeps its look at sunset, so a camera high enough to see past the horizon
-	// still sees it. Elsewhere the scene in front of the sky hides it.
+	// Below the horizon the sun keeps its sunset look, so a camera high enough to see past the horizon still sees it, but it fades with the sun's
+	// angle below the horizon, in step with the sky's own light (see SkyRadiance). The fade follows the angle, not the time of day, so a midnight sun
+	// above the horizon at high latitudes keeps its glow. Elsewhere the scene in front of the sky hides the sun.
 	// The light left after the long path of a low sun is far dimmer than by day, but the eye and the camera adapt to it. So the light of a low sun
 	// disc and glow is partly restored by dividing by a power of its brightest channel; its colour is unchanged.
 	float cos_sun = dot(view_dir, sun_dir);
@@ -143,7 +145,8 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 	float low = smoothstep(0.25, 0.0, sun_dir.z);
 	float3 sun_trans = SunTransmittance(sun_dir.z, 1.0);
 	float adapt = lerp(1.0, pow(max(sun_trans.r, max(sun_trans.g, sun_trans.b)), -SunAdaptation), low);
-	float3 sun_seen = sun_light * sun_trans * adapt;
+	float set = saturate(sun_dir.z * 12.0 + 1.0);
+	float3 sun_seen = sun_light * sun_trans * adapt * set * set;
 
 	// The disc is far brighter than the display range, so it saturates to white by day. At sunset only its red and green saturate, so it
 	// is yellow-white. Its edge is antialiased over a pixel, and the limb is slightly darker.
@@ -177,8 +180,9 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 	float rayed = (1.0 + 3.0 * low) * 0.2 * halo * exp(-sun_angle / 0.06);
 
 	// A low sun also warms a wide patch of the haze around it, without rays.
+	// The caller's sunset glow scale applies as the sun sinks, so the daytime glow is unchanged.
 	float warm = low * 0.9 * exp(-sun_angle / 0.15);
-	sky += sun_seen * (bloom + aureole + rayed + warm);
+	sky += sun_seen * (bloom + aureole + rayed + warm) * lerp(1.0, sunset_glow, low);
 
 	// Below the horizon the background is darker, standing in for ground or sea.
 	float below = saturate(-view_dir.z * 3.0);
@@ -859,7 +863,7 @@ float3 ProceduralSkyColour(float3 dir, float3 cam, float pixel_angle, uint2 pixe
 	float heavy = smoothstep(0.6, 1.0, CloudCover(clouds, cam.xy));
 	float3 air = SkyRadiance(dir, sun_dir, sun_top);
 	float3 haze = air * DaytimeSkyDepth(dir.z, sun_dir.z, heavy);
-	float3 sky = AtmosphericSky(haze, dir, sun_dir, sun_top, pixel_angle, g_sky.time);
+	float3 sky = AtmosphericSky(haze, dir, sun_dir, sun_top, pixel_angle, g_sky.time, g_sky.exposure.y);
 
 	// The moon lights the night air faintly, in proportion to its lit fraction. The sky model's constant night floor is already in 'air'.
 	// 'moon_level' (0 to 1) is how strongly that light washes out the faint stars.

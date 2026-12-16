@@ -705,6 +705,7 @@ namespace pr
 		// 'm_sky_to_stars' rotates sky-frame directions into the star frame (Z = north celestial pole, X = right ascension 0h). Must be a rotation.
 		// 'm_exposure' (finite, >= 0, 1 = normal) scales the sky's natural light but not fork lightning, so lowering it during a strike makes the bolt dazzle.
 		// 'm_lightning_time' (finite, seconds) is the fork lightning clock. Strikes start at its current value; use real time, not game time.
+		// 'm_sunset_glow' (finite, >= 0, 1 = normal) scales the extra glow around a low sun; it has no effect on a high sun.
 		struct ProceduralSkySettings
 		{
 			Vec4 m_sun_direction = { 0.5f, 0.3f, 0.8f, 0.0f };
@@ -723,6 +724,7 @@ namespace pr
 			Mat4x4 m_sky_to_stars = { {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1} };
 			float m_exposure = 1.0f;
 			double m_lightning_time = 0.0;
+			float m_sunset_glow = 1.0f;
 		};
 
 		// Rain around the camera. See RainSettings in pr/game-systems/sky/rain.h for the full contract. The frame is any right-handed frame.

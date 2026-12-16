@@ -84,6 +84,12 @@ public sealed partial class View3d
 		public double LightningTime;
 
 		/// <summary>
+		/// Scale for the extra glow (bloom, aureole, rays and warm haze) around a low sun, finite and nonnegative. 1 is normal and 0 leaves only the
+		/// daytime glow. It has no effect on a high sun.
+		/// </summary>
+		public float SunsetGlow;
+
+		/// <summary>
 		/// Lightning flash 'i' inside the cloud: xy = position in the sky frame, z = radius (> 0), w = finite brightness (>= 0, 1 is a strong flash,
 		/// 0 is no flash). The caller decides when flashes happen and how they flicker; the sky shows each flash's current brightness.
 		/// </summary>
@@ -122,6 +128,7 @@ public sealed partial class View3d
 					MoonLightDirection = new v4(0.5f, 0.3f, -0.5f, 0f),
 					SkyToStars = m4x4.Identity,
 					Exposure = 1f,
+					SunsetGlow = 1f,
 				};
 			}
 		}
@@ -420,7 +427,7 @@ public class ProceduralSkyTests
 	public void SettingsLayoutAndLightning()
 	{
 		var settings = View3d.ProceduralSkySettings.Default;
-		Assert.Equal(240, Marshal.SizeOf<View3d.ProceduralSkySettings>());
+		Assert.Equal(248, Marshal.SizeOf<View3d.ProceduralSkySettings>());
 		Assert.Equal(48, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.Time)).ToInt32());
 		Assert.Equal(56, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.HiddenCloudLayers)).ToInt32());
 		Assert.Equal(60, Marshal.OffsetOf<View3d.ProceduralSkySettings>("m_lightning").ToInt32());
@@ -431,6 +438,8 @@ public class ProceduralSkyTests
 		Assert.Equal(164, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.SkyToStars)).ToInt32());
 		Assert.Equal(228, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.Exposure)).ToInt32());
 		Assert.Equal(232, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.LightningTime)).ToInt32());
+		Assert.Equal(240, Marshal.OffsetOf<View3d.ProceduralSkySettings>(nameof(View3d.ProceduralSkySettings.SunsetGlow)).ToInt32());
+		Assert.Equal(1f, settings.SunsetGlow);
 		Assert.Equal(1f, settings.Exposure);
 		Assert.Equal(1f, settings.CloudShadowStrength);
 		Assert.Equal(0f, settings.MoonIntensity);

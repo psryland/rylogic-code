@@ -50,9 +50,10 @@ static const uint OceanExclusionMaskWater = 2;
 static const uint OceanExclusionRegionSize = 256 * 1024;
 
 // The procedural constants block. View3D copies exactly 1024 bytes, so the reserved tail pads the block to that size.
-// The procedural buffer holds seven regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
+// The procedural buffer holds eight regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
 // for OceanMaxElements) in order of increasing wavelength, the bathymetry heights as row-major floats from 'layout.w', the wind-sea
-// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', the foam history
+// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', the mean square slope of each node's waves (float each, see
+// OceanSeaSlopeVariance) from 'wind_sea_offsets.z', the foam history
 // from 'foam_history.x', and the static and dynamic water exclusion blobs from 'exclusions.x' and 'exclusions.y'. The exclusion blobs have
 // their origin at the world origin, so they are read with world positions.
 // See wind_sea.hlsli for the wind-sea layout, and OceanFoamHistorySide for the foam history.
@@ -67,7 +68,7 @@ struct OceanConstants
 	uint4 bathymetry_dims;  // Bathymetry node counts along x and y.
 	float4 colour;          // Linear RGBA tint of the surface.
 	WindSeaGrid wind_sea;   // Layout of the wind-sea winds and table.
-	uint4 wind_sea_offsets; // Byte offsets of the wind-sea table (x) and winds (y).
+	uint4 wind_sea_offsets; // Byte offsets of the wind-sea table (x), winds (y), and node slope variances (z).
 	float4 waves;           // Swash allowance in metres (x, see WaterFieldSwashDepth), the largest rise or fall of the drawn surface from the still-water level in metres (y), and the shore crest sharpness (z, see WaterFieldShoreSharpness). w is unused.
 	float4 foam_shore;      // Shore foam: vertical water depth (m) at which the shore foam fades out (x), and edge softness (y). z and w are unused.
 	float4 foam_crest;      // Crest foam: strength (x), and the crest steepness score at which foam starts (y) and the further score over which it reaches full (z); w is unused.

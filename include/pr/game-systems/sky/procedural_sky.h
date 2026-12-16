@@ -71,6 +71,10 @@ namespace pr::game_systems
 		// The clock for fork lightning strikes, in seconds. It must be finite. Strikes start at the current time on this clock, and each strike's
 		// light follows the time since it started, so strikes play at the speed of this clock. A clock that runs slower than real time gives slow motion.
 		double m_lightning_time = 0.0;
+
+		// Scale for the extra glow (bloom, aureole, rays and warm haze) around a low sun, finite and nonnegative. 1 is normal and 0 leaves only the
+		// daytime glow. It has no effect on a high sun.
+		float m_sunset_glow = 1.0f;
 	};
 
 	// Owns a Z-up atmospheric sky with an optional retained cubemap. Create, update and release on the renderer owner thread.

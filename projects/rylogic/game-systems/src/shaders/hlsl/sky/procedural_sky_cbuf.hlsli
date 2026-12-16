@@ -47,6 +47,7 @@ struct CBufProceduralSky //:reg(b3)
 
 	// x = scale for all natural light in the sky (sun, moon, stars, night air and the cubemap background), but not lightning.
 	// 1 is normal. Callers lower it to make a lightning flash dazzle, so the sky goes dark while the lightning stays bright.
+	// y = scale for the extra glow around a low sun (1 is normal).
 	float4 exposure;
 
 	// Direction transform from the current scene frame into the source cube frame.

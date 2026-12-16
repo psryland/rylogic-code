@@ -67,6 +67,20 @@ float OceanTerrainHeight(float2 world_xy)
 	return WaterBathymetryInterpolate(cell, h00, h10, h01, h11);
 }
 
+// Return the mean square slope of the deep-water waves the local winds raise at 'world_xy', over all wavelengths, averaged over the wind direction.
+// It is zero in calm air. Depth effects and the distance fade are not included.
+float OceanSeaSlopeVariance(float2 world_xy)
+{
+	// Interpolate the four surrounding wind-grid nodes; positions outside the grid use the edge nodes.
+	WaterBathymetryCell cell = WindSeaLocate(g_ocean.wind_sea, world_xy);
+	uint base = g_ocean.wind_sea_offsets.z;
+	float s00 = asfloat(g_ocean_buffer.Load(base + 4 * cell.index.x));
+	float s10 = asfloat(g_ocean_buffer.Load(base + 4 * cell.index.y));
+	float s01 = asfloat(g_ocean_buffer.Load(base + 4 * cell.index.z));
+	float s11 = asfloat(g_ocean_buffer.Load(base + 4 * cell.index.w));
+	return WaterBathymetryInterpolate(cell, s00, s10, s01, s11);
+}
+
 // Return the drawn wave sample at the surface position 'world_xy', 'distance' metres horizontally from the camera, on a lattice with 'spacing'
 // metres between vertices. Waves fade out towards the wave radius so the far surface is flat, and they vanish where the terrain is above the
 // reach of the swash. A calm sea (see OceanCalm) is flat everywhere.

@@ -374,11 +374,17 @@ float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2
 		source = float4(ws_pos + dir * dist, 1.0f);
 	}
 
-	// The reflection texel that shows the source is where the source's mirror image is on screen
+	// The reflection texel that shows the source is where the source's mirror image is on screen. The stored distance is a half float, so a
+	// source that touches the plane, such as the shore at the waterline, can land slightly below it. Such a source is moved onto the plane, where it
+	// is its own mirror image, rather than losing the reflection. Sky directions below the plane's horizon have no reflection.
 	float h = dot(n, source.xyz) - g_frame.reflection_plane.plane.w * source.w;
+	if (source.w == 0.0f && h <= 0.0f)
+		return float4(0, 0, 0, 0);
+
+	h = max(h, 0.0f);
 	float4 image = float4(source.xyz - 2.0f * h * n, source.w);
 	float2 image_pix;
-	if (h <= 0.0f || !ReflectionPlaneToPixel(image, image_pix))
+	if (!ReflectionPlaneToPixel(image, image_pix))
 		return float4(0, 0, 0, 0);
 
 	float4 texel = g_reflection_plane_tex.Load(int3(image_pix, 0));
