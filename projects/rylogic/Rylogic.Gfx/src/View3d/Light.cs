@@ -30,6 +30,7 @@ namespace Rylogic.Gfx
 				Diffuse        = node.Element(nameof(Diffuse)       ).As<Colour32>(Diffuse);
 				Specular       = node.Element(nameof(Specular)      ).As<Colour32>(Specular);
 				SpecularPower  = node.Element(nameof(SpecularPower) ).As<double>(SpecularPower);
+				SpecularScale  = node.Element(nameof(SpecularScale) ).As<double>(SpecularScale);
 				Intensity      = node.Element(nameof(Intensity)     ).As<double>(Intensity);
 				InnerAngle     = node.Element(nameof(InnerAngle)    ).As<double>(InnerAngle);
 				OuterAngle     = node.Element(nameof(OuterAngle)    ).As<double>(OuterAngle);
@@ -46,6 +47,7 @@ namespace Rylogic.Gfx
 				node.Add2(nameof(Diffuse       ), Diffuse       , false);
 				node.Add2(nameof(Specular      ), Specular      , false);
 				node.Add2(nameof(SpecularPower ), SpecularPower , false);
+				node.Add2(nameof(SpecularScale ), SpecularScale , false);
 				node.Add2(nameof(Intensity     ), Intensity     , false);
 				node.Add2(nameof(InnerAngle    ), InnerAngle    , false);
 				node.Add2(nameof(OuterAngle    ), OuterAngle    , false);
@@ -112,6 +114,13 @@ namespace Rylogic.Gfx
 			{
 				get => m_info.SpecularPower;
 				set => SetProp(ref m_info.SpecularPower, (float)value, nameof(SpecularPower));
+			}
+
+			/// <summary>Scale for the specular colour, for factors too small or too finely graded for the 8-bit 'Specular' channels</summary>
+			public double SpecularScale
+			{
+				get => m_info.SpecularScale;
+				set => SetProp(ref m_info.SpecularScale, (float)value, nameof(SpecularScale));
 			}
 
 			/// <summary>The light intensity scale</summary>

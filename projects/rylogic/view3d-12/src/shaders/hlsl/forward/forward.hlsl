@@ -546,10 +546,13 @@ PSOut ForwardShade(PSIn In, bool is_front_face)
 	// Lighting, including shadows
 	if (HasNormals(g_nugget.flags))
 	{
-		// A microfacet surface without environment reflectivity reflects no highlights.
-		float fresnel_f0 = g_specular_microfacet ? max(saturate(g_nugget.env_reflectivity), TINY) : 0.0f;
+		// A microfacet surface without environment reflectivity reflects no highlights. F0 stays positive to keep the microfacet model selected, so the
+		// specular strength is zeroed instead; otherwise the Fresnel grazing term would still give a strong glint.
+		float env_reflectivity = saturate(g_nugget.env_reflectivity);
+		float fresnel_f0 = g_specular_microfacet ? max(env_reflectivity, TINY) : 0.0f;
+		float specular_scale = g_specular_microfacet && env_reflectivity <= 0.0f ? 0.0f : g_specular_scale;
 		float highlight_slope_variance = max(g_unresolved_slope_variance * g_specular_roughness_scale + g_filtered_slope_variance, g_specular_min_slope_variance);
-		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], Out.diff, g_specular_scale, fresnel_f0, highlight_slope_variance, g_specular_light_radius);
+		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], Out.diff, specular_scale, fresnel_f0, highlight_slope_variance, g_specular_light_radius);
 	}
 	Out.diff.rgb = saturate(Out.diff.rgb + reflection);
 

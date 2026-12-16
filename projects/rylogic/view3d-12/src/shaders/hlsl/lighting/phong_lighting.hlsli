@@ -45,18 +45,19 @@ float MicrofacetFacing(float cos_angle, float width)
 // must be positive. 'light_radius' is the angular radius, in radians, of the light's disc, or zero for a point light. The facing factor (N.L) is
 // included. Unlike 'LightSpecular', the highlight brightens towards grazing angles and stretches along the view, the way sunlight on water forms a
 // column. 'ws_norm' is the mean direction of the mirrors, so the highlight fades out smoothly, rather than stopping, as the light or the eye passes
-// behind it by up to the mirrors' RMS slope: some mirrors still face both.
+// behind it by up to the mirrors' RMS slope: some mirrors still face both. A disc whose centre is below the surface's horizon still lights it while part
+// of the disc is above the horizon.
 float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, in float4 ws_toeye_norm, in float fresnel_f0, in float slope_variance, in float light_radius)
 {
 	// The mirrors tilt from the mean normal by about their RMS slope, so light and views up to that far behind the mean surface still reach some of them.
-	// Beyond that nothing reflects. The light is tested after a disc picks its point nearest the mirror direction, since that point can face the
-	// mirrors while the disc's centre does not.
+	// Beyond that nothing reflects. A disc can still reach them while its centre is less than its radius further behind. The light is tested again
+	// after a disc picks its point nearest the mirror direction, since that point can face the mirrors while the disc's centre does not.
 	float3 n = normalize(ws_norm.xyz);
 	float3 l0 = -ws_light_direction.xyz;
 	float3 v = ws_toeye_norm.xyz;
 	float n_dot_v = dot(n, v);
 	float rms_slope = sqrt(slope_variance);
-	if (n_dot_v <= -rms_slope)
+	if (dot(n, l0) <= -(sin(light_radius) + rms_slope) || n_dot_v <= -rms_slope)
 		return 0.0f;
 
 	// A light with a disc is treated as a point light at the point of its disc closest to the mirror direction. Inside the disc's reflection the
@@ -149,6 +150,7 @@ float4 Illuminate(StructuredBuffer<Light> lights, int light_count, float3 ambien
 		// Skip lights that do not face the surface. The microfacet highlight has its own softer facing test (see LightSpecularMicrofacet), so lights
 		// slightly behind a rough surface still give it a highlight.
 		float4 ws_light_dir = LightDirectionAt(light, ws_pos);
+		float disc_radius = fresnel_f0 > 0.0f && DirectionalLight(light) ? light_radius : 0.0f;
 		float facing = LightFacing(ws_light_dir, ws_norm, unlit_diff.a);
 		if (facing <= 0.0f && fresnel_f0 <= 0.0f)
 			continue;
@@ -158,7 +160,7 @@ float4 Illuminate(StructuredBuffer<Light> lights, int light_count, float3 ambien
 		float scale = attenuation * light.colour.a * LightShadowVisibility(light, ws_pos, ws_norm);
 		float3 diffuse = facing * (light.colour.rgb * unlit_diff.rgb) / (0.5f * tau);
 		float highlight = fresnel_f0 > 0.0f
-			? LightSpecularMicrofacet(ws_light_dir, ws_norm, ws_toeye_norm, fresnel_f0, slope_variance, DirectionalLight(light) ? light_radius : 0.0f)
+			? LightSpecularMicrofacet(ws_light_dir, ws_norm, ws_toeye_norm, fresnel_f0, slope_variance, disc_radius)
 			: facing * LightSpecular(ws_light_dir, light.specular.a, ws_norm, ws_toeye_norm, unlit_diff.a);
 		float3 specular = specular_scale * light.specular.rgb * highlight;
 		lit += scale * (diffuse + specular);
