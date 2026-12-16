@@ -28,15 +28,16 @@ float LightSpecular(in float4 ws_light_direction, in float specular_power, in fl
 
 // Return the facing cosine 'cos_angle' between a mean surface normal and a direction, softened for a surface whose RMS slope is 'width'. It equals
 // 'cos_angle' from 'width' up, falls smoothly to zero at '-width', and is zero below that. The value and slope are continuous, so a highlight that uses
-// it fades out, rather than stopping, as the direction passes behind the mean surface.
+// it fades out, rather than stopping, as the direction passes behind the mean surface. The result is in [0, 1], like a facing cosine, even for widths above 1.
 float MicrofacetFacing(float cos_angle, float width)
 {
 	// The blend is the quadratic that meets the line with the same value and slope at 'width', and is zero with zero slope at '-width'.
+	// A width above 1 is never reached by 'cos_angle', and the quadratic would then exceed 1, so it stops at 1.
 	if (cos_angle >= width)
 		return cos_angle;
 
 	float t = max(cos_angle + width, 0.0f);
-	return t * t / (4.0f * width);
+	return min(t * t / (4.0f * width), 1.0f);
 }
 
 // Returns the specular light, per unit of light intensity, that a surface made of many tiny mirrors reflects towards the eye from a light travelling
@@ -98,7 +99,11 @@ float LightSpecularMicrofacet(in float4 ws_light_direction, in float4 ws_norm, i
 	// facings keep this finite and positive while the light or the eye is slightly behind the mean surface.
 	float k = sqrt(m2 * (4.0f / tau));
 	float masking = (n_dot_l / (n_dot_l * (1.0f - k) + k)) * (n_dot_v_soft / (n_dot_v_soft * (1.0f - k) + k));
-	return distribution * fresnel * masking / (4.0f * max(n_dot_v_soft, TINY));
+
+	// The view's softened facing in 'masking' cancels against the 1/N.V term, so it does not fade the highlight. A separate fade, from full while the
+	// eye is in front of the mean surface to zero at the RMS slope behind it, makes moving wave normals lose the highlight gradually.
+	float view_fade = smoothstep(-rms_slope, 0.0f, n_dot_v);
+	return distribution * fresnel * masking * view_fade / (4.0f * max(n_dot_v_soft, TINY));
 }
 
 // Return the colour due to scene lighting. Returns 'unlit_diff' if 'ws_norm' is zero.
