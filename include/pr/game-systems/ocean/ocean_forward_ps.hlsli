@@ -235,36 +235,30 @@ float PixelCrest(float2 ws_xy, float distance, float footprint, float vertex_ste
 	return sum;
 }
 
-// The part of the drawn waves' slope that a pixel cannot show.
+// The drawn waves as a pixel shows them.
 struct PixelWaveFilter
 {
-	float2 removed_gradient; // Height gradient (dh/dx, dh/dy) of the drawn wave detail too short for the pixel to show.
-	float slope_variance;    // Mean square slope of that detail.
+	float2 gradient;      // Height gradient (dh/dx, dh/dy) of the drawn waves, each filtered for the pixel's footprint.
+	float slope_variance; // Mean square slope of the drawn wave detail too short for the pixel to show.
 };
 
-// Return the wave detail that a pixel 'footprint' metres across cannot show, at world position 'ws_xy', 'distance' metres horizontally from the
-// camera, on a lattice with 'vertex_spacing' metres between vertices. The lattice draws every wave longer than a few vertex spacings (see
-// OceanWaveFilter), but a pixel larger than the lattice cells cannot show the shortest of them: one pixel covers several of their crests, so their
-// interpolated normal flickers and aliases. Removing 'removed_gradient' from the vertices' wave normal keeps only the waves the pixel can show,
-// each by its own share, and 'slope_variance' turns the removed slope into roughness, so the pixel reflects the average of the surface it covers.
-// The total mean square slope is kept, so far water reflects a broad, steady highlight.
+// Return the drawn waves as a pixel 'footprint' metres across shows them, at world position 'ws_xy', 'distance' metres horizontally from the camera,
+// on a lattice with 'vertex_spacing' metres between vertices. The lattice draws every wave longer than a few vertex spacings (see OceanWaveFilter),
+// but a pixel larger than the lattice cells cannot show the shortest of them: one pixel covers several of their crests, so their interpolated normal
+// flickers and aliases. 'gradient' is evaluated at the pixel itself, with each wave filtered for the larger of the footprint and the vertex
+// spacing, so it keeps only the waves the pixel can show, each by its own share. 'slope_variance' turns the slope that the pixel cannot show into
+// roughness, so the pixel reflects the average of the surface it covers. The total mean square slope is kept, so far water reflects a broad,
+// steady highlight. A calm sea, water beyond the wave radius, and dry ground are flat, as the vertex shader draws them.
 PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, float vertex_spacing)
 {
-	// Pixels no larger than the lattice cells show every drawn wave, as does a calm sea or water beyond the wave radius.
+	// Flat water has no gradient and no filtered slope.
 	PixelWaveFilter result = { float2(0.0f, 0.0f), 0.0f };
 	float wave_fade = OceanWaveFade(distance, g_ocean.level_radii.w);
-	if (wave_fade <= 0.0f || footprint <= vertex_spacing || OceanCalm(g_ocean.waves.y) || g_ocean.layout.z == 0)
-		return result;
-
-	// The elements are in order of increasing wavelength, so if the pixel shows the shortest wave in full it shows them all, and the costly sea lookup
-	// is skipped. A sharp crest carries detail down to a third of its wavelength (see OceanWaves), so the shortest wave must be three times longer
-	// than the plain wave limit.
-	float pixel_kept = 18.0f * footprint;
-	if (asfloat(g_ocean_buffer.Load(36)) >= pixel_kept)
+	if (wave_fade <= 0.0f || OceanCalm(g_ocean.waves.y) || g_ocean.layout.z == 0)
 		return result;
 
 	// The waves are depth corrected and limited at breaking exactly as the vertex shader draws them (see OceanWaves), so shallow water near the
-	// shore, whose waves shrink, gets no roughness from waves it does not have.
+	// shore, whose waves shrink, gets no slope or roughness from waves it does not have.
 	float wave_depth = g_ocean.level_radii.x - OceanTerrainHeight(ws_xy) + g_ocean.waves.x;
 	if (wave_depth <= 0.0f)
 		return result;
@@ -283,35 +277,33 @@ PixelWaveFilter FilterPixelWaves(float2 ws_xy, float distance, float footprint, 
 	float min_sharpness = WaterFieldShoreSharpness(total_amplitude, correction_depth, g_ocean.mesh.z, g_ocean.waves.z);
 	float breaking_scale = WaterFieldBreakingScale(total_amplitude, min_sharpness, correction_depth, g_ocean.mesh.z);
 
+	// The pixel shows each wave filtered for its footprint, but never more of it than the lattice draws, so pixels no larger than the lattice cells
+	// show the drawn waves unchanged. OceanWaveFilter never grows with the filter size, so filtering for the larger size takes the smaller share.
 	float time = g_ocean.camera_time.w;
+	float pixel_spacing = max(footprint, vertex_spacing);
 	for (uint i = 0; i != g_ocean.layout.z; ++i)
 	{
-		// Waves the lattice does not draw are not in the wave normal, and the pixel shows every wave from 'pixel_kept' up in full.
+		// Waves the lattice does not draw are not in the drawn surface.
 		float wavelength = asfloat(g_ocean_buffer.Load(i * 64 + 36));
-		if (wavelength >= pixel_kept)
-			break;
-
 		float lattice = OceanWaveFilter(wavelength, vertex_spacing);
 		if (lattice <= 0.0f)
 			continue;
 
-		// The lattice draws the wave with its amplitude and crest sharpness filtered for the vertex spacing. The pixel shows them filtered for its
-		// footprint instead, which is larger, so the shown wave equals the drawn wave when the footprint shrinks to the vertex spacing. Waves the
-		// pixel shows as drawn remove nothing.
+		// The lattice draws the wave with its amplitude and crest sharpness filtered for the vertex spacing. The pixel shows them filtered for
+		// 'pixel_spacing' instead, so the shown wave equals the drawn wave when the footprint shrinks to the vertex spacing.
 		WaterFieldElement drawn = WaterFieldDepthCorrected(source.Element(i), correction_depth, breaking_scale, min_sharpness);
 		float sharpness = drawn.timing.x;
 		drawn.wave.x *= wave_fade * lattice;
 		drawn.timing.x = sharpness * OceanWaveFilter(wavelength / 3.0f, vertex_spacing);
 		WaterFieldElement shown = drawn;
-		shown.wave.x *= saturate(OceanWaveFilter(wavelength, footprint) / lattice);
-		shown.timing.x = sharpness * OceanWaveFilter(wavelength / 3.0f, footprint);
+		shown.wave.x *= saturate(OceanWaveFilter(wavelength, pixel_spacing) / lattice);
+		shown.timing.x = sharpness * OceanWaveFilter(wavelength / 3.0f, pixel_spacing);
+		result.gradient += WaterFieldElementHeightAndGradient(shown, ws_xy, time).yz;
 		if (shown.wave.x == drawn.wave.x && shown.timing.x == drawn.timing.x)
 			continue;
 
-		// Remove the hidden part of the wave's gradient, so each wave keeps exactly the share the pixel shows. The removed mean square slope becomes
-		// roughness. A sine wave of amplitude 'a' and wavelength 'L' has a mean square slope of (2 pi a / L)^2 / 2, and a crest of sharpness 'r'
-		// adds harmonics that raise it by (1 + r^2) / (1 - r^2) (see WaterFieldWaveProfile).
-		result.removed_gradient += WaterFieldElementHeightAndGradient(drawn, ws_xy, time).yz - WaterFieldElementHeightAndGradient(shown, ws_xy, time).yz;
+		// The mean square slope that the pixel cannot show becomes roughness. A sine wave of amplitude 'a' and wavelength 'L' has a mean square
+		// slope of (2 pi a / L)^2 / 2, and a crest of sharpness 'r' adds harmonics that raise it by (1 + r^2) / (1 - r^2) (see WaterFieldWaveProfile).
 		float k = 6.28318530718f / wavelength;
 		float drawn_slope = k * drawn.wave.x;
 		float shown_slope = k * shown.wave.x;
@@ -576,15 +568,14 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	if (g_frame.cam.c2w[3].z > g_ocean.level_radii.x)
 		g_reflection_plane_weight = 1.0f - smoothstep(ReflectionFadeWinds.x, ReflectionFadeWinds.y, length(ripple.zw));
 
-	// Measure the pixel's extent while the control flow is still uniform. Pixels larger than the lattice cells keep only the waves they can show (see
-	// FilterPixelWaves): the hidden waves' gradient leaves the wave normal, and their slope roughens the reflection and the highlight instead. The
-	// ocean's waves move vertices only vertically, so the vertex normal is (-dh/dx, -dh/dy, 1) normalised.
+	// Measure the pixel's extent while the control flow is still uniform. The wave normal is rebuilt at the pixel from the waves it can show (see
+	// FilterPixelWaves), because the interpolated vertex normals cannot cancel waves exactly: the hidden waves' slope roughens the reflection and the
+	// highlight instead. The ocean's waves move vertices only vertically, so the surface normal is (-dh/dx, -dh/dy, 1) normalised.
 	float2 ws_dx = ddx(In.ws_vert.xy);
 	float2 ws_dy = ddy(In.ws_vert.xy);
 	float footprint = length(fwidth(In.ws_vert.xyz));
 	PixelWaveFilter wave_filter = FilterPixelWaves(In.ws_vert.xy, length(In.ws_vert.xy - g_frame.cam.c2w[3].xy), footprint, In.idx0.y);
-	float3 vertex_normal = normalize(In.ws_norm.xyz);
-	In.ws_norm = float4(normalize(float3(vertex_normal.xy / vertex_normal.z + wave_filter.removed_gradient, 1.0f)), 0.0f);
+	In.ws_norm = float4(normalize(float3(-wave_filter.gradient, 1.0f)), 0.0f);
 	g_filtered_slope_variance = wave_filter.slope_variance;
 
 	// Tilt the normal by the detail layers. The wave normal without the detail layers is kept, because foam floats over the ripples and hides them.
