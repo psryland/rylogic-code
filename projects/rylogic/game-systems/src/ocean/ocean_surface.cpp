@@ -90,10 +90,10 @@ namespace pr::game_systems::ocean
 		std::vector<float2> m_winds;
 		bool m_has_frame = false;
 
-		// Mean square slope of the waves of each table row's band, averaged over the wind direction, and of the elements outside the wind sea. These
-		// change only with the elements and table. From them, each wind-grid node gets the mean square slope of all the waves its winds raise, which
-		// the shader reads from the buffer (see OceanSeaSlopeVariance).
-		std::vector<float> m_row_slope_variance;
+		// RMS slope of the waves of each table row's band, averaged over the wind direction, and the mean square slope of the elements outside the wind
+		// sea. These change only with the elements and table. From them, each wind-grid node gets the mean square slope of all the waves its winds raise,
+		// which the shader reads from the buffer (see OceanSeaSlopeVariance).
+		std::vector<float> m_row_rms_slope;
 		float m_fixed_slope_variance = 0.0f;
 		std::vector<float> m_node_slope_variance;
 
@@ -172,7 +172,7 @@ namespace pr::game_systems::ocean
 			owner->SetFoam(DefaultFoam);
 			owner->m_table.resize(table_bytes / sizeof(WindSeaTableRow));
 			owner->m_winds.resize(wind_count);
-			owner->m_row_slope_variance.resize(owner->m_table.size());
+			owner->m_row_rms_slope.resize(owner->m_table.size());
 			owner->m_node_slope_variance.resize(wind_node_count);
 			owner->StoreWindSea(options.m_wind_sea);
 
@@ -1156,14 +1156,14 @@ namespace pr::game_systems::ocean
 			return 0.5f * slope * slope * (1.0f + r2) / (1.0f - r2);
 		}
 
-		// Store the mean square slope of each table row's band and of the elements outside the wind sea, from the stored elements and table.
+		// Store the RMS slope of each table row's band and the mean square slope of the elements outside the wind sea, from the stored elements and table.
 		void StoreRowSlopeVariance()
 		{
 			// Each band's waves have fixed directions, so their total slope depends a little on the wind direction. The total is averaged over
 			// evenly spaced wind directions, which makes it depend on the wind speed only. Elements outside the wind sea have fixed waves.
 			constexpr int DirectionCount = 16;
 			auto const& grid = m_constants.wind_sea;
-			std::ranges::fill(m_row_slope_variance, 0.0f);
+			std::ranges::fill(m_row_rms_slope, 0.0f);
 			m_fixed_slope_variance = 0.0f;
 			for (auto const& element : m_elements)
 			{
@@ -1190,12 +1190,17 @@ namespace pr::game_systems::ocean
 						auto const direction = float2(element.position.x, element.position.y);
 						sum += WaveSlopeVariance(WindSeaAmplitude(direction, state), element.wave.y, WindSeaSharpness(direction, state));
 					}
-					m_row_slope_variance[index] += sum / DirectionCount;
+					m_row_rms_slope[index] += sum / DirectionCount;
 				}
 			}
+
+			// Keep each row's RMS slope rather than its mean square slope. The rows' amplitudes are interpolated before they are squared (see
+			// WindSeaBandState), so the RMS slope, which is proportional to the amplitude, interpolates between rows as the waves do.
+			for (auto& slope : m_row_rms_slope)
+				slope = std::sqrt(slope);
 		}
 
-		// Store the mean square slope of the waves at each wind-grid node, from its winds and the row slope variances.
+		// Store the mean square slope of the waves at each wind-grid node, from its winds and the rows' RMS slopes.
 		void StoreNodeSlopeVariance()
 		{
 			// Each band reads the table rows at its wind speed, which interpolates between the band's two wind levels, as the shader does.
@@ -1208,14 +1213,16 @@ namespace pr::game_systems::ocean
 				auto total = m_fixed_slope_variance;
 				for (auto b = 0; b != grid.band_count; ++b)
 				{
-					// Interpolate the band's wind between its levels, then its slope between the rows that bracket the wind speed.
+					// Interpolate the band's wind between its levels, then its RMS slope between the rows that bracket the wind speed, as the shader
+					// interpolates the rows' amplitudes.
 					auto l1 = 0;
 					auto level_frac = 0.0f;
 					auto const l0 = WindSeaLevelIndex(grid, b, l1, level_frac);
 					auto const wind = lerp(winds[l0], winds[l1], level_frac);
 					auto row_frac = 0.0f;
 					auto const row = static_cast<size_t>(WindSeaTableRowIndex(grid, b, length(wind), row_frac));
-					total += std::lerp(m_row_slope_variance[row], m_row_slope_variance[row + 1], row_frac);
+					auto const rms_slope = std::lerp(m_row_rms_slope[row], m_row_rms_slope[row + 1], row_frac);
+					total += rms_slope * rms_slope;
 				}
 				m_node_slope_variance[n] = total;
 			}
