@@ -81,7 +81,8 @@ struct OceanConstants
 	uint4 shore_source[3];  // Parameters of the caller's shore depth source, which the ocean passes through unchanged. See ocean_forward_ps.hlsli.
 	float4 rain;            // Rain rings: intensity in [0, 1] (x), the largest ring radius in metres (y), the steepest slope of a new ring (z), and the wavelength in metres of a new ring's ripples (w). Zero in any component draws no rings.
 	uint4 exclusions;       // Byte offsets of the static (x) and dynamic (y) water exclusion blobs. See OceanExclusionRegionSize. zw are unused.
-	float4 reserved[38];
+	float4 sun_highlight;   // The lights' highlights: strength (x), scale of the detail's mean square slope (y), the smallest mean square slope (z), and the angular radius in radians of directional lights' discs (w).
+	float4 reserved[37];
 };
 
 // Foam history: two square windows of foam amounts that follow the camera, a near window with fine texels and a far window with coarse ones.
@@ -188,13 +189,14 @@ odr float OceanWaveFilter(float wavelength, float spacing)
 	return saturate((wavelength / spacing - 4.0f) / 2.0f);
 }
 
-// Return the largest slope one full-weight ripple layer adds in a wind of 'wind_speed' m/s. Ripples are absent in light air, appear as the wind
-// breaks the surface (about 3 m/s), rise smoothly to full strength by 8 m/s, and keep growing linearly into a gale (40 m/s).
+// Return the largest slope one full-weight ripple layer adds in a wind of 'wind_speed' m/s. Only still air (below 0.25 m/s) leaves a mirror. Light
+// air raises ripples quickly, so a light breeze (2 m/s) already has about a third of the full strength. They reach full strength by 8 m/s and keep
+// growing linearly into a gale (40 m/s).
 odr float OceanRippleSteepness(float wind_speed)
 {
-	float onset = saturate((wind_speed - 2.5f) / (8.0f - 2.5f));
+	float onset = saturate((wind_speed - 0.25f) / (8.0f - 0.25f));
 	float gale = saturate((wind_speed - 8.0f) / (40.0f - 8.0f));
-	return 0.4f * onset * onset * (3.0f - 2.0f * onset) + 0.6f * gale;
+	return 0.4f * onset * (2.0f - onset) + 0.6f * gale;
 }
 
 // The ripple steepness at 8 m/s, a fresh breeze, at which the ripple layers are set. Ripple strengths are relative to it, so a strength of 1 is a

@@ -1003,6 +1003,9 @@ namespace pr::game_systems::ocean
 				if (!std::isfinite(value) || value < 0.0)
 					throw std::invalid_argument("Water surface rain ring radius, wavelength and slope must be finite and non-negative");
 			}
+			if (!std::isfinite(frame.m_sun_highlight_strength) || frame.m_sun_highlight_strength < 0.0 || !std::isfinite(frame.m_sun_highlight_roughness) || frame.m_sun_highlight_roughness < 0.0 || !std::isfinite(frame.m_sun_highlight_disc_radius) || frame.m_sun_highlight_disc_radius < 0.0)
+				throw std::invalid_argument("Water surface highlight strength, roughness and disc radius must be finite and non-negative");
+			RequirePositiveFinite(frame.m_sun_highlight_min_roughness, "Water surface highlight minimum roughness must be finite and positive");
 
 			// The disk reaches from the camera to the far side of the domain, wherever the camera is.
 			auto constants = m_constants;
@@ -1015,6 +1018,7 @@ namespace pr::game_systems::ocean
 			auto const colour = pr::Colour(pr::Colour32(frame.m_colour_argb));
 			constants.colour = pr::hlsl::float4(colour.r, colour.g, colour.b, colour.a);
 			constants.rain = pr::hlsl::float4(static_cast<float>(frame.m_rain_intensity), static_cast<float>(frame.m_rain_ring_radius_m), static_cast<float>(frame.m_rain_ring_slope), static_cast<float>(frame.m_rain_ring_wavelength_m));
+			constants.sun_highlight = pr::hlsl::float4(static_cast<float>(frame.m_sun_highlight_strength), static_cast<float>(frame.m_sun_highlight_roughness), static_cast<float>(frame.m_sun_highlight_min_roughness), static_cast<float>(frame.m_sun_highlight_disc_radius));
 			return constants;
 		}
 

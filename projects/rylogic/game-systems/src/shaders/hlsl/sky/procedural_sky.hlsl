@@ -124,6 +124,9 @@ float3 DaytimeSkyDepth(float view_z, float sun_z, float heavy)
 // Angular radius of the drawn sun disc, in radians. Slightly larger than the real sun so it reads at game fields of view.
 static const float SunRadius = 0.0065;
 
+// How much the view adapts to the dim light of a low sun disc and its glow, from 0 (none) to 1 (the brightest channel restored to its daytime level).
+static const float SunAdaptation = 0.75;
+
 // Add the sun disc and its glow to the sky radiance 'sky' along 'view_dir', and darken views below the horizon. 'pixel_angle' is the angle one
 // pixel covers. 'time' is in seconds, wrapped at PR_SKY_TIME_PERIOD, and slowly moves the soft rays in the glow.
 float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_light, float pixel_angle, float time)
@@ -131,11 +134,16 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 	// The angle from the sun (radians) is approximated by the chord length, which is accurate near the sun where the disc and glow matter.
 	// The sun is reddened by the same path through the atmosphere as sunlight on the ground. A low sun is seen through much more haze,
 	// so its glow is wider and stronger, which also keeps it visible against the bright twilight sky.
+	// The sun is drawn at every time of day. Below the horizon it keeps its look at sunset, so a camera high enough to see past the horizon
+	// still sees it. Elsewhere the scene in front of the sky hides it.
+	// The light left after the long path of a low sun is far dimmer than by day, but the eye and the camera adapt to it. So the light of a low sun
+	// disc and glow is partly restored by dividing by a power of its brightest channel; its colour is unchanged.
 	float cos_sun = dot(view_dir, sun_dir);
 	float sun_angle = sqrt(max(2.0 * (1.0 - cos_sun), 0.0));
-	float3 sun_seen = sun_light * SunTransmittance(sun_dir.z, 1.0);
 	float low = smoothstep(0.25, 0.0, sun_dir.z);
-	float risen = smoothstep(-0.03, 0.0, sun_dir.z);
+	float3 sun_trans = SunTransmittance(sun_dir.z, 1.0);
+	float adapt = lerp(1.0, pow(max(sun_trans.r, max(sun_trans.g, sun_trans.b)), -SunAdaptation), low);
+	float3 sun_seen = sun_light * sun_trans * adapt;
 
 	// The disc is far brighter than the display range, so it saturates to white by day. At sunset only its red and green saturate, so it
 	// is yellow-white. Its edge is antialiased over a pixel, and the limb is slightly darker.
@@ -144,12 +152,13 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 	float edge = max(pixel_angle, radius * 0.08);
 	float disc = 1.0 - smoothstep(radius - edge, radius + edge, sun_angle);
 	float limb = lerp(0.6, 1.0, sqrt(saturate(1.0 - sun_angle * sun_angle / (radius * radius))));
-	sky += 300.0 * sun_seen * disc * limb * step(-0.02, sun_dir.z);
+	sky += 300.0 * sun_seen * disc * limb;
 
 	// Bloom: the overexposed sun spills a little past its edge, so the white disc fades into the sky over a few disc radii.
-	// It is much brighter and wider for a low sun, where the dim reddened light would otherwise leave no glow; its tail then runs from yellow to orange.
+	// It is much brighter and wider for a low sun, where the dim reddened light would otherwise leave no glow; it then saturates to yellow for a few
+	// degrees around the disc, and its tail runs from yellow to orange.
 	float outside = max(sun_angle - radius, 0.0);
-	float bloom = lerp(3.0, 45.0, low) * exp(-outside / lerp(0.006, 0.011, low));
+	float bloom = lerp(3.0, 45.0, low) * exp(-outside / lerp(0.006, 0.025, low));
 
 	// A small pale aureole around the bloom, from light scattered slightly forward by haze. The phase function above is too broad to show it.
 	// Around a low sun it is stronger and wider, giving the sunset sun a yellow-orange glow.
@@ -169,7 +178,7 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 
 	// A low sun also warms a wide patch of the haze around it, without rays.
 	float warm = low * 0.9 * exp(-sun_angle / 0.15);
-	sky += sun_seen * (bloom + aureole + rayed + warm) * risen;
+	sky += sun_seen * (bloom + aureole + rayed + warm);
 
 	// Below the horizon the background is darker, standing in for ground or sea.
 	float below = saturate(-view_dir.z * 3.0);
