@@ -616,6 +616,7 @@ namespace LDraw
 			DiffuseColour = info.DiffuseColour;
 			SpecularColour = info.SpecularColour;
 			SpecularPower = info.SpecularPower;
+			SpecularScale = info.SpecularScale;
 			Intensity = info.Intensity;
 			Range = info.Range;
 			Falloff = info.Falloff;
@@ -655,6 +656,11 @@ namespace LDraw
 		{
 			get => get<float>(nameof(SpecularPower));
 			set => set(nameof(SpecularPower), value);
+		}
+		public float SpecularScale
+		{
+			get => get<float>(nameof(SpecularScale));
+			set => set(nameof(SpecularScale), value);
 		}
 		public float Intensity
 		{
@@ -708,6 +714,7 @@ namespace LDraw
 				DiffuseColour = DiffuseColour,
 				SpecularColour = SpecularColour,
 				SpecularPower = SpecularPower,
+				SpecularScale = SpecularScale,
 				Intensity = Intensity,
 				Range = Range,
 				Falloff = Falloff,
@@ -728,6 +735,7 @@ namespace LDraw
 			DiffuseColour = info.DiffuseColour;
 			SpecularColour = info.SpecularColour;
 			SpecularPower = info.SpecularPower;
+			SpecularScale = info.SpecularScale;
 			Intensity = info.Intensity;
 			Range = info.Range;
 			Falloff = info.Falloff;
