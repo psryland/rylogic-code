@@ -3017,8 +3017,9 @@ static game_systems::ProceduralSkySettings ToSkySettings(view3d::ProceduralSkySe
 		.m_sky_to_stars = To<m4x4>(s.m_sky_to_stars),
 		.m_exposure = s.m_exposure,
 		.m_lightning_time = s.m_lightning_time,
+		.m_sunset_glow = s.m_sunset_glow,
 	};
-	static_assert(sizeof(view3d::ProceduralSkySettings) == 240, "Must match the managed View3d.ProceduralSkySettings layout");
+	static_assert(sizeof(view3d::ProceduralSkySettings) == 248, "Must match the managed View3d.ProceduralSkySettings layout");
 	static_assert(std::extent_v<decltype(view3d::ProceduralSkySettings::m_lightning)> == game_systems::ProceduralSkySettings::LightningMax);
 	for (int i = 0; i != game_systems::ProceduralSkySettings::LightningMax; ++i)
 		settings.m_lightning[i] = To<v4>(s.m_lightning[i]);
