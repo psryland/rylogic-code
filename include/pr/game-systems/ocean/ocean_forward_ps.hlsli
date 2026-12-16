@@ -496,7 +496,7 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	float far_t = smoothstep(1.0f, 2.0f, footprint / max(In.idx0.y, 1e-4f));
 	float3 vertex_normal = normalize(In.ws_norm.xyz);
 	In.ws_norm = float4(normalize(float3(vertex_normal.xy * (1.0f - far_t), vertex_normal.z)), 0.0f);
-	g_filtered_slope_variance = far_t > 0.0f ? far_t * OceanSeaSlopeVariance(In.ws_vert.xy) : 0.0f;
+	g_filtered_slope_variance = far_t > 0.0f && !OceanCalm(g_ocean.waves.y) ? far_t * OceanSeaSlopeVariance(In.ws_vert.xy) : 0.0f;
 
 	// Tilt the normal by the detail layers. The wave normal without the detail layers is kept, because foam floats over the ripples and hides them.
 	// The rain rings tilt the normal further, at any wind.

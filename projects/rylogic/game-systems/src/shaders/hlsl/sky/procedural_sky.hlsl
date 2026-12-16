@@ -176,13 +176,17 @@ float3 AtmosphericSky(float3 sky, float3 view_dir, float3 sun_dir, float3 sun_li
 	float around = atan2(dot(view_dir, cross(sun_dir, side)), dot(view_dir, side));
 	float w = 6.2831853 * time / PR_SKY_TIME_PERIOD;
 	float rays = 0.5 * sin(7.0 * around + 10.0 * w) + 0.3 * sin(13.0 * around - 17.0 * w) + 0.2 * sin(23.0 * around + 29.0 * w);
-	float halo = 1.0 + lerp(0.3, 0.6, low) * rays * smoothstep(0.0, 0.03, sun_angle);
-	float rayed = (1.0 + 3.0 * low) * 0.2 * halo * exp(-sun_angle / 0.06);
+	float ray_shape = rays * smoothstep(0.0, 0.03, sun_angle);
+	float ray_falloff = 0.2 * exp(-sun_angle / 0.06);
+	float rayed = (1.0 + 3.0 * low) * (1.0 + lerp(0.3, 0.6, low) * ray_shape) * ray_falloff;
 
 	// A low sun also warms a wide patch of the haze around it, without rays.
-	// The caller's sunset glow scale applies as the sun sinks, so the daytime glow is unchanged.
 	float warm = low * 0.9 * exp(-sun_angle / 0.15);
-	sky += sun_seen * (bloom + aureole + rayed + warm) * lerp(1.0, sunset_glow, low);
+
+	// The caller's sunset glow scale applies only to the extra glow of a low sun, above the daytime glow, so a scale of zero leaves the daytime glow.
+	float day_glow = 3.0 * exp(-outside / 0.006) + 0.35 * exp(-sun_angle / 0.03) + (1.0 + 0.3 * ray_shape) * ray_falloff;
+	float glow = bloom + aureole + rayed + warm;
+	sky += sun_seen * (day_glow + (glow - day_glow) * sunset_glow);
 
 	// Below the horizon the background is darker, standing in for ground or sea.
 	float below = saturate(-view_dir.z * 3.0);
