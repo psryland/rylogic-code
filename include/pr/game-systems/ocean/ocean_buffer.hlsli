@@ -78,9 +78,13 @@ float OceanSeaSlopeVariance(float2 world_xy)
 	uint base = g_ocean.wind_sea_offsets.z;
 	float fixed_rms = asfloat(g_ocean_buffer.Load(base));
 	float variance = fixed_rms * fixed_rms;
-	for (int b = 0; b != g_ocean.wind_sea.band_count; ++b)
+	hlsl_unroll
+	for (int b = 0; b != (int)OceanMaxBands; ++b)
 	{
-		// The RMS slope is proportional to the rows' amplitude, so interpolating it between rows matches the interpolated waves.
+		// Unused bands have no waves. The RMS slope is proportional to the rows' amplitude, so interpolating it between rows matches the interpolated waves.
+		if (b >= g_ocean.wind_sea.band_count)
+			continue;
+
 		float row_frac;
 		int row = WindSeaTableRowIndex(g_ocean.wind_sea, b, length(winds.bands[b]), row_frac);
 		float rms0 = asfloat(g_ocean_buffer.Load(base + 4 + 4 * row));
