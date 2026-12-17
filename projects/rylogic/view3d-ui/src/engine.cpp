@@ -69,6 +69,7 @@ namespace pr::view3d::ui
 		std::uint64_t m_visual_sequence = 0;
 		std::uint64_t m_rejected_revision_attempts = 0;
 		std::uint32_t m_event_overflow_count = 0;
+		std::uint32_t m_renderer_limit_frames = 0;
 		EStatus m_last_failure_status = EStatus::Success;
 
 		// Created on first use by TextHitContextOf, because a headless context (every ABI/logic
@@ -584,7 +585,7 @@ namespace pr::view3d::ui
 			m_impl->m_event_overflow_count,
 			static_cast<std::uint32_t>(m_impl->m_semantics.m_nodes.size()),
 			m_impl->m_last_failure_status,
-			0,
+			m_impl->m_renderer_limit_frames,
 		};
 	}
 
@@ -595,6 +596,9 @@ namespace pr::view3d::ui
 
 	void UiEngine::NotifyRendererStatus(EStatus status)
 	{
+		// Record the failure, and count exhausted atlas space separately because later failures overwrite the last status.
 		m_impl->m_last_failure_status = status;
+		if (status == EStatus::ResourceLimit)
+			++m_impl->m_renderer_limit_frames;
 	}
 }

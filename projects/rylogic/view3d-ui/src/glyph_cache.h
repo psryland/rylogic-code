@@ -74,6 +74,12 @@ namespace pr::view3d::ui
 		{
 		}
 
+		// True when nothing has been placed on this page yet.
+		bool Empty() const
+		{
+			return m_cursor_x == 0 && m_cursor_y == 0 && m_shelf_h == 0;
+		}
+
 		// Reserve a width_px x height_px rectangle on this page, advancing the shelf cursor.
 		// Returns false (without mutating any state) if the glyph does not fit on a fresh shelf of
 		// this page at all, so the caller can move on to allocating a new page.
@@ -81,39 +87,52 @@ namespace pr::view3d::ui
 	};
 
 	// Bounded glyph cache: Acquire() either returns an already-cached slot, or reserves-and-packs a
-	// new one, up to Config::max_glyph_cache_pages pages of Config-derived pixel dimensions; once
-	// that limit is reached, Acquire() returns EStatus::ResourceLimit rather than growing the
-	// atlas, matching the "never silently drop, never grow unbounded" ABI contract. This class only
-	// hands out placement rectangles - the caller (the renderer) is responsible for rasterizing the
-	// glyph's coverage bitmap and copying it into the returned rectangle on whichever page it maps
-	// to a real GPU texture.
+	// new one, up to Config::max_glyph_cache_pages pages of Config-derived pixel dimensions. When
+	// every page is full, the page used least recently is recycled: all of its glyphs are dropped
+	// and the page is packed again from empty. A page is only recycled once it has gone unused for
+	// 'retire_frames' frames, so a frame the GPU has not finished can never read a recycled page.
+	// When no page is old enough, Acquire() returns EStatus::ResourceLimit rather than growing the
+	// atlas. This class only hands out placement rectangles - the caller (the renderer) is
+	// responsible for rasterizing the glyph's coverage bitmap and copying it into the returned
+	// rectangle on whichever page it maps to a real GPU texture.
 	class GlyphCache
 	{
 		std::uint32_t m_page_dim_px;
 		std::uint32_t m_max_pages;
 		std::uint32_t m_bytes_per_page;
+		std::uint64_t m_retire_frames;
 		std::vector<GlyphAtlasPage> m_pages;
+		std::vector<std::uint64_t> m_page_last_frame; // the last frame each page was used, indexed like m_pages
 		std::unordered_map<GlyphKey, GlyphSlot, GlyphKeyHash> m_slots;
+
+		// Records a glyph placed at (x, y) on page 'page_index' and returns its slot.
+		GlyphSlot const& AddSlot(GlyphKey const& key, std::uint32_t page_index, std::uint32_t x, std::uint32_t y, std::uint32_t width_px, std::uint32_t height_px, std::int32_t origin_x_px, std::int32_t origin_y_px);
 
 	public:
 		// 'page_dim_px' is the fixed square page size in pixels (single-channel coverage, so
 		// bytes-per-page is page_dim_px * page_dim_px); 'max_pages' and 'max_bytes' come directly
 		// from Config and jointly bound this cache's memory (the tighter of the two limits wins).
-		GlyphCache(std::uint32_t page_dim_px, std::uint32_t max_pages, std::uint64_t max_bytes);
+		// 'retire_frames' (at least 1) is how many frames a page must go unused before it may be recycled.
+		GlyphCache(std::uint32_t page_dim_px, std::uint32_t max_pages, std::uint64_t max_bytes, std::uint64_t retire_frames);
 
-		// Look up or newly place the slot for 'key'. 'width_px'/'height_px' are the glyph's coverage
-		// bitmap dimensions and 'origin_x_px'/'origin_y_px' its baseline-relative offset (already
-		// known to the caller from a prior Rasterize() call; this class never rasterizes anything
-		// itself). Returns Success with 'out_slot' populated and 'out_new_page' set to whichever
-		// page index was freshly allocated to satisfy this request (or unchanged if none was, i.e.
-		// an existing page/slot already covered it), or ResourceLimit if no existing page has room
-		// and the page-count/byte-budget limit has already been reached.
-		EStatus Acquire(GlyphKey const& key, std::uint32_t width_px, std::uint32_t height_px, std::int32_t origin_x_px, std::int32_t origin_y_px, GlyphSlot& out_slot, bool& out_new_page);
+		// Look up or newly place the slot for 'key' in frame 'frame'. Frames must never decrease.
+		// 'width_px'/'height_px' are the glyph's coverage bitmap dimensions and 'origin_x_px'/'origin_y_px'
+		// its baseline-relative offset (already known to the caller from a prior Rasterize() call;
+		// this class never rasterizes anything itself). Returns Success with 'out_slot' populated,
+		// or ResourceLimit if no page has room and none is old enough to recycle. 'out_page_cleared'
+		// is true when the slot's page was empty before this placement (a new page or a recycled
+		// one); the caller must then clear every pixel of that page, because a recycled page still
+		// holds the old glyphs.
+		EStatus Acquire(GlyphKey const& key, std::uint64_t frame, std::uint32_t width_px, std::uint32_t height_px, std::int32_t origin_x_px, std::int32_t origin_y_px, GlyphSlot& out_slot, bool& out_page_cleared);
 
-		// Returns the slot already placed for 'key', or nullptr if it has never been placed (the
-		// caller must then rasterize the glyph and call Acquire). Lets a caller skip re-rasterizing
-		// an already-resident glyph purely to learn its dimensions, unlike Acquire which always
-		// requires them up front.
+		// Returns the slot placed for 'key' and marks its page as used in frame 'frame', or nullptr
+		// if the glyph is not resident (the caller must then rasterize it and call Acquire). Every
+		// glyph drawn in a frame must be passed to Use or Acquire in that frame, so that its page
+		// is not recycled while a frame may still read it.
+		GlyphSlot const* Use(GlyphKey const& key, std::uint64_t frame);
+
+		// Returns the slot already placed for 'key', or nullptr if it is not resident. Does not
+		// mark the page as used.
 		GlyphSlot const* Find(GlyphKey const& key) const;
 
 		// Discards every cached slot and page, e.g. on device loss/renderer reset.

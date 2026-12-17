@@ -134,10 +134,10 @@ namespace pr::view3d::ui
 		// host_bridge/renderer (dll/host_bridge.cpp, dll/renderer.cpp) during the FinalOverlay pass.
 		DrawPacket const& DrawPackets() const;
 
-		// Internal-only hook for the DLL's renderer to surface a rendering-side fault (currently
-		// only EStatus::DeviceLost) through the same Diagnostics::last_failure_status field used
-		// by rejected transactions/input, without inventing a second status surface. Bounded,
-		// no-throw; not part of the public ABI.
+		// Internal-only hook for the DLL's renderer to surface a rendering-side fault through the
+		// same Diagnostics::last_failure_status field used by rejected transactions/input, without
+		// inventing a second status surface. EStatus::ResourceLimit is also counted in
+		// Diagnostics::renderer_limit_frames. Bounded, no-throw; not part of the public ABI.
 		void NotifyRendererStatus(EStatus status);
 
 		// Apply one semantic action - the closed set an accessibility client can request - through

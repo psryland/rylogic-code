@@ -128,11 +128,11 @@ namespace pr::view3d::ui
 				if (slot.m_generation != ContextHandleGeneration(handle) || !slot.m_renderer)
 					return EHostStatus::NotAttached;
 
-				// Record against the renderer's own EStatus, surfacing a fault (currently only
-				// DeviceLost) through the same Diagnostics::last_failure_status field used for
-				// rejected transactions/input, then translate to the bridge's status vocabulary
-				// purely for the host's own diagnostic logging - this call's return value never
-				// stops or rolls back the host's frame either way.
+				// Record against the renderer's own EStatus, surfacing a fault through the same
+				// Diagnostics::last_failure_status field used for rejected transactions/input (and
+				// counting ResourceLimit in Diagnostics::renderer_limit_frames), then translate to the
+				// bridge's status vocabulary purely for the host's own diagnostic logging - this call's
+				// return value never stops or rolls back the host's frame either way.
 				auto const status = slot.m_renderer->Record(*pass, slot.m_engine->DrawPackets());
 				if (status != EStatus::Success)
 					slot.m_engine->NotifyRendererStatus(status);

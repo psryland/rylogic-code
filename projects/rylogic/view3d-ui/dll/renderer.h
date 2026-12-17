@@ -142,9 +142,9 @@ namespace pr::view3d::ui
 
 		// The glyph atlas texture array (one array slice per GlyphCache page) and one persistently-
 		// mapped upload buffer per slice, kept as a 1:1 CPU-side mirror of that slice's committed
-		// pixels for the Renderer's entire lifetime (see renderer.cpp's EnsureGlyphPage for why
-		// this makes re-uploading always safe without a ring allocator). Both vectors are indexed
-		// by page/slice and never shrink; their length is bounded by Config::max_glyph_cache_pages.
+		// pixels (see renderer.cpp's UploadGlyphBitmap). A page the GlyphCache recycles is zeroed in
+		// its mirror and copied whole. Both vectors are indexed by page/slice and never shrink; their
+		// length is bounded by Config::max_glyph_cache_pages.
 		Microsoft::WRL::ComPtr<ID3D12Resource> m_glyph_atlas;
 		std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_glyph_uploads;
 		std::vector<std::uint8_t*> m_glyph_upload_mapped;
@@ -157,11 +157,11 @@ namespace pr::view3d::ui
 		std::unordered_set<std::uint64_t> m_missing_fonts;
 
 		// Image textures resolved by PrepareImages, keyed by View3D texture handle, and the image descriptor slots not in use. The heap
-		// holds Config::max_resources image slots after the fixed glyph atlas, resolved depth and null image descriptors. 'm_image_frame'
-		// counts Prepare calls and drives eviction of images that no packet has used for a while.
+		// holds Config::max_resources image slots after the fixed glyph atlas, resolved depth and null image descriptors. 'm_prepare_frame'
+		// counts Prepare calls and drives eviction of images and glyph atlas pages that no packet has used for a while.
 		std::unordered_map<std::uint64_t, ImageEntry> m_images;
 		std::vector<FreeImageSlot> m_free_image_slots;
-		std::uint64_t m_image_frame = 0;
+		std::uint64_t m_prepare_frame = 0;
 
 	public:
 		// Stores the borrowed device pointer, a copy of 'config''s bounded capacities, and the function that resolves image texture
@@ -274,10 +274,11 @@ namespace pr::view3d::ui
 		// executed any earlier copy out of it (see the class comment on m_glyph_uploads).
 		void EnsureGlyphUploadBuffer(std::uint32_t page);
 
-		// Writes 'bitmap''s coverage bytes into 'slot''s permanently-assigned offset inside its
-		// page's upload buffer, then records a CopyTextureRegion from that offset into the glyph
-		// atlas texture at the same slot. Only called once per glyph, the first time it is placed.
-		void UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, ID3D12GraphicsCommandList* command_list);
+		// Writes 'bitmap''s coverage bytes into 'slot''s offset inside its page's upload buffer, then
+		// records a CopyTextureRegion from that offset into the glyph atlas texture at the same slot.
+		// Called once each time a glyph is placed. When 'page_cleared' is true the page is zeroed and
+		// copied whole, which removes the glyphs of a recycled page.
+		void UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, bool page_cleared, ID3D12GraphicsCommandList* command_list);
 
 		// Records one solid/rounded/border box quad (item.primitive is one of those three closed
 		// values) via the box PSO and root constants only; never allocates a vertex/index buffer.
