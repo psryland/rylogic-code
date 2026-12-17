@@ -153,6 +153,9 @@ namespace
 			if (selected)
 				hands.push_back(PreviewHand{ .chain = limb.chain, .hold = *limb.hold, .head_offset = *limb.hold * (targets.tool && strike->swing().hands != anim::EStrikeHands::Both ? targets.tool->head : xform::Identity()) });
 		}
+		if (hands.empty())
+			throw std::invalid_argument("The striking arm needs a hold attachment and must take part in a gait footfall");
+
 
 		// Both sampling paths accept phases in the same half-open authoring cycle.
 		auto time_at = [&](json::Value const& value)

@@ -244,7 +244,7 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 			"windup": ("Wind-up Ends", "Cycle fraction where backward lean, crouch and counter-swing reach their wind-up pose", "FACTOR"),
 			"contact": ("Contact Phase", "Cycle fraction of impact; keep a Strike-frame key at exactly this phase", "FACTOR"),
 			"follow": ("Follow-through Ends", "Cycle fraction where the torso finishes its contact drive and begins returning to ready", "FACTOR"),
-			"spacing": ("Hand Spacing", "Distance between fists for a two-handed strike", "DISTANCE"),
+			"spacing": ("Hand Spacing", "Distance between fists for a two-handed strike, as a fraction of arm reach", "FACTOR"),
 			"lean": ("Forward/Backward Lean - Contact", "Chest angle at impact: positive leans forward, negative leans backward", "ANGLE"),
 			"windup_lean": ("Forward/Backward Lean - Windup", "Chest angle at the end of wind-up: positive leans forward, negative leans backward", "ANGLE"),
 			"twist": ("Torso Twist", "Torso rotation at contact: positive brings the striking shoulder forward, negative takes it back; wind-up turns half as far the other way", "ANGLE"),

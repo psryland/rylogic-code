@@ -614,7 +614,8 @@ def CheckHandControls(addon, preview, strike_tool, rig_obj, executable):
 		request.update(times=[], goal_times=[index / 96 for index in range(96)])
 		actual = preview.SESSION.client.Request(request)["goals"]
 		activity = next(item for item in request["gait"]["activities"] if item["name"] == request["activity"])
-		activity["params"]["keys"] = [{"time": key.time, "frame": key.frame, **dict(zip(markers.POSE_FIELDS, (*key.pos, *key.rot)))} for key in before]
+		samples = activity["params"]["samples"]
+		samples[0 if len(samples) == 1 else params.active_samples]["poses"] = [dict(zip(markers.POSE_FIELDS, (*key.pos, *key.rot))) for key in before]
 		expected = preview.SESSION.client.Request(request)["goals"]
 		for original, rebound in zip(expected, actual, strict=True):
 			assert (preview.Frame(original["heads"][0]).translation - preview.Frame(rebound["heads"][0]).translation).length < 3e-5

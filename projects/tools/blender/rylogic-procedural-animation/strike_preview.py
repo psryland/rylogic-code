@@ -165,8 +165,10 @@ def Restore(armature_obj):
 		# The marker belongs to this exact undo snapshot of the armature.
 		armature_obj.pose.bones[name].matrix_basis = Matrix(matrix)
 	for bone, name, muted in state["constraints"]:
-		# Constraint names are unique within their owning bone.
-		armature_obj.pose.bones[bone].constraints[name].mute = muted
+		# Constraint names are unique within their owning bone. Evaluators deleted during preview have nothing to restore.
+		constraint = armature_obj.pose.bones[bone].constraints.get(name)
+		if constraint is not None:
+			constraint.mute = muted
 	animation = armature_obj.animation_data
 	if animation:
 		# Restore the action's original slot as well as all authored evaluator mute values.
@@ -176,10 +178,14 @@ def Restore(armature_obj):
 			animation.action_slot = next(slot for slot in animation.action.slots if slot.identifier == state["slot"]) if state["slot"] else None
 		for name, muted in state["nla"]:
 			# Do not enable a track that the author had already muted.
-			animation.nla_tracks[name].mute = muted
+			track = animation.nla_tracks.get(name)
+			if track is not None:
+				track.mute = muted
 		for path, index, muted in state["drivers"]:
 			# Driver identity includes the component within a vector property.
-			next(driver for driver in animation.drivers if driver.data_path == path and driver.array_index == index).mute = muted
+			driver = next((driver for driver in animation.drivers if driver.data_path == path and driver.array_index == index), None)
+			if driver is not None:
+				driver.mute = muted
 	for name, matrix in state["objects"]:
 		# Helpers can be absent after a user deletes them; their absence does not prevent restoring the skeleton.
 		obj = bpy.data.objects.get(name)

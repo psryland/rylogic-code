@@ -4,14 +4,16 @@ import bpy
 
 
 def Collection(armature_obj):
-	"""Return the rig's saved Animation Authoring root in the current scene."""
+	"""Return the rig's saved Animation Authoring root, linked into every scene that contains the rig."""
 	# Pointer ownership survives renaming and distinguishes helpers belonging to different rigs.
 	rig = armature_obj.data.rylogic_rig
 	if rig.authoring_collection is None:
 		rig.authoring_collection = bpy.data.collections.new("Animation Authoring")
 	root = rig.authoring_collection
-	if root.name not in bpy.context.scene.collection.children:
-		bpy.context.scene.collection.children.link(root)
+	for scene in armature_obj.users_scene:
+		# Scenes without the rig must not gain its helpers.
+		if root.name not in scene.collection.children:
+			scene.collection.children.link(root)
 	return root
 
 
