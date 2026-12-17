@@ -2930,6 +2930,38 @@ namespace pr::animation::tests
 			swing.samples[1].poses[0].rot.x = std::numeric_limits<float>::quiet_NaN();
 			PR_THROWS((void)Strikes(swing), std::invalid_argument);
 		}
+		PRUnitTestMethod(ContradictorySampleRotationsAreRejected, Quick)
+		{
+			// These three shortest-rotation pairs require conflicting quaternion signs, so no continuous field can honour all of them.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[0].position = v4(0, 0, 0, 1);
+			swing.samples[1].position = v4(1, 0, 0, 1);
+			swing.samples[2].position = v4(0, 1, 0, 1);
+			swing.samples[0].poses[0].rot = v4::Zero();
+			swing.samples[1].poses[0].rot = v4(0, 0, constants<float>::tau / 3, 0);
+			swing.samples[2].poses[0].rot = -swing.samples[1].poses[0].rot;
+			PR_THROWS((void)Strikes(swing), std::invalid_argument);
+		}
+		PRUnitTestMethod(RotationSignsRemainFixedAcrossWeightTies, Quick)
+		{
+			// Equivalent half-turns must keep the same sign even when the identity sample becomes the largest contributor.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[0].position = v4(0, 0, 0, 1);
+			swing.samples[1].position = v4(1, 0, 0, 1);
+			swing.samples[2].position = v4(0, 1, 0, 1);
+			swing.samples[0].poses[0].rot = v4::Zero();
+			swing.samples[1].poses[0].rot = v4(0, 0, constants<float>::tau_by_2, 0);
+			swing.samples[2].poses[0].rot = -swing.samples[1].poses[0].rot;
+			auto strike = Strikes(swing);
+			auto before = strike.Poses(v4(0.4f - 1e-5f, 0.2f, 0, 1))[0].rot;
+			auto after = strike.Poses(v4(0.4f + 1e-5f, 0.2f, 0, 1))[0].rot;
+			PR_EXPECT(Length(before - after) < 1e-3f);
+			PR_EXPECT(std::abs(std::abs(strike.Poses(v4(0.5f, 0.5f, 0, 1))[0].rot.z) - constants<float>::tau_by_2) < 1e-5f);
+		}
 		PRUnitTestMethod(SignedTorsoTwist, Quick)
 		{
 			// Both hands accept signed sample twists through construction, serialization and native interpolation.

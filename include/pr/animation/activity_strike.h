@@ -62,7 +62,8 @@
 //  }
 //
 // Body controls and corresponding key positions interpolate linearly within a cached convex triangulation. Key rotations use hemisphere-aligned,
-// normalized quaternion weights. A line or plane is a valid partial domain. Outside that domain, transforms and controls come from the nearest
+// normalized quaternion weights with signs fixed per key. Sample rotations must admit consistent shortest-rotation directions between every pair;
+// contradictory sets are authoring errors. A line or plane is a valid partial domain. Outside that domain, transforms and controls come from the nearest
 // boundary point; the actual strike point and normal remain unchanged. Without a strike target the first sample supplies the trajectory and body
 // controls. Moving a target changes the intended stance; normal footfalls move the feet.
 //
@@ -221,10 +222,11 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
-		// Construct from the blow's shape. 'Validate' checks it against a rig.
+		// Construct from the blow's shape; contradictory sample rotations throw std::invalid_argument. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
 			: m_swing(std::move(swing))
 			, m_blend_space(SamplePositions(m_swing))
+			, m_sample_rotations(SampleRotations(m_swing))
 			, m_timeline()
 		{
 			// One contact per cycle
@@ -266,31 +268,19 @@ namespace pr::animation
 
 			// Use the nearest convex-domain boundary without changing the actual strike point.
 			auto weights = m_blend_space.Evaluate(*contact);
-			auto reference = 0;
-			for (int k = 1; k != 4; ++k)
-			{
-				// Anchor to a contributing sample rather than an arbitrary zero-weight vertex.
-				if (weights.values[k] > weights.values[reference])
-					reference = k;
-			}
 			auto poses = std::vector<StrikePose>{};
 			poses.reserve(m_swing.keys.size());
 			for (size_t i = 0; i != m_swing.keys.size(); ++i)
 			{
-				// Hemisphere alignment prevents equivalent rotations near +/-pi from blending through the opposite orientation.
-				auto anchor = RotationVector(m_swing.samples[weights.indices[reference]].poses[i].rot);
+				// Fixed signs prevent orientation jumps when sample weights exchange their order.
 				auto position = v4::Zero();
 				auto rotation = v4::Zero();
 				for (int k = 0; k != 4; ++k)
 				{
 					// The same convex weights drive position and orientation at every corresponding key.
 					auto const& pose = m_swing.samples[weights.indices[k]].poses[i];
-					auto q = RotationVector(pose.rot).xyzw;
-					if (Dot(q, anchor.xyzw) < 0)
-						q = -q;
-
 					position += weights.values[k] * pose.pos;
-					rotation += weights.values[k] * q;
+					rotation += weights.values[k] * m_sample_rotations[i][weights.indices[k]];
 				}
 				auto axis_angle = AxisAngle(Normalise(quat(rotation)));
 				poses.push_back(StrikePose{ .pos = position.w1(), .rot = axis_angle.axis * axis_angle.angle });
@@ -726,6 +716,7 @@ namespace pr::animation
 
 		StrikeSwing m_swing;
 		BlendSpace m_blend_space;
+		std::vector<std::vector<v4>> m_sample_rotations;
 		ActivityTimeline m_timeline;
 
 		// Extract the interpolation sites once, when an activity is constructed.
@@ -747,6 +738,56 @@ namespace pr::animation
 				positions.push_back(sample.position);
 			}
 			return positions;
+		}
+
+		// Prepare fixed quaternion signs per key without changing the authored rotation vectors; reject contradictory shortest-rotation pairs.
+		static std::vector<std::vector<v4>> SampleRotations(StrikeSwing const& swing)
+		{
+			// A nearly orthogonal pair has no numerically reliable shortest-rotation direction. Allow float roundoff around that half-turn tie.
+			auto const roundoff = 8 * std::numeric_limits<float>::epsilon();
+			auto rotations = std::vector<std::vector<v4>>(swing.keys.size(), std::vector<v4>(swing.samples.size()));
+			for (size_t key = 0; key != swing.keys.size(); ++key)
+			{
+				// Keep the source representation intact for export and resolve sign constraints independently for each shared key.
+				auto& row = rotations[key];
+				for (size_t sample = 0; sample != swing.samples.size(); ++sample)
+					row[sample] = RotationVector(swing.samples[sample].poses[key].rot).xyzw;
+
+				// Propagate pairwise sign constraints through each connected component; half-turn ties do not connect components.
+				auto signs = std::vector<int>(row.size(), 0);
+				for (size_t seed = 0; seed != row.size(); ++seed)
+				{
+					if (signs[seed] != 0)
+						continue;
+
+					signs[seed] = 1;
+					auto pending = std::vector<size_t>{seed};
+					for (size_t head = 0; head != pending.size(); ++head)
+					{
+						auto current = pending[head];
+						for (size_t next = 0; next != row.size(); ++next)
+						{
+							auto dot = Dot(row[current], row[next]);
+							if (std::abs(dot) <= roundoff)
+								continue;
+
+							auto sign = dot < 0 ? -signs[current] : signs[current];
+							if (signs[next] != 0 && signs[next] != sign)
+								throw std::invalid_argument("Strike key " + std::to_string(key + 1) + " has contradictory sample rotations at samples " + std::to_string(current + 1) + " and " + std::to_string(next + 1));
+							if (signs[next] != 0)
+								continue;
+
+							signs[next] = sign;
+							pending.push_back(next);
+						}
+					}
+				}
+
+				// Convex interpolation now uses one consistent representative of each rotation, regardless of the query's weights.
+				for (size_t sample = 0; sample != row.size(); ++sample)
+					row[sample] *= static_cast<float>(signs[sample]);
+			}
+			return rotations;
 		}
 
 		// The sides of the striking arms
