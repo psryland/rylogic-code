@@ -24,6 +24,18 @@ hinge about the other. Limits can be set by hand in the Bone properties, or deri
 	   an approximation; press it again after changing limits.
 Mirroring needs left and right bones whose names differ only by side and whose rest transforms are mirror images, as Blender's Symmetrize makes them.
 
+For a pose found in Native Preview, turn on 'Ignore Joint Limits' under Range of Motion to see the unconstrained result. This temporary switch affects
+only native preview requests, not saved/exported ranges or the red diagnostics. 'Expand Limits to Current Pose' widens all enabled limits exceeded by
+the displayed evaluated pose, plus Padding. It never shrinks a range, changes an unlimited joint or mirrors a change to the other side. Turn off
+'Ignore Joint Limits' to check the pose with the expanded ranges. Preview picks up limit edits without restarting. The switch is not saved in the .blend.
+
+'Find Worst in Loop' scans unconstrained native poses at the current target in small batches, pauses on the worst sampled violation and selects its
+bone. Loop Samples controls the uniform sampling grid; authored keys and phase boundaries are also checked, and the worst peak is refined locally.
+This is a sampled check, not a proof over continuous time. 'Expand Limits for Loop' uses every sampled pose, not just the worst frame, so different
+joints and opposite extremes can occur at different phases. It uses Padding and never shrinks existing ranges. Changing the target, motion or limits
+invalidates the check; scan again before expanding. These controls check the current target and selected sample/blend mode, not the whole target surface.
+Preview progress, coverage and analysis results keep fixed-height status areas so background updates do not move the controls.
+
 Contacts are points on a bone, with an outward surface normal, that are placed on surfaces, e.g. the soles of the feet. Point the normal out of the
 part of the body that touches the surface. Add a contact in the Contacts section, then press 'Pick on Surface' and move the mouse over the skinned
 mesh. The contact follows the mouse, on the bone that most deforms the face under it and with the face's normal, and a click keeps it. This works on
@@ -48,7 +60,8 @@ The viewport overlay draws swing limits (orange), twist limits (yellow), limb po
 (green). The contact that is active in the Contacts list is drawn with thicker lines. Limb poles and facing directions are fixed rest-pose model-space directions. The Overlay section's header switches the
 overlay on and off, and its toggles hide each type. In Pose Mode
 with bones selected, only the overlays of the selected bones are drawn. A bone whose current pose is outside its joint limit is drawn in red, with its
-limit, whatever the selection and the 'Limits' toggle, so that animating past a limit is noticed while posing or playing an action. 'Check Limits'
+limit. 'Limit Violations' keeps these warnings visible regardless of selection and the 'Limits' toggle. Turn both off to hide joint-limit
+diagnostics while keeping Strike Path visible. 'Check Limits'
 plays the active movement cycle's action and lists each bone that leaves its limit, by how much, and on which frames. Both check the evaluated pose,
 so constraints and IK count.
 
@@ -78,15 +91,78 @@ owned by the runtime (see 'pr/animation/activities.h'); 'activity_types.json' is
 
 A 'strike' activity (chopping, mining, hammering, and later weapon blows) moves the head of the held tool along a path of keys, and the arms reach for
 the tool with IK. Each key is a tool-head pose at a time through the cycle, measured in the 'body' frame on the striking shoulder or the 'strike' frame
-on the target's surface, facing the shoulder. Keys near the blow use the strike frame so that the blow follows the target wherever it is. The Strike
+on the target's surface, with +Y along its outward normal and +Z as upright as possible. Keys near the blow use the strike frame so that the blow follows the target wherever it is. The Strike
 Path section, under Activities when the active activity is a strike, authors the keys (see 'strike_tool.py'):
-	1. Press 'Add Tool Head' to create an Arrows empty for the head of the tool: -Y is the striking face and +Z runs along the handle. Parent a tool
-	   mesh to it to see the tool. Optionally press 'Add Target' for an empty at the centre of what is struck, and set its radius.
-	2. Set the time and the frame, pose the head, and press 'Capture Key'. Capturing at a key's time replaces it. The keys are kept in time order,
-	   and 'Go to Key' puts the head back at the selected key's pose.
-	3. The overlay draws the path that the runtime follows. Move the target near and far to check the blow, and scrub the time, or turn on 'Use
-	   Timeline' and play the scene's frame range as one cycle, to watch the head follow the path.
-Keys are authored for the left hand; a right-handed strike mirrors them, so the head is captured for the strike's own hands.
+	1. In Tool Setup, choose the held tool's .blend library, then select its visible model and grip/head collections from the searchable dropdowns. 'Link Tool'
+	   links the visual collection and reads 'grip.main.L', 'grip.main.R' and 'head' markers, including optional Blender numeric suffixes. The two
+	   collections share the source model's coordinates. Tool Setup can stay collapsed after linking.
+	2. In Advanced Setup, select a current p3d executable and set Grip Radius to the handle radius used for finger wrap.
+	3. In Edit Swing, press 'Start Native Preview'. Use Loop Swing while adjusting parameters, or scrub Time. Hands, Keys and all swing parameters
+	   stay together in Edit Swing; Add Key at Current Time is beside Keys. The real native locomotion, torso, arm IK, wrist and finger solvers pose the rig. The linked tool follows the solved hand;
+	   the faint grey path shows requested head poses and the orange path shows the achieved tool-head trajectory after IK.
+	   A red line and Head Residual show any gap caused by reach or joint limits.
+	4. Select a small empty under Animation Authoring > Blend Spaces > the activity > the sample's named subcollection. Use normal G/R or Blender's transform tools to move/rotate it.
+	   Body keys place the editing origin and axes at the hand's grip; Strike keys keep them at the tool's striking point.
+	   Rotating a Body key rotates the tool about the grip. Keys are still exported as tool-head poses and use the same head-path interpolation.
+	   The native tool, IK and grey requested path update during the transform; no Capture is needed. Esc/right-click cancels normally.
+	   After editing settles and the transform ends, the orange achieved path refreshes automatically in small native IK batches.
+	   Old or partial achieved paths stay hidden; the panel shows refresh progress. Scrubbing time reuses the same trajectory.
+	   Undo/Redo restores the object edit and resumes an enabled Native Preview and looping/tour intent on the restored active strike.
+	   To create a key, choose its time and press Add Key at Current Time, or + in the key list.
+	   The new Body-frame key starts on the existing head path; its empty is placed at the corresponding grip and selected for G/R editing.
+	   An existing same-time key is selected, never overwritten.
+	   Key names begin with their chronological number, keeping the Outliner in phase order across Hand and Head keys.
+	   Native insertion uses the runtime's torso-adjusted frames. Each key retains its own editable Body/Strike frame.
+	5. In Test Targets, assign a Target Surfaces collection and create its contact, or create a default curved patch when no collection is assigned.
+	   Edit and position its ordinary meshes with Blender, adding surfaces at whichever depths you need; nested collections and modifiers are supported.
+	   Pick Target Point under Target Blend Space selects the nearest visible evaluated target face. Geometry supplies its outward smooth normal;
+	   change face winding to reverse the outward side. Picking never moves the surfaces. The arrow remains parented to the rig.
+	   A translucent blue viewport fill shows the target meshes. Inactive activity helpers are hidden; shared surfaces stay visible for the active owner.
+	   Migration retains the current patch only, without copying geometry or changing sample points. Add any missing depth surfaces manually.
+	6. Tour Surface plays a whole swing at each actual vertex and triangle centre. Check Sampled Surface pauses playback and samples
+	   the real IK over that domain and a phase grid, including every authored key phase and exact contact. Set an acceptable Allowed Head Error in
+	   metres; Show Worst Sample inspects the worst head-position residual. Edits invalidate results, or cancel a running check. Finite sampling does not
+	   guarantee reachability between samples, collision clearance or a valid gameplay stance.
+The shared parameter editor orders Hands, Keys, Timing and Body Motion together. Angles display angle units. Forward/Backward Lean - Contact and
+Forward/Backward Lean - Windup are signed: positive leans forward, negative leans backward. Each phase has its own sideways lean and crouch.
+Only authored controls drive the torso; unreachable targets do not add extra stooping. Spacing is only for both hands; counter-swing is for one hand.
+Sideways Lean - Contact and Sideways Lean - Windup are signed: positive bends towards the striking side and lowers that shoulder; negative bends away and raises it.
+Torso Twist is signed: positive brings the striking shoulder forward at contact, negative takes it back; wind-up turns half as far the other way.
+The strike requests a down-and-out elbow that turns with the chest. Arm limits clamp that requested bend rather than selecting another bend to
+reach the goal, so constrained poses can miss the requested path. Refine the keys against the orange achieved path and Head Residual.
+Target Blend Space holds independent trajectory and body-control samples at model-space contacts inside this activity. Existing shared keys copy into
+every sample once, preserving body tuning and keeping the original key objects for the selected sample, without saving the document.
+Use +, then click an extremum on any target surface to add a sample with copied transforms and body tuning.
+Esc or right-click cancels without adding anything. Selecting a sample restores its contact and exposes its own editable objects and body controls.
+Pick Target Point saves a new 3D position for the selected sample; ordinary target movement never overwrites it.
+Test Blend evaluates native interpolation in the viewport while locking the selected sample's sliders and hiding its editable keys.
+Start Native Preview and Loop Swing, then move the target to test coverage. Returning to Edit Sample restores the selected bookmark.
+Key count, times, Body/Strike frame choices, hands and timing remain shared; all samples save in the same .blend and export inside
+one activity in the same schema-17 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
+Foot Offset - Striking and Foot Offset - Opposite set each foot's planted position independently for one-hand strikes: positive forward, negative
+backward, zero unchanged. Existing Stance Stagger tuning converts without changing the stance. Preview shows the prepared stance; gameplay
+uses normal footfalls to reach it, rather than taking another step on every blow.
+Native interpolation blends corresponding positions and body controls linearly and rotations as normalized hemisphere-aligned quaternions.
+It reproduces samples and clamps lookup to the closest convex-domain boundary without
+moving the actual contact. Outside coverage is shown in the panel. Tour and Check use the full blend; check interior contacts as well as extrema.
+Target surfaces are editor-only `.blend` data, not exported bounds or target-specific animations. Only the sample points define the blend volume.
+Animation Authoring contains the shared preview tool and Blend Spaces outside the character's export collection.
+Each activity under Blend Spaces groups its sample collections, target surfaces and contact arrow. Existing groups move without replacing objects or changing tuning.
+Hide or exclude that root to hide all helpers and procedural overlays together without hiding the character. Existing helpers adopt it on load or script reload.
+Use Target Blend Space > Pick Target Point, then click once on the target patch to place the contact without changing selection. Misses retry;
+Esc or right-click cancels. The evaluated patch, including modifiers, supplies the hit position and outward normal. Picking stops a target tour,
+not ordinary swing playback. Picking has one home under Target Blend Space; there is no separate Select Contact action.
+The viewport sidebar, N > Rylogic Rig > Strike Path, keeps the same ordered sections available while a key, target or linked tool is selected.
+Advanced Setup also holds the linked-instance reference. Tool length and orientation come from the linked tool's source markers.
+The Strike Path visibility toggle lives in Overlay, not in the authoring panel.
+Native head-path authoring supports one-handed strikes. It prepares the planted stance with production locomotion footfalls before evaluating a fully weighted
+activity on a level Z=0 floor. The two foot offsets set the prepared stance independently; repeated blows keep those feet planted, as in the game.
+It does not simulate world physics or choose a stance against an actual obstacle. Refresh Preview after changing the rig or movement-cycle actions. Without native preview, the path overlay uses
+rest-pose shoulders and does not predict torso motion or IK. Save, export, undo/redo, load, Stop and add-on unload restore the original pose, action
+slot, constraints, NLA, drivers and connected-bone flags. Native joint translations temporarily bypass Blender's connected-bone pinning; rest
+transforms and animation keys are not edited. A native error stops playback, restores the rig and is shown in the panel.
+Saving resumes an active Native Preview after writing the authored state, keeping its pose, path and selected time rather than switching to the rest-pose approximation.
+Keys are authored for the left hand; a right-handed strike mirrors them, so direct key insertion converts the displayed pose back to authored-left inputs.
 
 A ragdoll replaces the animated character with linked rigid capsules when it goes limp, e.g. when it dies. Under Skeleton > Ragdoll, select the
 'link' bones (e.g. hips, chest, head and the limb bones) and press 'Generate Ragdoll Capsules'. Each link bone gets a capsule object, 'RAG_<bone>',
@@ -105,7 +181,7 @@ Scripted use, e.g. from an asset exporter:
 bl_info = {
 	"name": "Rylogic Procedural Animation",
 	"author": "Paul Ryland",
-	"version": (2, 4, 0),
+	"version": (2, 8, 8),
 	"blender": (4, 2, 0),
 	"description": "Author and export rig and gait descriptions for the Rylogic procedural animation system",
 	"location": "Properties > Armature > Rylogic Rig (including Movement Cycles), and Properties > Bone > Rylogic Rig Joint",
@@ -118,12 +194,12 @@ import bpy
 # Dependencies come before the modules that import names from them.
 if "operators" in locals():
 	import importlib
-	for _name in ("activity_types", "limits", "rig_desc", "strike_path", "strike_tool", "props", "gait_desc", "gait_template", "validate", "pin", "ragdoll", "operators", "ui", "draw"):
+	for _name in ("activity_types", "limits", "rig_desc", "strike_path", "authoring", "strike_blend", "strike_markers", "strike_surface", "strike_tool", "props", "gait_desc", "gait_template", "validate", "pin", "ragdoll", "native_preview", "strike_preview", "operators", "ui", "draw"):
 		# A module added since the last load has not been imported yet, and is imported below
 		if _name in locals():
 			importlib.reload(locals()[_name])
 
-from . import draw, operators, pin, props, strike_tool, ui
+from . import authoring, draw, native_preview, operators, pin, props, strike_blend, strike_markers, strike_preview, strike_surface, strike_tool, ui
 from .gait_desc import BuildGaitDesc, ValidateGaitDesc, WriteGaitDesc
 from .operators import WriteGait, WriteRig
 from .ragdoll import GenerateRagdoll
@@ -138,8 +214,9 @@ def register() -> None:
 	# The overlay needs a viewport, so it is skipped when Blender runs without a user interface
 	props.Register()
 	pin.Register()
-	strike_tool.Register()
+	strike_preview.Register()
 	operators.Register()
+	strike_markers.Register()
 	ui.Register()
 	if not bpy.app.background:
 		draw.Register()
@@ -147,9 +224,10 @@ def register() -> None:
 
 def unregister() -> None:
 	"""Unregister everything that 'register' added."""
+	strike_preview.Unregister()
+	strike_markers.Unregister()
 	draw.Unregister()
 	ui.Unregister()
 	operators.Unregister()
-	strike_tool.Unregister()
 	pin.Unregister()
 	props.Unregister()

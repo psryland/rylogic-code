@@ -1,28 +1,44 @@
 {
 	"punches": {
 		"root_mode": "planted",
-		"params": [{
+		"params": [
+			{
 				"name": "punches",
 				"kind": "list",
 				"min_items": 1,
-				"fields": [{
+				"fields": [
+					{
 						"name": "hand",
 						"kind": "enum",
-						"items": ["left","right"],
+						"items": [
+							"left",
+							"right"
+						],
 						"default": "left"
-					},{
+					},
+					{
 						"name": "kind",
 						"kind": "enum",
-						"items": ["jab","cross","hook","uppercut","body_hook","body_jab"],
+						"items": [
+							"jab",
+							"cross",
+							"hook",
+							"uppercut",
+							"body_hook",
+							"body_jab"
+						],
 						"default": "jab"
-					},{
+					},
+					{
 						"name": "duration",
 						"kind": "float",
 						"min": 0.05000000074505806,
 						"max": 5,
 						"default": 0.6000000238418579
-					}]
-			}]
+					}
+				]
+			}
+		]
 	},
 	"strike": {
 		"root_mode": "planted",
@@ -30,7 +46,11 @@
 			{
 				"name": "hands",
 				"kind": "enum",
-				"items": ["left","right","both"],
+				"items": [
+					"left",
+					"right",
+					"both"
+				],
 				"default": "right"
 			},
 			{
@@ -70,180 +90,297 @@
 						"name": "time",
 						"kind": "float",
 						"min": 0,
-						"max": 0.9990000128746033,
+						"max": 0.9999999403953552,
 						"default": 0
 					},
 					{
 						"name": "frame",
 						"kind": "enum",
-						"items": ["body","strike"],
+						"items": [
+							"body",
+							"strike"
+						],
 						"default": "body"
-					},
-					{
-						"name": "x",
-						"kind": "float",
-						"min": -2,
-						"max": 2,
-						"default": 0
-					},
-					{
-						"name": "y",
-						"kind": "float",
-						"min": -2,
-						"max": 2,
-						"default": 0
-					},
-					{
-						"name": "z",
-						"kind": "float",
-						"min": -2,
-						"max": 2,
-						"default": 0
-					},
-					{
-						"name": "rx",
-						"kind": "float",
-						"min": -6.300000190734863,
-						"max": 6.300000190734863,
-						"default": 0
-					},
-					{
-						"name": "ry",
-						"kind": "float",
-						"min": -6.300000190734863,
-						"max": 6.300000190734863,
-						"default": 0
-					},
-					{
-						"name": "rz",
-						"kind": "float",
-						"min": -6.300000190734863,
-						"max": 6.300000190734863,
-						"default": 0
 					}
 				],
 				"default": [
 					{
 						"time": 0,
-						"frame": "body",
-						"x": 0.05000000074505806,
-						"y": -0.25,
-						"z": 0.019999999552965164,
-						"rx": 0.5199999809265137,
-						"ry": 0,
-						"rz": 0
+						"frame": "body"
 					},
 					{
 						"time": 0.44999998807907104,
-						"frame": "body",
-						"x": 0.05000000074505806,
-						"y": 0.25,
-						"z": 0.2199999988079071,
-						"rx": -1.75,
-						"ry": 0,
-						"rz": 0
+						"frame": "body"
 					},
 					{
 						"time": 0.5299999713897705,
-						"frame": "body",
-						"x": 0.05000000074505806,
-						"y": -0.17000000178813934,
-						"z": 0.4399999976158142,
-						"rx": 0.3499999940395355,
-						"ry": 0,
-						"rz": 0
+						"frame": "body"
 					},
 					{
 						"time": 0.6000000238418579,
-						"frame": "strike",
-						"x": 0,
-						"y": 0,
-						"z": 0,
-						"rx": 1.9199999570846558,
-						"ry": 0,
-						"rz": 0
+						"frame": "strike"
 					},
 					{
 						"time": 0.75,
-						"frame": "body",
-						"x": 0.05000000074505806,
-						"y": -0.30000001192092896,
-						"z": -0.30000001192092896,
-						"rx": 2.619999885559082,
-						"ry": 0,
-						"rz": 0
+						"frame": "body"
 					}
 				]
 			},
 			{
-				"name": "spacing",
-				"kind": "float",
-				"min": 0,
-				"max": 1,
-				"default": 0.30000001192092896
-			},
-			{
-				"name": "lean",
-				"kind": "float",
-				"min": 0,
-				"max": 1,
-				"default": 0.25
-			},
-			{
-				"name": "windup_lean",
-				"kind": "float",
-				"min": 0,
-				"max": 0.6000000238418579,
-				"default": 0.15000000596046448
-			},
-			{
-				"name": "twist",
-				"kind": "float",
-				"min": 0,
-				"max": 1,
-				"default": 0.4000000059604645
-			},
-			{
-				"name": "side_bend",
-				"kind": "float",
-				"min": 0,
-				"max": 0.800000011920929,
-				"default": 0
-			},
-			{
-				"name": "windup_crouch",
-				"kind": "float",
-				"min": 0,
-				"max": 0.800000011920929,
-				"default": 0
-			},
-			{
-				"name": "crouch",
-				"kind": "float",
-				"min": 0,
-				"max": 0.800000011920929,
-				"default": 0.07999999821186066
-			},
-			{
-				"name": "max_stoop",
-				"kind": "float",
-				"min": 0,
-				"max": 1.2000000476837158,
-				"default": 0.6000000238418579
-			},
-			{
-				"name": "stagger",
-				"kind": "float",
-				"min": 0,
-				"max": 0.4000000059604645,
-				"default": 0.10000000149011612
-			},
-			{
-				"name": "counter_swing",
-				"kind": "float",
-				"min": 0,
-				"max": 0.5,
-				"default": 0.11999999731779099
+				"name": "samples",
+				"kind": "list",
+				"min_items": 1,
+				"fields": [
+					{
+						"name": "x",
+						"kind": "float",
+						"min": -3.4028234663852886e+38,
+						"max": 3.4028234663852886e+38,
+						"default": 0
+					},
+					{
+						"name": "y",
+						"kind": "float",
+						"min": -3.4028234663852886e+38,
+						"max": 3.4028234663852886e+38,
+						"default": 0
+					},
+					{
+						"name": "z",
+						"kind": "float",
+						"min": -3.4028234663852886e+38,
+						"max": 3.4028234663852886e+38,
+						"default": 0
+					},
+					{
+						"name": "spacing",
+						"kind": "float",
+						"min": 0,
+						"max": 1,
+						"default": 0.30000001192092896
+					},
+					{
+						"name": "lean",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": 0.25
+					},
+					{
+						"name": "windup_lean",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": -0.15000000596046448
+					},
+					{
+						"name": "twist",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": 0.4000000059604645
+					},
+					{
+						"name": "side_bend",
+						"kind": "float",
+						"min": -0.800000011920929,
+						"max": 0.800000011920929,
+						"default": 0
+					},
+					{
+						"name": "windup_side_bend",
+						"kind": "float",
+						"min": -0.800000011920929,
+						"max": 0.800000011920929,
+						"default": 0
+					},
+					{
+						"name": "windup_crouch",
+						"kind": "float",
+						"min": 0,
+						"max": 0.800000011920929,
+						"default": 0
+					},
+					{
+						"name": "crouch",
+						"kind": "float",
+						"min": 0,
+						"max": 0.800000011920929,
+						"default": 0.07999999821186066
+					},
+					{
+						"name": "striking_foot_offset",
+						"kind": "float",
+						"min": -0.4000000059604645,
+						"max": 0.4000000059604645,
+						"default": -0.10000000149011612
+					},
+					{
+						"name": "opposite_foot_offset",
+						"kind": "float",
+						"min": -0.4000000059604645,
+						"max": 0.4000000059604645,
+						"default": 0.10000000149011612
+					},
+					{
+						"name": "counter_swing",
+						"kind": "float",
+						"min": 0,
+						"max": 0.5,
+						"default": 0.11999999731779099
+					},
+					{
+						"name": "poses",
+						"kind": "list",
+						"min_items": 2,
+						"fields": [
+							{
+								"name": "x",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							},
+							{
+								"name": "y",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							},
+							{
+								"name": "z",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							},
+							{
+								"name": "rx",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							},
+							{
+								"name": "ry",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							},
+							{
+								"name": "rz",
+								"kind": "float",
+								"min": -3.4028234663852886e+38,
+								"max": 3.4028234663852886e+38,
+								"default": 0
+							}
+						],
+						"default": [
+							{
+								"x": 0.05000000074505806,
+								"y": -0.25,
+								"z": 0.019999999552965164,
+								"rx": 0.5199999809265137,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": 0.25,
+								"z": 0.2199999988079071,
+								"rx": -1.75,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": -0.17000000178813934,
+								"z": 0.4399999976158142,
+								"rx": 0.3499999940395355,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0,
+								"y": 0,
+								"z": 0,
+								"rx": 1.9199999570846558,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": -0.30000001192092896,
+								"z": -0.30000001192092896,
+								"rx": 2.619999885559082,
+								"ry": 0,
+								"rz": 0
+							}
+						]
+					}
+				],
+				"default": [
+					{
+						"x": 0,
+						"y": 0,
+						"z": 0,
+						"spacing": 0.30000001192092896,
+						"lean": 0.25,
+						"windup_lean": -0.15000000596046448,
+						"twist": 0.4000000059604645,
+						"side_bend": 0,
+						"windup_side_bend": 0,
+						"windup_crouch": 0,
+						"crouch": 0.07999999821186066,
+						"striking_foot_offset": -0.10000000149011612,
+						"opposite_foot_offset": 0.10000000149011612,
+						"counter_swing": 0.11999999731779099,
+						"poses": [
+							{
+								"x": 0.05000000074505806,
+								"y": -0.25,
+								"z": 0.019999999552965164,
+								"rx": 0.5199999809265137,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": 0.25,
+								"z": 0.2199999988079071,
+								"rx": -1.75,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": -0.17000000178813934,
+								"z": 0.4399999976158142,
+								"rx": 0.3499999940395355,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0,
+								"y": 0,
+								"z": 0,
+								"rx": 1.9199999570846558,
+								"ry": 0,
+								"rz": 0
+							},
+							{
+								"x": 0.05000000074505806,
+								"y": -0.30000001192092896,
+								"z": -0.30000001192092896,
+								"rx": 2.619999885559082,
+								"ry": 0,
+								"rz": 0
+							}
+						]
+					}
+				]
 			}
 		]
 	}

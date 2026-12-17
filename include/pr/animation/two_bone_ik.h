@@ -75,9 +75,8 @@ namespace pr::animation
 	//    The end bone's roll about the lower bone (for example, turning the hand about the forearm) is then shared along the limb: the lower bone
 	//    rolls about its own axis by half of it and the upper bone by a quarter, so no single joint carries the whole twist. The joint positions
 	//    and the end bone's frame are unchanged by this.
-	//  - Arm chains honour their bones' joint limits (see 'JointLimit'). If the solve with 'pole' breaks a limit, the middle joint is swung around
-	//    the root-to-target line to the position that breaks the limits least, preferring positions near 'pole'. Any rotation still outside a limit
-	//    is then clamped, from the base of the chain down, so the end bone may stop short of 'end' or turn away from it.
+	//  - Arm chains honour their bones' joint limits (see 'JointLimit'). The requested bend takes priority over reaching 'end': rotations outside a
+	//    limit are clamped from the base down, so the end bone may stop short or turn away. Limits never select a different bend around the reach line.
 	inline void SolveLimb(Rig const& rig, Chain const& chain, Pose& pose, xform const& end, v4 pole)
 	{
 		// The rest geometry gives the bone lengths and the rest bend plane
@@ -151,50 +150,8 @@ namespace pr::animation
 			return;
 		}
 
-		// Swinging the middle joint around the root-to-target line keeps the end on target, so search that circle for the pole that breaks the limits
-		// least. A small cost per radian of swing prefers the requested pole among poles that are equally good. The search steps around the whole
-		// circle, alternating either way from the requested pole, then refines around the best step by halving.
-		constexpr int PoleSteps = 12;
-		constexpr float PoleStep = math::constants<float>::tau_by_2 / PoleSteps;
-		constexpr float SwingCost = 0.02f;
-		auto reach = Normalise(end.pos - root, v4::Zero());
-		if (LengthSq(reach) != 0)
-		{
-			// Coarse search, including a half turn
-			auto cost = [&](float angle)
-			{
-				return excess(solve(Rotate(quat(reach, angle), pole))) + SwingCost * std::abs(angle);
-			};
-			auto best_angle = 0.0f;
-			auto best_cost = excess(sol);
-			for (int k = 0; k != 2 * PoleSteps; ++k)
-			{
-				// Angles +1, -1, +2, -2, ... steps, ending with +PoleSteps (a half turn)
-				auto angle = PoleStep * static_cast<float>(k / 2 + 1) * (k % 2 == 0 ? 1.0f : -1.0f);
-				if (auto c = cost(angle); c < best_cost)
-				{
-					best_angle = angle;
-					best_cost = c;
-				}
-			}
-
-			// Refine either side of the best step
-			for (auto step = 0.5f * PoleStep; step > 0.005f; step *= 0.5f)
-			{
-				for (auto angle : { best_angle - step, best_angle + step })
-				{
-					if (auto c = cost(angle); c < best_cost)
-					{
-						best_angle = angle;
-						best_cost = c;
-					}
-				}
-			}
-			sol = solve(Rotate(quat(reach, best_angle), pole));
-		}
-
 		// Clamp each bone's rotation from rest relative to its parent's clamped orientation, from the base of the chain down. Each joint is placed at
-		// the tip of its clamped parent, so the chain stays connected.
+		// the tip of its clamped parent, so the chain stays connected. Keeping the caller's bend avoids jumps between competing limit-search minima.
 		auto clamp_to = [&](Bone const& bone, quat parent_model, quat model)
 		{
 			auto from_rest = ~bone.rest.rot * ~parent_model * model;
@@ -288,10 +245,9 @@ namespace pr::animation::tests
 			PR_EXPECT(FEqlAbsolute(pose.model[b0].rot, quat(upper_axis, 0.25f * roll) * rig.rest_model[b0].rot, 1e-4f));
 			PR_EXPECT(FEqlAbsolute(pose.model[b1].pos, rig.rest_model[b1].pos, 1e-4f));
 		}
-		PRUnitTestMethod(ArmSwingsElbowToHonourLimits, Quick)
+		PRUnitTestMethod(ArmPreservesBendWhenLimitsPreventReach, Quick)
 		{
-			// The forearm can only bend a little from rest, so a pole on the wrong side would break its limit. The elbow swings back to the allowed side
-			// and the hand still reaches its target exactly.
+			// Restricting the forearm must not select a different elbow bend merely to reach the hand target.
 			auto desc = TestRigDesc();
 			auto const& arm_desc = desc.chains[3];
 			desc.bones[arm_desc.bones[1]].limit = JointLimit{ .swing = { .min_x = -0.3f, .max_x = 0.3f, .min_z = 0, .max_z = 0 }, .min_twist = 0, .max_twist = 0 };
@@ -302,8 +258,14 @@ namespace pr::animation::tests
 			auto pose = Pose(rig);
 			SolveLimb(rig, arm, pose, hand, -arm.pole);
 			pose.UpdateModel(rig);
-			PR_EXPECT(FEqlAbsolute(pose.model[arm.bones[2]], hand, 1e-3f));
-			PR_EXPECT(FEqlAbsolute(pose.model[arm.bones[1]].pos, rig.rest_model[arm.bones[1]].pos, 1e-3f));
+			auto preferred = SolveTwoBone(rig.rest_model[arm.bones[0]].pos, Length(rig.rest_model[arm.bones[1]].pos - rig.rest_model[arm.bones[0]].pos), Length(hand.pos - rig.rest_model[arm.bones[1]].pos), hand.pos, -arm.pole);
+			PR_EXPECT(FEqlAbsolute(pose.model[arm.bones[1]].pos, preferred.mid, 1e-4f));
+			PR_EXPECT(!FEqlAbsolute(pose.model[arm.bones[2]].pos, hand.pos, 1e-3f));
+			for (auto b : arm.bones)
+				PR_EXPECT(LimitExcess(rig.bones[b].limit, ~rig.bones[b].rest.rot * pose.local[b].rot) < 1e-4f);
+
+			PR_EXPECT(FEqlAbsolute(pose.Tip(rig, arm.bones[0]), pose.model[arm.bones[1]].pos, 1e-4f));
+			PR_EXPECT(FEqlAbsolute(pose.Tip(rig, arm.bones[1]), pose.model[arm.bones[2]].pos, 1e-4f));
 		}
 		PRUnitTestMethod(ArmClampsToLimits, Quick)
 		{

@@ -8,6 +8,7 @@
 #include "encoder/encoder.h"
 #include "src/commands/remove_degenerates.h"
 #include "src/commands/rig_cook.h"
+#include "src/commands/activity_preview.h"
 #include "src/commands/generate_normals.h"
 //#include "rc/commands/NEW_COMMAND.h"
 
@@ -126,6 +127,11 @@ struct Main
 			"        The rig is validated, checked against the skeleton's bone names, parents and bind pose,\n"
 			"        and written with its bones in skeleton order. Fails, listing every problem, if the rig does not match.\n"
 			"        The model must contain exactly one skeleton.\n"
+			"\n"
+			"    -PreviewActivity\n"
+			"        Serve newline-delimited JSON strike previews on stdin/stdout using the runtime animation and IK solvers.\n"
+			"        Requests provide rig, gait, activity, times in [0,1), and optional target and tool frames.\n"
+			"        The preview is stationary on level ground, with the activity fully weighted in its posture.\n"
 			"\n"
 			// NEW_COMMAND - add a help string
 			"\n"
@@ -675,6 +681,10 @@ struct Main
 
 int __cdecl wmain(int argc, wchar_t* argv[])
 {
+	// Authoring preview uses JSON pipes rather than the ordered model-conversion script.
+	if (argc == 2 && pr::str::EqualI(argv[1], L"-PreviewActivity"))
+		return RunActivityPreview(std::cin, std::cout);
+
 	Main m;
 	return m.Run(argc, argv);
 }

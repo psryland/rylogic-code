@@ -12,7 +12,7 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import PropertyGroup
 
-from . import activity_types, strike_tool
+from . import activity_types, strike_markers, strike_tool
 
 # Enum items. The identifiers are the lower-case '.rig' names in upper case, so the export is a simple mapping.
 CHAIN_ROLES = [
@@ -170,6 +170,44 @@ class RYLOGIC_PG_GaitCycle(PropertyGroup):
 	arm_swing_out: FloatProperty(name="Arm Swing Out", default=0.0, min=0.0, subtype='DISTANCE', description="The distance by which each walking arm's hand moves out, away from the body's centre line, at the middle of its swing (see Leg Swing Out). Arms that do not walk ignore it")
 
 
+def _OnActiveStrikeSampleChanged(params, context):
+	"""Load the selected sample's contact and expose its live body controls."""
+	# Only the rig being edited owns a UI selection change; unrelated datablock edits must not move this target.
+	from . import strike_blend, strike_preview
+	armature_obj = strike_preview.Armature(context)
+	if armature_obj is None or armature_obj.data != params.id_data or strike_tool.ActiveStrike(armature_obj) != params or not 0 <= params.active_samples < len(params.samples):
+		return
+	if params.blend_mode != "EDIT":
+		# Entering Edit invokes the mode callback, which restores the selected contact once.
+		params.blend_mode = "EDIT"
+		return
+
+	# A target tour must not overwrite a sample bookmark while selection restores it.
+	if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj:
+		strike_preview.SESSION.touring = False
+	try:
+		# Callback errors need a persistent panel message, not only Blender's Python console.
+		strike_blend.Edit(armature_obj)
+	except ValueError as error:
+		strike_preview.STATUS = f"Cannot load strike sample: {error}"
+
+
+def _OnStrikeBlendModeChanged(params, context):
+	"""Restore the selected bookmark when returning from blend testing to sample editing."""
+	# Testing keeps the target free to move; editing resumes at the selected sample's saved contact.
+	if params.blend_mode == "EDIT":
+		_OnActiveStrikeSampleChanged(params, context)
+	else:
+		# Blended trajectories are runtime results, not editable transforms belonging to the selected sample.
+		from . import strike_markers, strike_preview
+		armature_obj = strike_preview.Armature(context)
+		if armature_obj is not None and armature_obj.data == params.id_data:
+			if context.active_object is not None and context.active_object.get(strike_markers.CONTROL_TAG):
+				context.active_object.select_set(False)
+				context.view_layer.objects.active = armature_obj
+			strike_markers.SyncActivityControls(armature_obj)
+
+
 def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> list[type]:
 	"""Return property group classes that edit 'fields', the parameters of an activity type. The last class holds the fields; any before it are list items.
 
@@ -179,6 +217,9 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 	classes: list[type] = []
 	annotations: dict[str, Any] = {}
 	for f in fields:
+		# Strike poses live on real Blender controls, not on a second set of scalar RNA fields.
+		if class_name == "RYLOGIC_PG_ActivityParams_strike_samples_poses" and f.name in strike_markers.POSE_FIELDS:
+			continue
 		match f.kind:
 			case "float":
 				annotations[f.name] = FloatProperty(**f.options)
@@ -195,6 +236,42 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 			case _:
 				raise ValueError(f"Unknown parameter kind '{f.kind}'")
 
+	# Time and coordinate-space metadata remain beside the pointer to the authoritative object.
+	if class_name in ("RYLOGIC_PG_ActivityParams_strike", "RYLOGIC_PG_ActivityParams_strike_samples"):
+		# Presentation metadata leaves runtime parameter names, stored values and units unchanged.
+		labels = {
+			"duration": ("Swing Duration", "Seconds for one complete blow", "TIME"),
+			"windup": ("Wind-up Ends", "Cycle fraction where backward lean, crouch and counter-swing reach their wind-up pose", "FACTOR"),
+			"contact": ("Contact Phase", "Cycle fraction of impact; keep a Strike-frame key at exactly this phase", "FACTOR"),
+			"follow": ("Follow-through Ends", "Cycle fraction where the torso finishes its contact drive and begins returning to ready", "FACTOR"),
+			"spacing": ("Hand Spacing", "Distance between fists for a two-handed strike, as a fraction of arm reach", "FACTOR"),
+			"lean": ("Forward/Backward Lean - Contact", "Chest angle at impact: positive leans forward, negative leans backward", "ANGLE"),
+			"windup_lean": ("Forward/Backward Lean - Windup", "Chest angle at the end of wind-up: positive leans forward, negative leans backward", "ANGLE"),
+			"twist": ("Torso Twist", "Torso rotation at contact: positive brings the striking shoulder forward, negative takes it back; wind-up turns half as far the other way", "ANGLE"),
+			"side_bend": ("Sideways Lean - Contact", "Chest angle at impact: positive bends towards the striking side, negative bends away", "ANGLE"),
+			"windup_side_bend": ("Sideways Lean - Windup", "Chest angle at the end of wind-up: positive bends towards the striking side, negative bends away", "ANGLE"),
+			"windup_crouch": ("Crouch - Windup", "Hip drop at the end of wind-up as a fraction of spine length", "FACTOR"),
+			"crouch": ("Crouch - Contact", "Hip drop at impact as a fraction of spine length", "FACTOR"),
+			"striking_foot_offset": ("Foot Offset - Striking", "One-hand stance: positive moves the striking-side foot forward, negative backward, as a fraction of leg reach; zero keeps its normal stance position", "FACTOR"),
+			"opposite_foot_offset": ("Foot Offset - Opposite", "One-hand stance: positive moves the opposite foot forward, negative backward, as a fraction of leg reach; zero keeps its normal stance position", "FACTOR"),
+			"counter_swing": ("Free hand Counter Swing", "Balance-hand travel as a fraction of arm reach; forward at wind-up and backward at impact", "FACTOR"),
+		}
+		for f in fields:
+			if f.name in labels:
+				name, description, subtype = labels[f.name]
+				annotations[f.name] = FloatProperty(**{**f.options, "name": name, "description": description, "subtype": subtype})
+	if class_name == "RYLOGIC_PG_ActivityParams_strike_samples_poses":
+		annotations["control"] = PointerProperty(name="Key Empty", type=bpy.types.Object)
+		annotations["control_version"] = IntProperty(default=0, options={"HIDDEN"})
+		annotations["control_to_head"] = FloatVectorProperty(size=16, default=tuple(float(row == column) for row in range(4) for column in range(4)), options={"HIDDEN"})
+	if class_name == "RYLOGIC_PG_ActivityParams_strike":
+		annotations["blend_version"] = IntProperty(default=0, options={"HIDDEN"})
+		annotations["body_motion_version"] = IntProperty(default=0, options={"HIDDEN"})
+		annotations["active_samples"] = IntProperty(name="Active Sample", default=0, update=_OnActiveStrikeSampleChanged)
+		annotations["blend_mode"] = EnumProperty(name="Blend Space", items=(("EDIT", "Edit Sample", "Restore the selected sample's target and edit its body controls; slider changes update that sample immediately"), ("PREVIEW", "Test Blend", "Move the target and play Native Preview to test interpolation between all samples, without changing their saved controls")), default="EDIT", update=_OnStrikeBlendModeChanged)
+	if class_name == "RYLOGIC_PG_ActivityParams_strike_samples":
+		annotations["key_collection"] = PointerProperty(name="Sample Keys", type=bpy.types.Collection, description="This sample's saved key controls, under its activity's collection")
+		annotations["has_surface"] = BoolProperty(default=False, options={"HIDDEN"})
 	classes.append(type(class_name, (PropertyGroup,), {"__annotations__": annotations, "__doc__": "Generated from the activity type description."}))
 	return classes
 
@@ -203,6 +280,15 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 ACTIVITY_TYPES = activity_types.LoadDescription()
 ACTIVITY_FIELDS = {name: activity_types.EditorFields(ACTIVITY_TYPES, name) for name in ACTIVITY_TYPES}
 _ACTIVITY_PARAM_CLASSES = {name: _ParamGroups(f"RYLOGIC_PG_ActivityParams_{name}", fields) for name, fields in ACTIVITY_FIELDS.items()}
+
+
+class RYLOGIC_PG_StrikeSurface(PropertyGroup):
+	"""One activity's editor-only collection of contact surfaces."""
+
+	collection: PointerProperty(name="Target Surfaces", type=bpy.types.Collection, description="Mesh surfaces to pick contacts on, including nested collections; edit and position them normally")
+	target: PointerProperty(name="Contact", type=bpy.types.Object, description="Move this empty over the target meshes; its normal comes from their geometry")
+	check_tolerance: FloatProperty(name="Allowed Head Error", default=0.02, min=0, subtype="DISTANCE", description="Your pass/fail threshold for requested versus solved tool-head position at the sampled phases")
+	check_phases: IntProperty(name="Phases per Swing", default=24, min=2, description="Evenly spaced solve phases, plus every authored key and exact contact phase")
 
 
 class RYLOGIC_PG_GaitActivity(PropertyGroup):
@@ -214,27 +300,42 @@ class RYLOGIC_PG_GaitActivity(PropertyGroup):
 	__annotations__ = {
 		"type": EnumProperty(name="Type", items=activity_types.TypeItems(ACTIVITY_TYPES), description="The kind of motion. Each type has its own parameters"),
 		"posture": StringProperty(name="Posture", default="", description="The family whose stance the body holds while the activity plays"),
+		"key_collection": PointerProperty(name="Blend Space", type=bpy.types.Collection, description="This activity's samples, target surfaces and contact, under the rig's Blend Spaces collection"),
+		"surface": PointerProperty(type=RYLOGIC_PG_StrikeSurface),
 		**{f"params_{name}": PointerProperty(type=classes[-1]) for name, classes in _ACTIVITY_PARAM_CLASSES.items()},
 	}
+
+
+def _SearchToolCollections(strike, context, edit_text):
+	"""Offer collection names from the chosen tool file for Blender's searchable string fields."""
+	# Keep stored names as strings, not numeric positions in a changing library's collection list.
+	from . import strike_preview
+	try:
+		# Blender filters the candidates while the author types.
+		return strike_preview.ToolCollections(strike.tool_file)
+	except ValueError:
+		# DrawStrike displays the same library diagnostic and disables the selectors until the file can be read.
+		return ()
 
 
 class RYLOGIC_PG_StrikeTool(PropertyGroup):
 	"""Authoring settings for the tool-head path of the active 'strike' activity. They are not exported. See 'strike_tool.py'."""
 
-	head: PointerProperty(name="Tool Head", type=bpy.types.Object, description="The object posed where the head of the tool is. Its -Y axis is the striking face and its +Z axis runs along the handle. A tool mesh can be parented to it")
-	target: PointerProperty(name="Target", type=bpy.types.Object, description="Optional. The centre of what is struck. The strike frame faces the shoulder from its surface, so moving the target shows how the path adapts. Without a target, the blow lands ahead of and below the shoulder")
-	target_radius: FloatProperty(name="Target Radius", default=0.0, min=0.0, subtype="DISTANCE", description="The target's radius. The strike frame is on its surface")
-	tool_length: FloatProperty(name="Tool Length", default=0.5, min=0.0, subtype="DISTANCE", description="Without a target, how far the tool head reaches beyond the wrist where the blow lands")
-	time: FloatProperty(name="Time", default=0.0, min=0.0, max=0.999, update=lambda strike, context: strike_tool.OnTimeChanged(strike, context), description="The time through the strike cycle at which keys are captured and the head is shown")
-	frame: EnumProperty(name="Frame", items=[("body", "Body", "Measure the key from the striking shoulder, with the model's axes. Use it for the wind-up and recovery"), ("strike", "Strike", "Measure the key from the target's surface, facing the shoulder. Use it for keys near the contact, so that they follow the target")], default="body", description="The frame that captured keys are measured in")
-	follow_path: BoolProperty(name="Follow Path", default=True, description="Move the tool head along the path as the time changes")
-	use_timeline: BoolProperty(name="Use Timeline", default=False, description="Set the time from the scene's current frame, with the scene's frame range as one cycle, so playing the timeline plays the strike")
-	show_path: BoolProperty(name="Strike Path", default=True, description="Draw the active strike's tool-head path (white), its keys (body keys in green, strike keys in orange, with the head's face and handle axes), the shoulder and the strike frame")
+	key_collection: PointerProperty(name="Blend Spaces", type=bpy.types.Collection, description="Per-activity authoring collections containing sample keys, target surfaces and contacts")
+	tool_file: StringProperty(name="Tool File", subtype="FILE_PATH", description="The .blend library containing the tool")
+	tool_collection: StringProperty(name="Model Collection", search=_SearchToolCollections, search_options={"SORT"}, description="Choose the tool's visible collection from the selected .blend file")
+	handle_collection: StringProperty(name="Handle Collection", search=_SearchToolCollections, search_options={"SORT"}, description="Choose the collection containing the authored grip.main.L, grip.main.R and head empties")
+	tool_frames: PointerProperty(name="Handle Frames", type=bpy.types.Collection, description="Linked handle metadata; not instanced or exported")
+	tool_instance: PointerProperty(name="Tool Instance", type=bpy.types.Object, description="Linked visual tool; follows the solved hand during native preview")
+	tool_wrap: FloatProperty(name="Grip Radius", default=0.015, min=0.0, subtype="DISTANCE", description="Handle radius used for the native finger wrap")
+	time: FloatProperty(name="Time", default=0.0, min=0.0, max=strike_tool.LAST_PHASE, update=lambda strike, context: strike_tool.OnTimeChanged(strike, context), description="The preview phase through the strike cycle; new keys are added on the path at this time")
+	show_path: BoolProperty(name="Strike Path", default=True, description="Draw the active strike's requested head path (white), shoulder and strike frame, and the red requested-to-achieved residual. Saved key empties are normal selectable objects")
 
 
 class RYLOGIC_PG_Rig(PropertyGroup):
 	"""The chains, contacts, families and movement cycles of an armature."""
 
+	authoring_collection: PointerProperty(name="Animation Authoring", type=bpy.types.Collection, description="Viewport tool, strike keys and contact surfaces; hide this collection to hide the animation helpers together")
 	chains: CollectionProperty(name="Chains", type=RYLOGIC_PG_RigChain)
 	active_chain: IntProperty(name="Active Chain", default=0, update=_OnActiveChainChanged, description="The chain shown below. Selecting a chain selects its bones")
 	contacts: CollectionProperty(name="Contacts", type=RYLOGIC_PG_RigContact)
@@ -242,13 +343,15 @@ class RYLOGIC_PG_Rig(PropertyGroup):
 	body_axis_from: StringProperty(name="Body Axis From", description="The bone whose head is the rear end of the body axis, e.g. the hips. The collision shapes follow the axis. Set both ends to the same bone to run the axis along that bone, from its head to its tip")
 	body_axis_to: StringProperty(name="Body Axis To", description="The bone whose head is the front end of the body axis, e.g. the neck. The collision shapes follow the axis. Set both ends to the same bone to run the axis along that bone, from its head to its tip")
 	show_overlay: BoolProperty(name="Show Overlay", default=True, description="Draw joint limits, poles, facing directions and contacts in the viewport")
-	show_limits: BoolProperty(name="Limits", default=True, description="Draw each joint's swing (orange) and twist (yellow) limits. A bone outside its limit is drawn in red even when this is off")
+	show_limits: BoolProperty(name="Limits", default=True, description="Draw each joint's swing (orange) and twist (yellow) limits, red when outside its range")
+	show_limit_violations: BoolProperty(name="Limit Violations", default=True, description="Draw out-of-range joints in red even with Limits off or another joint selected")
 	show_poles: BoolProperty(name="Poles", default=True, description="Draw the outward bend direction (magenta) of each leg and arm chain")
 	show_facing: BoolProperty(name="Facing", default=True, description="Draw the forward direction (sky blue) of each neck chain")
 	show_contacts: BoolProperty(name="Contacts", default=True, description="Draw each contact point and its surface normal")
 	rom_action: PointerProperty(name="Range of Motion", type=bpy.types.Action, description="An action whose keyframes pose the armature at the extremes of each joint's range of motion")
 	rom_mirror: BoolProperty(name="Mirror Samples", default=True, description="Derive the same, mirrored, limits for left and right bones from the poses of either side. Turn off for asymmetric rigs")
-	rom_padding: FloatProperty(name="Padding", subtype="ANGLE", min=0.0, max=math.radians(45), default=math.radians(5), description="Extra range added beyond the posed extremes when deriving limits")
+	rom_padding: FloatProperty(name="Padding", subtype="ANGLE", min=0.0, max=math.radians(45), default=math.radians(5), description="Extra range added beyond the posed extremes when deriving or expanding limits")
+	rom_loop_samples: IntProperty(name="Loop Samples", default=256, min=4, description="Uniform phases checked at the current target, plus authored keys and local refinement of the worst violation; increase to check narrower motion peaks")
 	families: CollectionProperty(name="Families", type=RYLOGIC_PG_GaitFamily)
 	active_family: IntProperty(name="Active Family", default=0)
 	cycles: CollectionProperty(name="Movement Cycles", type=RYLOGIC_PG_GaitCycle)
@@ -300,6 +403,7 @@ CLASSES = (
 	RYLOGIC_PG_GaitFamily,
 	RYLOGIC_PG_GaitCycle,
 	*(cls for classes in _ACTIVITY_PARAM_CLASSES.values() for cls in classes),
+	RYLOGIC_PG_StrikeSurface,
 	RYLOGIC_PG_GaitActivity,
 	RYLOGIC_PG_StrikeTool,
 	RYLOGIC_PG_Rig,

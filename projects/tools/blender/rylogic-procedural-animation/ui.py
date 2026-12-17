@@ -6,7 +6,7 @@ from typing import Any
 import bpy
 from bpy.types import Panel, UIList
 
-from . import activity_types, operators, pin, props, ragdoll, strike_tool
+from . import activity_types, limits, operators, pin, props, ragdoll, strike_preview, strike_tool
 
 
 class RYLOGIC_UL_rig_chains(UIList):
@@ -57,6 +57,15 @@ class RYLOGIC_UL_activity_list_items(UIList):
 		# Show each item's fields in their description order, numbered in list order
 		row = layout.row(align=True)
 		row.label(text=f"{index + 1}.")
+		if item.bl_rna.identifier == "RYLOGIC_PG_ActivityParams_strike_keys":
+			# Pose editing uses ordinary object transforms, not duplicated numeric key fields.
+			row.prop(item, "time", text="")
+			row.prop(item, "frame", text="")
+			from . import strike_blend
+			sample = strike_blend.Selected(data)
+			control = sample.poses[index].control if index < len(sample.poses) else None
+			row.label(text=control.name if control else "Missing empty", icon="EMPTY_AXIS" if control else "ERROR")
+			return
 		for key in item.bl_rna.properties.keys():
 			if key not in ("rna_type", "name"):
 				row.prop(item, key, text="")
@@ -131,6 +140,9 @@ class RYLOGIC_PT_rig_overlay(_RigSubPanel, Panel):
 		row = self.layout.row(align=True)
 		row.active = rig.show_overlay
 		row.prop(rig, "show_limits", toggle=True)
+		row.prop(rig, "show_limit_violations", toggle=True)
+		row = self.layout.row(align=True)
+		row.active = rig.show_overlay
 		row.prop(rig, "show_poles", toggle=True)
 		row.prop(rig, "show_facing", toggle=True)
 		row.prop(rig, "show_contacts", toggle=True)
@@ -216,6 +228,31 @@ class RYLOGIC_PT_rig_range_of_motion(_RigSubPanel, Panel):
 		row.operator("rylogic_rig.derive_limits", icon="CON_ROTLIMIT")
 		row.operator("rylogic_rig.symmetrize_limits", icon="MOD_MIRROR")
 		layout.operator("rylogic_rig.copy_ik_limits", icon="CON_KINEMATIC")
+		session = strike_preview.SESSION
+		bypassed = session is not None and session.armature == context.active_object and session.ignore_limits
+		layout.operator("rylogic_rig.toggle_preview_limits", depress=bypassed, icon="CON_ROTLIMIT")
+		layout.operator("rylogic_rig.expand_pose_limits", icon="CON_ROTLIMIT")
+		layout.label(text="Current target / full loop")
+		layout.prop(rig, "rom_loop_samples")
+		check = session.limit_check if session is not None and session.armature == context.active_object else None
+		layout.operator("rylogic_rig.check_loop_limits", text="Cancel Loop Check" if check is not None and check.pending else "Find Worst in Loop", icon="VIEWZOOM")
+		# Reserve the result's full height so background progress cannot move the expansion button.
+		messages = ["No loop check yet.", "", ""]
+		if check is not None:
+			if check.pending:
+				messages[0] = f"Checking loop: {len(check.phases)} poses sampled"
+			elif not check.current:
+				messages[0] = "Inputs changed; run loop check again."
+			elif check.worst is not None and check.worst[0] > limits.LIMIT_TOLERANCE:
+				excess, phase, name = check.worst
+				messages = [f"Worst sampled: {name}", f"{math.degrees(excess):.2f} deg at phase {phase:.6f}", f"{len(check.phases)} poses checked"]
+			else:
+				messages[0] = f"No violations in {len(check.phases)} sampled poses"
+		for message in messages:
+			layout.label(text=message)
+		row = layout.row()
+		row.enabled = check is not None and check.current and check.worst is not None and check.worst[0] > limits.LIMIT_TOLERANCE
+		row.operator("rylogic_rig.expand_loop_limits", icon="CON_ROTLIMIT")
 
 
 class RYLOGIC_PT_rig_ragdoll(_RigSubPanel, Panel):
@@ -370,7 +407,60 @@ class RYLOGIC_PT_rig_activities(_RigSubPanel, Panel):
 		box = layout.box()
 		box.prop(activity, "type")
 		box.prop_search(activity, "posture", rig, "families")
-		_DrawParams(box, getattr(activity, f"params_{activity.type}"), props.ACTIVITY_FIELDS[activity.type])
+		if activity.type != "strike":
+			_DrawParams(box, getattr(activity, f"params_{activity.type}"), props.ACTIVITY_FIELDS[activity.type])
+
+
+def _DrawStrikeParams(layout, params, armature_obj=None, preview=None):
+	"""Keep key editing next to hand selection and all motion parameters together below it."""
+	# Key layout is shared, but the listed objects and body sliders belong to the selected sample.
+	fields = {field.name: field for field in props.ACTIVITY_FIELDS["strike"]}
+	_DrawParams(layout, params, [fields["hands"], fields["keys"]])
+	layout.operator("rylogic_rig.strike_add_key", text="Add Key at Current Time", icon="ADD")
+	layout.label(text="Timing")
+	_DrawParams(layout.column(align=True), params, [fields[name] for name in ("duration", "windup", "contact", "follow")])
+	layout.label(text="Target Blend Space")
+	row = layout.row()
+	row.template_list("UI_UL_list", "strike_samples", params, "samples", params, "active_samples", rows=3)
+	column = row.column(align=True)
+	column.operator("rylogic_rig.strike_pick_contact", text="", icon="ADD").new_sample = True
+	column.operator("rylogic_rig.strike_remove_sample", text="", icon="REMOVE")
+	layout.prop(params, "blend_mode", expand=True)
+	if armature_obj is not None:
+		# Picking alone changes saved sample placement.
+		surface = armature_obj.data.rylogic_rig.activities[armature_obj.data.rylogic_rig.active_activity].surface
+		if surface.collection is not None:
+			layout.operator("rylogic_rig.strike_pick_contact", text="Pick Target Point", icon="EYEDROPPER").new_sample = False
+	from . import strike_blend
+	if not 0 <= params.active_samples < len(params.samples):
+		layout.label(text="Select a sample to edit its body motion.", icon="INFO")
+		return
+	sample = strike_blend.Selected(params)
+	layout.label(text=f"Body Motion - {sample.name}")
+	names = ["lean", "windup_lean", "twist", "side_bend", "windup_side_bend", "crouch", "windup_crouch", "striking_foot_offset", "opposite_foot_offset"]
+	if params.hands == "both":
+		names.append("spacing")
+	else:
+		names.append("counter_swing")
+	sample_fields = {field.name: field for field in fields["samples"].fields}
+	# Keep the selected sample's sliders visible but locked while the viewport tests the full blend.
+	column = layout.column(align=True)
+	column.enabled = params.blend_mode == "EDIT"
+	_DrawParams(column, sample, [sample_fields[name] for name in names])
+	layout.label(text="Sliders update this sample immediately." if params.blend_mode == "EDIT" else "Test Blend: sample sliders locked; move the target.")
+
+	# Coverage and workflow guidance share a permanent row in both modes.
+	status = "Pick Target Point saves this sample's position."
+	if params.blend_mode != "EDIT":
+		blend = preview.blend if preview is not None else None
+		status = "Start Native Preview, then Loop Swing." if blend is None else "Native Preview shows the interpolated motion here."
+		surface_point = surface.target.matrix_world.translation if armature_obj is not None and surface.target is not None else None
+		if blend is not None and surface_point is not None:
+			from mathutils import Vector
+			distance = (surface_point - Vector(blend["position"])).length
+			if distance > 1e-5:
+				status = f"Outside coverage by {distance * 1000:.1f} mm: boundary controls"
+	layout.label(text=status, icon="INFO")
 
 
 def _DrawParams(layout: bpy.types.UILayout, group: Any, fields: list[activity_types.EditorField]) -> None:
@@ -403,34 +493,139 @@ class RYLOGIC_PT_rig_strike(_RigSubPanel, Panel):
 		return armature_obj is not None and strike_tool.ActiveStrike(armature_obj) is not None
 
 	def draw(self, context):
-		# The tool head and the optional target, each with a button that creates one
-		layout = self.layout
-		strike = context.active_object.data.rylogic_rig.strike
-		row = layout.row(align=True)
-		row.prop(strike, "head")
-		row.operator("rylogic_rig.strike_add_head", icon="EMPTY_ARROWS", text="")
-		row = layout.row(align=True)
-		row.prop(strike, "target")
-		row.operator("rylogic_rig.strike_add_target", icon="SPHERE", text="")
-		column = layout.column(align=True)
-		column.prop(strike, "target_radius")
-		column.active = strike.target is not None
-		if strike.target is None:
-			layout.prop(strike, "tool_length")
+		# Both panels expose the same workflow; the viewport panel survives selecting a helper.
+		DrawStrike(self.layout, context.active_object)
 
-		# Where on the path the head is, and how it moves with the time
-		column = layout.column(align=True)
-		column.prop(strike, "time", slider=True)
-		row = column.row(align=True)
-		row.prop(strike, "follow_path", toggle=True)
-		row.prop(strike, "use_timeline", toggle=True)
 
-		# Capturing keys and returning to them
-		layout.prop(strike, "frame", expand=True)
-		row = layout.row(align=True)
-		row.operator("rylogic_rig.strike_capture_key", icon="KEY_HLT")
-		row.operator("rylogic_rig.strike_go_to_key", icon="RESTRICT_SELECT_OFF")
-		row.operator("rylogic_rig.strike_snap_head", icon="SNAP_ON", text="")
+def DrawStrike(layout, armature_obj):
+	"""Draw strike authoring controls for a resolved rig, independent of the selected object type."""
+	# Keep one-time tool setup separate from the controls used while posing the swing.
+	strike = armature_obj.data.rylogic_rig.strike
+	preview = strike_preview.SESSION if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj else None
+	params = strike_tool.ActiveStrike(armature_obj)
+	header, body = layout.panel("rylogic_strike_tool_setup", default_closed=strike.tool_instance is not None and strike.tool_frames is not None)
+	header.label(text="Tool Setup")
+	if body is not None:
+		# Read collection names only when setup is expanded; do not fill the working area with inactive selectors.
+		body.prop(strike, "tool_file")
+		try:
+			# The same cached library metadata supplies both search popups and validates their current choices.
+			collections = strike_preview.ToolCollections(strike.tool_file)
+		except ValueError as error:
+			# A missing, unreadable or empty library must not look like a successful empty search.
+			collections = ()
+			body.label(text=str(error), icon="ERROR" if strike.tool_file else "INFO")
+		if collections:
+			# Both collection choices are explicit; no naming convention guesses a model/handle pairing.
+			body.prop(strike, "tool_collection", text="Model")
+			body.prop(strike, "handle_collection", text="Handle")
+			ready = strike.tool_collection in collections and strike.handle_collection in collections
+			if not ready:
+				# Explain why Link Tool is unavailable instead of leaving an unexplained disabled control.
+				body.label(text="Choose Model and Handle collections.", icon="INFO")
+			row = body.row()
+			row.enabled = ready
+			row.operator("rylogic_rig.strike_link_tool", icon="LINK_BLEND")
+		if strike.tool_instance is not None:
+			# The linked object itself is an implementation detail editable under Advanced Setup.
+			body.label(text=f"Linked: {strike.tool_instance.name}", icon="CHECKMARK")
+
+	# Both editors keep playback, keys and motion parameters inside the same working section.
+	header, body = layout.panel("rylogic_strike_edit_swing", default_closed=False)
+	header.label(text="Edit Swing")
+	if body is not None:
+		# Override Blender's remembered Stop value for both start and refresh.
+		row = body.row(align=True)
+		row.operator("rylogic_rig.strike_preview", text="Refresh Preview" if preview else "Start Native Preview", icon="PLAY").stop = False
+		if preview:
+			# Stopping restores the exact authored pose and evaluator settings.
+			row.operator("rylogic_rig.strike_preview", text="Stop", icon="PAUSE").stop = True
+			residual = "Head residual: waiting for pose"
+			if preview.sample:
+				# The numerical residual complements the red goal-to-actual line in the viewport.
+				error = max(hand["error"] for hand in preview.sample["hands"])
+				residual = f"Head residual: {error * 1000:.1f} mm"
+			body.label(text=residual)
+			body.operator("rylogic_rig.strike_play", text="Pause Swing" if preview.playing else "Loop Swing", icon="PAUSE" if preview.playing else "PLAY")
+			body.label(text="Grey: requested path. Orange: actual tool path.")
+
+		# Progress and errors share a permanent row; completing a refresh must not move Time or the keys.
+		status = f"Actual path: {len(preview.actual_path)}/{strike_tool.PATH_SAMPLES}; refreshes after editing." if preview else "Native preview stopped."
+		if strike_preview.STATUS:
+			# A failed update is visible even though the rig has already been safely restored.
+			status = strike_preview.STATUS
+		body.label(text=status, icon="ERROR" if strike_preview.STATUS else "NONE")
+		body.prop(strike, "time", slider=True)
+		if params is not None:
+			_DrawStrikeParams(body, params, armature_obj, preview)
+
+	# A surface supplies contact positions and normals; target examples are replaced by systematic domain testing.
+	header, body = layout.panel("rylogic_strike_test_targets", default_closed=True)
+	header.label(text="Test Targets")
+	if body is not None:
+		# The collection supplies actual surfaces; sample positions alone define the native blend-space volume.
+		from . import strike_surface
+		surface = strike_surface.Settings(armature_obj) if params is not None else None
+		if surface is not None:
+			body.prop(surface, "collection")
+		if surface is None or surface.target is None:
+			body.label(text="Using the default landing point.", icon="INFO")
+			if surface is not None:
+				body.operator("rylogic_rig.strike_add_surface", text="Create Contact Target", icon="MESH_GRID")
+		else:
+			# The arrow displays the geometry-derived normal, rather than a separately authored orientation.
+			if preview is not None:
+				body.operator("rylogic_rig.strike_tour", text="Stop Target Tour" if preview.touring else "Tour Surface", icon="PLAY")
+				body.prop(surface, "check_tolerance")
+				body.prop(surface, "check_phases")
+				body.operator("rylogic_rig.strike_check_surface", text="Cancel Check" if preview.check_pending else "Check Sampled Surface", icon="CHECKMARK")
+				# Keep both result rows and the navigation button present throughout the sampled check.
+				messages = ["No surface check yet.", ""]
+				show_worst = False
+				if preview.check_pending:
+					messages[0] = f"Checking: {len(preview.check_results)} done, {len(preview.check_pending)} remaining"
+				elif preview.check_results:
+					worst = max(preview.check_results, key=lambda result: result["error"])
+					if preview.check_current:
+						failed = sum(result["error"] > surface.check_tolerance for result in preview.check_results)
+						messages = [f"{failed}/{len(preview.check_results)} sampled contacts exceed allowed error", f"Worst: {worst['error'] * 1000:.1f} mm at phase {worst['phase']:.3f}"]
+						show_worst = True
+					else:
+						messages[0] = "Check out of date; run again."
+				for message in messages:
+					body.label(text=message)
+				row = body.row()
+				row.enabled = show_worst
+				row.operator("rylogic_rig.strike_show_worst", text="Show Worst Sample")
+				body.label(text="Samples are not a continuous reach guarantee.", icon="INFO")
+
+	# Rarely changed integration details do not interrupt the posing workflow.
+	header, body = layout.panel("rylogic_strike_advanced_setup", default_closed=True)
+	header.label(text="Advanced Setup")
+	if body is not None:
+		# Native preview shares its executable preference with rig validation.
+		body.prop(bpy.context.preferences.addons[__package__].preferences, "p3d_path")
+		body.prop(strike, "tool_wrap")
+		body.prop(strike, "tool_instance")
+
+
+class RYLOGIC_PT_strike_viewport(Panel):
+	"""Strike authoring stays visible while moving a key, target or linked tool."""
+
+	bl_label = "Strike Path"
+	bl_space_type = "VIEW_3D"
+	bl_region_type = "UI"
+	bl_category = "Rylogic Rig"
+
+	@classmethod
+	def poll(cls, context):
+		# Unrelated selections do not implicitly edit whichever rig was last active.
+		armature_obj = strike_preview.Armature(context)
+		return armature_obj is not None and strike_tool.ActiveStrike(armature_obj) is not None
+
+	def draw(self, context):
+		# Resolve the same owner used by the strike operators.
+		DrawStrike(self.layout, strike_preview.Armature(context))
 
 
 class RYLOGIC_PT_rig_bone(Panel):
@@ -479,6 +674,7 @@ CLASSES = (
 	RYLOGIC_PT_rig_cycles,
 	RYLOGIC_PT_rig_activities,
 	RYLOGIC_PT_rig_strike,
+	RYLOGIC_PT_strike_viewport,
 	RYLOGIC_PT_rig_bone,
 )
 

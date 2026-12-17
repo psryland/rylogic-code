@@ -16,7 +16,7 @@
 // A '.gait' file is a JSON gait description:
 //
 //  {
-//    "schema_version": 14,
+//    "schema_version": 17,
 //    "families": [{
 //      "name": "quadruped",
 //      "travel": [x, y, z],                // the model-space direction that the body moves in this family's cycles (unit, z = 0). Forward is [0, -1, 0].
@@ -121,7 +121,7 @@
 namespace pr::animation
 {
 	// The '.gait' schema version that this code reads and writes
-	inline constexpr int GaitSchemaVersion = 14;
+	inline constexpr int GaitSchemaVersion = 17;
 
 	// The number of harmonics in each bone motion
 	inline constexpr int GaitHarmonics = 2;

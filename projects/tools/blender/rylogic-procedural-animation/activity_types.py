@@ -107,10 +107,8 @@ def _EditorField(param: dict[str, Any]) -> EditorField:
 		case "enum":
 			options.update(items=[(item, _Label(item), "") for item in param["items"]], default=param["default"])
 		case "list":
-			# A list's items are edited with their own fields. Lists of lists have no editor.
+			# Nested records keep one native representation; specialised panels choose which collections to expose.
 			fields = [_EditorField(f) for f in param["fields"]]
-			if any(f.kind == "list" for f in fields):
-				raise ValueError(f"Parameter '{name}' is a list of lists, which has no editor")
 			return EditorField(name=name, kind=kind, options=options, fields=fields, min_items=int(param["min_items"]), default_items=_DefaultItems(fields, param.get("default", [])))
 		case _:
 			raise ValueError(f"Parameter '{name}' has an unknown kind '{kind}'")
@@ -120,8 +118,11 @@ def _EditorField(param: dict[str, Any]) -> EditorField:
 
 def _DefaultItems(fields: list[EditorField], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 	"""Return a list parameter's default items, with floats rounded to single precision as Blender stores them."""
-	kinds = {f.name: f.kind for f in fields}
-	return [{name: _Single(value) if kinds[name] == "float" else value for name, value in item.items()} for item in items]
+	def Value(f, value):
+		"""Round scalar defaults recursively through nested native records."""
+		# Collection defaults contain dictionaries, not Blender property-group instances.
+		return _DefaultItems(f.fields, value) if f.kind == "list" else _Single(value) if f.kind == "float" else value
+	return [{f.name: Value(f, item[f.name]) for f in fields if f.name in item} for item in items]
 
 
 def _Label(name: str) -> str:

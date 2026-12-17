@@ -2,10 +2,9 @@
 
 A strike's keys give the tool head's pose at moments of the cycle, each in the "body" frame (on the striking shoulder) or the "strike" frame (on the
 target's surface). Keys are authored for a left-hand strike: a right-hand strike mirrors them across the body. This module converts keys to and from
-model space and samples the smooth path through them, so the add-on can draw the path and capture keys from a posed tool head.
+model space and samples the smooth path through them, so the add-on can draw the path and place new editable keys on it.
 
-The preview uses the rig's guide pose: the body frame has the model's axes and stays on the rest-pose shoulder. In the game the body frame also turns
-and leans with the torso during the blow, so the path there differs a little from the preview.
+Without Native Preview, the body frame stays on the rest-pose shoulder. Native Preview supplies the production torso-adjusted frames and goals.
 
 Poses are (position, rotation) pairs: a 3-tuple and a unit quaternion (w, x, y, z). This module does not use Blender, so it can be tested outside it.
 """
@@ -53,7 +52,7 @@ def KeyPose(key: Key, hands: str, body: Pose, strike: Pose) -> Pose:
 	return Compose(_Frame(key.frame, body, strike), (pos, FromRotationVector(rot)))
 
 
-def CaptureKey(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose) -> Key:
+def KeyFromPose(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose) -> Key:
 	"""Return the key at 'time', measured in 'frame', that puts the tool head at the model-space 'pose'. This inverts 'KeyPose'."""
 	# Measure the pose in the frame, then mirror a right-hand pose back to the authored left hand
 	local = Compose(Invert(_Frame(frame, body, strike)), pose)
@@ -69,32 +68,25 @@ def BodyFrame(shoulder: Vec) -> Pose:
 	return (shoulder, IDENTITY)
 
 
-def StrikeFrame(point: Vec | None, radius: float, shoulder: Vec, reach: float, tool_length: float) -> Pose:
-	"""Return the strike frame for a target at 'point' with 'radius', struck from 'shoulder'. See 'Strikes::PlanBlow'.
-
-	The origin is on the target's surface, on the side facing the shoulder and at the height of the target's centre. +Y points horizontally from the
-	target towards the shoulder, +Z is up. Without a target the wrist lands ahead of and below the shoulder, and a held tool's head reaches beyond it
-	by 'tool_length' along the same line.
-	"""
+def StrikeFrame(point: Vec | None, normal: Vec | None, shoulder: Vec, reach: float, tool_length: float) -> Pose:
+	"""Return the contact frame: origin at the surface point, +Y along its outward unit normal, and +Z as upright as possible."""
 	# Without a target, land ahead of the shoulder; the frame still faces it
 	if point is None:
 		ahead = math.hypot(DEFAULT_AHEAD, DEFAULT_DROP)
 		scale = (ahead * reach + tool_length) / ahead
-		point, radius = _Add(shoulder, (0.0, -DEFAULT_AHEAD * scale, -DEFAULT_DROP * scale)), 0.0
+		point = _Add(shoulder, (0.0, -DEFAULT_AHEAD * scale, -DEFAULT_DROP * scale))
+		normal = (0.0, 1.0, 0.0)
 
-	# The horizontal direction from the target to the shoulder, which is forward (-Y) when they are level
-	toward = (shoulder[0] - point[0], shoulder[1] - point[1], 0.0)
-	# Use the same squared-length cutoff as the runtime, so both pick the fallback direction for the same targets
-	length_sq = toward[0] * toward[0] + toward[1] * toward[1]
+	# Keep the normal exact even near a horizontal surface, where the upright tangent has no stable direction.
+	across = _Cross(normal, (0.0, 0.0, 1.0))
+	length_sq = sum(component * component for component in across)
 	if length_sq > 1e-8:
-		length = math.sqrt(length_sq)
-		toward = (toward[0] / length, toward[1] / length, 0.0)
+		# Match the native tangent construction, including the horizontal-surface pole convention.
+		across = _Scale(across, 1 / math.sqrt(length_sq))
 	else:
-		toward = (0.0, 1.0, 0.0)
-
-	across = _Cross(toward, (0.0, 0.0, 1.0))
-	origin = _Add(point, _Scale(toward, radius))
-	return (origin, FromMatrix(across, toward, (0.0, 0.0, 1.0)))
+		across = _Sub((1.0, 0.0, 0.0), _Scale(normal, normal[0]))
+		across = _Scale(across, 1 / math.sqrt(sum(component * component for component in across)))
+	return (point, FromMatrix(across, normal, _Cross(across, normal)))
 
 
 def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
@@ -129,25 +121,6 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 
 	# Turn evenly between the segment's ends
 	return (pos, Slerp(poses[i % n][1], poses[(i + 1) % n][1], s))
-
-
-def SortKeys(keys: list[Key]) -> list[Key]:
-	"""Return the keys in time order, as the runtime requires."""
-	return sorted(keys, key=lambda k: k.time)
-
-
-def InsertKey(keys: list[Key], key: Key, tolerance: float) -> list[Key]:
-	"""Return 'keys' in time order with 'key' added. 'key' replaces the key nearest in time within 'tolerance', and takes that key's time.
-
-	'key' keeps the time of the key it replaces so that a key, such as the one at the contact time, does not move when it is captured again.
-	"""
-	# Find the nearest key within the tolerance; only that key is replaced
-	match = min((k for k in keys if abs(k.time - key.time) < tolerance), key=lambda k: abs(k.time - key.time), default=None)
-	if match is not None:
-		key.time = match.time
-		keys = [k for k in keys if k is not match]
-
-	return SortKeys([*keys, key])
 
 
 def KeyOrderErrors(keys: list[Key]) -> list[str]:

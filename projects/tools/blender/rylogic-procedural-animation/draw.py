@@ -12,7 +12,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from . import strike_tool
+from . import authoring, strike_tool
 from .limits import LIMIT_TOLERANCE, LimitExcess, PoseRotation, SwingRotation
 
 COLOUR_SWING = (1.0, 0.45, 0.1, 1.0)
@@ -21,11 +21,12 @@ COLOUR_POLE = (0.9, 0.2, 0.9, 1.0)
 COLOUR_FORWARD = (0.1, 0.85, 0.95, 1.0)
 COLOUR_CONTACT = (0.2, 0.95, 0.3, 1.0)
 COLOUR_VIOLATION = (1.0, 0.1, 0.1, 1.0)
+COLOUR_SURFACE = (0.2, 0.6, 1.0, 0.25)
 STRIKE_COLOURS = {
-	"PATH": (0.95, 0.95, 0.95, 1.0),
-	"KEY_BODY": (0.3, 0.9, 0.4, 1.0),
-	"KEY_STRIKE": (1.0, 0.55, 0.15, 1.0),
+	"PATH": (0.4, 0.4, 0.4, 1.0),
+	"ACTUAL_PATH": (1.0, 0.65, 0.1, 1.0),
 	"FRAME": (0.6, 0.6, 1.0, 1.0),
+	"RESIDUAL": (1.0, 0.1, 0.1, 1.0),
 }
 WIDTH = 2.0
 WIDTH_ACTIVE = 5.0
@@ -35,25 +36,70 @@ _handle = None
 
 
 def _Draw() -> None:
-	"""Draw the overlay for every visible armature that has it enabled."""
-	# Gather line segments per (colour, width), then draw each as one batch
+	"""Draw visible contact patches independently of the optional rig diagnostics."""
+	# Surface visibility follows the actual helper object, not the skeleton's diagnostic switches.
 	lines: dict[tuple, list[Vector]] = {}
+	surfaces: list[Vector] = []
 	for obj in bpy.context.visible_objects:
-		if obj.type == "ARMATURE" and obj.mode != "EDIT" and obj.data.rylogic_rig.show_overlay:
-			_AddArmature(obj, lines)
-
-	if not lines:
+		if obj.type == "ARMATURE" and authoring.Visible(obj):
+			_AddSurface(obj, surfaces)
+			if obj.mode != "EDIT" and obj.data.rylogic_rig.show_overlay:
+				_AddArmature(obj, lines)
+	if not lines and not surfaces:
 		return
 
+	# Alpha blending fills the patch in Solid and material shading without changing the scene's shading or materials.
 	shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-	gpu.state.depth_test_set("NONE")
-	for (colour, width), points in lines.items():
-		gpu.state.line_width_set(width)
-		batch = batch_for_shader(shader, "LINES", {"pos": points})
-		shader.uniform_float("color", colour)
-		batch.draw(shader)
+	shader.bind()
+	blend, depth, mask, width = gpu.state.blend_get(), gpu.state.depth_test_get(), gpu.state.depth_mask_get(), gpu.state.line_width_get()
+	try:
+		gpu.state.blend_set("ALPHA")
+		gpu.state.depth_test_set("LESS_EQUAL")
+		gpu.state.depth_mask_set(False)
+		if surfaces:
+			batch = batch_for_shader(shader, "TRIS", {"pos": surfaces})
+			shader.uniform_float("color", COLOUR_SURFACE)
+			batch.draw(shader)
 
-	gpu.state.line_width_set(1.0)
+		# Keep diagnostic lines legible while the filled patch remains occluded by nearer scene geometry.
+		gpu.state.depth_test_set("NONE")
+		for (colour, line_width), points in lines.items():
+			gpu.state.line_width_set(line_width)
+			batch = batch_for_shader(shader, "LINES", {"pos": points})
+			shader.uniform_float("color", colour)
+			batch.draw(shader)
+	finally:
+		gpu.state.blend_set(blend)
+		gpu.state.depth_test_set(depth)
+		gpu.state.depth_mask_set(mask)
+		gpu.state.line_width_set(width)
+
+
+def _AddSurface(armature_obj, points):
+	"""Append world-space triangles of the active visible contact patch, including mesh edits and modifiers."""
+	# Inactive, hidden or excluded helper objects must not leak through the author's collection visibility.
+	rig = armature_obj.data.rylogic_rig
+	if not 0 <= rig.active_activity < len(rig.activities):
+		return
+	activity = rig.activities[rig.active_activity]
+	if activity.type != "strike":
+		return
+
+	# Rendering needs no contact validation: incomplete faces during an edit simply contribute no filled triangles.
+	from . import strike_surface
+	for surface in strike_surface.Meshes(activity.surface):
+		if not surface.visible_get(viewport=bpy.context.space_data):
+			continue
+		if surface.mode == "EDIT":
+			surface.update_from_editmode()
+		evaluated = surface.evaluated_get(bpy.context.evaluated_depsgraph_get())
+		mesh = evaluated.to_mesh()
+		try:
+			mesh.calc_loop_triangles()
+			vertices = [evaluated.matrix_world @ vertex.co for vertex in mesh.vertices]
+			points.extend(vertices[index] for triangle in mesh.loop_triangles for index in triangle.vertices)
+		finally:
+			evaluated.to_mesh_clear()
 
 
 def _AddArmature(obj: bpy.types.Object, lines: dict[tuple, list[Vector]]) -> None:
@@ -67,7 +113,7 @@ def _AddArmature(obj: bpy.types.Object, lines: dict[tuple, list[Vector]]) -> Non
 		return not selected or any(name in selected for name in names)
 
 	# Joint limits, about each bone's rest direction under its parent's current frame.
-	# A bone outside its limit is always drawn, in red along with the bone itself, so that animating past a limit is noticed.
+	# Limit Violations can show out-of-range joints in red independently of the ordinary limits and bone selection.
 	for pose_bone in pose.bones:
 		bone = pose_bone.bone
 		joint = bone.rylogic_rig
@@ -75,7 +121,7 @@ def _AddArmature(obj: bpy.types.Object, lines: dict[tuple, list[Vector]]) -> Non
 			continue
 
 		violated = LimitExcess(joint, PoseRotation(pose_bone)) > LIMIT_TOLERANCE
-		if not violated and (not rig.show_limits or not Shown([pose_bone.name])):
+		if not (rig.show_limits and Shown([pose_bone.name])) and not (violated and rig.show_limit_violations):
 			continue
 
 		parent_frame = world @ pose_bone.parent.matrix if pose_bone.parent else world
@@ -124,7 +170,7 @@ def _AddArmature(obj: bpy.types.Object, lines: dict[tuple, list[Vector]]) -> Non
 		other = normal.cross(side)
 		lines.setdefault((COLOUR_CONTACT, WIDTH_ACTIVE if index == rig.active_contact else WIDTH), []).extend([point, point + normal * size, point - side, point + side, point - other, point + other])
 	# The active strike activity's tool-head path
-	if rig.strike.show_path:
+	if rig.strike.show_path and authoring.Visible(obj):
 		def AddStrike(colour: str, width: str, points: list[Vector]) -> None:
 			# Map the strike tool's named colours and widths to the overlay's
 			lines.setdefault((STRIKE_COLOURS[colour], WIDTH_ACTIVE if width == "ACTIVE" else WIDTH), []).extend(points)

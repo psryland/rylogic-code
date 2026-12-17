@@ -147,6 +147,56 @@ def LimitExcess(joint, rot: Quaternion) -> float:
 	return max(math.hypot(blocked, beyond), twist)
 
 
+def ExpandToPose(armature_obj: bpy.types.Object, padding: float) -> int:
+	"""Expand enabled limits violated by the evaluated pose, preserving every existing range. Padding is a non-negative angle in radians."""
+	# Snapshot evaluated rest-space rotations before changing any joint properties.
+	samples = {bone.name: [PoseRotation(bone)] for bone in armature_obj.pose.bones if bone.bone.rylogic_rig.use_limit}
+	return ExpandToSamples(armature_obj, samples, padding)
+
+
+def ExpandToSamples(armature_obj: bpy.types.Object, samples: dict[str, list[Quaternion]], padding: float) -> int:
+	"""Expand enabled limits to contain sampled rest-space rotations, preserving existing ranges and padding each excluded extreme."""
+	# Determine excluded poses against the original ranges, before earlier samples can conceal a later extreme's padding.
+	changed = 0
+	for name, rotations in samples.items():
+		joint = armature_obj.data.bones[name].rylogic_rig
+		if not joint.use_limit:
+			continue
+
+		excluded = [Decompose(rotation) for rotation in rotations if LimitExcess(joint, rotation) > LIMIT_TOLERANCE]
+		if not excluded:
+			continue
+
+		low, high = joint.twist_min, joint.twist_max
+		joint.twist_min = max(-math.pi, min([low] + [st.twist - padding for st in excluded if st.twist < low]))
+		joint.twist_max = min(math.pi, max([high] + [st.twist + padding for st in excluded if st.twist > high]))
+		swings = [st for st in excluded if SwingExcess(joint, st.swing_x, st.swing_z) > 1.0]
+		for st in swings:
+			# Pad along the swing direction, capped at the largest representable swing angle.
+			angle = math.hypot(st.swing_x, st.swing_z)
+			scale = min(math.pi, angle + padding) / angle
+			swing_x, swing_z = st.swing_x * scale, st.swing_z * scale
+			if SwingExcess(joint, swing_x, swing_z) <= 1.0:
+				continue
+
+			axes = [(axis, value, getattr(joint, f"swing_{axis}_max") if value > 0 else -getattr(joint, f"swing_{axis}_min")) for axis, value in (("x", swing_x), ("z", swing_z)) if value != 0]
+
+			# Grow only the occupied quadrant towards a pi-radius circle, which contains every swing.
+			# Float-backed radii can round above pi, so keep those fixed. 52 halvings resolve double-precision radii.
+			low, high = 0.0, 1.0
+			for _ in range(52):
+				middle = (low + high) / 2
+				if sum((value / (radius + max(0.0, math.pi - radius) * middle)) ** 2 for _, value, radius in axes) > 1.0:
+					low = middle
+				else:
+					high = middle
+			for axis, value, radius in axes:
+				expanded = radius + max(0.0, math.pi - radius) * high
+				setattr(joint, f"swing_{axis}_{'max' if value > 0 else 'min'}", expanded if value > 0 else -expanded)
+		changed += 1
+	return changed
+
+
 @dataclass
 class LimitViolation:
 	"""A bone that leaves its joint limit during an action."""

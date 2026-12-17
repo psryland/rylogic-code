@@ -210,7 +210,7 @@ namespace pr::animation
 		}
 
 		// The boxing stance puts the left foot forward and the right foot back. Forward is model -Y and left is +X.
-		v4 StanceShift(Rig const& rig, int chain, float leg_reach) const override
+		v4 StanceShift(Rig const& rig, int chain, float leg_reach, std::optional<v4>) const override
 		{
 			return v4(0, -SideSign(rig.chains[chain].side) * BoxingStagger * leg_reach, 0, 0);
 		}
@@ -415,7 +415,7 @@ namespace pr::animation
 				{
 					auto const& strike = *input.targets.strike;
 					auto point = input.world_to_model * strike.point;
-					auto ahead = (root.y - point.y - strike.radius) / limb.reach;
+					auto ahead = (root.y - point.y) / limb.reach;
 					auto most = std::sqrt(std::max(Sqr(StrikeMaxReach) - Sqr(arc.end.x) - Sqr(arc.end.z), 0.0f));
 					auto forward = Clamp(ahead, std::min(-GuardFist().y, most), most);
 					auto scale = forward / -arc.end.y;

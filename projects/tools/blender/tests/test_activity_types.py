@@ -82,19 +82,21 @@ def test_shipped_description_has_strike():
 	fields = activity_types.EditorFields(desc, "strike")
 	assert fields[0].name == "hands" and fields[0].options["default"] == "right"
 	assert [item[0] for item in fields[0].options["items"]] == ["left", "right", "both"]
-	assert all(f.kind == "float" for f in fields[1:] if f.name != "keys")
+	assert all(f.kind == "float" for f in fields[1:] if f.name not in ("keys", "samples"))
 	contact = next(f for f in fields if f.name == "contact")
 	assert contact.options["default"] == 0.6
 
 	# The keys start with their defaults, which include a strike-frame key at the contact time
 	keys = next(f for f in fields if f.name == "keys")
 	assert keys.kind == "list" and keys.min_items == 2
-	assert [f.name for f in keys.fields] == ["time", "frame", "x", "y", "z", "rx", "ry", "rz"]
+	assert [f.name for f in keys.fields] == ["time", "frame"]
 	assert any(item["frame"] == "strike" and item["time"] == contact.options["default"] for item in keys.default_items)
 
 	# Every default, including the default keys, passes validation
 	values = SimpleNamespace(**{f.name: f.options["default"] for f in fields if f.kind != "list"})
 	values.keys = [SimpleNamespace(**item) for item in keys.default_items]
+	samples = next(f for f in fields if f.name == "samples")
+	values.samples = [SimpleNamespace(**{**item, "poses": [SimpleNamespace(**pose) for pose in item["poses"]]}) for item in samples.default_items]
 	assert activity_types.ValidateParams(fields, activity_types.ReadParams(fields, values), "Activity 'chop'") == []
 
 

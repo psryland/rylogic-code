@@ -68,6 +68,17 @@ def AttachmentEmpties(armature_obj: bpy.types.Object) -> list[bpy.types.Object]:
 	return sorted((child for child in armature_obj.children if child.type == "EMPTY" and child.parent_type == "BONE"), key=lambda child: child.name)
 
 
+def JointLimitDesc(joint) -> dict[str, list[float]] | None:
+	"""Return the authored rest-space joint ranges, or None for an unlimited joint."""
+	if not joint.use_limit:
+		return None
+	return {
+		"swing_x": [joint.swing_x_min, joint.swing_x_max],
+		"swing_z": [joint.swing_z_min, joint.swing_z_max],
+		"twist": [joint.twist_min, joint.twist_max],
+	}
+
+
 def BuildRigDesc(armature_obj: bpy.types.Object) -> dict[str, Any]:
 	"""Return the '.rig' description of an armature object as a JSON-compatible dictionary.
 
@@ -91,13 +102,9 @@ def BuildRigDesc(armature_obj: bpy.types.Object) -> dict[str, Any]:
 		}
 
 		# Add the optional joint limit. Its ranges are measured about the bone's own rest axes, which the export keeps unchanged.
-		joint = bone.rylogic_rig
-		if joint.use_limit:
-			desc["limit"] = {
-				"swing_x": [joint.swing_x_min, joint.swing_x_max],
-				"swing_z": [joint.swing_z_min, joint.swing_z_max],
-				"twist": [joint.twist_min, joint.twist_max],
-			}
+		limit = JointLimitDesc(bone.rylogic_rig)
+		if limit is not None:
+			desc["limit"] = limit
 
 		bones.append(desc)
 

@@ -21,6 +21,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\commands\activity_preview.h">
+      <Filter>src\commands</Filter>
+    </ClInclude>
+    <ClCompile Include="src\commands\activity_preview.cpp">
+      <Filter>src\commands</Filter>
+    </ClCompile>
     <ClInclude Include="$(RylogicRoot)include\pr\geometry\3ds.h">
       <Filter>pr\geometry</Filter>
     </ClInclude>
