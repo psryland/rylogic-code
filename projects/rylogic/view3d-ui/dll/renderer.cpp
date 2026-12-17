@@ -25,11 +25,6 @@ namespace pr::view3d::ui
 		constexpr std::uint32_t kNullImageDescriptor = 2;
 		constexpr std::uint32_t kFixedDescriptorCount = 3;
 
-		// An image unused for this many Prepare calls is evicted, a slot whose image was replaced is not rewritten for this many
-		// calls, and a glyph atlas page is not recycled until it has gone unused for this many calls. All three bound the time a
-		// resource may still be read by a frame the GPU has not finished.
-		constexpr std::uint64_t kRetireFrames = 8;
-
 		// Every root-constants payload is exactly eight float4 groups (32 DWORDs), deliberately
 		// avoiding any scalar/float2 field: HLSL cbuffer packing pads scalars/float2s to avoid
 		// straddling 16-byte boundaries, and reasoning about that padding by hand is error-prone,
@@ -380,7 +375,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		auto text_shaper = std::make_unique<TextShaper>();
 
 		auto const atlas_dim_px = kAtlasPageDim;
-		auto glyph_cache = std::make_unique<GlyphCache>(atlas_dim_px, m_config.max_glyph_cache_pages, static_cast<std::uint64_t>(m_config.max_glyph_cache_bytes), kRetireFrames);
+		auto glyph_cache = std::make_unique<GlyphCache>(atlas_dim_px, m_config.max_glyph_cache_pages, static_cast<std::uint64_t>(m_config.max_glyph_cache_bytes));
 		auto const pages_capacity = std::max<std::uint32_t>(1, glyph_cache->MaxPages());
 
 		auto root_signature = CreateRootSignature(device.Get());
@@ -414,7 +409,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		m_images.clear();
 		m_free_image_slots.clear();
 		for (auto slot = std::uint32_t{}; slot != m_config.max_resources; ++slot)
-			m_free_image_slots.push_back(FreeImageSlot{ .slot = slot, .available_frame = 0 });
+			m_free_image_slots.push_back(FreeImageSlot{ .slot = slot, .retire_sync_point = 0 });
 
 		m_d3d_device = std::move(device);
 	}
@@ -872,7 +867,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				// across several faces and a glyph index is only meaningful within its own face.
 				// A resident glyph is marked as used so its page is not recycled while this frame draws it.
 				auto const key = GlyphKey{ glyph.font_key, glyph.glyph_index };
-				if (m_glyph_cache->Use(key, m_prepare_frame) != nullptr)
+				if (m_glyph_cache->Use(key, m_prepare_sync_point) != nullptr)
 					continue; // already resident from an earlier frame
 
 				auto const bitmap = m_text_shaper->Rasterize(glyph.font_key, dpi_scale, glyph.glyph_index);
@@ -881,7 +876,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 
 				GlyphSlot slot{};
 				auto page_cleared = false;
-				auto const status = m_glyph_cache->Acquire(key, m_prepare_frame, bitmap.width_px, bitmap.height_px, bitmap.origin_x_px, bitmap.origin_y_px, slot, page_cleared);
+				auto const status = m_glyph_cache->Acquire(key, m_prepare_sync_point, m_completed_sync_point, bitmap.width_px, bitmap.height_px, bitmap.origin_x_px, bitmap.origin_y_px, slot, page_cleared);
 				if (status == EStatus::ResourceLimit)
 				{
 					out_hit_limit = true;
@@ -896,7 +891,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 
 	void Renderer::PrepareImages(DrawPacket const& packet, bool& out_hit_limit, bool& out_invalid)
 	{
-		// Entries touched this frame are stamped with the current Prepare frame.
+		// Entries touched this frame are stamped with the current Prepare frame and its sync point.
 		out_hit_limit = false;
 		out_invalid = false;
 
@@ -928,33 +923,35 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				continue;
 			}
 
-			// An entry whose resource is unchanged only needs its frame stamp refreshed.
+			// An entry whose resource is unchanged only needs its stamps refreshed.
 			if (existing != m_images.end() && existing->second.resource.Get() == resource)
 			{
 				existing->second.last_frame = m_prepare_frame;
+				existing->second.last_sync_point = m_prepare_sync_point;
 				continue;
 			}
 
-			// A replaced resource gives up its slot, but the slot is not rewritten until any frame that may still read it has finished.
+			// A replaced resource gives up its slot, but the slot is not rewritten until the GPU has finished every frame that read it.
 			if (existing != m_images.end())
 			{
-				m_free_image_slots.push_back(FreeImageSlot{ .slot = existing->second.slot, .available_frame = m_prepare_frame + kRetireFrames });
+				m_free_image_slots.push_back(FreeImageSlot{ .slot = existing->second.slot, .retire_sync_point = existing->second.last_sync_point });
 				m_images.erase(existing);
 			}
 
-			// Images that no packet has used recently give their slots back before a new slot is chosen.
+			// Images whose last frame the GPU has finished give their slots back before a new slot is chosen. An image used by the
+			// current frame always has a sync point later than the completed one, so it is never evicted here.
 			std::erase_if(m_images, [this](auto const& entry)
 			{
-				// An image last used kRetireFrames ago can no longer be read by an unfinished frame, so its slot is free at once.
-				if (m_prepare_frame - entry.second.last_frame < kRetireFrames)
+				// The slot can no longer be read by unfinished GPU work, so it is free at once.
+				if (entry.second.last_sync_point > m_completed_sync_point)
 					return false;
 
-				m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .available_frame = m_prepare_frame });
+				m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .retire_sync_point = entry.second.last_sync_point });
 				return true;
 			});
 
 			// Take the first slot that is safe to write. When none is, the image is skipped this frame and reported as a resource limit.
-			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), [this](FreeImageSlot const& s) { return s.available_frame <= m_prepare_frame; });
+			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), [this](FreeImageSlot const& s) { return s.retire_sync_point <= m_completed_sync_point; });
 			if (free_slot == m_free_image_slots.end())
 			{
 				out_hit_limit = true;
@@ -991,6 +988,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				.height = item.image_height,
 				.srgb = srgb,
 				.last_frame = m_prepare_frame,
+				.last_sync_point = m_prepare_sync_point,
 			};
 		}
 	}
@@ -1402,8 +1400,13 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 					if (CheckDeviceLost())
 						return EStatus::DeviceLost;
 
-					// Each Prepare is one frame; glyph pages and images used by this packet are stamped with it.
+					// Each Prepare is one frame; glyph pages and images used by this packet are stamped with it and with the host sync point
+					// at which its GPU work completes. Resources stamped by earlier frames are reused only once the completed sync point reaches them.
+					assert(pass.m_completed_sync_point < pass.m_sync_point && "The host's completed sync point must precede this frame's sync point");
+					assert(pass.m_sync_point >= m_prepare_sync_point && "Host sync points must never decrease");
 					++m_prepare_frame;
+					m_prepare_sync_point = pass.m_sync_point;
+					m_completed_sync_point = pass.m_completed_sync_point;
 					auto hit_limit = false;
 					auto missing_asset = false;
 					PrepareText(pass.m_command_list, packet, hit_limit, missing_asset);
