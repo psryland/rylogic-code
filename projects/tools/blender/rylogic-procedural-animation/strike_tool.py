@@ -1,28 +1,29 @@
 """Authoring of a 'strike' activity's keyed tool-head path in Blender.
 
-The author poses an object, the tool head, where the head of the tool (e.g. a pickaxe) should be at a moment of the strike, then captures that pose as a
-key of the active strike activity. Keys are measured in the "body" frame on the striking shoulder or in the "strike" frame on the target's surface (see
-'strike_path.py'). An optional target object stands in for what is struck: the strike frame follows it, so moving the target shows how the keyed path
-adapts to near and far targets. The overlay draws the path that the runtime will follow, and the head can be moved along it by time or by the timeline.
+Body-key empties edit the hand grip; Strike-key empties edit the tool head. Both project to tool-head keys on the same runtime path.
+New keys are inserted on the existing path at the preview time.
+Keys are measured in the "body" frame on the striking shoulder or in the "strike" frame on the target's surface (see
+'strike_path.py'). An optional per-activity surface constrains the contact and supplies its outward normal. Moving the contact or translating the
+patch shows how the shared keyed path adapts. Native Preview displays the solved character and tool at the selected time or during looping playback.
 
 The rig's model space is Blender's world space without the armature's scale (see 'rig_desc.ModelSpace'), so these frames are measured in world space.
 """
 
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 import bpy
-from bpy.app.handlers import persistent
 from mathutils import Matrix, Quaternion, Vector
 
-from . import rig_desc, strike_path
-
-# Keys closer in time than this are the same key, so capturing at a key's time replaces it
-KEY_TIME_TOLERANCE = 0.005
+from . import rig_desc, strike_markers, strike_path, strike_surface
 
 # The number of path samples drawn per cycle
 PATH_SAMPLES = 96
+
+# The last float32 phase before one; native preview uses a half-open cycle.
+LAST_PHASE = 1.0 - 2.0 ** -24
 
 
 @dataclass
@@ -35,7 +36,7 @@ class StrikeFrames:
 	shoulder: Vector
 	reach: float
 	target_point: Vector | None
-	target_radius: float
+	target_normal: Vector | None
 
 
 def ActiveStrike(armature_obj: bpy.types.Object) -> Any | None:
@@ -48,20 +49,51 @@ def ActiveStrike(armature_obj: bpy.types.Object) -> Any | None:
 	return activity.params_strike if activity.type == "strike" else None
 
 
-def ReadKeys(params: Any) -> list[strike_path.Key]:
-	"""Return the keys of a strike's parameters."""
-	return [strike_path.Key(time=k.time, frame=k.frame, pos=(k.x, k.y, k.z), rot=(k.rx, k.ry, k.rz)) for k in params.keys]
+def ReadKeys(params: Any, sample=None) -> list[strike_path.Key]:
+	"""Combine the shared key layout with one sample's authoritative object transforms."""
+	# No source channels are swapped when selecting another sample.
+	from . import strike_blend
+	if not params.keys:
+		return []
+	sample = strike_blend.Selected(params) if sample is None else sample
+	return [strike_markers.ReadKey(item, pose) for item, pose in zip(params.keys, sample.poses, strict=True)]
 
 
-def WriteKeys(params: Any, keys: list[strike_path.Key]) -> None:
-	"""Replace the keys of a strike's parameters with 'keys'."""
-	# Rebuild the list, as Blender collections cannot be reordered in place
-	params.keys.clear()
-	for key in keys:
-		item = params.keys.add()
+def WriteKeys(armature_obj: bpy.types.Object, params: Any, keys: list[strike_path.Key]) -> None:
+	"""Replace the saved keys, retaining existing controls and deleting only controls of removed rows."""
+	# List initialisation owns changes to the key set; normal object transforms never rebuild it.
+	activity = next(activity for activity in armature_obj.data.rylogic_rig.activities if activity.params_strike == params)
+	from . import strike_blend
+	strike_blend.Ensure(activity)
+	while len(params.keys) > len(keys):
+		for sample in params.samples:
+			strike_markers.RemoveKey(sample.poses[-1])
+			sample.poses.remove(len(sample.poses) - 1)
+		params.keys.remove(len(params.keys) - 1)
+	for index, key in enumerate(keys):
+		item = params.keys[index] if index < len(params.keys) else params.keys.add()
+		for sample_index, sample in enumerate(params.samples):
+			pose = sample.poses[index] if index < len(sample.poses) else sample.poses.add()
+			if pose.control is None or sample_index == params.active_samples:
+				strike_markers.WriteKey(armature_obj, activity, sample, item, pose, key)
 		item.time, item.frame = key.time, key.frame
-		item.x, item.y, item.z = key.pos
-		item.rx, item.ry, item.rz = key.rot
+	params.blend_version = 2
+	PlaceKeys(armature_obj, params)
+	strike_markers.SyncActivityControls(armature_obj)
+
+
+def PlaceKeys(armature_obj: bpy.types.Object, params: Any) -> None:
+	"""Place saved controls in the available guide frames, reporting incomplete rig setup without discarding authored inputs."""
+	if params.keys:
+		# Incomplete rigs can store authored inputs, but cannot yet place them in a shoulder/target frame.
+		from . import strike_preview
+		try:
+			frames = Frames(armature_obj, params)
+			body = Matrix.LocRotScale(Vector(frames.body[0]), Quaternion(frames.body[1]), None)
+			strike = Matrix.LocRotScale(Vector(frames.strike[0]), Quaternion(frames.strike[1]), None)
+			strike_markers.SyncFrames(armature_obj, params, [(body, strike)] * len(params.keys))
+		except ValueError as error:
+			strike_preview.STATUS = f"Cannot place strike keys: {error}"
 
 
 def Frames(armature_obj: bpy.types.Object, params: Any) -> StrikeFrames:
@@ -100,21 +132,29 @@ def Frames(armature_obj: bpy.types.Object, params: Any) -> StrikeFrames:
 
 	# The body frame is on the shoulders' centre. The strike frame faces it from the target, or from where the blow lands without one. Only a lone
 	# hand holds the tool, so a two-hand blow lands at the wrists, as in 'Strikes::PlanBlow'.
-	strike = armature.rylogic_rig.strike
 	shoulder = sum(shoulders, Vector()) / len(shoulders)
 	reach = sum(reaches) / len(reaches)
-	point = strike.target.matrix_world.to_translation() if strike.target is not None else None
-	radius = strike.target_radius if point is not None else 0.0
-	tool_length = strike.tool_length if len(sides) == 1 else 0.0
-	return StrikeFrames(
+	contact = strike_surface.Sync(armature_obj)
+	point, normal = contact if contact is not None else (None, None)
+	frames = StrikeFrames(
 		hands=params.hands,
 		body=strike_path.BodyFrame(tuple(shoulder)),
-		strike=strike_path.StrikeFrame(tuple(point) if point is not None else None, radius, tuple(shoulder), reach, tool_length),
+		strike=strike_path.StrikeFrame(tuple(point) if point is not None else None, tuple(normal) if normal is not None else None, tuple(shoulder), reach, 0.0),
 		shoulder=shoulder,
 		reach=reach,
 		target_point=point,
-		target_radius=radius,
+		target_normal=normal,
 	)
+	# Native playback includes torso motion; editable keys use the exact frames for the current time and target.
+	from . import strike_preview
+	preview = strike_preview.SESSION
+	if preview is not None and preview.armature == armature_obj and preview.sample:
+		# The rest-pose construction above supplies reach and overlay metadata only.
+		for name in ("body", "strike"):
+			# Native quaternions use XYZW; strike_path poses use Blender's WXYZ order.
+			matrix = strike_preview.Frame(preview.sample[name])
+			setattr(frames, name, (tuple(matrix.translation), tuple(matrix.to_quaternion())))
+	return frames
 
 
 def KeyPoses(frames: StrikeFrames, keys: list[strike_path.Key]) -> list[strike_path.Pose]:
@@ -127,97 +167,90 @@ def PathPose(frames: StrikeFrames, keys: list[strike_path.Key], time: float) -> 
 	return strike_path.SamplePath(keys, KeyPoses(frames, keys), time)
 
 
-def ObjectPose(obj: bpy.types.Object) -> strike_path.Pose:
-	"""Return the world-space pose of 'obj', without its scale."""
-	location, rotation, _ = obj.matrix_world.decompose()
-	return (tuple(location), tuple(rotation.normalized()))
-
-
-def SetObjectPose(obj: bpy.types.Object, pose: strike_path.Pose) -> None:
-	"""Move 'obj' to the world-space 'pose', keeping its scale."""
-	_, _, scale = obj.matrix_world.decompose()
-	obj.matrix_world = Matrix.LocRotScale(Vector(pose[0]), Quaternion(pose[1]), scale)
-
-
-def CaptureKey(armature_obj: bpy.types.Object) -> int:
-	"""Add a key, or replace the key at the same time, from the tool head's pose at the strike time. Returns the key's index.
-
-	Raises ValueError if there is no active strike, no tool head or the rig lacks the striking arms.
-	"""
-	# Measure the head's pose in the chosen frame
+def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
+	"""Insert a body-frame key on the current path at the preview time, or select the existing same-time key. Return its index."""
+	# Selecting an existing phase never overwrites its authored pose or changes its coordinate frame.
 	params, strike = _RequireStrike(armature_obj)
-	if strike.head is None:
-		raise ValueError("Set the strike's Tool Head object first")
-
-	frames = Frames(armature_obj, params)
-	key = strike_path.CaptureKey(strike.time, strike.frame, ObjectPose(strike.head), frames.hands, frames.body, frames.strike)
-
-	# Replace the nearest key in time, so that capturing again refines a key, and keep the keys in time order
-	keys = strike_path.InsertKey(ReadKeys(params), key, KEY_TIME_TOLERANCE)
-	WriteKeys(params, keys)
-	index = next(i for i, k in enumerate(keys) if k is key)
-	params.active_keys = index
-	return index
-
-
-def GoToKey(armature_obj: bpy.types.Object) -> None:
-	"""Set the strike time and frame to the active key's, and put the tool head at its pose. Raises ValueError if there is no key to go to."""
-	# Setting the time also moves the head when it follows the path, so place the head exactly afterwards
-	params, strike = _RequireStrike(armature_obj)
-	if not 0 <= params.active_keys < len(params.keys):
-		raise ValueError("The strike has no active key")
-
-	item = params.keys[params.active_keys]
-	strike.time, strike.frame = item.time, item.frame
-	if strike.head is not None:
+	strike_markers.BindControls(armature_obj, params)
+	index = next((i for i, item in enumerate(params.keys) if item.time == strike.time), None)
+	from . import strike_preview
+	if index is None:
+		# Validate before creating rows or objects; a failed native update cannot be replaced by an approximate success.
+		keys = ReadKeys(params)
+		errors = strike_path.KeyOrderErrors(keys)
+		if errors:
+			raise ValueError(f"Cannot add a strike key: {errors[0]}")
+		native = strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj
+		if native:
+			strike_preview.Update()
+			if strike_preview.SESSION is None:
+				raise ValueError(strike_preview.STATUS)
 		frames = Frames(armature_obj, params)
-		SetObjectPose(strike.head, KeyPoses(frames, ReadKeys(params))[params.active_keys])
+		if native:
+			# Sample each authored trajectory in isolation, using its own contact and torso motion rather than the displayed blend.
+			request, _ = strike_preview.SESSION.Request(blended=True)
+			request = deepcopy(request)
+			activity_params = next(item["params"] for item in request["gait"]["activities"] if item["name"] == request["activity"])
+			samples = activity_params["samples"]
+			request.update(times=[strike.time], goal_times=[])
+		new_keys = []
+		for sample_index, sample in enumerate(params.samples):
+			# The saved model-space point supplies each sample's own normal without moving the editor target.
+			body, strike_frame = frames.body, frames.strike
+			normal = None
+			if sample.has_surface:
+				point = Vector((sample.x, sample.y, sample.z))
+				_, normal = strike_surface.Contact(strike_surface.Geometry(armature_obj), point)
+			if native:
+				# Every solve must succeed before the shared layout or any sample's objects are changed.
+				activity_params["samples"] = [samples[sample_index]]
+				if normal is not None:
+					request["target"] = {"position": [sample.x, sample.y, sample.z], "normal": list(normal)}
+				result = strike_preview.SESSION.client.Request(request)["samples"][0]
+				matrix = strike_preview.Frame(result["hands"][0]["goal"])
+				pose = (tuple(matrix.translation), tuple(matrix.to_quaternion()))
+				body_matrix, strike_matrix = strike_preview.Frame(result["body"]), strike_preview.Frame(result["strike"])
+				body, strike_frame = (tuple(body_matrix.translation), tuple(body_matrix.to_quaternion())), (tuple(strike_matrix.translation), tuple(strike_matrix.to_quaternion()))
+			else:
+				# Without a worker, insert on each sample's own rest-frame guide instead of copying another sample's path.
+				if normal is not None:
+					strike_frame = strike_path.StrikeFrame((sample.x, sample.y, sample.z), tuple(normal), tuple(frames.shoulder), frames.reach, 0.0)
+				sample_keys = ReadKeys(params, sample)
+				poses = [strike_path.KeyPose(item, frames.hands, body, strike_frame) for item in sample_keys]
+				pose = strike_path.SamplePath(sample_keys, poses, strike.time)
+			new_keys.append(strike_path.KeyFromPose(strike.time, "body", pose, frames.hands, body, strike_frame))
+		key = new_keys[params.active_samples]
 
+		# Create only the new source object and sort its row; neighbouring keys keep their objects and input channels.
+		activity = armature_obj.data.rylogic_rig.activities[armature_obj.data.rylogic_rig.active_activity]
+		index = sum(item.time < key.time for item in params.keys)
+		item = params.keys.add()
+		from . import strike_blend
+		for sample, sample_key in zip(params.samples, new_keys, strict=True):
+			pose = sample.poses.add()
+			strike_markers.WriteKey(armature_obj, activity, sample, item, pose, sample_key)
+			sample.poses.move(len(sample.poses) - 1, index)
+		params.keys.move(len(params.keys) - 1, index)
+		strike_markers.SyncActivityControls(armature_obj)
+		if native:
+			strike_preview.Update()
+			if strike_preview.SESSION is None:
+				raise ValueError(strike_preview.STATUS)
+		else:
+			PlaceKeys(armature_obj, params)
 
-def SnapHead(armature_obj: bpy.types.Object) -> None:
-	"""Put the tool head on the path at the strike time. Raises ValueError if there is no active strike or tool head."""
-	params, strike = _RequireStrike(armature_obj)
-	if strike.head is None:
-		raise ValueError("Set the strike's Tool Head object first")
-
-	keys = ReadKeys(params)
-	errors = strike_path.KeyOrderErrors(keys)
-	if errors:
-		raise ValueError(f"The strike's keys cannot form a path: {errors[0]}")
-
-	SetObjectPose(strike.head, PathPose(Frames(armature_obj, params), keys, strike.time))
-
-
-def AddHead(context: bpy.types.Context, armature_obj: bpy.types.Object) -> bpy.types.Object:
-	"""Create a tool-head empty on the path at the strike time, and make it the strike's tool head."""
-	# Arrows show the head's axes: -Y is the striking face and +Z runs along the handle
-	head = bpy.data.objects.new("StrikeHead", None)
-	head.empty_display_type = "ARROWS"
-	head.empty_display_size = 0.1
-	context.collection.objects.link(head)
-	armature_obj.data.rylogic_rig.strike.head = head
-	params = ActiveStrike(armature_obj)
-	if params is not None and not strike_path.KeyOrderErrors(ReadKeys(params)):
-		SnapHead(armature_obj)
-
-	return head
-
-
-def AddTarget(context: bpy.types.Context, armature_obj: bpy.types.Object) -> bpy.types.Object:
-	"""Create a target empty where a target-less blow lands, and make it the strike's target."""
-	# Start at the default landing point so that adding the target does not move the path
-	strike = armature_obj.data.rylogic_rig.strike
-	params = ActiveStrike(armature_obj)
-	target = bpy.data.objects.new("StrikeTarget", None)
-	target.empty_display_type = "SPHERE"
-	target.empty_display_size = 0.05
-	context.collection.objects.link(target)
-	if params is not None:
-		target.location = Vector(Frames(armature_obj, params).strike[0])
-
-	strike.target = target
-	strike.target_radius = 0.0
-	return target
+	# Make the resulting empty ready for G/R editing, including when Add was invoked from the key list.
+	from . import strike_blend
+	pose = strike_blend.Selected(params).poses[index]
+	strike_markers.ReadKey(params.keys[index], pose)
+	params.active_keys = index
+	for obj in context.selected_objects:
+		obj.select_set(False)
+	control = pose.control
+	control.hide_set(False)
+	context.view_layer.objects.active = control
+	control.select_set(True)
+	return index
 
 
 def DrawLines(armature_obj: bpy.types.Object, add: Any) -> None:
@@ -227,64 +260,49 @@ def DrawLines(armature_obj: bpy.types.Object, add: Any) -> None:
 	if params is None:
 		return
 
-	keys = ReadKeys(params)
-	if strike_path.KeyOrderErrors(keys):
-		return
 	try:
+		keys = ReadKeys(params)
 		frames = Frames(armature_obj, params)
 	except ValueError:
 		return
+	if strike_path.KeyOrderErrors(keys):
+		return
 
-	# The path as a closed loop
-	poses = KeyPoses(frames, keys)
-	path = [Vector(strike_path.SamplePath(keys, poses, i / PATH_SAMPLES)[0]) for i in range(PATH_SAMPLES)]
+	# Use production torso-adjusted goals during native playback; otherwise this is a rest-pose guide only.
+	from . import strike_preview
+	preview = strike_preview.SESSION
+	if preview is not None and preview.armature == armature_obj and preview.sample:
+		# The red residual connects the requested striking point to the point achieved by the solved hand.
+		path = preview.path
+		hand = preview.sample["hands"][0]
+		add("RESIDUAL", "ACTIVE", [Vector(hand["head"]["position"]), Vector(hand["goal"]["position"])])
+		if len(preview.actual_path) == PATH_SAMPLES:
+			# Only a complete trajectory for these authored inputs can be compared with the requested curve.
+			add("ACTUAL_PATH", "NORMAL", [point for i in range(PATH_SAMPLES) for point in (preview.actual_path[i], preview.actual_path[(i + 1) % PATH_SAMPLES])])
+	else:
+		# This lightweight guide remains usable without the native tool installed.
+		poses = KeyPoses(frames, keys)
+		path = [Vector(strike_path.SamplePath(keys, poses, i / PATH_SAMPLES)[0]) for i in range(PATH_SAMPLES)]
 	add("PATH", "NORMAL", [p for i in range(PATH_SAMPLES) for p in (path[i], path[(i + 1) % PATH_SAMPLES])])
 
-	# Each key's head axes: the face direction (-Y) and the handle (+Z). The contact key and the active key stand out.
-	size = 0.08
-	for index, (key, pose) in enumerate(zip(keys, poses)):
-		origin = Vector(pose[0])
-		rotation = Quaternion(pose[1])
-		face = origin + rotation @ Vector((0, -size, 0))
-		handle = origin + rotation @ Vector((0, 0, size * 2))
-		width = "ACTIVE" if index == params.active_keys else "NORMAL"
-		add("KEY_STRIKE" if key.frame == "strike" else "KEY_BODY", width, [origin, face, origin, handle])
-
-	# The shoulder that body keys are measured from, and the target's surface where strike keys are measured
+	# Small selectable empties supply key axes; only reference frames need additional overlay marks.
 	add("FRAME", "NORMAL", _Cross(frames.shoulder, 0.03))
 	strike_origin = Vector(frames.strike[0])
 	add("FRAME", "NORMAL", _Cross(strike_origin, 0.03))
-	if frames.target_point is not None and frames.target_radius > 0.0:
-		add("FRAME", "NORMAL", _Circle(frames.target_point, frames.target_radius))
-
-
-@persistent
-def _OnFrameChange(scene, depsgraph) -> None:
-	"""Move each strike's time with the timeline when it follows it, which moves its tool head along the path."""
-	# The scene's frame range is one strike cycle
-	span = scene.frame_end - scene.frame_start + 1
-	if span <= 0:
-		return
-
-	time = ((scene.frame_current - scene.frame_start) % span) / span
-	for obj in scene.objects:
-		if obj.type == "ARMATURE" and obj.data.rylogic_rig.strike.use_timeline and ActiveStrike(obj) is not None:
-			obj.data.rylogic_rig.strike.time = min(time, 0.999)
+	if frames.target_point is not None:
+		add("FRAME", "NORMAL", [frames.target_point, frames.target_point + frames.target_normal * 0.15])
 
 
 def OnTimeChanged(strike: Any, context: bpy.types.Context) -> None:
-	"""Move the tool head along the path as the strike time changes, when it follows the path."""
-	# Find the armature that owns these settings; a failure to evaluate leaves the head where it is
-	if not strike.follow_path or strike.head is None:
+	"""Update native playback when the preview time changes."""
+	# Direct key controls are inputs, so scrubbing never moves them or rewrites their authored poses.
+	from . import strike_preview
+	if strike_preview.BUSY:
+		# Pose restoration and cycle measurement must not trigger recursive native calls.
 		return
-
-	armature_obj = next((obj for obj in bpy.data.objects if obj.type == "ARMATURE" and obj.data.rylogic_rig.strike == strike), None)
-	if armature_obj is None or ActiveStrike(armature_obj) is None:
-		return
-	try:
-		SnapHead(armature_obj)
-	except ValueError:
-		pass
+	if strike_preview.SESSION is not None and strike_preview.SESSION.armature.data.rylogic_rig.strike == strike:
+		# Native failures are displayed by the strike panel and restore the authoring pose.
+		strike_preview.Update()
 
 
 def _RequireStrike(armature_obj: bpy.types.Object) -> tuple[Any, Any]:
@@ -299,19 +317,3 @@ def _RequireStrike(armature_obj: bpy.types.Object) -> tuple[Any, Any]:
 def _Cross(centre: Vector, size: float) -> list[Vector]:
 	"""Return the lines of a small cross on the world axes."""
 	return [centre + Vector(d) * s for d in ((size, 0, 0), (0, size, 0), (0, 0, size)) for s in (-1, 1)]
-
-
-def _Circle(centre: Vector, radius: float) -> list[Vector]:
-	"""Return the lines of a horizontal circle."""
-	rim = [centre + Vector((math.cos(a), math.sin(a), 0.0)) * radius for a in (2 * math.pi * i / 32 for i in range(32))]
-	return [p for i in range(32) for p in (rim[i], rim[(i + 1) % 32])]
-
-
-def Register() -> None:
-	"""Install the timeline handler."""
-	bpy.app.handlers.frame_change_post.append(_OnFrameChange)
-
-
-def Unregister() -> None:
-	"""Remove the timeline handler."""
-	bpy.app.handlers.frame_change_post.remove(_OnFrameChange)

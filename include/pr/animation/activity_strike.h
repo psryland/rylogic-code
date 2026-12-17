@@ -16,8 +16,8 @@
 //    where a key in the strike frame must be.
 //  - Follow-through: the body stays leaned into the blow.
 //  - Recovery: the torso returns to its ready position, where the next cycle starts.
-// The feet stay planted, with the foot opposite the striking hand a little forward. To reach a low target, the torso leans (stoops) further
-// forward at contact until the wrist is within the arm's reach. The striking hands clench. The free hand of a one-hand strike moves with the
+// The feet stay planted, with the foot opposite the striking hand a little forward. Authored lean and crouch alone set the torso pose;
+// unreachable targets do not add extra body motion. The striking hands clench. The free hand of a one-hand strike moves with the
 // chest and balances the blow: it swings forward during the wind-up and back into the strike.
 //
 // Key frames. Both frames have Z up. In the body frame, -Y is the body's forward direction. In the strike frame, +Y points from the target
@@ -40,23 +40,31 @@
 //    "keys": [              // >= 2 keys in increasing time order. One must be in the strike frame at the 'contact' time.
 //      {
 //        "time": 0.0,       // in [0,1). The fraction of the cycle at which the tool head has this pose.
-//        "frame": "body" | "strike",  // the frame that the pose is measured in (see above)
-//        "x": 0.05, "y": -0.25, "z": 0.02,  // the head's position in the frame
-//        "rx": 0.5, "ry": 0.0, "rz": 0.0    // the head's orientation in the frame: a rotation axis scaled by its angle
+//        "frame": "body" | "strike"  // the shared frame that corresponding sample poses are measured in
 //      }, ...
 //    ],
+//    "samples": [{         // >= 1 distinct model-space contact points. Key layout and timing are shared across the whole blend space.
+//    "x": 0, "y": -0.5, "z": 1.2,
+//    "poses": [{ "x": 0.05, "y": -0.25, "z": 0.02, "rx": 0.5, "ry": 0, "rz": 0 }, ...], // one local head transform per shared key
 //    "spacing": 0.3,        // the distance between the fists of a two-hand strike, as a fraction of the arm's reach
-//    "lean": 0.25,          // the torso's forward lean at contact
-//    "windup_lean": 0.15,   // the torso's backward lean at the top of the wind-up
-//    "twist": 0.4,          // the torso's turn at contact, which brings the striking shoulder forward. The wind-up turns half as far back. One-hand strikes only.
-//    "side_bend": 0.0,      // the torso's sideways bend at contact, which lowers the striking shoulder. One-hand strikes only.
+//    "lean": 0.25,          // signed torso lean at contact: positive forward, negative backward
+//    "windup_lean": -0.15,  // signed torso lean at the top of the wind-up: positive forward, negative backward
+//    "twist": 0.4,          // signed torso turn at contact: positive brings the striking shoulder forward, negative takes it back. Wind-up turns half as far the other way. One-hand strikes only.
+//    "side_bend": 0.0,      // the torso's sideways bend at contact: positive lowers the striking shoulder, negative raises it. One-hand strikes only.
+//    "windup_side_bend": 0.0, // independent sideways bend at wind-up, with the same sign convention as contact
 //    "windup_crouch": 0.0,  // the hips' drop at the top of the wind-up, as a fraction of the spine's length
 //    "crouch": 0.08,        // the hips' drop at contact, as a fraction of the spine's length
-//    "max_stoop": 0.6,      // >= 0. The most extra forward lean at contact for reaching a low or distant target.
-//    "stagger": 0.1,        // the distance that the foot opposite a one-hand strike stands forward, and the other foot back, as a fraction of the legs' reach
+//    "striking_foot_offset": -0.1, // signed forward offset of the striking-side foot in a one-hand strike, as a fraction of the legs' mean reach
+//    "opposite_foot_offset": 0.1,  // independent signed forward offset of the opposite foot; zero keeps its normal stance position
 //    "counter_swing": 0.12  // >= 0. The distance that the free hand of a one-hand strike swings back at contact, and forward at the top of the
 //                           // wind-up, as a fraction of its arm's reach to the wrist
+//    }, ...]
 //  }
+//
+// Body controls and corresponding key positions interpolate linearly within a cached convex triangulation. Key rotations use hemisphere-aligned,
+// normalized quaternion weights. A line or plane is a valid partial domain. Outside that domain, transforms and controls come from the nearest
+// boundary point; the actual strike point and normal remain unchanged. Without a strike target the first sample supplies the trajectory and body
+// controls. Moving a target changes the intended stance; normal footfalls move the feet.
 //
 // Timeline: the length is 'duration' and the activity loops. Each cycle has one "contact" mark, 'contact' of the way through it.
 //
@@ -72,6 +80,7 @@
 #include "pr/animation/targets.h"
 #include "pr/animation/activity.h"
 #include "pr/animation/activity_kit.h"
+#include "pr/animation/blend_space.h"
 
 namespace pr::animation
 {
@@ -96,11 +105,16 @@ namespace pr::animation
 	// The names of 'EStrikeFrame' values in the file, in enum order
 	inline constexpr std::array<std::string_view, 2> StrikeFrameNames = { "body", "strike" };
 
-	// One pose of the tool head on its path, authored for a left-hand strike. See the top of activity_strike.h.
+	// Shared phase and coordinate frame for corresponding tool-head poses in every sample.
 	struct StrikeKey
 	{
 		float time;          // The fraction of the cycle, in [0,1)
 		EStrikeFrame frame;  // The frame that 'pos' and 'rot' are measured in
+	};
+
+	// One sample's tool-head transform, authored for a left-hand strike in its shared key's frame.
+	struct StrikePose
+	{
 		v4 pos;              // The head's position in the frame (metres, w = 1)
 		v4 rot;              // The head's orientation in the frame: a rotation axis scaled by its angle in radians (w = 0)
 	};
@@ -110,15 +124,74 @@ namespace pr::animation
 	{
 		// Ready, the top of the wind-up with the tool laid back over the shoulder, mid-swing, contact, and the follow-through
 		return {
-			StrikeKey{ .time = 0.00f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.25f, 0.02f, 1), .rot = v4(0.52f, 0, 0, 0) },
-			StrikeKey{ .time = 0.45f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, 0.25f, 0.22f, 1), .rot = v4(-1.75f, 0, 0, 0) },
-			StrikeKey{ .time = 0.53f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.17f, 0.44f, 1), .rot = v4(0.35f, 0, 0, 0) },
-			StrikeKey{ .time = 0.60f, .frame = EStrikeFrame::Strike, .pos = v4(0, 0, 0, 1), .rot = v4(1.92f, 0, 0, 0) },
-			StrikeKey{ .time = 0.75f, .frame = EStrikeFrame::Body, .pos = v4(0.05f, -0.30f, -0.30f, 1), .rot = v4(2.62f, 0, 0, 0) },
+			StrikeKey{ .time = 0.00f, .frame = EStrikeFrame::Body },
+			StrikeKey{ .time = 0.45f, .frame = EStrikeFrame::Body },
+			StrikeKey{ .time = 0.53f, .frame = EStrikeFrame::Body },
+			StrikeKey{ .time = 0.60f, .frame = EStrikeFrame::Strike },
+			StrikeKey{ .time = 0.75f, .frame = EStrikeFrame::Body },
 		};
 	}
 
-	// The shape and timing of a strike activity's blow. See the top of activity_strike.h for each parameter's meaning.
+	// Default transforms corresponding to DefaultStrikeKeys, sized for a small biped.
+	inline std::vector<StrikePose> DefaultStrikePoses()
+	{
+		// Ready, wind-up, mid-swing, contact and follow-through share their phase layout across samples.
+		return {
+			StrikePose{ .pos = v4(0.05f, -0.25f, 0.02f, 1), .rot = v4(0.52f, 0, 0, 0) },
+			StrikePose{ .pos = v4(0.05f, 0.25f, 0.22f, 1), .rot = v4(-1.75f, 0, 0, 0) },
+			StrikePose{ .pos = v4(0.05f, -0.17f, 0.44f, 1), .rot = v4(0.35f, 0, 0, 0) },
+			StrikePose{ .pos = v4(0, 0, 0, 1), .rot = v4(1.92f, 0, 0, 0) },
+			StrikePose{ .pos = v4(0.05f, -0.30f, -0.30f, 1), .rot = v4(2.62f, 0, 0, 0) },
+		};
+	}
+
+	// Target-dependent body controls. Key layout and phase timing belong to the whole activity.
+	struct StrikeMotion
+	{
+		float spacing = 0.3f;
+		float lean = 0.25f;
+		float windup_lean = -0.15f;
+		float twist = 0.4f;
+		float side_bend = 0.0f;
+		float windup_side_bend = 0.0f;
+		float windup_crouch = 0.0f;
+		float crouch = 0.08f;
+		float striking_foot_offset = -0.1f;
+		float opposite_foot_offset = 0.1f;
+		float counter_swing = 0.12f;
+	};
+
+	// One canonical description drives native serialization, interpolation and the generated Blender editors.
+	struct StrikeMotionField
+	{
+		char const* name;
+		float minimum;
+		float maximum;
+		float StrikeMotion::* member;
+	};
+	inline constexpr std::array StrikeMotionFields{
+		StrikeMotionField{"spacing", 0, 1, &StrikeMotion::spacing},
+		StrikeMotionField{"lean", -1, 1, &StrikeMotion::lean},
+		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
+		StrikeMotionField{"twist", -1, 1, &StrikeMotion::twist},
+		StrikeMotionField{"side_bend", -0.8f, 0.8f, &StrikeMotion::side_bend},
+		StrikeMotionField{"windup_side_bend", -0.8f, 0.8f, &StrikeMotion::windup_side_bend},
+		StrikeMotionField{"windup_crouch", 0, 0.8f, &StrikeMotion::windup_crouch},
+		StrikeMotionField{"crouch", 0, 0.8f, &StrikeMotion::crouch},
+		StrikeMotionField{"striking_foot_offset", -0.4f, 0.4f, &StrikeMotion::striking_foot_offset},
+		StrikeMotionField{"opposite_foot_offset", -0.4f, 0.4f, &StrikeMotion::opposite_foot_offset},
+		StrikeMotionField{"counter_swing", 0, 0.5f, &StrikeMotion::counter_swing},
+	};
+
+	// One complete trajectory and body-control sample at a model-space contact position.
+	struct StrikeSample
+	{
+		v4 position = v4::Origin();
+		StrikeMotion motion = {};
+		std::vector<StrikePose> poses = DefaultStrikePoses();
+	};
+
+	// One strike definition: shared key layout/timing and a convex trajectory/body-control blend space.
 	struct StrikeSwing
 	{
 		EStrikeHands hands = EStrikeHands::Right;
@@ -127,16 +200,7 @@ namespace pr::animation
 		float contact = 0.6f;
 		float follow = 0.75f;
 		std::vector<StrikeKey> keys = DefaultStrikeKeys();
-		float spacing = 0.3f;
-		float lean = 0.25f;
-		float windup_lean = 0.15f;
-		float twist = 0.4f;
-		float side_bend = 0.0f;
-		float windup_crouch = 0.0f;
-		float crouch = 0.08f;
-		float max_stoop = 0.6f;
-		float stagger = 0.1f;
-		float counter_swing = 0.12f;
+		std::vector<StrikeSample> samples = { StrikeSample{} };
 	};
 
 	// A looping swinging blow. See the top of this file.
@@ -144,13 +208,6 @@ namespace pr::animation
 	{
 		// The fraction of the chest's turn that the pelvis also turns
 		static constexpr float PelvisShare = 0.4f;
-
-		// The furthest that the wrist goes from the shoulder at contact, as a fraction of the arm's length to the wrist. Slightly less than a straight
-		// arm, so the elbow keeps a small bend.
-		static constexpr float MaxExtension = 0.98f;
-
-		// The number of halvings in the search for the stoop that brings a target within reach
-		static constexpr int StoopSearchSteps = 12;
 
 		// Where the wrist lands without a strike target: this far forward of and below the shoulders, in units of the arm's reach. A held tool reaches
 		// further along the same line by its length.
@@ -167,6 +224,7 @@ namespace pr::animation
 		// Construct from the blow's shape. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
 			: m_swing(std::move(swing))
+			, m_blend_space(SamplePositions(m_swing))
 			, m_timeline()
 		{
 			// One contact per cycle
@@ -181,6 +239,72 @@ namespace pr::animation
 			return m_swing;
 		}
 
+		// Blend body controls at a model-space contact; outside targets use the nearest boundary, never a displaced actual contact.
+		StrikeMotion Motion(std::optional<v4> contact) const
+		{
+			// Without an explicit target, the first authored sample supplies the default body pose.
+			if (!contact)
+				return m_swing.samples.front().motion;
+			auto weights = m_blend_space.Evaluate(*contact);
+			auto motion = StrikeMotion{};
+			for (auto const& field : StrikeMotionFields)
+			{
+				// Convex weights preserve the authored control ranges and interpolate before IK.
+				motion.*field.member = 0;
+				for (int k = 0; k != 4; ++k)
+					motion.*field.member += weights.values[k] * (m_swing.samples[weights.indices[k]].motion.*field.member);
+			}
+			return motion;
+		}
+
+		// Blend corresponding local transforms before frame placement and IK; rotations use a common quaternion hemisphere.
+		std::vector<StrikePose> Poses(std::optional<v4> contact) const
+		{
+			// A missing target uses the same first-sample default as the body controls.
+			if (!contact)
+				return m_swing.samples.front().poses;
+
+			// Use the nearest convex-domain boundary without changing the actual strike point.
+			auto weights = m_blend_space.Evaluate(*contact);
+			auto reference = 0;
+			for (int k = 1; k != 4; ++k)
+			{
+				// Anchor to a contributing sample rather than an arbitrary zero-weight vertex.
+				if (weights.values[k] > weights.values[reference])
+					reference = k;
+			}
+			auto poses = std::vector<StrikePose>{};
+			poses.reserve(m_swing.keys.size());
+			for (size_t i = 0; i != m_swing.keys.size(); ++i)
+			{
+				// Hemisphere alignment prevents equivalent rotations near +/-pi from blending through the opposite orientation.
+				auto anchor = RotationVector(m_swing.samples[weights.indices[reference]].poses[i].rot);
+				auto position = v4::Zero();
+				auto rotation = v4::Zero();
+				for (int k = 0; k != 4; ++k)
+				{
+					// The same convex weights drive position and orientation at every corresponding key.
+					auto const& pose = m_swing.samples[weights.indices[k]].poses[i];
+					auto q = RotationVector(pose.rot).xyzw;
+					if (Dot(q, anchor.xyzw) < 0)
+						q = -q;
+
+					position += weights.values[k] * pose.pos;
+					rotation += weights.values[k] * q;
+				}
+				auto axis_angle = AxisAngle(Normalise(quat(rotation)));
+				poses.push_back(StrikePose{ .pos = position.w1(), .rot = axis_angle.axis * axis_angle.angle });
+			}
+			return poses;
+		}
+
+		// The body-control lookup position, for authoring coverage diagnostics only.
+		v4 BlendPoint(v4 contact) const
+		{
+			// A projected lookup must never replace the actual strike target.
+			return m_blend_space.Evaluate(contact).point;
+		}
+
 		// Read the parameters of a strike activity (see the top of this file). Throws 'std::runtime_error' if they do not follow the schema.
 		static std::shared_ptr<IActivity const> Read(json::Object const& params, std::string const& context)
 		{
@@ -193,7 +317,7 @@ namespace pr::animation
 				return ReadFloat(Member(params, name, context), ctx);
 			};
 
-			// Each key names its frame and gives a position and rotation
+			// Corresponding sample poses share one ordered phase/frame layout.
 			std::vector<StrikeKey> keys;
 			auto const& list = ReadArray(Member(params, "keys", context), context + ".keys");
 			for (size_t k = 0; k != list.size(); ++k)
@@ -208,11 +332,41 @@ namespace pr::animation
 				keys.push_back(StrikeKey{
 					.time = field("time"),
 					.frame = ParseEnum<EStrikeFrame>(ReadString(Member(kobj, "frame", kctx), kctx + ".frame"), StrikeFrameNames, kctx + ".frame"),
-					.pos = v4(field("x"), field("y"), field("z"), 1),
-					.rot = v4(field("rx"), field("ry"), field("rz"), 0),
 				});
 			}
 
+			// All body controls are samples within this activity, not independently loaded animations.
+			auto samples = std::vector<StrikeSample>{};
+			auto const& sample_list = ReadArray(Member(params, "samples", context), context + ".samples");
+			for (auto const& value : sample_list)
+			{
+				// The same field table owns reading and editor ranges.
+				auto const& object = ReadObject(value, context + ".samples");
+				auto sample = StrikeSample{
+					.position = v4(ReadFloat(Member(object, "x", context), context), ReadFloat(Member(object, "y", context), context), ReadFloat(Member(object, "z", context), context), 1),
+					.poses = {},
+				};
+				for (auto const& pose_value : ReadArray(Member(object, "poses", context), context + ".samples.poses"))
+				{
+					// Every sample owns exactly one transform per shared key.
+					auto const& pose = ReadObject(pose_value, context + ".samples.poses");
+					auto field = [&](char const* name)
+					{
+						// Pose coordinates use the same metre/radian convention as authored controls.
+						return ReadFloat(Member(pose, name, context), context);
+					};
+					sample.poses.push_back(StrikePose{ .pos = v4(field("x"), field("y"), field("z"), 1), .rot = v4(field("rx"), field("ry"), field("rz"), 0) });
+				}
+				for (auto const& field : StrikeMotionFields)
+				{
+					// Invalid source parameters fail at the native file boundary.
+					auto number = ReadFloat(Member(object, field.name, context), context);
+					if (!IsFinite(number) || number < field.minimum || number > field.maximum)
+						throw std::invalid_argument(std::format("{}: sample '{}' is outside its editor range", context, field.name));
+					sample.motion.*field.member = number;
+				}
+				samples.push_back(sample);
+			}
 			auto swing = StrikeSwing{
 				.hands = ParseEnum<EStrikeHands>(ReadString(Member(params, "hands", context), context + ".hands"), StrikeHandsNames, context + ".hands"),
 				.duration = real("duration"),
@@ -220,16 +374,7 @@ namespace pr::animation
 				.contact = real("contact"),
 				.follow = real("follow"),
 				.keys = std::move(keys),
-				.spacing = real("spacing"),
-				.lean = real("lean"),
-				.windup_lean = real("windup_lean"),
-				.twist = real("twist"),
-				.side_bend = real("side_bend"),
-				.windup_crouch = real("windup_crouch"),
-				.crouch = real("crouch"),
-				.max_stoop = real("max_stoop"),
-				.stagger = real("stagger"),
-				.counter_swing = real("counter_swing"),
+				.samples = std::move(samples),
 			};
 			return std::make_shared<Strikes const>(std::move(swing));
 		}
@@ -244,8 +389,22 @@ namespace pr::animation
 				list.push_back(json::Object{
 					{ "time", key.time },
 					{ "frame", rig_json::EnumName(key.frame, StrikeFrameNames) },
-					{ "x", key.pos.x }, { "y", key.pos.y }, { "z", key.pos.z },
-					{ "rx", key.rot.x }, { "ry", key.rot.y }, { "rz", key.rot.z },
+				});
+			}
+			return list;
+		}
+
+		// Serialize one sample's corresponding local transforms without duplicating phase/frame metadata.
+		static json::Array WritePoses(std::vector<StrikePose> const& poses)
+		{
+			// Rotation vectors preserve the source-file convention; interpolation converts them to unit quaternions.
+			auto list = json::Array{};
+			for (auto const& pose : poses)
+			{
+				// Keep every transform in shared-key order.
+				list.push_back(json::Object{
+					{"x", pose.pos.x}, {"y", pose.pos.y}, {"z", pose.pos.z},
+					{"rx", pose.rot.x}, {"ry", pose.rot.y}, {"rz", pose.rot.z},
 				});
 			}
 			return list;
@@ -272,7 +431,7 @@ namespace pr::animation
 			real("contact", 0.1f, 0.95f, defaults.contact);
 			real("follow", 0.15f, 0.99f, defaults.follow);
 
-			// The keys are a list of poses
+			// The key layout is shared; each sample owns its corresponding transforms.
 			json::Array frames;
 			for (auto name : StrikeFrameNames)
 				frames.push_back(name);
@@ -280,23 +439,27 @@ namespace pr::animation
 			json::Array fields;
 			fields.push_back(json::Object{ { "name", "time" }, { "kind", "float" }, { "min", 0.0f }, { "max", 0.999f }, { "default", 0.0f } });
 			fields.push_back(json::Object{ { "name", "frame" }, { "kind", "enum" }, { "items", std::move(frames) }, { "default", "body" } });
-			for (auto name : { "x", "y", "z" })
-				fields.push_back(json::Object{ { "name", name }, { "kind", "float" }, { "min", -2.0f }, { "max", 2.0f }, { "default", 0.0f } });
-			for (auto name : { "rx", "ry", "rz" })
-				fields.push_back(json::Object{ { "name", name }, { "kind", "float" }, { "min", -6.3f }, { "max", 6.3f }, { "default", 0.0f } });
 
 			params.push_back(json::Object{ { "name", "keys" }, { "kind", "list" }, { "min_items", 2 }, { "fields", std::move(fields) }, { "default", WriteKeys(defaults.keys) } });
 
-			real("spacing", 0.0f, 1.0f, defaults.spacing);
-			real("lean", 0.0f, 1.0f, defaults.lean);
-			real("windup_lean", 0.0f, 0.6f, defaults.windup_lean);
-			real("twist", 0.0f, 1.0f, defaults.twist);
-			real("side_bend", 0.0f, 0.8f, defaults.side_bend);
-			real("windup_crouch", 0.0f, 0.8f, defaults.windup_crouch);
-			real("crouch", 0.0f, 0.8f, defaults.crouch);
-			real("max_stoop", 0.0f, 1.2f, defaults.max_stoop);
-			real("stagger", 0.0f, 0.4f, defaults.stagger);
-			real("counter_swing", 0.0f, 0.5f, defaults.counter_swing);
+			// Sample positions have no application-specific distance cap; callers define the supported contact domain.
+			auto sample_fields = json::Array{};
+			for (auto axis : { "x", "y", "z" })
+				sample_fields.push_back(json::Object{ {"name", axis}, {"kind", "float"}, {"min", -std::numeric_limits<float>::max()}, {"max", std::numeric_limits<float>::max()}, {"default", 0.0f} });
+			for (auto const& field : StrikeMotionFields)
+				sample_fields.push_back(json::Object{ {"name", field.name}, {"kind", "float"}, {"min", field.minimum}, {"max", field.maximum}, {"default", StrikeMotion{}.*field.member} });
+			auto pose_fields = json::Array{};
+			for (auto name : {"x", "y", "z", "rx", "ry", "rz"})
+			{
+				// Key transforms are edited as objects, with no guessed application-specific coordinate limits.
+				pose_fields.push_back(json::Object{ {"name", name}, {"kind", "float"}, {"min", -std::numeric_limits<float>::max()}, {"max", std::numeric_limits<float>::max()}, {"default", 0.0f} });
+			}
+			sample_fields.push_back(json::Object{ {"name", "poses"}, {"kind", "list"}, {"min_items", 2}, {"fields", std::move(pose_fields)}, {"default", WritePoses(defaults.samples.front().poses)} });
+			auto sample_default = json::Object{ {"x", 0.0f}, {"y", 0.0f}, {"z", 0.0f} };
+			for (auto const& field : StrikeMotionFields)
+				sample_default[field.name] = StrikeMotion{}.*field.member;
+			sample_default["poses"] = WritePoses(defaults.samples.front().poses);
+			params.push_back(json::Object{ {"name", "samples"}, {"kind", "list"}, {"min_items", 1}, {"fields", std::move(sample_fields)}, {"default", json::Array{std::move(sample_default)}} });
 			return json::Object{ { "root_mode", rig_json::EnumName(ERootMode::Planted, RootModeNames) }, { "params", std::move(params) } };
 		}
 
@@ -338,11 +501,18 @@ namespace pr::animation
 			return chains;
 		}
 
-		// The foot opposite the striking hand stands forward (-Y) and the other foot back. A two-hand strike keeps the stance square.
-		v4 StanceShift(Rig const& rig, int chain, float leg_reach) const override
+		// Each foot of a one-hand strike has its own forward offset. A two-hand strike keeps the stance square.
+		v4 StanceShift(Rig const& rig, int chain, float leg_reach, std::optional<v4> contact) const override
 		{
-			// The product of the side signs is -1 for the opposite foot
-			return v4(0, SideSign(rig.chains[chain].side) * HandSign() * m_swing.stagger * leg_reach, 0, 0);
+			// A centred leg or a two-hand strike has no striking/opposite side.
+			auto side = SideSign(rig.chains[chain].side) * HandSign();
+			if (side == 0)
+				return v4::Zero();
+
+			// Forward is model -Y; independent values leave the other foot's intended contact unchanged.
+			auto motion = Motion(contact);
+			auto offset = side > 0 ? motion.striking_foot_offset : motion.opposite_foot_offset;
+			return v4(0, -offset * leg_reach, 0, 0);
 		}
 
 		// The phases and keys must be in order and the striking arms must exist
@@ -354,10 +524,17 @@ namespace pr::animation
 				errors.push_back(std::format("{} needs a duration greater than zero", context));
 			if (!(0 < s.windup && s.windup < s.contact && s.contact < s.follow && s.follow < 1))
 				errors.push_back(std::format("{} needs 0 < windup < contact < follow < 1", context));
-			if (!(s.max_stoop >= 0))
-				errors.push_back(std::format("{} needs a max_stoop of zero or more", context));
-			if (!(s.counter_swing >= 0))
-				errors.push_back(std::format("{} needs a counter_swing of zero or more", context));
+			for (auto const& sample : s.samples)
+			{
+				// Typed callers follow the same body-control contract as file input.
+				for (auto const& field : StrikeMotionFields)
+				{
+					// Invalid numeric values cannot participate in interpolation.
+					auto value = sample.motion.*field.member;
+					if (!IsFinite(value) || value < field.minimum || value > field.maximum)
+						errors.push_back(std::format("{} sample '{}' is outside its editor range", context, field.name));
+				}
+			}
 
 			// The keys must be in time order within one cycle, with the contact pose measured from the target
 			if (s.keys.size() < 2)
@@ -390,6 +567,16 @@ namespace pr::animation
 		{
 			// One member per parameter
 			auto const& s = m_swing;
+			auto samples = json::Array{};
+			for (auto const& sample : s.samples)
+			{
+				// Each model-space point stores one complete body-control vector.
+				auto object = json::Object{ {"x", sample.position.x}, {"y", sample.position.y}, {"z", sample.position.z} };
+				for (auto const& field : StrikeMotionFields)
+					object[field.name] = sample.motion.*field.member;
+				object["poses"] = WritePoses(sample.poses);
+				samples.push_back(std::move(object));
+			}
 			return json::Object{
 				{ "hands", rig_json::EnumName(s.hands, StrikeHandsNames) },
 				{ "duration", s.duration },
@@ -397,23 +584,28 @@ namespace pr::animation
 				{ "contact", s.contact },
 				{ "follow", s.follow },
 				{ "keys", WriteKeys(s.keys) },
-				{ "spacing", s.spacing },
-				{ "lean", s.lean },
-				{ "windup_lean", s.windup_lean },
-				{ "twist", s.twist },
-				{ "side_bend", s.side_bend },
-				{ "windup_crouch", s.windup_crouch },
-				{ "crouch", s.crouch },
-				{ "max_stoop", s.max_stoop },
-				{ "stagger", s.stagger },
-				{ "counter_swing", s.counter_swing },
+				{ "samples", std::move(samples) },
 			};
 		}
 
-		// Pose the body 'time' seconds into the cycle. The blow is planned at contact first: where the strike frame is, and how far the torso stoops
+		// Pose the body 'time' seconds into the cycle. The blow is planned at contact first: the strike frame and authored torso pose
 		// for the arms to reach the contact pose. The torso blends between its wind-up and contact drives, and each striking hand reaches for the
 		// tool head's pose on the keyed path.
 		void Evaluate(float time, ActivityInput const& input, ActivityOutput const& output) const override
+		{
+			// Runtime playback and authoring share the same target calculation.
+			EvaluateFrames(time, input, output);
+		}
+
+		// The model-space frames used to interpret this strike's authored keys.
+		struct KeyFrames
+		{
+			xform body;
+			xform strike;
+		};
+
+		// Evaluate the strike and return its key frames, so an authoring tool can capture poses in the same spaces as playback.
+		KeyFrames EvaluateFrames(float time, ActivityInput const& input, ActivityOutput const& output) const
 		{
 			// Find the phase, and plan the blow
 			auto u = Clamp(time / m_swing.duration, 0.0f, 1.0f);
@@ -444,7 +636,7 @@ namespace pr::animation
 			for (auto const& hand : plan.hands)
 			{
 				// The wrist is placed so that the held tool's head (or the fist) has the path's pose
-				auto head = SamplePath(hand, body, plan.strike, plan.reach, u);
+				auto head = SamplePath(hand, body, plan.strike, plan.reach, plan.motion.spacing, plan.poses, u);
 				auto& target = output.targets[hand.limb->chain];
 				target.frame = head * Invert(ToolHead(*hand.limb, hand.tool));
 				target.frame.rot = Normalise(target.frame.rot);
@@ -466,20 +658,21 @@ namespace pr::animation
 				auto free_carry = chest * Invert(chest_goal);
 				auto& target = output.targets[free];
 				auto back = Rotate(free_carry.rot, v4::YAxis());
-				auto travel = (phase.contact_weight - phase.windup_weight) * m_swing.counter_swing * WristReach(input.rig, free);
+				auto travel = (phase.contact_weight - phase.windup_weight) * plan.motion.counter_swing * WristReach(input.rig, free);
 				target.frame = free_carry * target.frame;
 				target.frame.pos += back * travel;
 				target.pole = Rotate(free_carry.rot, target.pole);
 			}
+			return KeyFrames{ .body = body, .strike = plan.strike };
 		}
 
 		// The model-space pose of the tool head of the hand on 'side' for 'key', given the body and strike frames, and the arm's reach (which sets
 		// the spacing of two fists). Keys of a right-hand strike are mirrored.
-		xform KeyPose(StrikeKey const& key, ESide side, xform const& body, xform const& strike, float reach) const
+		xform KeyPose(StrikeKey const& key, StrikePose const& pose, ESide side, xform const& body, xform const& strike, float reach, float spacing) const
 		{
 			// Mirror the key for a right-hand strike: negate X, and the rotation's components about the other axes
-			auto pos = key.pos;
-			auto rot = key.rot;
+			auto pos = pose.pos;
+			auto rot = pose.rot;
 			if (m_swing.hands == EStrikeHands::Right)
 			{
 				pos.x = -pos.x;
@@ -489,7 +682,7 @@ namespace pr::animation
 
 			// Spread two fists across the frame
 			if (m_swing.hands == EStrikeHands::Both)
-				pos.x += SideSign(side) * 0.5f * m_swing.spacing * reach;
+				pos.x += SideSign(side) * 0.5f * spacing * reach;
 
 			// Measure the pose in its frame
 			auto local = xform(pos, RotationVector(rot));
@@ -517,13 +710,13 @@ namespace pr::animation
 			ESide side_id;              // The arm's side
 			float side;                 // The arm's side sign (see 'SideSign')
 			std::optional<Tool> tool;   // The tool that the hand holds, if any
-			v4 shoulder;                // The arm's root joint at contact
-			v4 wrist;                   // The end bone's origin at contact
 		};
 
 		// The blow at contact: the torso's drives, the strike frame, and each striking hand
 		struct BlowPlan
 		{
+			StrikeMotion motion;
+			std::vector<StrikePose> poses;
 			TorsoDrive windup;
 			TorsoDrive contact;
 			xform strike;                // The strike frame (see the top of this file)
@@ -532,7 +725,29 @@ namespace pr::animation
 		};
 
 		StrikeSwing m_swing;
+		BlendSpace m_blend_space;
 		ActivityTimeline m_timeline;
+
+		// Extract the interpolation sites once, when an activity is constructed.
+		static std::vector<v4> SamplePositions(StrikeSwing const& swing)
+		{
+			// Geometry validation belongs to BlendSpace's construction boundary.
+			auto positions = std::vector<v4>{};
+			for (auto const& sample : swing.samples)
+			{
+				// Reject malformed trajectories at the construction boundary, before evaluation indexes corresponding keys.
+				if (sample.poses.size() != swing.keys.size())
+					throw std::invalid_argument("Each strike sample needs one pose per shared key");
+				for (auto const& pose : sample.poses)
+				{
+					// Non-finite source transforms cannot define a valid path or rotation.
+					if (!IsFinite(pose.pos) || !IsFinite(pose.rot))
+						throw std::invalid_argument("Strike sample poses must be finite");
+				}
+				positions.push_back(sample.position);
+			}
+			return positions;
+		}
 
 		// The sides of the striking arms
 		std::vector<ESide> HandSides() const
@@ -620,15 +835,15 @@ namespace pr::animation
 
 		// The tool head's pose for 'hand' at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
 		// them on a smooth looping curve, with each key's speed set by its neighbours, and turns between them at an even rate.
-		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float u) const
+		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float spacing, std::span<StrikePose const> source, float u) const
 		{
 			// The key poses in model space
 			auto const& keys = m_swing.keys;
 			auto n = static_cast<int>(keys.size());
 			std::vector<xform> poses;
 			poses.reserve(n);
-			for (auto const& key : keys)
-				poses.push_back(KeyPose(key, hand.side_id, body, strike, reach));
+			for (int i = 0; i != n; ++i)
+				poses.push_back(KeyPose(keys[i], source[i], hand.side_id, body, strike, reach, spacing));
 
 			// Unroll the loop so that key 'j' of any cycle has a time and pose. Cycles before and after this one are a whole cycle earlier or later.
 			auto index = [n](int j)
@@ -680,13 +895,15 @@ namespace pr::animation
 			return xform(pos.w1(), Normalise(rot));
 		}
 
-		// The torso drives at the top of the wind-up and at contact, with 'stoop' extra forward lean at contact
-		BlowPlan Drives(ActivityInput const& input, float stoop) const
+		// The authored torso drives at the top of the wind-up and at contact.
+		BlowPlan Drives(ActivityInput const& input, StrikeMotion const& motion) const
 		{
-			// The hips drop in proportion to the spine's length. The sideways bend is towards the striking side (-X for the right hand).
+			// The hips drop in proportion to the spine's length. Positive sideways bend is towards the striking side (-X for the right hand).
 			auto plan = BlowPlan{
-				.windup = TorsoDrive{ .yaw = 0.5f * HandSign() * m_swing.twist, .lean = -m_swing.windup_lean },
-				.contact = TorsoDrive{ .yaw = -HandSign() * m_swing.twist, .lean = m_swing.lean + stoop, .tilt = HandSign() * m_swing.side_bend },
+				.motion = motion,
+				.poses = {},
+				.windup = TorsoDrive{ .yaw = 0.5f * HandSign() * motion.twist, .lean = motion.windup_lean, .tilt = HandSign() * motion.windup_side_bend },
+				.contact = TorsoDrive{ .yaw = -HandSign() * motion.twist, .lean = motion.lean, .tilt = HandSign() * motion.side_bend },
 				.strike = xform::Identity(),
 				.reach = 0.0f,
 				.hands = {},
@@ -696,8 +913,8 @@ namespace pr::animation
 				// The chest swings about the hips
 				auto const& guide = input.guide[input.spine];
 				auto spine = Length(guide.frame.pos - guide.base.pos);
-				plan.windup.hips = v4(0, 0, -m_swing.windup_crouch * spine, 0);
-				plan.contact.hips = v4(0, 0, -m_swing.crouch * spine, 0);
+				plan.windup.hips = v4(0, 0, -motion.windup_crouch * spine, 0);
+				plan.contact.hips = v4(0, 0, -motion.crouch * spine, 0);
 				DriveChest(plan.windup, guide.base.pos, guide.frame.pos);
 				DriveChest(plan.contact, guide.base.pos, guide.frame.pos);
 			}
@@ -719,6 +936,8 @@ namespace pr::animation
 		// Plan the blow at contact (see 'BlowPlan')
 		BlowPlan PlanBlow(ActivityInput const& input) const
 		{
+			// Only the parameter lookup clamps to coverage; the requested strike retains its actual position and normal.
+			auto motion = Motion(input.targets.strike ? std::optional(input.world_to_model * input.targets.strike->point) : std::nullopt);
 			// Find the striking arms among the limbs. Arms that do not walk in any family are not limbs, and do not strike.
 			struct Arm
 			{
@@ -734,11 +953,11 @@ namespace pr::animation
 					arms.push_back(Arm{ .limb = &*limb, .side = side });
 			}
 			if (arms.empty())
-				return Drives(input, 0);
+				return Drives(input, motion);
 
-			// Choose the contact point from the shoulders before any stoop. The tool head lands on the target's surface, on the side facing the
-			// shoulders, at the height of the target's centre.
-			auto chest = ContactChest(input, Drives(input, 0));
+			// The authored contact shoulders determine the default contact and the reach used by the authored path.
+			auto plan = Drives(input, motion);
+			auto chest = ContactChest(input, plan);
 			auto centre = v4::Zero();
 			auto reach = 0.0f;
 			for (auto const& arm : arms)
@@ -755,76 +974,34 @@ namespace pr::animation
 			auto ahead = v4(0, -DefaultAhead, -DefaultDrop, 0);
 			auto tool_length = tool ? Length(tool->head.pos.w0()) : 0.0f;
 			auto point = centre + Normalise(ahead) * (Length(ahead) * reach + tool_length);
-			auto radius = 0.0f;
+			auto toward = v4(centre.x - point.x, centre.y - point.y, 0, 0);
+			auto normal = LengthSq(toward) > 1e-8f ? Normalise(toward) : v4::YAxis();
 			if (input.targets.strike)
 			{
-				// Measure the target in model space
+				// A supplied contact is already on the surface; translation never changes its normal.
 				point = input.world_to_model * input.targets.strike->point;
-				radius = input.targets.strike->radius;
+				normal = input.world_to_model * input.targets.strike->normal;
 			}
 
-			// The strike frame faces the body from the target's surface, upright
-			auto toward = v4(centre.x - point.x, centre.y - point.y, 0, 0);
-			toward = LengthSq(toward) > 1e-8f ? Normalise(toward) : v4::YAxis();
-			auto across = Cross(toward, v4::ZAxis());
-			auto strike = xform((point + toward * radius).w1(), quat(m3x3(across, toward, v4::ZAxis())));
+			// +Y is the outward normal. Keep +Z as upright as the surface allows; a horizontal surface uses model +X as its tangent.
+			auto across = Cross(normal, v4::ZAxis());
+			across = Normalise(LengthSq(across) > 1e-8f ? across : v4::XAxis() - normal * normal.x);
+			auto strike = xform(point.w1(), quat(m3x3(across, normal, Cross(across, normal))));
 
-			// The contact key places each wrist relative to the strike frame, which does not move with the body
-			auto const& contact_key = *std::ranges::find_if(m_swing.keys, [&](StrikeKey const& key) { return key.frame == EStrikeFrame::Strike && std::abs(key.time - m_swing.contact) < ContactKeyTolerance; });
-			auto plan_hands = [&](float stoop)
+			// Keys retain the target's strike frame; arm reach never overrides the authored body controls.
+			plan.poses = Poses(input.targets.strike ? std::optional(input.world_to_model * input.targets.strike->point) : std::nullopt);
+			plan.strike = strike;
+			plan.reach = reach;
+			for (auto const& arm : arms)
 			{
-				// The shoulders move with the stooping chest
-				auto plan = Drives(input, stoop);
-				auto stooped = ContactChest(input, plan);
-				plan.strike = strike;
-				plan.reach = reach;
-				for (auto const& arm : arms)
-				{
-					auto head = KeyPose(contact_key, arm.side, xform::Identity(), strike, reach);
-					auto wrist = (head * Invert(ToolHead(*arm.limb, tool))).pos;
-					plan.hands.push_back(HandPlan{
-						.limb = arm.limb,
-						.side_id = arm.side,
-						.side = SideSign(arm.side),
-						.tool = tool,
-						.shoulder = LimbRoot(input, arm.limb->chain, stooped),
-						.wrist = wrist,
-					});
-				}
-				return plan;
-			};
-			auto reachable = [&](BlowPlan const& plan)
-			{
-				// Every wrist is within its arm's reach
-				for (auto const& hand : plan.hands)
-				{
-					if (Length(hand.wrist - hand.shoulder) > MaxExtension * WristReach(input.rig, hand.limb->chain))
-						return false;
-				}
-				return true;
-			};
-
-			// Stoop no more than needed. Leaning further forward brings the shoulders closer to a target that is low or ahead.
-			auto plan = plan_hands(0);
-			if (reachable(plan) || m_swing.max_stoop <= 0)
-				return plan;
-
-			auto most = plan_hands(m_swing.max_stoop);
-			if (!reachable(most))
-				return most;
-
-			auto lo = 0.0f;
-			auto hi = m_swing.max_stoop;
-			for (int i = 0; i != StoopSearchSteps; ++i)
-			{
-				// Keep 'hi' reachable
-				auto mid = 0.5f * (lo + hi);
-				if (reachable(plan_hands(mid)))
-					hi = mid;
-				else
-					lo = mid;
+				plan.hands.push_back(HandPlan{
+					.limb = arm.limb,
+					.side_id = arm.side,
+					.side = SideSign(arm.side),
+					.tool = tool,
+				});
 			}
-			return plan_hands(hi);
+			return plan;
 		}
 
 		// The length of the arm 'chain' from its root joint to its wrist: every bone except the end bone

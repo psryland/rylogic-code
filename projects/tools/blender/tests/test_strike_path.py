@@ -15,7 +15,7 @@ _SPEC.loader.exec_module(strike_path)
 # A shoulder and a target ahead of it and lower down, used by most tests
 _SHOULDER = (0.2, 0.0, 1.4)
 _BODY = strike_path.BodyFrame(_SHOULDER)
-_STRIKE = strike_path.StrikeFrame((0.2, -0.8, 0.3), 0.1, _SHOULDER, 0.6, 0.5)
+_STRIKE = strike_path.StrikeFrame((0.2, -0.7, 0.3), (0, 1, 0), _SHOULDER, 0.6, 0.5)
 
 
 def _Close(a, b, tolerance=1e-6) -> bool:
@@ -30,11 +30,11 @@ def _SameRotation(a, b) -> bool:
 
 @pytest.mark.parametrize("hands", ["left", "right", "both"])
 @pytest.mark.parametrize("frame", ["body", "strike"])
-def test_capture_inverts_key_pose(hands, frame):
-	"""Capturing the pose that a key gives returns the key, in either frame and for either hand."""
+def test_key_from_pose_inverts_key_pose(hands, frame):
+	"""Converting a world pose to a local key preserves either frame and either hand."""
 	key = strike_path.Key(time=0.4, frame=frame, pos=(0.1, -0.3, 0.2), rot=(0.5, -0.2, 0.3))
 	pose = strike_path.KeyPose(key, hands, _BODY, _STRIKE)
-	captured = strike_path.CaptureKey(key.time, frame, pose, hands, _BODY, _STRIKE)
+	captured = strike_path.KeyFromPose(key.time, frame, pose, hands, _BODY, _STRIKE)
 	assert captured.frame == frame and captured.time == key.time
 	assert _Close(captured.pos, key.pos) and _Close(captured.rot, key.rot)
 
@@ -48,8 +48,8 @@ def test_right_hand_mirrors_left():
 	assert strike_path.Mirror(*strike_path.Mirror(key.pos, key.rot)) == (key.pos, key.rot)
 
 
-def test_strike_frame_faces_the_shoulder():
-	"""The strike frame's origin is on the side of the target nearest the shoulder, at the target's height, with +Y towards the shoulder and +Z up."""
+def test_strike_frame_uses_explicit_surface_contact():
+	"""Animation uses the supplied contact unchanged, with +Y along the supplied outward normal."""
 	origin, rotation = _STRIKE
 	assert _Close(origin, (0.2, -0.7, 0.3))
 	assert _Close(strike_path.Rotate(rotation, (0, 1, 0)), (0, 1, 0))
@@ -59,17 +59,21 @@ def test_strike_frame_faces_the_shoulder():
 def test_strike_frame_without_a_target():
 	"""Without a target the head lands ahead of and below the shoulder, beyond the wrist by the tool's length."""
 	reach, tool = 0.6, 0.5
-	origin, _ = strike_path.StrikeFrame(None, 0.0, _SHOULDER, reach, tool)
+	origin, _ = strike_path.StrikeFrame(None, None, _SHOULDER, reach, tool)
 	ahead = math.hypot(strike_path.DEFAULT_AHEAD, strike_path.DEFAULT_DROP)
 	assert math.dist(origin, _SHOULDER) == pytest.approx(ahead * reach + tool)
 	assert origin[0] == pytest.approx(_SHOULDER[0]) and origin[1] < _SHOULDER[1] and origin[2] < _SHOULDER[2]
 
 
-def test_strike_frame_below_the_shoulder_uses_the_runtime_cutoff():
-	"""A target less than 1e-4 m sideways from below the shoulder falls back to +Y, as 'Strikes::PlanBlow' does."""
-	origin, rotation = strike_path.StrikeFrame((_SHOULDER[0] + 1e-5, _SHOULDER[1], 0.3), 0.1, _SHOULDER, 0.6, 0.5)
-	assert _Close(origin, (_SHOULDER[0] + 1e-5, _SHOULDER[1] + 0.1, 0.3))
-	assert _Close(strike_path.Rotate(rotation, (0, 1, 0)), (0, 1, 0))
+@pytest.mark.parametrize("normal", [(0, 0, 1), (0, 0, -1), (0, 0.6, 0.8), (-1, 0, 0), (0.00005, 0, math.sqrt(1 - 0.00005 ** 2))])
+def test_strike_frame_supports_vertical_and_sloped_normals(normal):
+	"""The same contact can face upward, downward or sideways without a degenerate frame."""
+	# All three axes remain perpendicular unit directions, including at the upright-frame pole.
+	point = (0.2, -0.4, 0.3)
+	origin, rotation = strike_path.StrikeFrame(point, normal, _SHOULDER, 0.6, 0.5)
+	assert _Close(origin, point)
+	assert _Close(strike_path.Rotate(rotation, (0, 1, 0)), normal)
+	assert sum(component * component for component in rotation) == pytest.approx(1)
 
 
 def test_path_passes_through_the_keys():
@@ -113,19 +117,3 @@ def test_validate_keys_needs_a_strike_key_at_contact():
 	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.6, "body")), 0.6)
 	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.61, "strike")), 0.6)
 	assert strike_path.KeyOrderErrors(_Keys((0.0, "body"), (0.61, "strike"))) == []
-
-
-def test_insert_key_replaces_the_nearest_key_at_its_time():
-	"""Capturing near a key replaces only the nearest one, and keeps its time, so the contact key stays at the contact time."""
-	keys = _Keys((0.0, "body"), (0.598, "body"), (0.6, "strike"), (0.8, "body"))
-	captured = strike_path.Key(time=0.6015, frame="strike", pos=(1.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0))
-	result = strike_path.InsertKey(keys, captured, 0.005)
-	assert [k.time for k in result] == [0.0, 0.598, 0.6, 0.8]
-	assert result[2] is captured and result[1].frame == "body"
-	assert strike_path.ValidateKeys(result, 0.6) == []
-
-
-def test_insert_key_adds_a_key_away_from_others():
-	"""A capture away from every key adds a key in time order."""
-	result = strike_path.InsertKey(_Keys((0.0, "body"), (0.6, "strike")), strike_path.Key(time=0.3, frame="body", pos=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)), 0.005)
-	assert [k.time for k in result] == [0.0, 0.3, 0.6]

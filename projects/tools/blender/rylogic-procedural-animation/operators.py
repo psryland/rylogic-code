@@ -7,14 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import bpy
-from bpy.props import EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from bpy.types import Operator
 from bpy_extras import view3d_utils
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Vector
 from mathutils.interpolate import poly_3d_calc
 
-from . import activity_types, gait_desc, gait_template, limits, props, ragdoll, rig_desc, strike_tool, validate
+from . import activity_types, gait_desc, gait_template, limits, props, ragdoll, rig_desc, strike_path, strike_tool, validate
 
 # The result of the most recent validation, shown in the Rig panel
 LAST_REPORT: list[str] = []
@@ -27,7 +27,10 @@ def ActiveArmature(context: bpy.types.Context) -> bpy.types.Object | None:
 
 
 def WriteRig(armature_obj: bpy.types.Object, path: Path) -> None:
-	"""Build, check and write the '.rig' description of 'armature_obj'. Raises ValueError listing every problem if the description is invalid."""
+	"""Stop any preview, then build, check and write the authored '.rig'. Raises ValueError listing every problem if the description is invalid."""
+	# Attachments must be measured from the authored pose, not from temporary native playback.
+	from . import strike_preview
+	strike_preview.Stop()
 	desc = rig_desc.BuildRigDesc(armature_obj)
 	errors = validate.ValidateRigDesc(desc)
 	if errors:
@@ -37,7 +40,11 @@ def WriteRig(armature_obj: bpy.types.Object, path: Path) -> None:
 
 
 def WriteGait(armature_obj: bpy.types.Object, path: Path, context: bpy.types.Context | None = None) -> None:
-	"""Measure, check and write the '.gait' description of the armature's movement cycles. Raises ValueError listing every problem if it is invalid."""
+	"""Stop any preview, then measure, check and write the authored '.gait'. Raises ValueError listing every problem if it is invalid."""
+	# Cycle measurement needs the original action, drivers, constraints and connected-bone flags.
+	from . import strike_markers, strike_preview
+	strike_preview.Stop()
+	strike_markers.Migrate()
 	desc = gait_desc.BuildGaitDesc(armature_obj, context or bpy.context)
 	errors = gait_desc.ValidateGaitDesc(desc)
 	if errors:
@@ -69,6 +76,8 @@ class RYLOGIC_OT_rig_validate(_ArmatureOperator):
 	def execute(self, context):
 		# Report each problem, or that the rig is valid
 		try:
+			from . import strike_preview
+			strike_preview.Stop()
 			errors = validate.ValidateRigDesc(rig_desc.BuildRigDesc(ActiveArmature(context)))
 		except ValueError as error:
 			errors = [str(error)]
@@ -88,6 +97,10 @@ class RYLOGIC_OT_rig_validate_native(_ArmatureOperator):
 	bl_label = "Validate (native)"
 
 	def execute(self, context):
+		# Native validation must export the original rig rather than a transient preview pose.
+		from . import strike_preview
+		strike_preview.Stop()
+
 		# The p3d tool is configured in the add-on preferences
 		p3d_path = Path(context.preferences.addons[__package__].preferences.p3d_path)
 		if not p3d_path.is_file():
@@ -189,6 +202,87 @@ class RYLOGIC_OT_rig_derive_limits(_ArmatureOperator):
 		changed, poses, unmatched = limits.DeriveLimits(armature_obj, rig.rom_action, rig.rom_padding, rig.rom_mirror)
 		_ReportUnmatched(self, unmatched)
 		self.report({"INFO"}, f"Derived limits for {changed} bones from {poses} poses")
+		return {"FINISHED"}
+
+
+class _NativePreviewOperator(_ArmatureOperator):
+	"""An operator requiring the active armature's running native preview."""
+
+	@classmethod
+	def poll(cls, context):
+		"""Allow native controls only for the preview's owning armature."""
+		from . import strike_preview
+		session = strike_preview.SESSION
+		return session is not None and session.armature == ActiveArmature(context)
+
+
+class RYLOGIC_OT_rig_toggle_preview_limits(_NativePreviewOperator):
+	"""Temporarily ignore native preview limits without changing authored ranges or hiding limit diagnostics"""
+
+	bl_idname = "rylogic_rig.toggle_preview_limits"
+	bl_label = "Ignore Joint Limits"
+
+	def execute(self, context):
+		# The bypass belongs to this preview session, never to saved rig data.
+		from . import strike_preview
+		strike_preview.SESSION.ignore_limits = not strike_preview.SESSION.ignore_limits
+		strike_preview.Update()
+		return {"FINISHED"}
+
+
+class RYLOGIC_OT_rig_check_loop_limits(_NativePreviewOperator):
+	"""Scan unconstrained native poses over the whole loop at the current target, then show the worst sampled violation"""
+
+	bl_idname = "rylogic_rig.check_loop_limits"
+	bl_label = "Find Worst in Loop"
+
+	def execute(self, context):
+		# A second click cancels incremental work without changing authored data.
+		from . import strike_preview
+		session = strike_preview.SESSION
+		if session.limit_check is not None and session.limit_check.pending:
+			session.limit_check = None
+			return {"FINISHED"}
+		try:
+			session.BeginLoopLimitCheck()
+		except ValueError as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+		return {"FINISHED"}
+
+
+class RYLOGIC_OT_rig_expand_loop_limits(_NativePreviewOperator):
+	"""Expand enabled joint limits using every pose of the completed loop check, without shrinking existing ranges"""
+
+	bl_idname = "rylogic_rig.expand_loop_limits"
+	bl_label = "Expand Limits for Loop"
+	bl_options = {"REGISTER", "UNDO"}
+
+	def execute(self, context):
+		# Stale or incomplete samples must never modify the rig's authored limits.
+		from . import strike_preview
+		try:
+			count = strike_preview.SESSION.ExpandLoopLimits()
+		except ValueError as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+		self.report({"INFO"}, f"Expanded limits for {count} bones using all checked loop poses")
+		return {"FINISHED"}
+
+
+class RYLOGIC_OT_rig_expand_pose_limits(_ArmatureOperator):
+	"""Expand all enabled limits exceeded by the displayed pose, without shrinking ranges or changing unlimited joints"""
+
+	bl_idname = "rylogic_rig.expand_pose_limits"
+	bl_label = "Expand Limits to Current Pose"
+	bl_options = {"REGISTER", "UNDO"}
+
+	def execute(self, context):
+		# Read the evaluated pose, including native preview, without capturing an action or changing playback.
+		armature_obj = ActiveArmature(context)
+		context.view_layer.update()
+		count = limits.ExpandToPose(armature_obj, armature_obj.data.rylogic_rig.rom_padding)
+		self.report({"INFO"}, f"Expanded limits for {count} bones")
 		return {"FINISHED"}
 
 
@@ -451,8 +545,15 @@ def _ActivityParamList(rig: Any, param: str) -> tuple[Any, str] | None:
 	return getattr(activity, f"params_{activity.type}"), param
 
 
-def _AddListItems(group: Any, fields: list[activity_types.EditorField]) -> None:
+def _AddListItems(group: Any, fields: list[activity_types.EditorField], armature_obj: bpy.types.Object) -> None:
 	"""Give each empty list parameter of 'group' its default items, or else its fewest allowed items, so that a new activity is valid without editing."""
+	# Strike layout and sample transforms are initialized together through the object-control owner.
+	if group.bl_rna.identifier == "RYLOGIC_PG_ActivityParams_strike":
+		layout = next(field for field in fields if field.name == "keys")
+		poses = next(item for field in fields if field.name == "samples" for item in field.fields if item.name == "poses")
+		if not group.keys:
+			strike_tool.WriteKeys(armature_obj, group, [strike_path.Key(time=k["time"], frame=k["frame"], pos=tuple(p[name] for name in ("x", "y", "z")), rot=tuple(p[name] for name in ("rx", "ry", "rz"))) for k, p in zip(layout.default_items, poses.default_items, strict=True)])
+		return
 	for f in fields:
 		if f.kind == "list":
 			# The type's default items, then blank items up to the fewest allowed
@@ -570,13 +671,22 @@ class RYLOGIC_OT_rig_item_add(_ArmatureOperator):
 				activity.name = f"activity.{len(rig.activities)}"
 				activity.posture = rig.families[rig.active_family].name if 0 <= rig.active_family < len(rig.families) else ""
 				for name, fields in props.ACTIVITY_FIELDS.items():
-					_AddListItems(getattr(activity, f"params_{name}"), fields)
+					_AddListItems(getattr(activity, f"params_{name}"), fields, ActiveArmature(context))
 				rig.active_activity = len(rig.activities) - 1
 			case "ACTIVITY_LIST":
 				found = _ActivityParamList(rig, self.param)
 				if found is not None:
 					group, param = found
-					getattr(group, param).add()
+					if rig.activities[rig.active_activity].type == "strike" and param == "keys":
+						# Direct keys start on the current path, not as overlapping zero-time blank rows.
+						try:
+							strike_tool.AddKey(context, ActiveArmature(context))
+						except (ValueError, RuntimeError) as error:
+							self.report({"ERROR"}, str(error))
+							return {"CANCELLED"}
+						return {"FINISHED"}
+					else:
+						getattr(group, param).add()
 					setattr(group, f"active_{param}", len(getattr(group, param)) - 1)
 			case "CYCLES":
 				cycle = rig.cycles.add()
@@ -616,6 +726,10 @@ class RYLOGIC_OT_rig_item_remove(_ArmatureOperator):
 					rig.active_family = max(0, min(rig.active_family, len(rig.families) - 1))
 			case "ACTIVITIES":
 				if 0 <= rig.active_activity < len(rig.activities):
+					from . import strike_markers, strike_preview, strike_surface
+					strike_preview.Stop()
+					strike_surface.Remove(rig.activities[rig.active_activity])
+					strike_markers.RemoveActivity(rig.activities[rig.active_activity])
 					rig.activities.remove(rig.active_activity)
 					rig.active_activity = max(0, min(rig.active_activity, len(rig.activities) - 1))
 			case "ACTIVITY_LIST":
@@ -624,6 +738,11 @@ class RYLOGIC_OT_rig_item_remove(_ArmatureOperator):
 					group, param = found
 					items, active = getattr(group, param), getattr(group, f"active_{param}")
 					if 0 <= active < len(items):
+						if rig.activities[rig.active_activity].type == "strike" and param == "keys":
+							from . import strike_markers
+							for sample in group.samples:
+								strike_markers.RemoveKey(sample.poses[active])
+								sample.poses.remove(active)
 						items.remove(active)
 						setattr(group, f"active_{param}", max(0, min(active, len(items) - 1)))
 			case "CYCLES":
@@ -749,14 +868,17 @@ class _StrikeOperator(_ArmatureOperator):
 
 	@classmethod
 	def poll(cls, context):
-		armature_obj = ActiveArmature(context)
+		# Strike controls remain usable while moving a key, target or tool.
+		from . import strike_preview
+		armature_obj = strike_preview.Armature(context)
 		return armature_obj is not None and strike_tool.ActiveStrike(armature_obj) is not None
 
 	def execute(self, context):
-		# Report a failure, such as a missing tool head, instead of raising
+		# Keep authoring errors visible rather than leaving a partially updated panel.
 		try:
-			message = self.Run(context, ActiveArmature(context))
-		except ValueError as error:
+			from . import strike_preview
+			message = self.Run(context, strike_preview.Armature(context))
+		except (ValueError, RuntimeError, OSError) as error:
 			self.report({"ERROR"}, str(error))
 			return {"CANCELLED"}
 
@@ -771,58 +893,254 @@ class _StrikeOperator(_ArmatureOperator):
 		raise NotImplementedError
 
 
-class RYLOGIC_OT_strike_add_head(_StrikeOperator):
-	"""Create an Arrows empty for the head of the tool, on the path at the strike time. -Y is the striking face and +Z runs along the handle"""
+class RYLOGIC_OT_strike_add_key(_StrikeOperator):
+	"""Add a directly editable key on the path at the current time, or select the key already there"""
 
-	bl_idname = "rylogic_rig.strike_add_head"
-	bl_label = "Add Tool Head"
-
-	def Run(self, context, armature_obj):
-		head = strike_tool.AddHead(context, armature_obj)
-		return f"Added tool head '{head.name}'"
-
-
-class RYLOGIC_OT_strike_add_target(_StrikeOperator):
-	"""Create an empty for the centre of what is struck, where a blow without a target lands"""
-
-	bl_idname = "rylogic_rig.strike_add_target"
-	bl_label = "Add Target"
+	bl_idname = "rylogic_rig.strike_add_key"
+	bl_label = "Add Key at Current Time"
 
 	def Run(self, context, armature_obj):
-		target = strike_tool.AddTarget(context, armature_obj)
-		return f"Added target '{target.name}'"
+		# Both sidebar and key-list insertion use the same path sampling and selection rules.
+		index = strike_tool.AddKey(context, armature_obj)
+		return f"Selected strike key {index + 1}"
 
 
-class RYLOGIC_OT_strike_capture_key(_StrikeOperator):
-	"""Capture the tool head's pose as a key at the strike time, measured in the chosen frame. A key at the same time is replaced"""
+class RYLOGIC_OT_strike_remove_sample(_StrikeOperator):
+	"""Remove the selected sample while keeping at least one sample in the blend space"""
 
-	bl_idname = "rylogic_rig.strike_capture_key"
-	bl_label = "Capture Key"
-
-	def Run(self, context, armature_obj):
-		index = strike_tool.CaptureKey(armature_obj)
-		return f"Captured key {index + 1}"
-
-
-class RYLOGIC_OT_strike_go_to_key(_StrikeOperator):
-	"""Set the strike time and frame to the selected key's, and put the tool head at its pose"""
-
-	bl_idname = "rylogic_rig.strike_go_to_key"
-	bl_label = "Go to Key"
+	bl_idname = "rylogic_rig.strike_remove_sample"
+	bl_label = "Remove Sample"
 
 	def Run(self, context, armature_obj):
-		strike_tool.GoToKey(armature_obj)
+		# Selection restores the surviving neighbour through the same list callback as an ordinary click.
+		from . import strike_blend
+		strike_blend.Remove(strike_tool.ActiveStrike(armature_obj))
 		return ""
 
 
-class RYLOGIC_OT_strike_snap_head(_StrikeOperator):
-	"""Put the tool head on the path at the strike time"""
+class RYLOGIC_OT_strike_add_surface(_StrikeOperator):
+	"""Create this activity's curved contact patch and selectable contact arrow"""
 
-	bl_idname = "rylogic_rig.strike_snap_head"
-	bl_label = "Snap Head to Path"
+	bl_idname = "rylogic_rig.strike_add_surface"
+	bl_label = "Create Contact Surface"
 
 	def Run(self, context, armature_obj):
-		strike_tool.SnapHead(armature_obj)
+		# Creation leaves all authored swing keys untouched.
+		from . import strike_surface
+		strike_surface.Create(context, armature_obj)
+		return "Contact created; edit or add meshes in Target Surfaces"
+
+
+class RYLOGIC_OT_strike_pick_contact(Operator):
+	"""Pick the edited sample's saved target, or move only the test target in Test Blend"""
+
+	bl_idname = "rylogic_rig.strike_pick_contact"
+	bl_label = "Pick Target Point"
+	bl_options = {"REGISTER", "UNDO"}
+	new_sample: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+	@classmethod
+	def description(cls, context, properties):
+		# The list's plus button starts the same picker with creation intent, not a second capture operation.
+		return "Pick a new sample point, copying the selected sample's tuning; Esc cancels" if properties.new_sample else "Pick the selected sample's saved target; in Test Blend, move only the test target"
+
+	@classmethod
+	def poll(cls, context):
+		# Picking needs a visible complete surface and Object/Pose Mode so one undo owns the contact edit.
+		from . import strike_preview, strike_surface
+		armature_obj = strike_preview.Armature(context)
+		if armature_obj is None or strike_tool.ActiveStrike(armature_obj) is None or context.mode not in {"OBJECT", "POSE"}:
+			return False
+		surface = strike_surface.Settings(armature_obj)
+		return surface.target is not None and any(obj.visible_get() for obj in strike_surface.Meshes(surface))
+
+	def invoke(self, context, event):
+		# Keep the owner fixed while clicks move from the sidebar or Properties editor into a 3D view.
+		from . import strike_preview, strike_surface
+		armature_obj = strike_preview.Armature(context)
+		try:
+			# Validate contact geometry before aiming; no sample is saved here.
+			strike_surface.Sync(armature_obj)
+		except (ValueError, RuntimeError) as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+		self.m_armature_name = armature_obj.name
+		self.m_activity_index = armature_obj.data.rylogic_rig.active_activity
+		params = strike_tool.ActiveStrike(armature_obj)
+		self.m_sample_pointer = params.samples[params.active_samples].as_pointer() if 0 <= params.active_samples < len(params.samples) else 0
+		self.m_blend_mode = params.blend_mode
+		if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj:
+			# A tour must not move the patch while the user is choosing the contact.
+			strike_preview.SESSION.touring = False
+		context.window.cursor_modal_set("EYEDROPPER")
+		context.workspace.status_text_set("Pick new sample point. Esc / Right-click: cancel" if self.new_sample else "Pick target point. Esc / Right-click: cancel")
+		context.window_manager.modal_handler_add(self)
+		return {"RUNNING_MODAL"}
+
+	def modal(self, context, event):
+		# Until a valid click commits, neither the contact nor the current selection is edited.
+		if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+			self._End(context)
+			return {"CANCELLED"}
+		if event.type != "LEFTMOUSE" or event.value != "PRESS":
+			return {"PASS_THROUGH"}
+
+		# Reject a changed authoring context instead of placing a point on another activity.
+		from . import strike_blend, strike_preview
+		armature_obj = bpy.data.objects.get(self.m_armature_name)
+		if armature_obj is None or armature_obj.data.rylogic_rig.active_activity != self.m_activity_index:
+			self.report({"ERROR"}, "The strike activity changed; start Pick Target Point again")
+			self._End(context)
+			return {"CANCELLED"}
+		params = strike_tool.ActiveStrike(armature_obj)
+		sample_pointer = params.samples[params.active_samples].as_pointer() if params is not None and 0 <= params.active_samples < len(params.samples) else 0
+		if params is None or sample_pointer != self.m_sample_pointer or params.blend_mode != self.m_blend_mode:
+			self.report({"ERROR"}, "The selected sample or mode changed; start picking again")
+			self._End(context)
+			return {"CANCELLED"}
+		ray = _MouseRay(context, event)
+		try:
+			# A miss consumes the selection click and keeps the picker active for another attempt.
+			if ray is None or not strike_blend.Pick(armature_obj, *ray, new_sample=self.new_sample):
+				self.report({"WARNING"}, "Click on the test target surface")
+				return {"RUNNING_MODAL"}
+		except (ValueError, RuntimeError) as error:
+			self.report({"ERROR"}, str(error))
+			self._End(context)
+			return {"CANCELLED"}
+
+		# A chosen point replaces the tour's target, while an ordinary looping swing may continue.
+		preview = strike_preview.SESSION
+		if preview is not None and preview.armature == armature_obj:
+			preview.touring = False
+		self._End(context)
+		return {"FINISHED"}
+
+	def _End(self, context):
+		"""Restore the normal pointer and remove the temporary picking prompt."""
+		# Modal feedback belongs only to the one-shot placement operation.
+		context.window.cursor_modal_restore()
+		context.workspace.status_text_set(None)
+		_RedrawViews(context)
+
+
+class RYLOGIC_OT_strike_play(_StrikeOperator):
+	"""Loop the native swing at its authored duration while allowing live parameter edits"""
+
+	bl_idname = "rylogic_rig.strike_play"
+	bl_label = "Loop Swing"
+	bl_options = {"REGISTER"}
+
+	def Run(self, context, armature_obj):
+		# Playback state belongs to the temporary native session, never the saved source.
+		from . import strike_preview
+		preview = strike_preview.SESSION
+		if preview is None:
+			raise ValueError("Start Native Preview first")
+		preview.playing = not preview.playing
+		preview.clock = strike_preview.time.monotonic()
+		if not preview.playing:
+			preview.touring = False
+		return ""
+
+
+class RYLOGIC_OT_strike_tour(_StrikeOperator):
+	"""Play one complete swing at each sampled surface contact before changing the target"""
+
+	bl_idname = "rylogic_rig.strike_tour"
+	bl_label = "Tour Surface"
+	bl_options = {"REGISTER"}
+
+	def Run(self, context, armature_obj):
+		# A tour changes only editor contact inputs; all positions reuse the same authored swing.
+		from . import strike_preview, strike_surface
+		preview = strike_preview.SESSION
+		if preview is None:
+			raise ValueError("Start Native Preview first")
+		preview.touring = not preview.touring
+		preview.playing = preview.touring
+		preview.clock = strike_preview.time.monotonic()
+		if preview.touring:
+			strike_tool.ActiveStrike(armature_obj).blend_mode = "PREVIEW"
+			preview.tour_index = 0
+			point, _ = next(strike_surface.Samples(armature_obj))
+			strike_surface.Sync(armature_obj, point)
+			armature_obj.data.rylogic_rig.strike.time = 0
+		return ""
+
+
+class RYLOGIC_OT_strike_check_surface(_StrikeOperator):
+	"""Check sampled contacts over complete swings, with cancellable incremental native solves"""
+
+	bl_idname = "rylogic_rig.strike_check_surface"
+	bl_label = "Check Sampled Surface"
+	bl_options = {"REGISTER"}
+
+	def Run(self, context, armature_obj):
+		# A cancelled run never counts as a current completed domain check.
+		from . import strike_preview
+		preview = strike_preview.SESSION
+		if preview is None:
+			raise ValueError("Start Native Preview first")
+		if preview.check_pending:
+			preview.check_pending = []
+			preview.check_current = False
+		else:
+			preview.BeginCheck()
+		return ""
+
+
+class RYLOGIC_OT_strike_show_worst(_StrikeOperator):
+	"""Place the editor at the worst contact and phase of the current sampled check"""
+
+	bl_idname = "rylogic_rig.strike_show_worst"
+	bl_label = "Show Worst Sample"
+
+	def Run(self, context, armature_obj):
+		# Stale diagnostics cannot move the contact to a point from an older surface.
+		from . import strike_preview, strike_surface
+		preview = strike_preview.SESSION
+		if preview is None or not preview.check_current or not preview.check_results or preview.check_signature != preview.SurfaceSignature():
+			raise ValueError("Run a current surface check first")
+		worst = max(preview.check_results, key=lambda result: result["error"])
+		preview.playing = preview.touring = False
+		strike_surface.Sync(armature_obj, Vector(worst["point"]))
+		armature_obj.data.rylogic_rig.strike.time = worst["phase"]
+		return ""
+
+
+class RYLOGIC_OT_strike_link_tool(_StrikeOperator):
+	"""Link a real tool model and its authored handle markers from a Blender library"""
+
+	bl_idname = "rylogic_rig.strike_link_tool"
+	bl_label = "Link Tool"
+
+	def Run(self, context, armature_obj):
+		# Stop before replacing the instance owned by an active preview.
+		from . import strike_preview
+		strike_preview.Stop()
+		strike_preview.LinkTool(context, armature_obj)
+		return "Linked tool; its grip and striking head come from the source markers"
+
+
+class RYLOGIC_OT_strike_preview(_StrikeOperator):
+	"""Start, refresh or stop the native stationary strike preview without baking an action"""
+
+	bl_idname = "rylogic_rig.strike_preview"
+	bl_label = "Native Preview"
+	bl_options = {"REGISTER"}
+
+	stop: BoolProperty(default=False)
+
+	def Run(self, context, armature_obj):
+		# Native preview shares the executable selected for native rig validation.
+		from . import strike_preview
+		if self.stop:
+			# Restore the original pose, action assignment and evaluator states.
+			strike_preview.Stop()
+			return ""
+		preferences = context.preferences.addons[__package__].preferences
+		strike_preview.Start(context, armature_obj, bpy.path.abspath(preferences.p3d_path))
 		return ""
 
 
@@ -831,7 +1149,7 @@ class RYLOGIC_AP_preferences(bpy.types.AddonPreferences):
 
 	bl_idname = __package__
 
-	p3d_path: StringProperty(name="p3d Tool", subtype="FILE_PATH", description="The p3d tool (p3d.exe), used by 'Validate (native)'")
+	p3d_path: StringProperty(name="p3d Tool", subtype="FILE_PATH", description="The p3d tool (p3d.exe), used by native validation and strike preview")
 
 	def draw(self, context):
 		self.layout.prop(self, "p3d_path")
@@ -843,6 +1161,10 @@ CLASSES = (
 	RYLOGIC_OT_rig_export,
 	RYLOGIC_OT_rig_capture_pose,
 	RYLOGIC_OT_rig_derive_limits,
+	RYLOGIC_OT_rig_toggle_preview_limits,
+	RYLOGIC_OT_rig_check_loop_limits,
+	RYLOGIC_OT_rig_expand_loop_limits,
+	RYLOGIC_OT_rig_expand_pose_limits,
 	RYLOGIC_OT_rig_symmetrize_limits,
 	RYLOGIC_OT_rig_check_limits,
 	RYLOGIC_OT_rig_copy_ik_limits,
@@ -854,11 +1176,16 @@ CLASSES = (
 	RYLOGIC_OT_rig_item_remove,
 	RYLOGIC_OT_rig_chain_assign,
 	RYLOGIC_OT_ragdoll_generate,
-	RYLOGIC_OT_strike_add_head,
-	RYLOGIC_OT_strike_add_target,
-	RYLOGIC_OT_strike_capture_key,
-	RYLOGIC_OT_strike_go_to_key,
-	RYLOGIC_OT_strike_snap_head,
+	RYLOGIC_OT_strike_add_key,
+	RYLOGIC_OT_strike_add_surface,
+	RYLOGIC_OT_strike_pick_contact,
+	RYLOGIC_OT_strike_remove_sample,
+	RYLOGIC_OT_strike_play,
+	RYLOGIC_OT_strike_tour,
+	RYLOGIC_OT_strike_check_surface,
+	RYLOGIC_OT_strike_show_worst,
+	RYLOGIC_OT_strike_link_tool,
+	RYLOGIC_OT_strike_preview,
 	RYLOGIC_AP_preferences,
 )
 

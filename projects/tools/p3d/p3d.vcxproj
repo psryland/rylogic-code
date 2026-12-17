@@ -74,6 +74,8 @@
 		<ClCompile Include="src\commands\remove_degenerates.cpp" />
 		<ClInclude Include="src\commands\rig_cook.h" />
 		<ClCompile Include="src\commands\rig_cook.cpp" />
+		<ClInclude Include="src\commands\activity_preview.h" />
+		<ClCompile Include="src\commands\activity_preview.cpp" />
 		<None Include="example_script.ldr" />
 		<ClInclude Include="encoder\encoder.h" />
 	</ItemGroup>

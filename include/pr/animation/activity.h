@@ -52,11 +52,11 @@ namespace pr::animation
 		std::vector<ActivityMark> marks;  // Ordered by time. In a looping activity the marks repeat every 'length' seconds.
 	};
 
-	// A thing to hit: a body whose centre is 'point' (world space, w = 1) and whose surface is 'radius' (>= 0) from that centre
+	// A surface contact: 'point' is in world space (w = 1), and 'normal' is its outward unit normal (w = 0).
 	struct Strike
 	{
 		v4 point = v4::Origin();
-		float radius = 0.0f;
+		v4 normal = v4::YAxis();
 	};
 
 	// A tool held in one hand, such as an axe, described in the frame of its main grip. A hand holds the tool by placing its hold frame on the grip
@@ -123,8 +123,8 @@ namespace pr::animation
 		virtual std::vector<int> Chains(Rig const& rig) const = 0;
 
 		// The model-space offset (w = 0) of the stance contact of the leg chain 'chain' while the activity plays, for legs of mean reach 'leg_reach'.
-		// Only used for Planted activities.
-		virtual v4 StanceShift(Rig const& rig, int chain, float leg_reach) const = 0;
+		// Only used for Planted activities. 'contact' is the model-space strike position, or absent when no strike target is set.
+		virtual v4 StanceShift(Rig const& rig, int chain, float leg_reach, std::optional<v4> contact) const = 0;
 
 		// Add to 'errors' a description of each way in which the activity does not fit 'rig'. Each description starts with 'context'.
 		virtual void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const = 0;

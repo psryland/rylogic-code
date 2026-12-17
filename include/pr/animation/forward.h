@@ -12,6 +12,8 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <map>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>

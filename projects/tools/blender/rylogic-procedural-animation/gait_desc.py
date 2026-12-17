@@ -22,12 +22,12 @@ from typing import Any
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import activity_types, strike_path
+from . import activity_types, strike_path, strike_tool
 from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 17
 
 # The number of harmonics in each bone motion
 HARMONICS = 2
@@ -140,13 +140,39 @@ def BuildGaitDesc(armature_obj: bpy.types.Object, context: bpy.types.Context) ->
 				"cycles": sorted((cycle for cycle, _ in measured), key=lambda c: c["speed"]),
 			})
 
+	# Explicit export preparation upgrades saved shared controls before reading the native per-sample representation.
+	from . import strike_markers
+	for activity in rig.activities:
+		if activity.type == "strike":
+			strike_markers.MigrateActivity(armature_obj, activity)
+
 	# Each activity writes only the parameters of its type, read through the editors generated from the type description
 	activities = [{
 		"name": activity.name, "type": activity.type, "posture": activity.posture,
-		"params": activity_types.ReadParams(ACTIVITY_FIELDS[activity.type], getattr(activity, f"params_{activity.type}")),
+		"params": ActivityParams(activity),
 	} for activity in rig.activities]
 
 	return {"schema_version": SCHEMA_VERSION, "families": out, "activities": activities}
+
+
+def ActivityParams(activity: Any) -> dict[str, Any]:
+	"""Project Blender authoring data into the runtime activity parameters, including object-backed strike poses."""
+	# Runtime schemas remain independent of Blender controls and their parent-frame placement.
+	fields = ACTIVITY_FIELDS[activity.type]
+	group = getattr(activity, f"params_{activity.type}")
+	if activity.type != "strike":
+		return activity_types.ReadParams(fields, group)
+	from . import strike_blend
+	strike_blend.Ensure(activity)
+	params = activity_types.ReadParams([field for field in fields if field.name not in ("keys", "samples")], group)
+	params["keys"] = [{"time": key.time, "frame": key.frame} for key in group.keys]
+	params["samples"] = []
+	for sample in group.samples:
+		# Object transforms are authoritative; export every sample directly rather than temporarily selecting it.
+		value = activity_types.ReadParams(strike_blend.Fields(), sample)
+		value["poses"] = [dict(zip(("x", "y", "z", "rx", "ry", "rz"), (*key.pos, *key.rot))) for key in strike_tool.ReadKeys(group, sample)]
+		params["samples"].append(value)
+	return params
 
 
 def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
@@ -172,8 +198,12 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 		# A strike's keys must be in time order, with a contact key, which the parameter ranges do not check
 		if activity["type"] == "strike":
 			params = activity["params"]
-			keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(k["x"], k["y"], k["z"]), rot=(k["rx"], k["ry"], k["rz"])) for k in params["keys"]]
-			errors.extend(f"{ctx} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
+			for index, sample in enumerate(params["samples"]):
+				if len(sample["poses"]) != len(params["keys"]):
+					errors.append(f"{ctx} sample {index + 1} needs one pose per shared key")
+					continue
+				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"])) for k, p in zip(params["keys"], sample["poses"], strict=True)]
+				errors.extend(f"{ctx} sample {index + 1} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
 
 	for family in desc["families"]:
 		# Families are chosen by name, so names must be unique and not empty

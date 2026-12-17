@@ -569,7 +569,7 @@ namespace pr::animation
 		void SetActivityTargets(int activity, ActivityTargets const& targets)
 		{
 			// Every run of the activity, including one that is fading out, acts on the latest targets
-			pr_assert((!targets.strike || targets.strike->radius >= 0) && "Strike radius must not be negative");
+			pr_assert((!targets.strike || (IsFinite(targets.strike->point) && IsFinite(targets.strike->normal) && FEqlAbsolute(Length(targets.strike->normal), 1.0f, 1e-4f) && targets.strike->normal.w == 0)) && "Strike needs a finite contact and outward unit normal");
 			for (auto& run : m_running)
 			{
 				if (run.activity == activity)
@@ -667,6 +667,7 @@ namespace pr::animation
 		{
 			// Find where each foot would stand beneath the body now. Planting, settling and lifting all compare the feet with these frames.
 			m_up = Rotate(body.model_to_world.rot, v4::ZAxis());
+			UseStance(m_family, Invert(body.model_to_world));
 			FindNeutralFeet(body.model_to_world, ground);
 
 			// Move in the requested family if the ground beneath the feet allows it, otherwise in the first family that it allows. Activities that
@@ -1116,8 +1117,9 @@ namespace pr::animation
 		}
 
 		// Set each limb's stance contact and orientation from the stance of family 'f'. Planted activities that play from family 'f' and are not
-		// stopping shift the contacts of their legs (see 'IActivity::StanceShift').
-		void UseStance(int f)
+		// stopping shift the contacts of their legs (see 'IActivity::StanceShift'). Without a body transform, use the activity's default pose.
+		// Step refreshes intended contacts from the actual target before footfall advancement; planted feet still move only through normal stepping.
+		void UseStance(int f, std::optional<xform> world_to_model = {})
 		{
 			// Contacts stand on the ground, so only their position across the ground plane is kept
 			auto const& model = m_families[f].stance_model;
@@ -1139,7 +1141,7 @@ namespace pr::animation
 				{
 					auto const& activity = *m_gait.activities[run.activity].activity;
 					if (!run.stop && activity.RootMode() == ERootMode::Planted && m_activities[run.activity].posture == f)
-						limb.stance_contact += activity.StanceShift(m_rig, limb.chain, m_leg_reach);
+						limb.stance_contact += activity.StanceShift(m_rig, limb.chain, m_leg_reach, world_to_model && run.targets.strike ? std::optional(*world_to_model * run.targets.strike->point) : std::nullopt);
 				}
 			}
 		}
@@ -2887,6 +2889,120 @@ namespace pr::animation::tests
 		return Grasp{ .frame = xform(point, quat(m3x3(palm, fingers, Cross(palm, fingers)))), .wrap = wrap };
 	}
 
+	// Target-dependent transforms share topology, but never share mutable sample poses.
+	PRUnitTestClass(StrikeSamplePosesTests)
+	{
+		PRUnitTestMethod(InterpolateTransformsAndRotationWrap, Quick)
+		{
+			// Different positions and near-opposite rotation vectors must interpolate through the same physical half-turn.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[0].position = v4(0, 0, 0, 1);
+			swing.samples[1].position = v4(0, 0, 2, 1);
+			swing.samples[0].poses[0] = StrikePose{.pos = v4(0, 1, 2, 1), .rot = v4(0, 0, 3.0f, 0)};
+			swing.samples[1].poses[0] = StrikePose{.pos = v4(2, 3, 4, 1), .rot = v4(0, 0, -3.0f, 0)};
+			auto strike = Strikes(swing);
+			PR_EXPECT(FEqlAbsolute(strike.Poses(v4(0, 0, 0, 1))[0].pos, swing.samples[0].poses[0].pos, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(strike.Poses(v4(0, 0, 2, 1))[0].pos, swing.samples[1].poses[0].pos, 1e-6f));
+			auto middle = strike.Poses(v4(0, 0, 1, 1))[0];
+			PR_EXPECT(FEqlAbsolute(middle.pos, v4(1, 2, 3, 1), 1e-6f));
+			PR_EXPECT(std::abs(std::abs(middle.rot.z) - constants<float>::tau_by_2) < 1e-5f);
+			PR_EXPECT(FEqlAbsolute(strike.Poses(v4(0, 0, 5, 1))[0].pos, swing.samples[1].poses[0].pos, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(strike.Poses(std::nullopt)[0].pos, swing.samples[0].poses[0].pos, 1e-6f));
+		}
+		PRUnitTestMethod(SerializationAndPoseCountValidation, Quick)
+		{
+			// A round trip retains independent samples; incomplete or non-finite transforms fail before evaluation.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[0].motion.lean = -0.4f;
+			swing.samples[1].position.z = 1;
+			swing.samples[1].poses[1].pos.x += 0.4f;
+			swing.samples[1].motion.lean = 0.7f;
+			auto strike = Strikes(swing);
+			auto params = strike.WriteParams();
+			auto restored = Strikes::Read(params, "strike");
+			PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
+			PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 0.5f, 1)).lean, 0.15f, 1e-6f));
+			swing.samples[1].poses.pop_back();
+			PR_THROWS((void)Strikes(swing), std::invalid_argument);
+			swing.samples[1].poses = DefaultStrikePoses();
+			swing.samples[1].poses[0].rot.x = std::numeric_limits<float>::quiet_NaN();
+			PR_THROWS((void)Strikes(swing), std::invalid_argument);
+		}
+		PRUnitTestMethod(SignedTorsoTwist, Quick)
+		{
+			// Both hands accept signed sample twists through construction, serialization and native interpolation.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position.z = 2;
+			for (auto hands : {EStrikeHands::Left, EStrikeHands::Right})
+			{
+				// Include both limits and the existing zero/positive controls.
+				swing.hands = hands;
+				for (auto twist : {-1.0f, -0.4f, 0.0f, 0.4f, 1.0f})
+				{
+					// Opposite sample values must survive the runtime boundary and blend through zero.
+					swing.samples[0].motion.twist = twist;
+					swing.samples[1].motion.twist = -twist;
+					auto strike = Strikes(swing);
+					auto params = strike.WriteParams();
+					auto restored = Strikes::Read(params, "strike");
+					PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
+					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 0, 1)).twist, twist, 1e-6f));
+					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 2, 1)).twist, -twist, 1e-6f));
+					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 1, 1)).twist, 0.0f, 1e-6f));
+				}
+			}
+		}
+		PRUnitTestMethod(IndependentFootOffsets, Quick)
+		{
+			// Each signed control moves only its own foot, scales with leg reach and mirrors with the striking hand.
+			auto rig = TestRig();
+			auto leg = static_cast<int>(std::ranges::find(rig.chains, EChainRole::Leg, &Chain::role) - rig.chains.begin());
+			auto swing = StrikeSwing{};
+			for (auto [hands, striking_side, opposite_side] : { std::tuple{EStrikeHands::Left, ESide::Left, ESide::Right}, std::tuple{EStrikeHands::Right, ESide::Right, ESide::Left} })
+			{
+				// Include a single backward step with the other foot unchanged, and independent forward/backward combinations.
+				swing.hands = hands;
+				for (auto offsets : { v2(0, 0), v2(-0.3f, 0), v2(0, -0.25f), v2(0.2f, -0.1f), v2(-0.15f, 0.35f) })
+				{
+					// Runtime serialization preserves both signed controls without a retired symmetric parameter.
+					swing.samples[0].motion.striking_foot_offset = offsets.x;
+					swing.samples[0].motion.opposite_foot_offset = offsets.y;
+					auto strike = Strikes(swing);
+					auto params = strike.WriteParams();
+					auto restored = Strikes::Read(params, "strike");
+					PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
+					rig.chains[leg].side = striking_side;
+					PR_EXPECT(FEqlAbsolute(restored->StanceShift(rig, leg, 1.7f, {}), v4(0, -offsets.x * 1.7f, 0, 0), 1e-6f));
+					rig.chains[leg].side = opposite_side;
+					PR_EXPECT(FEqlAbsolute(restored->StanceShift(rig, leg, 1.7f, {}), v4(0, -offsets.y * 1.7f, 0, 0), 1e-6f));
+					rig.chains[leg].side = ESide::Centre;
+					PR_EXPECT(FEqlAbsolute(restored->StanceShift(rig, leg, 1.7f, {}), v4::Zero(), 1e-6f));
+				}
+			}
+
+			// A two-hand strike still uses the normal square stance.
+			swing.hands = EStrikeHands::Both;
+			auto both = Strikes(swing);
+			for (auto side : {ESide::Left, ESide::Right})
+			{
+				// Neither foot is assigned a one-hand role.
+				rig.chains[leg].side = side;
+				PR_EXPECT(FEqlAbsolute(both.StanceShift(rig, leg, 1.7f, {}), v4::Zero(), 1e-6f));
+			}
+		}
+		PRUnitTestMethod(EditorDescriptionMatchesNative, Quick)
+		{
+			// The shipped nested editor defaults must match the runtime's complete generated registry.
+			auto file = std::ifstream(repo_path(L"projects/tools/blender/rylogic-procedural-animation/activity_types.json"));
+			PR_EXPECT(file.good());
+			auto text = std::string(std::istreambuf_iterator<char>(file), {});
+			PR_EXPECT(json::Write(json::Read(std::string_view(text))) == ActivityTypesJson());
+		}
+	};
+
 	PRUnitTestClass(LocomotionTests)
 	{
 		PRUnitTestMethod(StandingAtRest, Quick)
@@ -4345,6 +4461,116 @@ namespace pr::animation::tests
 			auto text = std::string(std::istreambuf_iterator<char>(file), {});
 			PR_EXPECT(json::Write(json::Read(std::string_view(text))) == ActivityTypesJson());
 		}
+		PRUnitTestMethod(StrikeBlendGeometry, Quick)
+		{
+			// Include line/plane/volume sets, shared-face insertions and interior sites, not just one initial tetrahedron.
+			auto sets = std::vector<std::vector<v4>>{
+				{v4(0, 0, 0, 1)},
+				{v4(0, 0, 0, 1), v4(1, 0, 0, 1), v4(0.5f, 0, 0, 1), v4(0.50001f, 0, 0, 1)},
+				{v4(0, 0, 0, 1), v4(1, 0, 0, 1), v4(1, 1, 0, 1), v4(0, 1, 0, 1), v4(0.5f, 0.5f, 0, 1), v4(0.5f, 0, 0, 1)},
+			};
+			auto volume = sets.back();
+			for (auto point : sets.back())
+			{
+				// A second parallel surface establishes near/far volume, including coplanar faces.
+				point.z = 1;
+				volume.push_back(point);
+			}
+			volume.push_back(v4(0.5f, 0.5f, 0.5f, 1));
+			sets.push_back(volume);
+			for (int dimension = 0; dimension != 4; ++dimension)
+			{
+				// Reversing insertion order exercises a different seed and shared-face subdivision.
+				auto points = sets[dimension];
+				for (int order = 0; order != 2; ++order)
+				{
+					// Every authored vertex must reproduce its own value, even if it is inside the hull.
+					auto space = BlendSpace(points);
+					for (int i = 0, count = static_cast<int>(points.size()); i != count; ++i)
+					{
+						// Interpolation cardinality is stronger than checking only the reconstructed position.
+						auto weights = space.Evaluate(points[i]);
+						auto own = 0.0f;
+						for (int k = 0; k != 4; ++k)
+						{
+							// A sample may appear in an unused coordinate with zero weight.
+							if (weights.indices[k] == i)
+								own += weights.values[k];
+						}
+						PR_EXPECT(FEqlAbsolute(own, 1.0f, 1e-5f));
+					}
+					for (int x = -2; x != 7; ++x)
+					{
+						// A box has an independently known nearest-boundary point, including edges and corners.
+						for (int y = -2; y != 7; ++y)
+						{
+							// Queries away from a line or plane must project onto that affine span.
+							auto query = v4(0.25f * x, 0.25f * y, 0.4f, 1);
+							auto expected = v4(dimension >= 1 ? Clamp(query.x, 0.0f, 1.0f) : 0, dimension >= 2 ? Clamp(query.y, 0.0f, 1.0f) : 0, dimension == 3 ? query.z : 0, 1);
+							auto weights = space.Evaluate(query);
+							auto linear = 0.0f;
+							for (int k = 0; k != 4; ++k)
+							{
+								// Convexity prevents parameter extrapolation and linear precision checks the barycentric solve.
+								PR_EXPECT(weights.values[k] >= -1e-6f);
+								auto point = points[weights.indices[k]];
+								linear += weights.values[k] * (2 * point.x + 3 * point.y - 4 * point.z);
+							}
+							PR_EXPECT(FEqlAbsolute(weights.point, expected, 1e-5f));
+							PR_EXPECT(FEqlAbsolute(linear, 2 * expected.x + 3 * expected.y - 4 * expected.z, 1e-5f));
+						}
+					}
+					std::reverse(points.begin(), points.end());
+				}
+			}
+			PR_THROWS(BlendSpace(std::vector<v4>{}), std::invalid_argument);
+			PR_THROWS(BlendSpace(std::vector<v4>{v4::Origin(), v4::Origin()}), std::invalid_argument);
+
+			// Geometry must not overflow or disappear merely because valid float positions use different units.
+			for (auto scale : {1e-20f, 1e20f})
+			{
+				// Scale the entire volumetric fixture, including face and interior samples.
+				auto points = volume;
+				for (auto& point : points)
+				{
+					// Preserve the homogeneous point component while changing spatial units.
+					point *= scale;
+					point.w = 1;
+				}
+				auto space = BlendSpace(points);
+				auto result = space.Evaluate(v4(1.3f * scale, -0.25f * scale, 0.4f * scale, 1));
+				PR_EXPECT(Length((result.point - v4(scale, 0, 0.4f * scale, 1)) / scale) < 1e-5f);
+			}
+		}
+		PRUnitTestMethod(StrikeBlendControlsAndStance, Quick)
+		{
+			// One self-contained activity retains shared keys/timing and interpolates its complete body-control vector.
+			auto swing = StrikeSwing{};
+			swing.samples = {
+				StrikeSample{.position = v4(0, 0, 0, 1), .motion = StrikeMotion{.lean = 0.2f, .striking_foot_offset = 0, .opposite_foot_offset = 0}},
+				StrikeSample{.position = v4(0, 0, 1, 1), .motion = StrikeMotion{.lean = 0.6f, .striking_foot_offset = -0.4f, .opposite_foot_offset = 0.2f}},
+			};
+			auto strike = Strikes(swing);
+			PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 0.5f, 1)).lean, 0.4f, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 2, 1)).lean, 0.6f, 1e-6f));
+			auto object = strike.WriteParams();
+			PR_EXPECT(object.find("lean") == nullptr);
+			auto restored = Strikes::Read(object, "blend");
+			PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(object))));
+
+			// Independent foot offsets use the same target blend as the torso, without changing the stepping solver's ownership.
+			auto rig = TestRig();
+			auto leg = static_cast<int>(std::ranges::find(rig.chains, EChainRole::Leg, &Chain::role) - rig.chains.begin());
+			rig.chains[leg].side = ESide::Right;
+			auto low = strike.StanceShift(rig, leg, 1, v4(0, 0, 0, 1));
+			auto mid = strike.StanceShift(rig, leg, 1, v4(0, 0, 0.5f, 1));
+			auto high = strike.StanceShift(rig, leg, 1, v4(0, 0, 1, 1));
+			PR_EXPECT(FEqlAbsolute(Length(low), 0.0f, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(mid, high * 0.5f, 1e-6f));
+			PR_EXPECT(FEqlAbsolute(Length(high), 0.4f, 1e-6f));
+			rig.chains[leg].side = ESide::Left;
+			PR_EXPECT(FEqlAbsolute(strike.StanceShift(rig, leg, 1, v4(0, 0, 0.5f, 1)), v4(0, -0.1f, 0, 0), 1e-6f));
+		}
 		PRUnitTestMethod(PunchesReachStrikeTarget, Quick)
 		{
 			// Punches aimed at a near body stop short of their usual extent, and punches aimed at a far body reach further on average, up to a straight arm
@@ -4363,7 +4589,7 @@ namespace pr::animation::tests
 				auto clock = body;
 				loco.StartActivity(fight, clock.time, 0.5f);
 				if (target)
-					loco.SetActivityTargets(fight, ActivityTargets{ .strike = Strike{ .point = *target, .radius = 0.1f * reach } });
+					loco.SetActivityTargets(fight, ActivityTargets{ .strike = Strike{ .point = *target + v4::YAxis() * (0.1f * reach), .normal = v4::YAxis() } });
 
 				auto lo = std::numeric_limits<float>::max();
 				auto sum = 0.0f;
@@ -4427,6 +4653,60 @@ namespace pr::animation::tests
 			PR_EXPECT(timeline.marks.size() == 1 && timeline.marks[0].name == "contact");
 			PR_EXPECT(FEqlAbsolute(timeline.marks[0].time, swing.contact * swing.duration, 1e-6f));
 		}
+		PRUnitTestMethod(StrikeAuthoredBodyPhases, Quick)
+		{
+			// Wind-up and contact have independent signed leans; target reach must never add a hidden torso drive.
+			auto rig = TestRig();
+			auto loco = Locomotion(rig, TestActivityGait());
+			auto limbs = std::vector<ActivityLimb>{};
+			for (auto const& limb : loco.limbs())
+				limbs.push_back(ActivityLimb{ .chain = limb.chain, .reach = limb.reach, .stance_rot = limb.stance_rot, .sole_up = limb.sole_up, .hold = limb.hold });
+
+			// Evaluate torso goals before IK so arm limits cannot hide an incorrect authored drive.
+			auto spine = static_cast<int>(std::ranges::find(rig.chains, EChainRole::Spine, &Chain::role) - rig.chains.begin());
+			auto guide = PoseTargets(rig, rig.rest_model);
+			auto targets = ActivityTargets{};
+			auto input = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = spine, .world_to_model = xform::Identity(), .targets = targets };
+			for (auto hands : {EStrikeHands::Left, EStrikeHands::Right})
+			{
+				// Mirroring changes sideways lean, but forward/backward uses the same sign for both hands and phases.
+				auto side = hands == EStrikeHands::Left ? 1.0f : -1.0f;
+				for (auto angle : {-0.6f, 0.6f})
+				{
+					// Opposed phase controls make accidental sharing or sign inversion observable.
+					auto swing = StrikeSwing{ .hands = hands, .duration = 1.0f };
+					auto& motion = swing.samples.front().motion;
+					motion.lean = -angle;
+					motion.windup_lean = angle;
+					motion.twist = 0;
+					motion.side_bend = -angle;
+					motion.windup_side_bend = angle;
+					motion.crouch = motion.windup_crouch = 0;
+					auto strike = Strikes(swing);
+					auto params = strike.WriteParams();
+					auto restored = Strikes::Read(params, "strike");
+					PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
+					for (auto point : {v4(0, -0.5f, 1, 1), v4(0, -4, -2, 1)})
+					{
+						// Both reachable and unreachable contacts must leave the requested body pose unchanged.
+						targets.strike = Strike{ .point = point, .normal = v4::YAxis() };
+						for (auto phase : {v2(swing.windup, angle), v2(0.5f * (swing.windup + swing.contact), 0.5f * angle), v2(swing.contact, -angle)})
+						{
+							// The phase midpoint uses the strike's quadratic blend, not key selection or linear time interpolation.
+							auto out = guide;
+							auto curl = std::vector<float>(rig.chains.size());
+							auto wrap = std::vector<float>(rig.chains.size());
+							restored->Evaluate(phase.x, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
+							auto expected_rot = quat(v4::YAxis(), side * phase.y) * quat(v4::XAxis(), phase.y);
+							PR_EXPECT(FEqlAbsolute(Rotate(out[spine].frame.rot, v4::ZAxis()), Rotate(expected_rot * guide[spine].frame.rot, v4::ZAxis()), 1e-5f));
+							auto pelvis = guide[spine].base.pos;
+							auto expected_pos = pelvis + Rotate(expected_rot, guide[spine].frame.pos - pelvis);
+							PR_EXPECT(FEqlAbsolute(out[spine].frame.pos, expected_pos, 1e-5f));
+						}
+					}
+				}
+			}
+		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
 		{
 			// The free hand of a one-hand strike stays with the chest, swinging forward at the top of the wind-up and back at contact. The test rig's
@@ -4442,7 +4722,7 @@ namespace pr::animation::tests
 			auto guide = PoseTargets(rig, rig.rest_model);
 			auto targets = ActivityTargets{};
 			auto input = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = spine, .world_to_model = xform::Identity(), .targets = targets };
-			auto strike = Strikes(StrikeSwing{ .hands = EStrikeHands::Right, .duration = 1.0f, .counter_swing = 0.2f });
+			auto strike = Strikes(StrikeSwing{ .hands = EStrikeHands::Right, .duration = 1.0f, .samples = {StrikeSample{.motion = StrikeMotion{.counter_swing = 0.2f}}} });
 			auto chains = strike.Chains(rig);
 			PR_EXPECT(std::ranges::find(chains, arm) != chains.end());
 
@@ -4486,8 +4766,8 @@ namespace pr::animation::tests
 		}
 		PRUnitTestMethod(StrikesHitTargetAtContact, Quick)
 		{
-			// At the "contact" mark the tool point is on the strike target's surface, facing the body at the height of the target's centre. This holds
-			// for a bare fist and a held tool, and for a near target and a low, distant one that the body must stoop to reach.
+			// At the "contact" mark the tool point is at the explicit surface contact. This holds
+			// for a bare fist and a held tool, and for near and low targets within the authored pose's reach.
 			auto rig = TestRig();
 			auto gait = TestActivityGait();
 			auto chop = ActivityIndex(gait, "chop");
@@ -4517,16 +4797,14 @@ namespace pr::animation::tests
 			};
 			auto on_surface = [&](Strike const& strike, v4 const& tip)
 			{
-				// The tip is at the target's height, at its radius from the centre, on the side towards the shoulder
-				auto out = (tip - strike.point).w0();
-				auto facing = (shoulder - strike.point).w0();
-				out.z = facing.z = 0;
-				return std::abs(tip.z - strike.point.z) < 0.02f && std::abs(Length(out) - strike.radius) < 0.02f && Dot(out, facing) > 0;
+				// Surface selection is complete before animation; the tip must reach that point without another radius offset.
+				return Length(tip - strike.point) < 0.02f;
 			};
 
 			auto axe = Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()) };
-			auto close = Strike{ .point = shoulder + v4(0, -0.55f * arm.reach, -0.45f * arm.reach, 0), .radius = 0.1f };
-			auto distant = Strike{ .point = shoulder + v4(0.1f, -0.85f * arm.reach, -0.6f * arm.reach, 0), .radius = 0.05f };
+			auto close = Strike{ .point = shoulder + v4(0, -0.55f * arm.reach + 0.1f, -0.45f * arm.reach, 0), .normal = v4::YAxis() };
+			auto distant_normal = Normalise(v4(-0.1f, 0.85f * arm.reach, 0, 0));
+			auto distant = Strike{ .point = shoulder + v4(0.1f, -0.85f * arm.reach, -0.6f * arm.reach, 0) + distant_normal * 0.05f, .normal = distant_normal };
 			for (auto const& strike : { close, distant })
 			{
 				// The axe's head lands where the fist does, so the hand holding the axe stays further back
@@ -4629,12 +4907,13 @@ namespace pr::animation::tests
 			auto hand = rig.chains[arm.chain].bones.back();
 			auto shoulder = rig.rest_model[rig.chains[arm.chain].bones.front()].pos;
 			auto axe = Tool{ .head = xform(v4(0, -0.05f, 0.4f, 1), quat::Identity()) };
-			auto target = Strike{ .point = shoulder + v4(0, -0.55f * arm.reach, -0.45f * arm.reach, 0), .radius = 0.1f };
+			auto target = Strike{ .point = shoulder + v4(0, -0.55f * arm.reach + 0.1f, -0.45f * arm.reach, 0), .normal = v4::YAxis() };
 			auto const& swing = dynamic_cast<Strikes const&>(*gait.activities[chop].activity).swing();
 
 			// The model-space tool head at the wind-up key of the third blow, once the activity has faded in and the feet have settled
 			auto top = swing.keys[1];
-			PR_EXPECT(top.frame == EStrikeFrame::Body && top.pos.y > 0 && top.pos.z > 0);
+			auto top_pose = swing.samples.front().poses[1];
+			PR_EXPECT(top.frame == EStrikeFrame::Body && top_pose.pos.y > 0 && top_pose.pos.z > 0);
 			auto loco = Locomotion(rig, gait);
 			auto body = BodyState{ .gravity = v4(0, 0, -9.8f, 0) };
 			loco.StartActivity(chop, 0.0, 0.25f);
@@ -4646,15 +4925,16 @@ namespace pr::animation::tests
 			body.time = when;
 			loco.Step(dt, body, ground);
 			auto head = (loco.pose().model[hand] * ToolHead(limb, axe)).pos;
-			PR_EXPECT(head.y > shoulder.y + 0.5f * top.pos.y);
-			PR_EXPECT(head.z > shoulder.z + 0.5f * top.pos.z);
+			PR_EXPECT(head.y > shoulder.y + 0.5f * top_pose.pos.y);
+			PR_EXPECT(head.z > shoulder.z + 0.5f * top_pose.pos.z);
 
 			// Mirroring negates the key's X offset and its rotation about the Y and Z axes
 			auto right = swing;
 			right.hands = EStrikeHands::Right;
-			auto key = StrikeKey{ .time = 0, .frame = EStrikeFrame::Body, .pos = v4(0.1f, -0.2f, 0.3f, 1), .rot = v4(0.4f, 0.5f, 0.6f, 0) };
-			auto left_pose = Strikes(swing).KeyPose(key, ESide::Left, xform::Identity(), xform::Identity(), 0.3f);
-			auto right_pose = Strikes(right).KeyPose(key, ESide::Right, xform::Identity(), xform::Identity(), 0.3f);
+			auto key = StrikeKey{ .time = 0, .frame = EStrikeFrame::Body };
+			auto pose = StrikePose{ .pos = v4(0.1f, -0.2f, 0.3f, 1), .rot = v4(0.4f, 0.5f, 0.6f, 0) };
+			auto left_pose = Strikes(swing).KeyPose(key, pose, ESide::Left, xform::Identity(), xform::Identity(), 0.3f, swing.samples.front().motion.spacing);
+			auto right_pose = Strikes(right).KeyPose(key, pose, ESide::Right, xform::Identity(), xform::Identity(), 0.3f, right.samples.front().motion.spacing);
 			PR_EXPECT(FEqlAbsolute(right_pose.pos, v4(-0.1f, -0.2f, 0.3f, 1), 1e-6f));
 			auto mirror_x = [](v4 v)
 			{
