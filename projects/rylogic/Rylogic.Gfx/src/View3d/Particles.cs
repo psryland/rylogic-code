@@ -450,21 +450,21 @@ public sealed partial class View3d
 		{
 			get
 			{
-				// The native data is static, so the spans can be kept.
-				Read(out var sim, out _);
+				// The native data is static, so the spans can be kept. The simulation does not depend on lighting.
+				Read(false, out var sim, out _);
 				return sim.ToManaged();
 			}
 		}
 
-		/// <summary>The batch's drawing shaders.</summary>
-		public static ParticleDrawShaders Draw
+		/// <summary>
+		/// The batch's drawing shaders. A lit batch scales the sprite colours by the scene light at their vertices, without shadows; an unlit batch draws
+		/// them as they are, which suits glowing effects.
+		/// </summary>
+		public static ParticleDrawShaders Draw(bool lit)
 		{
-			get
-			{
-				// The native data is static, so the spans can be kept.
-				Read(out _, out var draw);
-				return draw.ToManaged();
-			}
+			// The native data is static, so the spans can be kept.
+			Read(lit, out _, out var draw);
+			return draw.ToManaged();
 		}
 
 		/// <summary>The type's constants: 'sprite', the sprite constants of a stepped sprite type such as the fire preset's, followed by 'atlas'.</summary>
@@ -510,10 +510,10 @@ public sealed partial class View3d
 		}
 
 		/// <summary>Read the native shaders.</summary>
-		private static void Read(out NativeParticleSimShaders sim, out NativeParticleDrawShaders draw)
+		private static void Read(bool lit, out NativeParticleSimShaders sim, out NativeParticleDrawShaders draw)
 		{
 			// The native side only fails for null outputs.
-			if (!View3D_ParticleAtlasSpriteShaders(out sim, out draw))
+			if (!View3D_ParticleAtlasSpriteShaders(lit, out sim, out draw))
 				throw new InvalidOperationException("Failed to read the atlas sprite shaders.");
 		}
 	}
@@ -1059,7 +1059,7 @@ public sealed partial class View3d
 
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]
-	private static extern bool View3D_ParticleAtlasSpriteShaders(out NativeParticleSimShaders out_sim, out NativeParticleDrawShaders out_draw);
+	private static extern bool View3D_ParticleAtlasSpriteShaders([MarshalAs(UnmanagedType.Bool)] bool lit, out NativeParticleSimShaders out_sim, out NativeParticleDrawShaders out_draw);
 
 	[DllImport(Dll)]
 	[return: MarshalAs(UnmanagedType.Bool)]

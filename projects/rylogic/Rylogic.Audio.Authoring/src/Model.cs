@@ -95,6 +95,12 @@ public enum ERecipeStep
 	/// is heard on both channels when another part is stereo.
 	/// </summary>
 	Mix,
+
+	/// <summary>
+	/// Shift the pitch by 'semitones' and multiply the length by 'stretch', independently. A 'stretch' of 1 keeps the length; 0.5 halves it. See
+	/// <see cref="PitchStretcher"/>.
+	/// </summary>
+	PitchLength,
 }
 
 /// <summary>The shape of a fade.</summary>
@@ -144,6 +150,12 @@ public sealed class RecipeStep
 	/// <summary>EQ bandwidth.</summary>
 	public double? Q { get; set; }
 
+	/// <summary>Pitch shift, in semitones.</summary>
+	public double? Semitones { get; set; }
+
+	/// <summary>Length factor: the output length divided by the input length.</summary>
+	public double? Stretch { get; set; }
+
 	/// <summary>The other originals added by a mix.</summary>
 	public List<MixInput>? Inputs { get; set; }
 
@@ -165,6 +177,7 @@ public sealed class RecipeStep
 			ERecipeStep.Denoise => new RecipeStep { Step = step, Start = 0, End = 0.5, Db = 12 },
 			ERecipeStep.Loop => new RecipeStep { Step = step, Duration = 3 },
 			ERecipeStep.Mix => new RecipeStep { Step = step, Db = 0, Inputs = [] },
+			ERecipeStep.PitchLength => new RecipeStep { Step = step, Semitones = 0, Stretch = 1 },
 			_ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown recipe step."),
 		};
 	}

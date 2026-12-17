@@ -25,10 +25,6 @@ namespace pr::view3d::ui
 		constexpr std::uint32_t kNullImageDescriptor = 2;
 		constexpr std::uint32_t kFixedDescriptorCount = 3;
 
-		// An image unused for this many Prepare calls is evicted, and a slot whose image was replaced is not rewritten for this many
-		// calls. Both bound the time a descriptor may still be read by a frame the GPU has not finished.
-		constexpr std::uint64_t kImageRetireFrames = 8;
-
 		// Every root-constants payload is exactly eight float4 groups (32 DWORDs), deliberately
 		// avoiding any scalar/float2 field: HLSL cbuffer packing pads scalars/float2s to avoid
 		// straddling 16-byte boundaries, and reasoning about that padding by hand is error-prone,
@@ -413,7 +409,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		m_images.clear();
 		m_free_image_slots.clear();
 		for (auto slot = std::uint32_t{}; slot != m_config.max_resources; ++slot)
-			m_free_image_slots.push_back(FreeImageSlot{ .slot = slot, .available_frame = 0 });
+			m_free_image_slots.push_back(FreeImageSlot{ .slot = slot, .retire_sync_point = 0 });
 
 		m_d3d_device = std::move(device);
 	}
@@ -736,48 +732,60 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 
 	void Renderer::EnsureGlyphUploadBuffer(std::uint32_t page)
 	{
+		// Each page's upload buffer is created and mapped once, by the first glyph placed on that page.
 		if (m_glyph_uploads[page] != nullptr)
-			return; // already created and mapped by an earlier glyph placed on this page
-
-		D3D12_HEAP_PROPERTIES heap_props{};
-		heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
+			return;
 
 		auto const buffer_bytes = static_cast<std::uint64_t>(m_glyph_atlas_dim_px) * m_glyph_atlas_dim_px;
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		desc.Width = buffer_bytes;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.Format = DXGI_FORMAT_UNKNOWN;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		auto create = [this, buffer_bytes](std::uint8_t*& out_mapped)
+		{
+			// One atlas_dim x atlas_dim byte buffer in an upload heap, mapped for CPU writes.
+			D3D12_HEAP_PROPERTIES heap_props{};
+			heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
 
-		Microsoft::WRL::ComPtr<ID3D12Resource> upload;
-		auto hr = m_d3d_device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), Ppv(upload));
-		if (FAILED(hr))
-			throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer CreateCommittedResource failed");
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = buffer_bytes;
+			desc.Height = 1;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.Format = DXGI_FORMAT_UNKNOWN;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-		void* mapped = nullptr;
-		D3D12_RANGE const no_read{ 0, 0 }; // this buffer is never read back on the CPU side
-		if (FAILED(upload->Map(0, &no_read, &mapped)))
-			throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer Map failed");
+			Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+			auto hr = m_d3d_device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), Ppv(upload));
+			if (FAILED(hr))
+				throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer CreateCommittedResource failed");
 
-		// Zero the whole page up front so any byte never explicitly written by a placed glyph
-		// (the gaps between shelf-packed rectangles) samples as fully transparent rather than
-		// whatever the allocator happened to hand back, since every CopyTextureRegion below reads
-		// the buffer as one contiguous atlas_dim x atlas_dim footprint.
-		std::memset(mapped, 0, static_cast<std::size_t>(buffer_bytes));
+			void* mapped = nullptr;
+			D3D12_RANGE const no_read{ 0, 0 }; // this buffer is never read back on the CPU side
+			if (FAILED(upload->Map(0, &no_read, &mapped)))
+				throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer Map failed");
 
-		m_glyph_uploads[page] = upload;
-		m_glyph_upload_mapped[page] = static_cast<std::uint8_t*>(mapped);
+			out_mapped = static_cast<std::uint8_t*>(mapped);
+			return upload;
+		};
+
+		// The zero source clears pages on the GPU. It is written once and never changed, so any number of pending clears can read it.
+		if (m_glyph_zero_upload == nullptr)
+		{
+			std::uint8_t* zero_mapped = nullptr;
+			auto zero_upload = create(zero_mapped);
+			std::memset(zero_mapped, 0, static_cast<std::size_t>(buffer_bytes));
+			zero_upload->Unmap(0, nullptr);
+			m_glyph_zero_upload = std::move(zero_upload);
+		}
+
+		// The page buffer stays mapped. Only glyph rectangles are ever copied out of it, so bytes outside them need no initial value.
+		m_glyph_uploads[page] = create(m_glyph_upload_mapped[page]);
 	}
 
-	void Renderer::UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, ID3D12GraphicsCommandList* command_list)
+	void Renderer::UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, bool page_cleared, ID3D12GraphicsCommandList* command_list)
 	{
-		// Write this glyph's coverage bytes into its permanently-assigned rectangle within the
-		// page's 1:1 CPU mirror; every other byte in the mirror was already zeroed once, in
-		// EnsureGlyphUploadBuffer, and is never touched again.
+		// Write this glyph's coverage bytes into its rectangle within the page's 1:1 CPU mirror. Copies still pending from earlier
+		// frames read only their own glyph rectangles, and a rectangle is not reused until its page is recycled, which waits for the
+		// GPU to finish every frame that used the page. So this write never changes bytes that pending GPU work still reads.
 		auto* mapped = m_glyph_upload_mapped[slot.page];
 		for (auto row = std::uint32_t{}; row != slot.pixel_h; ++row)
 		{
@@ -792,7 +800,6 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		dst_loc.SubresourceIndex = slot.page; // one mip level, so array slice == subresource index
 
 		D3D12_TEXTURE_COPY_LOCATION src_loc{};
-		src_loc.pResource = m_glyph_uploads[slot.page].Get();
 		src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 		src_loc.PlacedFootprint.Offset = 0;
 		src_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
@@ -801,7 +808,8 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		src_loc.PlacedFootprint.Footprint.Depth = 1;
 		src_loc.PlacedFootprint.Footprint.RowPitch = m_glyph_atlas_dim_px; // 1 byte/pixel; already 256-byte aligned by kAtlasPageDim
 
-		D3D12_BOX const src_box{ slot.pixel_x, slot.pixel_y, 0, slot.pixel_x + slot.pixel_w, slot.pixel_y + slot.pixel_h, 1 };
+		auto const page_box = D3D12_BOX{ 0, 0, 0, m_glyph_atlas_dim_px, m_glyph_atlas_dim_px, 1 };
+		auto const glyph_box = D3D12_BOX{ slot.pixel_x, slot.pixel_y, 0, slot.pixel_x + slot.pixel_w, slot.pixel_y + slot.pixel_h, 1 };
 
 		// The atlas otherwise rests in PIXEL_SHADER_RESOURCE; only this Renderer's own resource is
 		// transitioned here, and only around its own copy, never a resource owned by 'pass'.
@@ -813,7 +821,14 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		to_copy_dest.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
 		command_list->ResourceBarrier(1, &to_copy_dest);
 
-		command_list->CopyTextureRegion(&dst_loc, slot.pixel_x, slot.pixel_y, 0, &src_loc, &src_box);
+		// A cleared page (new, or recycled with its old glyphs still on the GPU) is zeroed whole from the zero source first.
+		if (page_cleared)
+		{
+			src_loc.pResource = m_glyph_zero_upload.Get();
+			command_list->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, &page_box);
+		}
+		src_loc.pResource = m_glyph_uploads[slot.page].Get();
+		command_list->CopyTextureRegion(&dst_loc, glyph_box.left, glyph_box.top, 0, &src_loc, &glyph_box);
 
 		auto to_shader_resource = to_copy_dest;
 		std::swap(to_shader_resource.Transition.StateBefore, to_shader_resource.Transition.StateAfter);
@@ -862,8 +877,9 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 			{
 				// Keyed by the run's *resolved* face, because DirectWrite may shape one string
 				// across several faces and a glyph index is only meaningful within its own face.
+				// A resident glyph is marked as used so its page is not recycled while this frame draws it.
 				auto const key = GlyphKey{ glyph.font_key, glyph.glyph_index };
-				if (m_glyph_cache->Find(key) != nullptr)
+				if (m_glyph_cache->Use(key, m_prepare_sync_point) != nullptr)
 					continue; // already resident from an earlier frame
 
 				auto const bitmap = m_text_shaper->Rasterize(glyph.font_key, dpi_scale, glyph.glyph_index);
@@ -871,8 +887,8 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 					continue; // a whitespace glyph has no coverage pixels and is never placed
 
 				GlyphSlot slot{};
-				auto new_page = false;
-				auto const status = m_glyph_cache->Acquire(key, bitmap.width_px, bitmap.height_px, bitmap.origin_x_px, bitmap.origin_y_px, slot, new_page);
+				auto page_cleared = false;
+				auto const status = m_glyph_cache->Acquire(key, m_prepare_sync_point, m_completed_sync_point, bitmap.width_px, bitmap.height_px, bitmap.origin_x_px, bitmap.origin_y_px, slot, page_cleared);
 				if (status == EStatus::ResourceLimit)
 				{
 					out_hit_limit = true;
@@ -880,17 +896,16 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				}
 
 				EnsureGlyphUploadBuffer(slot.page);
-				UploadGlyphBitmap(slot, bitmap, command_list);
+				UploadGlyphBitmap(slot, bitmap, page_cleared, command_list);
 			}
 		}
 	}
 
 	void Renderer::PrepareImages(DrawPacket const& packet, bool& out_hit_limit, bool& out_invalid)
 	{
-		// Each Prepare is one image frame; entries touched this frame are stamped with it.
+		// Entries touched this frame are stamped with the current Prepare frame and its sync point.
 		out_hit_limit = false;
 		out_invalid = false;
-		++m_image_frame;
 
 		auto const increment = m_d3d_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		auto const heap_start = m_srv_heap->GetCPUDescriptorHandleForHeapStart();
@@ -901,7 +916,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				continue;
 
 			auto existing = m_images.find(item.image_texture);
-			if (existing != m_images.end() && existing->second.last_frame == m_image_frame)
+			if (existing != m_images.end() && existing->second.last_frame == m_prepare_frame)
 				continue;
 
 			// The texture owner may have replaced the resource behind a handle, so the handle is resolved again each frame. A handle with
@@ -920,33 +935,42 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				continue;
 			}
 
-			// An entry whose resource is unchanged only needs its frame stamp refreshed.
+			// An entry whose resource is unchanged only needs its stamps refreshed.
 			if (existing != m_images.end() && existing->second.resource.Get() == resource)
 			{
-				existing->second.last_frame = m_image_frame;
+				existing->second.last_frame = m_prepare_frame;
+				existing->second.last_sync_point = m_prepare_sync_point;
 				continue;
 			}
 
-			// A replaced resource gives up its slot, but the slot is not rewritten until any frame that may still read it has finished.
+			// A replaced resource gives up its slot, but the slot is not rewritten until the GPU has finished every frame that read it.
 			if (existing != m_images.end())
 			{
-				m_free_image_slots.push_back(FreeImageSlot{ .slot = existing->second.slot, .available_frame = m_image_frame + kImageRetireFrames });
+				m_free_image_slots.push_back(FreeImageSlot{ .slot = existing->second.slot, .retire_sync_point = existing->second.last_sync_point });
 				m_images.erase(existing);
 			}
 
-			// Images that no packet has used recently give their slots back before a new slot is chosen.
-			std::erase_if(m_images, [this](auto const& entry)
+			// Take the first slot that is safe to write.
+			auto const is_writable = [this](FreeImageSlot const& s) { return s.retire_sync_point <= m_completed_sync_point; };
+			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), is_writable);
+			if (free_slot == m_free_image_slots.end())
 			{
-				// An image last used kImageRetireFrames ago can no longer be read by an unfinished frame, so its slot is free at once.
-				if (m_image_frame - entry.second.last_frame < kImageRetireFrames)
-					return false;
+				// Only when no slot is writable, images whose last frame the GPU has finished give their slots back. Evicting them
+				// earlier would drop unchanged images that later items in this packet still use, forcing their views to be recreated.
+				// An image used by the current frame always has a sync point later than the completed one, so it is never evicted here.
+				std::erase_if(m_images, [this](auto const& entry)
+				{
+					// The slot can no longer be read by unfinished GPU work, so it is free at once.
+					if (entry.second.last_sync_point > m_completed_sync_point)
+						return false;
 
-				m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .available_frame = m_image_frame });
-				return true;
-			});
+					m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .retire_sync_point = entry.second.last_sync_point });
+					return true;
+				});
+				free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), is_writable);
+			}
 
-			// Take the first slot that is safe to write. When none is, the image is skipped this frame and reported as a resource limit.
-			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), [this](FreeImageSlot const& s) { return s.available_frame <= m_image_frame; });
+			// When no slot is writable even after eviction, the image is skipped this frame and reported as a resource limit.
 			if (free_slot == m_free_image_slots.end())
 			{
 				out_hit_limit = true;
@@ -982,7 +1006,8 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				.width = item.image_width,
 				.height = item.image_height,
 				.srgb = srgb,
-				.last_frame = m_image_frame,
+				.last_frame = m_prepare_frame,
+				.last_sync_point = m_prepare_sync_point,
 			};
 		}
 	}
@@ -1338,7 +1363,7 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 					{
 						// PrepareImages skipped any texture that is unresolved, the wrong size, or over the slot limit; such items draw nothing.
 						auto image = m_images.find(item.image_texture);
-						if (image == m_images.end() || image->second.last_frame != m_image_frame || image->second.width != item.image_width || image->second.height != item.image_height)
+						if (image == m_images.end() || image->second.last_frame != m_prepare_frame || image->second.width != item.image_width || image->second.height != item.image_height)
 							break;
 
 						if (bound != EVisualPrimitive::Image)
@@ -1394,6 +1419,13 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 					if (CheckDeviceLost())
 						return EStatus::DeviceLost;
 
+					// Each Prepare is one frame; glyph pages and images used by this packet are stamped with it and with the host sync point
+					// at which its GPU work completes. Resources stamped by earlier frames are reused only once the completed sync point reaches them.
+					assert(pass.m_completed_sync_point < pass.m_sync_point && "The host's completed sync point must precede this frame's sync point");
+					assert(pass.m_sync_point >= m_prepare_sync_point && "Host sync points must never decrease");
+					++m_prepare_frame;
+					m_prepare_sync_point = pass.m_sync_point;
+					m_completed_sync_point = pass.m_completed_sync_point;
 					auto hit_limit = false;
 					auto missing_asset = false;
 					PrepareText(pass.m_command_list, packet, hit_limit, missing_asset);

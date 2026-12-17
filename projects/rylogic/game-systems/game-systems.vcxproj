@@ -116,9 +116,9 @@
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_system_cs.hlsl" ComputeEntryPoints="particle_reset_cs=ParticleResetCS;particle_finalize_cs=ParticleFinalizeCS" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_sprite_cs.hlsl" ComputeEntryPoints="particle_sprite_emit_cs=ParticleEmitCS;particle_sprite_update_cs=ParticleUpdateCS" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_stepped_sprite_cs.hlsl" ComputeEntryPoints="particle_stepped_sprite_emit_cs=ParticleEmitCS;particle_stepped_sprite_update_cs=ParticleUpdateCS" />
-    <ShaderBuild Include="src\shaders\hlsl\particles\particle_sprite_vs.hlsl" VertexEntryPoints="particle_sprite_vs=Main" />
+    <ShaderBuild Include="src\shaders\hlsl\particles\particle_sprite_vs.hlsl" VertexEntryPoints="particle_sprite_vs=Main;particle_sprite_lit_vs=MainLit" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_cs.hlsl" ComputeEntryPoints="particle_atlas_sprite_emit_cs=ParticleEmitCS;particle_atlas_sprite_update_cs=ParticleUpdateCS" />
-    <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_vs.hlsl" VertexEntryPoints="particle_atlas_sprite_vs=Main" />
+    <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_vs.hlsl" VertexEntryPoints="particle_atlas_sprite_vs=Main;particle_atlas_sprite_lit_vs=MainLit" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_atlas_sprite_ps.hlsl" PixelEntryPoints="particle_atlas_sprite_ps0=PSAtlasSprite;particle_atlas_sprite_ps1=PSAtlasSpriteReflectionAttrs;particle_atlas_sprite_ps2=PSAtlasSpriteAlphaCollect;particle_atlas_sprite_ps3=PSAtlasSpriteAlphaWeighted" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_mesh_vs.hlsl" VertexEntryPoints="particle_mesh_vs=Main" />
     <ShaderBuild Include="src\shaders\hlsl\particles\particle_mesh_ps.hlsl" PixelEntryPoints="particle_mesh_ps0=PSMesh;particle_mesh_ps1=PSMeshReflectionAttrs;particle_mesh_ps2=PSMeshAlphaCollect;particle_mesh_ps3=PSMeshAlphaWeighted" />

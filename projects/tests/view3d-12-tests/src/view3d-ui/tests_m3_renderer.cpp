@@ -112,6 +112,8 @@ namespace pr::view3d::ui::tests
 			pass.m_sample_quality = 0;
 			pass.m_dpi_x = 96.0f;
 			pass.m_dpi_y = 96.0f;
+			pass.m_sync_point = 1;
+			pass.m_completed_sync_point = 0;
 			return pass;
 		}
 

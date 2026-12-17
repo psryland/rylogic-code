@@ -641,10 +641,12 @@ namespace pr::view3d::ui::tests
 		static_assert(offsetof(Pass, m_camera) + sizeof(Camera) <= sizeof(Pass), "Pass must contain its camera");
 		static_assert(offsetof(Pass, m_camera) < offsetof(Pass, m_resolved_depth), "camera precedes resolved depth in Pass");
 		static_assert(offsetof(Pass, m_resolved_depth) + sizeof(ResolvedDepth) <= sizeof(Pass), "ResolvedDepth must fit inside Pass");
+		static_assert(offsetof(Pass, m_resolved_depth) < offsetof(Pass, m_sync_point), "the host sync points follow resolved depth in Pass");
+		static_assert(offsetof(Pass, m_sync_point) < offsetof(Pass, m_completed_sync_point), "the completed sync point follows the frame's sync point");
 
-		// The version pair must move together with the layout; M8 is the second revision.
-		PR_EXPECT(HostStructVersion == 2U);
-		PR_EXPECT(HostApiVersion == 0x00040000U);
+		// The version pair must move together with the layout; the host sync points are the third revision.
+		PR_EXPECT(HostStructVersion == 3U);
+		PR_EXPECT(HostApiVersion == 0x00050000U);
 
 		// EPass is a closed set of five host stages; the renderer switches exhaustively over it.
 		PR_EXPECT(static_cast<int>(EPass::Prepare) == 0);
@@ -876,6 +878,8 @@ namespace pr::view3d::ui::tests
 			pass.m_sample_quality = 0;
 			pass.m_dpi_x = 96.0f;
 			pass.m_dpi_y = 96.0f;
+			pass.m_sync_point = 1;
+			pass.m_completed_sync_point = 0;
 			pass.m_viewport = D3D12_VIEWPORT{ 0.0f, 0.0f, 256.0f, 128.0f, 0.0f, 1.0f };
 			pass.m_scissor = D3D12_RECT{ 0, 0, 256, 128 };
 			pass.m_camera = Camera{

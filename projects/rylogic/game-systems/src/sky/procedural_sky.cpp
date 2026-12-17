@@ -194,7 +194,7 @@ namespace pr::game_systems
 				.sun_colour = v4(1.0f, 0.95f, 0.85f, 1),
 				.sun_intensity = 1.0f,
 				.blend_weight = 1.0f,
-				.exposure = v4(1, 0, 0, 0),
+				.exposure = v4(1, 1, 0, 0),
 				.world_to_cube = m4x4::Identity(),
 				.moon_direction = Normalise(v4(-0.5f, -0.3f, 0.5f, 0)),
 				.moon_light_direction = Normalise(v4(0.5f, 0.3f, -0.5f, 0)),
@@ -405,6 +405,8 @@ namespace pr::game_systems
 			throw std::invalid_argument("Procedural sky requires the sky-to-stars transform to be a finite rotation");
 		if (!std::isfinite(settings.m_exposure) || settings.m_exposure < 0 || !std::isfinite(settings.m_lightning_time))
 			throw std::invalid_argument("Procedural sky requires a finite nonnegative exposure and a finite lightning time");
+		if (!std::isfinite(settings.m_sunset_glow) || settings.m_sunset_glow < 0)
+			throw std::invalid_argument("Procedural sky requires a finite nonnegative sunset glow");
 
 		// Align the wind frames with the wind. The first update aligns frame 1 immediately. Later, once any cross-fade has finished, a wind that
 		// has turned too far from frame 1 starts a cross-fade to a new frame. The new frame keeps the old frame's offsets, which is harmless
@@ -478,7 +480,7 @@ namespace pr::game_systems
 			m_shader->m_cbuf.moon_light_direction = Normalise(moon_light_direction);
 		}
 		m_shader->m_cbuf.sky_to_stars = settings.m_sky_to_stars;
-		m_shader->m_cbuf.exposure = v4(settings.m_exposure, 0, 0, 0);
+		m_shader->m_cbuf.exposure = v4(settings.m_exposure, settings.m_sunset_glow, 0, 0);
 
 		// Each strike lights the cloud where the bolt starts and where it leaves the cloud base. Strikes that have ended add no glow.
 		static_assert(StrikesMax * 2 == PR_SKY_FORK_GLOW_MAX);

@@ -7,6 +7,7 @@
 #include "pr/hlsl/core.hlsli"
 #include "pr/hlsl/camera.hlsli"
 #include "view3d-12/src/shaders/hlsl/forward/forward_frame_cbuf.hlsli"
+#include "view3d-12/src/shaders/hlsl/lighting/light_attenuation.hlsli"
 
 // Contract version implemented by the public ShaderOptions descriptor.
 #define VIEW3D_PROCEDURAL_VERTEX_VERSION 8
@@ -15,6 +16,7 @@
 #define VIEW3D_FORWARD_FRAME_REGISTER b0
 #define VIEW3D_FORWARD_ELEMENT_INDEX_REGISTER b1
 #define VIEW3D_FORWARD_ELEMENTS_REGISTER t17
+#define VIEW3D_FORWARD_LIGHTS_REGISTER t15
 #define VIEW3D_PROCEDURAL_FORWARD_CONSTANTS_REGISTER b6
 #define VIEW3D_RAYCAST_NUGGET_REGISTER b1
 #define VIEW3D_PROCEDURAL_RAYCAST_CONSTANTS_REGISTER b2
@@ -168,6 +170,27 @@ View3DForwardVertexOut View3DProceduralForwardVertex(
 	output.idx0 = idx0;
 	output.dither = nugget.dither;
 	return output;
+}
+
+// Return the scene light that reaches 'ws_pos', as a factor for an unlit colour's rgb. Forward vertex shaders may use it to light
+// geometry without normals, such as particles, so that it darkens at night and brightens near lights. Bind the frame's lights as
+// 'StructuredBuffer<Light>' at VIEW3D_FORWARD_LIGHTS_REGISTER. The result is the ambient light plus the diffuse light of each light,
+// as for a surface that faces the light. It has no shadows, so lights shine through casters. Saturate the lit colour.
+float3 View3DProceduralVertexLight(StructuredBuffer<Light> lights, View3DForwardFrame frame, float4 ws_pos)
+{
+	// Ambient light, plus each light scaled by its intensity and reach. The 1/pi matches the stock Lambert diffuse.
+	float3 light = frame.ambient.rgb;
+	for (int i = 0; i != frame.light_info.x; ++i)
+	{
+		// Lights that cannot reach the point add nothing.
+		Light l = lights[i];
+		float attenuation = LightAttenuation(l, ws_pos);
+		if (attenuation <= 0.0f)
+			continue;
+
+		light += l.colour.rgb * (l.colour.a * attenuation / (0.5f * tau));
+	}
+	return light;
 }
 
 // Produce the stock RayCast geometry-shader input from a generated model-space position.

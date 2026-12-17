@@ -705,6 +705,7 @@ namespace pr
 		// 'm_sky_to_stars' rotates sky-frame directions into the star frame (Z = north celestial pole, X = right ascension 0h). Must be a rotation.
 		// 'm_exposure' (finite, >= 0, 1 = normal) scales the sky's natural light but not fork lightning, so lowering it during a strike makes the bolt dazzle.
 		// 'm_lightning_time' (finite, seconds) is the fork lightning clock. Strikes start at its current value; use real time, not game time.
+		// 'm_sunset_glow' (finite, >= 0, 1 = normal) scales the extra glow around a low sun; it has no effect on a high sun.
 		struct ProceduralSkySettings
 		{
 			Vec4 m_sun_direction = { 0.5f, 0.3f, 0.8f, 0.0f };
@@ -723,6 +724,7 @@ namespace pr
 			Mat4x4 m_sky_to_stars = { {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1} };
 			float m_exposure = 1.0f;
 			double m_lightning_time = 0.0;
+			float m_sunset_glow = 1.0f;
 		};
 
 		// Rain around the camera. See RainSettings in pr/game-systems/sky/rain.h for the full contract. The frame is any right-handed frame.
@@ -986,6 +988,7 @@ namespace pr
 			Colour m_diffuse;
 			Colour m_specular;
 			float m_specular_power;
+			float m_specular_scale;    // Scale for the specular colour, for factors too small or too finely graded for the 8-bit 'm_specular' channels
 			float m_intensity;
 			float m_range;
 			float m_falloff;
@@ -1217,6 +1220,12 @@ namespace pr
 			double m_rain_ring_radius_m;     // The largest radius (m) that a drop's ring spreads to, finite and non-negative.
 			double m_rain_ring_wavelength_m; // The wavelength (m) of a new ring's ripples, finite and non-negative. It doubles as the ring spreads. Rings show only where pixels are a few times smaller.
 			double m_rain_ring_slope;        // The steepest slope of a new ring's ripples, finite and non-negative. It falls to zero as the ring spreads.
+
+			// The lights' highlights on the water, which reflect them like many tiny mirrors whose slopes come from the ripples and other detail.
+			double m_sun_highlight_strength;       // Scale of the highlights, finite and non-negative: 1 for the physical brightness, 0 for none.
+			double m_sun_highlight_roughness;      // Scale of the detail's mean square slope for the highlights only, finite and non-negative. Larger values give wider, dimmer highlights.
+			double m_sun_highlight_min_roughness;  // The smallest mean square slope of the highlights, finite and positive. It sets the highlight's width on calm water.
+			double m_sun_highlight_disc_radius;    // Angular radius (radians) of directional lights' discs for the highlights, finite and non-negative. A mirror reflects an image this wide.
 
 			uint32_t m_colour_argb;      // Surface tint. Alpha is the opacity when viewed from directly above.
 			uint32_t m_depth_effects;    // Non-zero to apply shoaling and breaking.
@@ -2507,20 +2516,22 @@ extern "C"
 	VIEW3D_API void __stdcall View3D_ParticleSystemDestroy(pr::view3d::ParticleSystem system);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock sprite type and its batch (see pr/game-systems/particles/particle_sprite.hlsli).
-	// The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// A lit batch scales the sprite colours by the scene light at their vertices, without shadows; an unlit batch draws them as they are, which suits
+	// glowing effects. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_draw' with the stock mesh batch's vertex shader and its outputs (see pr/game-systems/particles/particle_mesh.hlsli). The caller
 	// supplies the mesh: its ParticleMeshVertex array as the vertex data, and its triangle list as the indices. The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticleMeshShaders(pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock stepped sprite type (see pr/game-systems/particles/particle_stepped_sprite.hlsli).
-	// Its particles draw with the stock sprite batch. The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// Its particles draw with the stock sprite batch, lit or not as for View3D_ParticleSpriteShaders. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_sim' and 'out_draw' with the shaders of the stock atlas sprite type (see pr/game-systems/particles/particle_atlas_sprite.hlsli). It uses
-	// the stepped sprite's emitter parameters followed by a distortion rate, and its batch needs a texture: the atlas of cells. The data is static.
-	VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
+	// the stepped sprite's emitter parameters followed by a distortion rate, and its batch needs a texture: the atlas of cells. 'lit' is as for
+	// View3D_ParticleSpriteShaders. The data is static.
+	VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(BOOL lit, pr::view3d::ParticleSimShaders* out_sim, pr::view3d::ParticleDrawShaders* out_draw);
 
 	// Fill 'out_preset' with the settings of a stock particle effect (see pr/game-systems/particles/particle_presets.h). The data is static.
 	VIEW3D_API BOOL __stdcall View3D_ParticlePresetGet(pr::view3d::EParticlePreset preset, pr::view3d::ParticlePreset* out_preset);

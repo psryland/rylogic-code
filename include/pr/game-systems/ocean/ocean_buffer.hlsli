@@ -67,6 +67,34 @@ float OceanTerrainHeight(float2 world_xy)
 	return WaterBathymetryInterpolate(cell, h00, h10, h01, h11);
 }
 
+// Return the mean square slope of the deep-water waves the local winds raise at 'world_xy', over all wavelengths, averaged over the wind direction.
+// It is zero in calm air. Depth effects and the distance fade are not included.
+float OceanSeaSlopeVariance(float2 world_xy)
+{
+	// The slopes come from each band's local wind, blended as OceanSeaAt blends it, so opposing node winds cancel in the slope as they do in the waves.
+	// The first stored value is the RMS slope of the elements outside the wind sea; each table row's band RMS slope follows (see OceanSurfaceImpl).
+	OceanSeaData data;
+	OceanSeaWinds winds = OceanSeaWindsAt(data, g_ocean.wind_sea, world_xy);
+	uint base = g_ocean.wind_sea_offsets.z;
+	float fixed_rms = asfloat(g_ocean_buffer.Load(base));
+	float variance = fixed_rms * fixed_rms;
+	hlsl_unroll
+	for (int b = 0; b != (int)OceanMaxBands; ++b)
+	{
+		// Unused bands have no waves. The RMS slope is proportional to the rows' amplitude, so interpolating it between rows matches the interpolated waves.
+		if (b >= g_ocean.wind_sea.band_count)
+			continue;
+
+		float row_frac;
+		int row = WindSeaTableRowIndex(g_ocean.wind_sea, b, length(winds.bands[b]), row_frac);
+		float rms0 = asfloat(g_ocean_buffer.Load(base + 4 + 4 * row));
+		float rms1 = asfloat(g_ocean_buffer.Load(base + 8 + 4 * row));
+		float rms = lerp(rms0, rms1, row_frac);
+		variance += rms * rms;
+	}
+	return variance;
+}
+
 // Return the drawn wave sample at the surface position 'world_xy', 'distance' metres horizontally from the camera, on a lattice with 'spacing'
 // metres between vertices. Waves fade out towards the wave radius so the far surface is flat, and they vanish where the terrain is above the
 // reach of the swash. A calm sea (see OceanCalm) is flat everywhere.

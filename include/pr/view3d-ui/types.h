@@ -521,8 +521,8 @@ namespace pr::view3d::ui
 		std::uint32_t max_templates;
 		std::uint32_t max_styles;
 		std::uint32_t max_resources;
-		std::uint32_t max_glyph_cache_bytes;    // Bounds the renderer's CPU-side glyph atlas; Acquire() past this returns ResourceLimit.
-		std::uint32_t max_glyph_cache_pages;    // Bounds the renderer's glyph atlas page count; Acquire() past this returns ResourceLimit.
+		std::uint32_t max_glyph_cache_bytes;    // Bounds the renderer's glyph atlas memory; when full, the least recently used page is recycled, else glyphs are skipped with ResourceLimit.
+		std::uint32_t max_glyph_cache_pages;    // Bounds the renderer's glyph atlas page count; when full, the least recently used page is recycled, else glyphs are skipped with ResourceLimit.
 		std::uint32_t max_generated_vertices;   // Reserved: the M3 renderer draws with root constants and a fixed vertex-less quad, so this is currently unused.
 		std::uint32_t max_generated_indices;    // Reserved: the M3 renderer draws with root constants and a fixed vertex-less quad, so this is currently unused.
 		std::uint32_t max_queued_events;
@@ -1105,7 +1105,7 @@ namespace pr::view3d::ui
 		std::uint32_t event_overflow_count;
 		std::uint32_t semantic_record_count;
 		EStatus last_failure_status;
-		std::uint32_t reserved0;
+		std::uint32_t renderer_limit_frames; // Prepare passes that skipped a glyph or image because its atlas or image slots were full.
 	};
 
 	// Reserved placeholder for the private View3D host-bridge version record (the

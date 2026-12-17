@@ -19,10 +19,10 @@ namespace pr::view3d::ui
 {
 	// Bridge ABI version, independent of view3d-12's own public View3D_ApiVersion. Bumped whenever
 	// any exported function signature, struct layout, or attach semantic in this header changes.
-	constexpr std::uint32_t HostApiVersion = 0x00040000U;
+	constexpr std::uint32_t HostApiVersion = 0x00050000U;
 
 	// Struct schema version stamped into every HostStructHeader below.
-	constexpr std::uint32_t HostStructVersion = 2U;
+	constexpr std::uint32_t HostStructVersion = 3U;
 
 	// Outcome of one bridge attach/detach/record operation.
 	enum class EHostStatus : std::int32_t
@@ -118,6 +118,11 @@ namespace pr::view3d::ui
 	// present, or retain any pointer from this structure beyond the call.
 	// 'm_dsv' is a writable depth-stencil view only on EPass::DepthTested; on every other pass it
 	// is a null handle and the provider must render without depth.
+	// 'm_sync_point' is the host fence value that the GPU reaches once every command list of this
+	// frame has finished, and 'm_completed_sync_point' is the value that fence has already reached.
+	// Both values come from one host fence per window and never decrease, and 'm_completed_sync_point'
+	// is always less than 'm_sync_point'. A provider that reuses GPU-visible memory written in an
+	// earlier frame may do so once 'm_completed_sync_point' reaches that frame's 'm_sync_point'.
 	struct Pass
 	{
 		HostStructHeader m_header;
@@ -141,6 +146,8 @@ namespace pr::view3d::ui
 		D3D12_RECT m_scissor;
 		Camera m_camera;
 		ResolvedDepth m_resolved_depth;
+		std::uint64_t m_sync_point;
+		std::uint64_t m_completed_sync_point;
 	};
 
 	// Invoked once per attached pass, per frame, on the window owner/render thread that attached

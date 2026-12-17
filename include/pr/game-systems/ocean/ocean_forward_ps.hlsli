@@ -432,6 +432,13 @@ float4 RippleShade(inout PSIn In, bool is_front_face)
 	if (OceanWaterExcluded(In.ws_vert.xyz))
 		discard;
 
+	// Water is a smooth dielectric, so the sun's highlight follows its reflectivity and ripple roughness, matching its reflection.
+	g_specular_microfacet = true;
+	g_specular_scale = g_ocean.sun_highlight.x;
+	g_specular_roughness_scale = g_ocean.sun_highlight.y;
+	g_specular_min_slope_variance = g_ocean.sun_highlight.z;
+	g_specular_light_radius = g_ocean.sun_highlight.w;
+
 	// Keep the tilted normal in 'In' so the reflection attributes use it too.
 	float4 strength = RippleStrength(In.ws_vert.xy);
 	if ((g_ocean.layout.y & OceanFlagRipples) != 0)
@@ -459,6 +466,13 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	g_env_map_near_miss_search = false;
 	g_shadow_filter_max = 1;
 
+	// Water is a smooth dielectric, so the sun's highlight follows its reflectivity and ripple roughness, matching its reflection.
+	g_specular_microfacet = true;
+	g_specular_scale = g_ocean.sun_highlight.x;
+	g_specular_roughness_scale = g_ocean.sun_highlight.y;
+	g_specular_min_slope_variance = g_ocean.sun_highlight.z;
+	g_specular_light_radius = g_ocean.sun_highlight.w;
+
 	// The water lies on the window's reflection plane, so it reflects the opaque scene on screen, including the trees, and uses the environment
 	// map only where the reflected surface is off screen or hidden.
 	g_reflection_plane_surface = true;
@@ -473,15 +487,23 @@ float4 WaterShade(inout PSIn In, bool is_front_face)
 	if (g_frame.cam.c2w[3].z > g_ocean.level_radii.x)
 		g_reflection_plane_weight = 1.0f - smoothstep(ReflectionFadeWinds.x, ReflectionFadeWinds.y, length(ripple.zw));
 
-	// Tilt the normal by the detail layers, and measure the pixel's extent while the control flow is still uniform. The wave normal without the
-	// detail layers is kept, because foam floats over the ripples and hides them. The rain rings tilt the normal further, at any wind.
+	// Measure the pixel's extent while the control flow is still uniform. Pixels much larger than the lattice cells cannot show the waves the lattice
+	// draws: their interpolated normal flickers and aliases. Over the next doubling of the pixel size, the wave normal fades to vertical and the
+	// slope of the local sea's waves becomes roughness instead, so far water reflects the average of the surface it covers. A calm sea stays a mirror.
+	float2 ws_dx = ddx(In.ws_vert.xy);
+	float2 ws_dy = ddy(In.ws_vert.xy);
+	float footprint = length(fwidth(In.ws_vert.xyz));
+	float far_t = smoothstep(1.0f, 2.0f, footprint / max(In.idx0.y, 1e-4f));
+	float3 vertex_normal = normalize(In.ws_norm.xyz);
+	In.ws_norm = float4(normalize(float3(vertex_normal.xy * (1.0f - far_t), vertex_normal.z)), 0.0f);
+	g_filtered_slope_variance = far_t > 0.0f && !OceanCalm(g_ocean.waves.y) ? far_t * OceanSeaSlopeVariance(In.ws_vert.xy) : 0.0f;
+
+	// Tilt the normal by the detail layers. The wave normal without the detail layers is kept, because foam floats over the ripples and hides them.
+	// The rain rings tilt the normal further, at any wind.
 	float3 wave_normal = normalize(In.ws_norm.xyz);
 	if ((g_ocean.layout.y & OceanFlagRipples) != 0)
 		In = ApplyDetailNormals(In, ripple);
 
-	float2 ws_dx = ddx(In.ws_vert.xy);
-	float2 ws_dy = ddy(In.ws_vert.xy);
-	float footprint = length(fwidth(In.ws_vert.xyz));
 	ApplyRainRings(In, footprint);
 
 	// Without foam the water has only the stock shading, and none of the foam's costs.

@@ -2442,6 +2442,7 @@ static view3d::Light ToDllLight(rdr12::Light const& light)
 		.m_diffuse        = light.m_diffuse.argb,
 		.m_specular       = light.m_specular.argb,
 		.m_specular_power = light.m_specular_power,
+		.m_specular_scale = light.m_specular_scale,
 		.m_intensity      = light.m_intensity,
 		.m_range          = light.m_range,
 		.m_falloff        = light.m_falloff,
@@ -2471,6 +2472,7 @@ static rdr12::Light ToRdrLight(view3d::Light const& light)
 	result.m_diffuse        = light.m_diffuse;
 	result.m_specular       = light.m_specular;
 	result.m_specular_power = light.m_specular_power;
+	result.m_specular_scale = light.m_specular_scale;
 	result.m_intensity      = light.m_intensity;
 	result.m_range          = light.m_range;
 	result.m_falloff        = light.m_falloff;
@@ -3015,8 +3017,9 @@ static game_systems::ProceduralSkySettings ToSkySettings(view3d::ProceduralSkySe
 		.m_sky_to_stars = To<m4x4>(s.m_sky_to_stars),
 		.m_exposure = s.m_exposure,
 		.m_lightning_time = s.m_lightning_time,
+		.m_sunset_glow = s.m_sunset_glow,
 	};
-	static_assert(sizeof(view3d::ProceduralSkySettings) == 240, "Must match the managed View3d.ProceduralSkySettings layout");
+	static_assert(sizeof(view3d::ProceduralSkySettings) == 248, "Must match the managed View3d.ProceduralSkySettings layout");
 	static_assert(std::extent_v<decltype(view3d::ProceduralSkySettings::m_lightning)> == game_systems::ProceduralSkySettings::LightningMax);
 	for (int i = 0; i != game_systems::ProceduralSkySettings::LightningMax; ++i)
 		settings.m_lightning[i] = To<v4>(s.m_lightning[i]);
@@ -3493,7 +3496,7 @@ VIEW3D_API void __stdcall View3D_ParticleSystemDestroy(view3d::ParticleSystem sy
 	}
 	CatchAndReport(View3D_ParticleSystemDestroy, , );
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3502,7 +3505,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleSpriteShaders(view3d::ParticleSimShader
 			throw std::invalid_argument("Particle sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::SpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleSpriteShaders, , FALSE);
@@ -3627,7 +3630,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleStats(view3d::ParticleSystem system, in
 	}
 	CatchAndReport(View3D_ParticleStats, , FALSE);
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3636,12 +3639,12 @@ VIEW3D_API BOOL __stdcall View3D_ParticleSteppedSpriteShaders(view3d::ParticleSi
 			throw std::invalid_argument("Particle stepped sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::SteppedSpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::SpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleSteppedSpriteShaders, , FALSE);
 }
-VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
+VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(BOOL lit, view3d::ParticleSimShaders* out_sim, view3d::ParticleDrawShaders* out_draw)
 {
 	try
 	{
@@ -3650,7 +3653,7 @@ VIEW3D_API BOOL __stdcall View3D_ParticleAtlasSpriteShaders(view3d::ParticleSimS
 			throw std::invalid_argument("Particle atlas sprite shaders outputs are required");
 
 		*out_sim = game_systems::particles::ParticleSystem::AtlasSpriteSimShaders();
-		*out_draw = game_systems::particles::ParticleSystem::AtlasSpriteDrawShaders();
+		*out_draw = game_systems::particles::ParticleSystem::AtlasSpriteDrawShaders(lit != FALSE);
 		return TRUE;
 	}
 	CatchAndReport(View3D_ParticleAtlasSpriteShaders, , FALSE);

@@ -50,9 +50,10 @@ static const uint OceanExclusionMaskWater = 2;
 static const uint OceanExclusionRegionSize = 256 * 1024;
 
 // The procedural constants block. View3D copies exactly 1024 bytes, so the reserved tail pads the block to that size.
-// The procedural buffer holds seven regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
+// The procedural buffer holds eight regions at fixed byte offsets: 'layout.z' wind-sea wave elements of 64 bytes from offset 0 (with room
 // for OceanMaxElements) in order of increasing wavelength, the bathymetry heights as row-major floats from 'layout.w', the wind-sea
-// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', the foam history
+// table rows (float4 each) from 'wind_sea_offsets.x', the wind-sea node winds (float2 each) from 'wind_sea_offsets.y', the RMS wave slopes (float each, see
+// OceanSeaSlopeVariance) from 'wind_sea_offsets.z', the foam history
 // from 'foam_history.x', and the static and dynamic water exclusion blobs from 'exclusions.x' and 'exclusions.y'. The exclusion blobs have
 // their origin at the world origin, so they are read with world positions.
 // See wind_sea.hlsli for the wind-sea layout, and OceanFoamHistorySide for the foam history.
@@ -67,7 +68,7 @@ struct OceanConstants
 	uint4 bathymetry_dims;  // Bathymetry node counts along x and y.
 	float4 colour;          // Linear RGBA tint of the surface.
 	WindSeaGrid wind_sea;   // Layout of the wind-sea winds and table.
-	uint4 wind_sea_offsets; // Byte offsets of the wind-sea table (x) and winds (y).
+	uint4 wind_sea_offsets; // Byte offsets of the wind-sea table (x), winds (y), and RMS wave slopes (z).
 	float4 waves;           // Swash allowance in metres (x, see WaterFieldSwashDepth), the largest rise or fall of the drawn surface from the still-water level in metres (y), and the shore crest sharpness (z, see WaterFieldShoreSharpness). w is unused.
 	float4 foam_shore;      // Shore foam: vertical water depth (m) at which the shore foam fades out (x), and edge softness (y). z and w are unused.
 	float4 foam_crest;      // Crest foam: strength (x), and the crest steepness score at which foam starts (y) and the further score over which it reaches full (z); w is unused.
@@ -81,7 +82,8 @@ struct OceanConstants
 	uint4 shore_source[3];  // Parameters of the caller's shore depth source, which the ocean passes through unchanged. See ocean_forward_ps.hlsli.
 	float4 rain;            // Rain rings: intensity in [0, 1] (x), the largest ring radius in metres (y), the steepest slope of a new ring (z), and the wavelength in metres of a new ring's ripples (w). Zero in any component draws no rings.
 	uint4 exclusions;       // Byte offsets of the static (x) and dynamic (y) water exclusion blobs. See OceanExclusionRegionSize. zw are unused.
-	float4 reserved[38];
+	float4 sun_highlight;   // The lights' highlights: strength (x), scale of the detail's mean square slope (y), the smallest mean square slope (z), and the angular radius in radians of directional lights' discs (w).
+	float4 reserved[37];
 };
 
 // Foam history: two square windows of foam amounts that follow the camera, a near window with fine texels and a far window with coarse ones.
@@ -188,13 +190,14 @@ odr float OceanWaveFilter(float wavelength, float spacing)
 	return saturate((wavelength / spacing - 4.0f) / 2.0f);
 }
 
-// Return the largest slope one full-weight ripple layer adds in a wind of 'wind_speed' m/s. Ripples are absent in light air, appear as the wind
-// breaks the surface (about 3 m/s), rise smoothly to full strength by 8 m/s, and keep growing linearly into a gale (40 m/s).
+// Return the largest slope one full-weight ripple layer adds in a wind of 'wind_speed' m/s. Only still air (below 0.25 m/s) leaves a mirror. Light
+// air raises ripples quickly, so a light breeze (2 m/s) already has about a third of the full strength. They reach full strength by 8 m/s and keep
+// growing linearly into a gale (40 m/s).
 odr float OceanRippleSteepness(float wind_speed)
 {
-	float onset = saturate((wind_speed - 2.5f) / (8.0f - 2.5f));
+	float onset = saturate((wind_speed - 0.25f) / (8.0f - 0.25f));
 	float gale = saturate((wind_speed - 8.0f) / (40.0f - 8.0f));
-	return 0.4f * onset * onset * (3.0f - 2.0f * onset) + 0.6f * gale;
+	return 0.4f * onset * (2.0f - onset) + 0.6f * gale;
 }
 
 // The ripple steepness at 8 m/s, a fresh breeze, at which the ripple layers are set. Ripple strengths are relative to it, so a strength of 1 is a
@@ -215,10 +218,16 @@ struct OceanSea
 	WindSeaBand bands[OceanMaxBands];
 };
 
-// Return the state of every band of the wind sea laid out by 'grid' at 'world_xy'. 'data.Wind(i)' returns wind vector 'i' and
-// 'data.Row(i)' returns table row 'i', both indexed as in wind_sea.hlsli. Bands beyond the grid's band count are calm.
+// The local wind of every wind-sea band at one surface position.
+struct OceanSeaWinds
+{
+	float2 bands[OceanMaxBands];
+};
+
+// Return the local wind of every band of the wind sea laid out by 'grid' at 'world_xy'. 'data.Wind(i)' returns wind vector 'i', indexed as in
+// wind_sea.hlsli. The node winds are blended as vectors, so opposing winds cancel. Bands beyond the grid's band count are calm.
 template <typename TData>
-OceanSea OceanSeaAt(in_(TData) data, WindSeaGrid grid, float2 world_xy)
+OceanSeaWinds OceanSeaWindsAt(in_(TData) data, WindSeaGrid grid, float2 world_xy)
 {
 	// Blend the four node winds of each level once, because several bands share each level.
 	WaterBathymetryCell cell = WindSeaLocate(grid, world_xy);
@@ -233,16 +242,13 @@ OceanSea OceanSeaAt(in_(TData) data, WindSeaGrid grid, float2 world_xy)
 			level_winds[l] = WindSeaBlendWind(cell, data.Wind(cell.index.x * levels + l), data.Wind(cell.index.y * levels + l), data.Wind(cell.index.z * levels + l), data.Wind(cell.index.w * levels + l));
 	}
 
-	// Each band takes the wind between its two levels, then the table rows at that wind's speed.
-	OceanSea sea;
+	// Each band takes the wind between its two levels.
+	OceanSeaWinds winds;
 	hlsl_unroll
 	for (int b = 0; b != (int)OceanMaxBands; ++b)
 	{
-		// Unused bands have no waves.
-		sea.bands[b].direction = float2(0.0f, 0.0f);
-		sea.bands[b].amplitude = 0.0f;
-		sea.bands[b].exponent = 0.0f;
-		sea.bands[b].sharpness = 0.0f;
+		// Unused bands are calm.
+		winds.bands[b] = float2(0.0f, 0.0f);
 		if (b >= grid.band_count)
 			continue;
 
@@ -259,7 +265,31 @@ OceanSea OceanSeaAt(in_(TData) data, WindSeaGrid grid, float2 world_xy)
 			wind0 = l == l0 ? level_winds[l] : wind0;
 			wind1 = l == l1 ? level_winds[l] : wind1;
 		}
-		float2 wind = lerp(wind0, wind1, level_frac);
+		winds.bands[b] = lerp(wind0, wind1, level_frac);
+	}
+	return winds;
+}
+
+// Return the state of every band of the wind sea laid out by 'grid' at 'world_xy'. 'data.Wind(i)' returns wind vector 'i' and
+// 'data.Row(i)' returns table row 'i', both indexed as in wind_sea.hlsli. Bands beyond the grid's band count are calm.
+template <typename TData>
+OceanSea OceanSeaAt(in_(TData) data, WindSeaGrid grid, float2 world_xy)
+{
+	// Each band takes the table rows at its local wind's speed.
+	OceanSeaWinds winds = OceanSeaWindsAt(data, grid, world_xy);
+	OceanSea sea;
+	hlsl_unroll
+	for (int b = 0; b != (int)OceanMaxBands; ++b)
+	{
+		// Unused bands have no waves.
+		sea.bands[b].direction = float2(0.0f, 0.0f);
+		sea.bands[b].amplitude = 0.0f;
+		sea.bands[b].exponent = 0.0f;
+		sea.bands[b].sharpness = 0.0f;
+		if (b >= grid.band_count)
+			continue;
+
+		float2 wind = winds.bands[b];
 		float row_frac;
 		int row = WindSeaTableRowIndex(grid, b, length(wind), row_frac);
 		sea.bands[b] = WindSeaBandState(wind, data.Row(row), data.Row(row + 1), row_frac);

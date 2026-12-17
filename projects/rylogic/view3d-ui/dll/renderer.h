@@ -45,7 +45,8 @@ namespace pr::view3d::ui
 	// One borrowed View3D texture that image draw items sample. 'resource' holds a reference so the GPU can finish any in-flight frame
 	// that reads it even after its owner releases the texture. 'slot' is the image's index after the fixed descriptors in the SRV heap.
 	// 'srgb' is true when the texture's format is an sRGB format, whose samples the hardware decodes to linear colour; samples of any
-	// other format are sRGB-encoded bytes that the shader decodes. 'last_frame' is the last Prepare that referenced the image, for eviction.
+	// other format are sRGB-encoded bytes that the shader decodes. 'last_frame' is the last Prepare that referenced the image, and
+	// 'last_sync_point' is the host sync point at which the GPU work of that Prepare's frame completes, for eviction.
 	struct ImageEntry
 	{
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
@@ -54,14 +55,15 @@ namespace pr::view3d::ui
 		std::uint32_t height;
 		bool srgb;
 		std::uint64_t last_frame;
+		std::uint64_t last_sync_point;
 	};
 
-	// An image descriptor slot that is not in use. 'available_frame' is the first Prepare frame in which the slot may be written again,
-	// so a descriptor that an in-flight frame may still read is never overwritten.
+	// An image descriptor slot that is not in use. The slot may be written again once the host's completed sync point reaches
+	// 'retire_sync_point', so a descriptor that unfinished GPU work may still read is never overwritten.
 	struct FreeImageSlot
 	{
 		std::uint32_t slot;
-		std::uint64_t available_frame;
+		std::uint64_t retire_sync_point;
 	};
 
 	// The values every draw within one root's subtree shares. Screen roots leave all of these at
@@ -142,10 +144,11 @@ namespace pr::view3d::ui
 
 		// The glyph atlas texture array (one array slice per GlyphCache page) and one persistently-
 		// mapped upload buffer per slice, kept as a 1:1 CPU-side mirror of that slice's committed
-		// pixels for the Renderer's entire lifetime (see renderer.cpp's EnsureGlyphPage for why
-		// this makes re-uploading always safe without a ring allocator). Both vectors are indexed
-		// by page/slice and never shrink; their length is bounded by Config::max_glyph_cache_pages.
+		// glyph rectangles (see renderer.cpp's UploadGlyphBitmap). A new or recycled page is cleared on
+		// the GPU from 'm_glyph_zero_upload', an immutable page of zeros. Both vectors are indexed by
+		// page/slice and never shrink; their length is bounded by Config::max_glyph_cache_pages.
 		Microsoft::WRL::ComPtr<ID3D12Resource> m_glyph_atlas;
+		Microsoft::WRL::ComPtr<ID3D12Resource> m_glyph_zero_upload;
 		std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_glyph_uploads;
 		std::vector<std::uint8_t*> m_glyph_upload_mapped;
 		std::uint32_t m_glyph_atlas_dim_px = 0;
@@ -157,11 +160,15 @@ namespace pr::view3d::ui
 		std::unordered_set<std::uint64_t> m_missing_fonts;
 
 		// Image textures resolved by PrepareImages, keyed by View3D texture handle, and the image descriptor slots not in use. The heap
-		// holds Config::max_resources image slots after the fixed glyph atlas, resolved depth and null image descriptors. 'm_image_frame'
-		// counts Prepare calls and drives eviction of images that no packet has used for a while.
+		// holds Config::max_resources image slots after the fixed glyph atlas, resolved depth and null image descriptors. 'm_prepare_frame'
+		// counts Prepare calls and identifies the resources used by the current frame. 'm_prepare_sync_point' and 'm_completed_sync_point'
+		// are the current Prepare pass's host sync points (see Pass); images, image slots and glyph atlas pages are only reused once the
+		// completed sync point reaches the sync point of the last frame that used them.
 		std::unordered_map<std::uint64_t, ImageEntry> m_images;
 		std::vector<FreeImageSlot> m_free_image_slots;
-		std::uint64_t m_image_frame = 0;
+		std::uint64_t m_prepare_frame = 0;
+		std::uint64_t m_prepare_sync_point = 0;
+		std::uint64_t m_completed_sync_point = 0;
 
 	public:
 		// Stores the borrowed device pointer, a copy of 'config''s bounded capacities, and the function that resolves image texture
@@ -256,7 +263,7 @@ namespace pr::view3d::ui
 		void PrepareText(ID3D12GraphicsCommandList* command_list, DrawPacket const& packet, bool& out_hit_limit, bool& out_missing_asset);
 
 		// Ensures every Image DrawItem's texture has a shader resource view in the SRV heap, so Draw only binds descriptors. Evicts
-		// images that no packet has used for several frames. Sets 'out_hit_limit' when an image could not get a descriptor slot, and
+		// images whose frames the GPU has finished, but only when no free image slot can be written. Sets 'out_hit_limit' when an image could not get a descriptor slot, and
 		// 'out_invalid' when a texture handle has no resource or its size does not match the item's declared image size. Both kinds of
 		// item are skipped by Draw while the rest of the frame still draws. Only called from Prepare.
 		void PrepareImages(DrawPacket const& packet, bool& out_hit_limit, bool& out_invalid);
@@ -268,16 +275,18 @@ namespace pr::view3d::ui
 		void Draw(Pass const& pass, DrawPacket const& packet, ERootPolicy policy, PipelineVariant const& variant, bool bind_depth);
 
 		// Lazily creates and permanently maps 'page''s persistent upload buffer the first time
-		// that page is touched (a no-op on every later call for the same page); every subsequent
+		// that page is touched (a no-op on every later call for the same page), and creates the
+		// shared zero source used to clear pages on first use; every subsequent
 		// glyph upload into this page reuses that same mapped pointer for the Renderer's whole
 		// lifetime, which is what makes uploading a glyph safe without waiting for the GPU to have
 		// executed any earlier copy out of it (see the class comment on m_glyph_uploads).
 		void EnsureGlyphUploadBuffer(std::uint32_t page);
 
-		// Writes 'bitmap''s coverage bytes into 'slot''s permanently-assigned offset inside its
-		// page's upload buffer, then records a CopyTextureRegion from that offset into the glyph
-		// atlas texture at the same slot. Only called once per glyph, the first time it is placed.
-		void UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, ID3D12GraphicsCommandList* command_list);
+		// Writes 'bitmap''s coverage bytes into 'slot''s offset inside its page's upload buffer, then
+		// records a CopyTextureRegion from that offset into the glyph atlas texture at the same slot.
+		// Called once each time a glyph is placed. When 'page_cleared' is true the whole page is first
+		// zeroed from the immutable zero source, which removes the glyphs of a recycled page.
+		void UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, bool page_cleared, ID3D12GraphicsCommandList* command_list);
 
 		// Records one solid/rounded/border box quad (item.primitive is one of those three closed
 		// values) via the box PSO and root constants only; never allocates a vertex/index buffer.

@@ -349,6 +349,7 @@
     <None Include="src\shaders\hlsl\forward\kbuffer.hlsli" />
     <None Include="src\shaders\hlsl\lighting\pbr.hlsli" />
     <None Include="src\shaders\hlsl\lighting\lighting_cbuf.hlsli" />
+    <None Include="src\shaders\hlsl\lighting\light_attenuation.hlsli" />
     <None Include="src\shaders\hlsl\lighting\lights.hlsli" />
     <None Include="src\shaders\hlsl\postprocessing\underwater_cbuf.hlsli" />
     <None Include="src\shaders\hlsl\postprocessing\ambient_occlusion_cbuf.hlsli" />

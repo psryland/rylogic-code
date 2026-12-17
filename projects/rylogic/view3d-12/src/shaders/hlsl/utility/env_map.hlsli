@@ -374,11 +374,17 @@ float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2
 		source = float4(ws_pos + dir * dist, 1.0f);
 	}
 
-	// The reflection texel that shows the source is where the source's mirror image is on screen
+	// The reflection texel that shows the source is where the source's mirror image is on screen. The stored distance is a half float, so a
+	// source that touches the plane, such as the shore at the waterline, can land slightly below it. Such a source is moved onto the plane, where it
+	// is its own mirror image, rather than losing the reflection: subtracting 'h' projects it onto the plane, and only a height above the plane is
+	// mirrored. Sky directions below the plane's horizon have no reflection.
 	float h = dot(n, source.xyz) - g_frame.reflection_plane.plane.w * source.w;
-	float4 image = float4(source.xyz - 2.0f * h * n, source.w);
+	if (source.w == 0.0f && h <= 0.0f)
+		return float4(0, 0, 0, 0);
+
+	float4 image = float4(source.xyz - (h + max(h, 0.0f)) * n, source.w);
 	float2 image_pix;
-	if (h <= 0.0f || !ReflectionPlaneToPixel(image, image_pix))
+	if (!ReflectionPlaneToPixel(image, image_pix))
 		return float4(0, 0, 0, 0);
 
 	float4 texel = g_reflection_plane_tex.Load(int3(image_pix, 0));
@@ -397,12 +403,23 @@ float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2
 	return float4(texel.rgb, weight);
 }
 
-// Blend the reflected environment into 'initial_diff'. 'env_reflectivity' is the reflectivity when viewed straight on; the reflection
-// strengthens towards a full mirror at grazing angles, so a value of 1 is a perfect mirror from every direction.
+// The reflected environment seen on a surface, and how much of the surface it covers.
+struct EnvReflection
+{
+	// The reflected light (linear rgb) and the environment's alpha.
+	float4 colour;
+
+	// The Fresnel weight in [0, 1]: the share of the surface's look that is the reflection. The rest is the surface's own colour.
+	float weight;
+};
+
+// Return the reflected environment on a surface. 'env_reflectivity' is the reflectivity when viewed straight on; the reflection strengthens
+// towards a full mirror at grazing angles, so a value of 1 is a perfect mirror from every direction. The reflection is light arriving from the
+// environment, so callers must not light it again.
 // 'slope_variance' is the mean square slope of surface detail too fine for 'ws_norm' to show. Zero gives a sharp mirror reflection; larger
 // values blur the reflection and weaken it at grazing angles, the way a rough surface does.
 // 'ss_pos' is the pixel position (see 'EnvMapDirections').
-float4 EnvironmentMap(float4 ws_pos, float4 ws_norm, float4 ws_cam, float2 ss_pos, float4 initial_diff, float slope_variance)
+EnvReflection EnvironmentMap(float4 ws_pos, float4 ws_norm, float4 ws_cam, float2 ss_pos, float slope_variance)
 {
 	// A rough surface acts like many tiny mirrors tilted about the normal, so it reflects a cone of directions. A coarser mip averages
 	// that cone. Roughness is the fourth root of the mean square slope, which is the scale the PBR path uses to choose its mip level.
@@ -448,7 +465,12 @@ float4 EnvironmentMap(float4 ws_pos, float4 ws_norm, float4 ws_cam, float2 ss_po
 		float4 ppr = ReflectionPlaneSample(ws_pos.xyz, ws_cam.xyz, ws_mirror, ss_pos);
 		col.rgb = lerp(col.rgb, ppr.rgb, ppr.a * saturate(g_reflection_plane_weight) * saturate(1.0f - 2.0f * roughness));
 	}
-	return lerp(initial_diff, col, fresnel);
+
+	// Return the reflection with its Fresnel weight, so the caller can light only the surface's own colour.
+	EnvReflection result;
+	result.colour = col;
+	result.weight = fresnel;
+	return result;
 }
 
 #endif

@@ -1168,7 +1168,9 @@ public readonly struct TickParams : IEquatable<TickParams>
 		public uint m_event_overflow_count;
 		public uint m_semantic_record_count;
 		public EStatus m_last_failure_status;
-		private uint m_reserved0;
+
+		/// <summary>The number of Prepare passes that skipped a glyph or image because the glyph atlas or image slots were full.</summary>
+		public uint m_renderer_limit_frames;
 
 		/// <summary>Create a zeroed diagnostics record with a header ready for View3DUI_DiagnosticsGet to populate.</summary>
 		internal static UiDiagnostics ForQuery() => new() { m_header = NativeHeader.Create<UiDiagnostics>() };

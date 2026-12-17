@@ -467,9 +467,28 @@ PSInTexN VSForwardTexNSkinnedPopulation(VSIn In, uint vertex_id : SV_VertexID, u
 // The stock shaders leave it at zero, so their reflections stay mirror-sharp.
 static float g_unresolved_slope_variance = 0.0f;
 
+// Mean square slope of measured geometry, such as waves, that the interpolated normal leaves out because the pixel is too large to show it. Like the
+// unresolved slope variance it blurs the reflection and widens the highlight, but it is a true slope, so the highlight's roughness scale does not apply
+// to it. Pixel-shader variants that filter their normals set it before shading. The stock shaders leave it at zero.
+static float g_filtered_slope_variance = 0.0f;
+
 // Scale of the lights' specular highlights on the surface: 1 for the full highlights, 0 for a matte surface. Pixel-shader variants for matte
 // surfaces set it before shading. The stock shaders leave it at one.
 static float g_specular_scale = 1.0f;
+
+// True for a surface whose lights' highlights use the microfacet model (see Illuminate), with the material's environment reflectivity as its
+// straight-on reflectivity and the unresolved slope variance as its roughness. Pixel-shader variants for glossy dielectrics such as water set it
+// before shading. The stock shaders leave it false, so they keep the Blinn-Phong highlights of the lights' specular powers.
+static bool g_specular_microfacet = false;
+
+// The microfacet highlight's roughness is 'g_unresolved_slope_variance' times this scale plus 'g_filtered_slope_variance', but never less than the
+// minimum, so even a perfect mirror shows a softly edged highlight. Neither changes the environment reflection.
+static float g_specular_roughness_scale = 1.0f;
+static float g_specular_min_slope_variance = 0.0005f;
+
+// Angular radius, in radians, of directional lights' discs for the microfacet highlight, so a calm surface reflects an image as wide as the disc.
+// Pixel-shader variants that know the size of their lights' discs set it before shading. The stock shaders leave it at zero, treating lights as points.
+static float g_specular_light_radius = 0.0f;
 
 // Shade one simple-material fragment, returning the linear colour before output dithering.
 PSOut ForwardShade(PSIn In, bool is_front_face)
@@ -513,13 +532,29 @@ PSOut ForwardShade(PSIn In, bool is_front_face)
 	// Override the completed surface RGB before reflections and lighting; leave opacity untouched.
 	Out.diff = SurfaceColourBlend(Out.diff, g_nugget.colour_blend);
 
-	// Env Map
+	// Env Map. The reflection is light arriving from the environment, so only the surface's own share of the colour is lit; the reflection is added
+	// after the lighting. Lighting it would dim reflections wherever the surface is shaded or the light is low, such as a sunset sky on water.
+	float3 reflection = float3(0, 0, 0);
 	if (HasEnvMap(g_nugget.flags) && HasNormals(g_nugget.flags))
-		Out.diff = EnvironmentMap(In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], In.ss_vert.xy, Out.diff, g_unresolved_slope_variance);
+	{
+		// Keep the reflected light, and leave the rest of the surface colour to be lit. The alpha blends as the reflection's share.
+		EnvReflection env = EnvironmentMap(In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], In.ss_vert.xy, g_unresolved_slope_variance + g_filtered_slope_variance);
+		reflection = env.colour.rgb * env.weight;
+		Out.diff = float4(Out.diff.rgb * (1.0f - env.weight), lerp(Out.diff.a, env.colour.a, env.weight));
+	}
 
 	// Lighting, including shadows
 	if (HasNormals(g_nugget.flags))
-		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, 		g_frame.cam.c2w[3], Out.diff, g_specular_scale);
+	{
+		// A microfacet surface without environment reflectivity reflects no highlights. F0 stays positive to keep the microfacet model selected, so the
+		// specular strength is zeroed instead; otherwise the Fresnel grazing term would still give a strong glint.
+		float env_reflectivity = saturate(g_nugget.env_reflectivity);
+		float fresnel_f0 = g_specular_microfacet ? max(env_reflectivity, TINY) : 0.0f;
+		float specular_scale = g_specular_microfacet && env_reflectivity <= 0.0f ? 0.0f : g_specular_scale;
+		float highlight_slope_variance = max(g_unresolved_slope_variance * g_specular_roughness_scale + g_filtered_slope_variance, g_specular_min_slope_variance);
+		Out.diff = Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, In.ws_vert, In.ws_norm, g_frame.cam.c2w[3], Out.diff, specular_scale, fresnel_f0, highlight_slope_variance, g_specular_light_radius);
+	}
+	Out.diff.rgb = saturate(Out.diff.rgb + reflection);
 
 	// If not alpha blending, clip alpha pixels
 	if (ForwardPixelMayDiscard && !HasAlpha(g_nugget.flags))
