@@ -144,10 +144,11 @@ namespace pr::view3d::ui
 
 		// The glyph atlas texture array (one array slice per GlyphCache page) and one persistently-
 		// mapped upload buffer per slice, kept as a 1:1 CPU-side mirror of that slice's committed
-		// pixels (see renderer.cpp's UploadGlyphBitmap). A page the GlyphCache recycles is zeroed in
-		// its mirror and copied whole. Both vectors are indexed by page/slice and never shrink; their
-		// length is bounded by Config::max_glyph_cache_pages.
+		// glyph rectangles (see renderer.cpp's UploadGlyphBitmap). A new or recycled page is cleared on
+		// the GPU from 'm_glyph_zero_upload', an immutable page of zeros. Both vectors are indexed by
+		// page/slice and never shrink; their length is bounded by Config::max_glyph_cache_pages.
 		Microsoft::WRL::ComPtr<ID3D12Resource> m_glyph_atlas;
+		Microsoft::WRL::ComPtr<ID3D12Resource> m_glyph_zero_upload;
 		std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_glyph_uploads;
 		std::vector<std::uint8_t*> m_glyph_upload_mapped;
 		std::uint32_t m_glyph_atlas_dim_px = 0;
@@ -274,7 +275,8 @@ namespace pr::view3d::ui
 		void Draw(Pass const& pass, DrawPacket const& packet, ERootPolicy policy, PipelineVariant const& variant, bool bind_depth);
 
 		// Lazily creates and permanently maps 'page''s persistent upload buffer the first time
-		// that page is touched (a no-op on every later call for the same page); every subsequent
+		// that page is touched (a no-op on every later call for the same page), and creates the
+		// shared zero source used to clear pages on first use; every subsequent
 		// glyph upload into this page reuses that same mapped pointer for the Renderer's whole
 		// lifetime, which is what makes uploading a glyph safe without waiting for the GPU to have
 		// executed any earlier copy out of it (see the class comment on m_glyph_uploads).
@@ -282,8 +284,8 @@ namespace pr::view3d::ui
 
 		// Writes 'bitmap''s coverage bytes into 'slot''s offset inside its page's upload buffer, then
 		// records a CopyTextureRegion from that offset into the glyph atlas texture at the same slot.
-		// Called once each time a glyph is placed. When 'page_cleared' is true the page is zeroed and
-		// copied whole, which removes the glyphs of a recycled page.
+		// Called once each time a glyph is placed. When 'page_cleared' is true the whole page is first
+		// zeroed from the immutable zero source, which removes the glyphs of a recycled page.
 		void UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, bool page_cleared, ID3D12GraphicsCommandList* command_list);
 
 		// Records one solid/rounded/border box quad (item.primitive is one of those three closed

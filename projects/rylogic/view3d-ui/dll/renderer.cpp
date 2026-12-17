@@ -732,53 +732,61 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 
 	void Renderer::EnsureGlyphUploadBuffer(std::uint32_t page)
 	{
+		// Each page's upload buffer is created and mapped once, by the first glyph placed on that page.
 		if (m_glyph_uploads[page] != nullptr)
-			return; // already created and mapped by an earlier glyph placed on this page
-
-		D3D12_HEAP_PROPERTIES heap_props{};
-		heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
+			return;
 
 		auto const buffer_bytes = static_cast<std::uint64_t>(m_glyph_atlas_dim_px) * m_glyph_atlas_dim_px;
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		desc.Width = buffer_bytes;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.Format = DXGI_FORMAT_UNKNOWN;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		auto create = [this, buffer_bytes](std::uint8_t*& out_mapped)
+		{
+			// One atlas_dim x atlas_dim byte buffer in an upload heap, mapped for CPU writes.
+			D3D12_HEAP_PROPERTIES heap_props{};
+			heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
 
-		Microsoft::WRL::ComPtr<ID3D12Resource> upload;
-		auto hr = m_d3d_device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), Ppv(upload));
-		if (FAILED(hr))
-			throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer CreateCommittedResource failed");
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = buffer_bytes;
+			desc.Height = 1;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.Format = DXGI_FORMAT_UNKNOWN;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-		void* mapped = nullptr;
-		D3D12_RANGE const no_read{ 0, 0 }; // this buffer is never read back on the CPU side
-		if (FAILED(upload->Map(0, &no_read, &mapped)))
-			throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer Map failed");
+			Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+			auto hr = m_d3d_device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), Ppv(upload));
+			if (FAILED(hr))
+				throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer CreateCommittedResource failed");
 
-		// Zero the whole page up front so any byte never explicitly written by a placed glyph
-		// (the gaps between shelf-packed rectangles) samples as fully transparent rather than
-		// whatever the allocator happened to hand back, since every CopyTextureRegion below reads
-		// the buffer as one contiguous atlas_dim x atlas_dim footprint.
-		std::memset(mapped, 0, static_cast<std::size_t>(buffer_bytes));
+			void* mapped = nullptr;
+			D3D12_RANGE const no_read{ 0, 0 }; // this buffer is never read back on the CPU side
+			if (FAILED(upload->Map(0, &no_read, &mapped)))
+				throw EngineException(EStatus::InternalError, "Renderer: glyph upload buffer Map failed");
 
-		m_glyph_uploads[page] = upload;
-		m_glyph_upload_mapped[page] = static_cast<std::uint8_t*>(mapped);
+			out_mapped = static_cast<std::uint8_t*>(mapped);
+			return upload;
+		};
+
+		// The zero source clears pages on the GPU. It is written once and never changed, so any number of pending clears can read it.
+		if (m_glyph_zero_upload == nullptr)
+		{
+			std::uint8_t* zero_mapped = nullptr;
+			auto zero_upload = create(zero_mapped);
+			std::memset(zero_mapped, 0, static_cast<std::size_t>(buffer_bytes));
+			zero_upload->Unmap(0, nullptr);
+			m_glyph_zero_upload = std::move(zero_upload);
+		}
+
+		// The page buffer stays mapped. Only glyph rectangles are ever copied out of it, so bytes outside them need no initial value.
+		m_glyph_uploads[page] = create(m_glyph_upload_mapped[page]);
 	}
 
 	void Renderer::UploadGlyphBitmap(GlyphSlot const& slot, GlyphBitmap const& bitmap, bool page_cleared, ID3D12GraphicsCommandList* command_list)
 	{
-		// Write this glyph's coverage bytes into its rectangle within the page's 1:1 CPU mirror.
-		// A cleared page (new, or recycled by the glyph cache) is zeroed first, because a recycled
-		// page still holds its old glyphs. Otherwise every byte outside the placed glyphs is
-		// already zero from EnsureGlyphUploadBuffer or from the last clear.
+		// Write this glyph's coverage bytes into its rectangle within the page's 1:1 CPU mirror. Copies still pending from earlier
+		// frames read only their own glyph rectangles, and a rectangle is not reused until its page is recycled, which waits for the
+		// GPU to finish every frame that used the page. So this write never changes bytes that pending GPU work still reads.
 		auto* mapped = m_glyph_upload_mapped[slot.page];
-		if (page_cleared)
-			std::memset(mapped, 0, static_cast<std::size_t>(m_glyph_atlas_dim_px) * m_glyph_atlas_dim_px);
-
 		for (auto row = std::uint32_t{}; row != slot.pixel_h; ++row)
 		{
 			auto* dst = mapped + (static_cast<std::size_t>(slot.pixel_y) + row) * m_glyph_atlas_dim_px + slot.pixel_x;
@@ -792,7 +800,6 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		dst_loc.SubresourceIndex = slot.page; // one mip level, so array slice == subresource index
 
 		D3D12_TEXTURE_COPY_LOCATION src_loc{};
-		src_loc.pResource = m_glyph_uploads[slot.page].Get();
 		src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 		src_loc.PlacedFootprint.Offset = 0;
 		src_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
@@ -801,10 +808,8 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		src_loc.PlacedFootprint.Footprint.Depth = 1;
 		src_loc.PlacedFootprint.Footprint.RowPitch = m_glyph_atlas_dim_px; // 1 byte/pixel; already 256-byte aligned by kAtlasPageDim
 
-		// A cleared page is copied whole, so the old glyphs on the GPU copy are replaced with zeros too.
-		auto const src_box = page_cleared
-			? D3D12_BOX{ 0, 0, 0, m_glyph_atlas_dim_px, m_glyph_atlas_dim_px, 1 }
-			: D3D12_BOX{ slot.pixel_x, slot.pixel_y, 0, slot.pixel_x + slot.pixel_w, slot.pixel_y + slot.pixel_h, 1 };
+		auto const page_box = D3D12_BOX{ 0, 0, 0, m_glyph_atlas_dim_px, m_glyph_atlas_dim_px, 1 };
+		auto const glyph_box = D3D12_BOX{ slot.pixel_x, slot.pixel_y, 0, slot.pixel_x + slot.pixel_w, slot.pixel_y + slot.pixel_h, 1 };
 
 		// The atlas otherwise rests in PIXEL_SHADER_RESOURCE; only this Renderer's own resource is
 		// transitioned here, and only around its own copy, never a resource owned by 'pass'.
@@ -816,7 +821,14 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 		to_copy_dest.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
 		command_list->ResourceBarrier(1, &to_copy_dest);
 
-		command_list->CopyTextureRegion(&dst_loc, src_box.left, src_box.top, 0, &src_loc, &src_box);
+		// A cleared page (new, or recycled with its old glyphs still on the GPU) is zeroed whole from the zero source first.
+		if (page_cleared)
+		{
+			src_loc.pResource = m_glyph_zero_upload.Get();
+			command_list->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, &page_box);
+		}
+		src_loc.pResource = m_glyph_uploads[slot.page].Get();
+		command_list->CopyTextureRegion(&dst_loc, glyph_box.left, glyph_box.top, 0, &src_loc, &glyph_box);
 
 		auto to_shader_resource = to_copy_dest;
 		std::swap(to_shader_resource.Transition.StateBefore, to_shader_resource.Transition.StateAfter);
