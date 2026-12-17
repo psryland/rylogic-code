@@ -62,8 +62,9 @@
 //  }
 //
 // Body controls and corresponding key positions interpolate linearly within a cached convex triangulation. Key rotations use hemisphere-aligned,
-// normalized quaternion weights with signs fixed per key. Sample rotations must admit consistent shortest-rotation directions between every pair;
-// contradictory sets are authoring errors. A line or plane is a valid partial domain. Outside that domain, transforms and controls come from the nearest
+// normalized quaternion weights with signs fixed per key. Sample rotations must admit consistent shortest-rotation directions between every pair, and
+// every temporal key segment, including the loop wrap, must keep one shortest-arc direction for every blend of the samples; contradictory sets are
+// authoring errors. A line or plane is a valid partial domain. Outside that domain, transforms and controls come from the nearest
 // boundary point; the actual strike point and normal remain unchanged. Without a strike target the first sample supplies the trajectory and body
 // controls. Moving a target changes the intended stance; normal footfalls move the feet.
 //
@@ -788,7 +789,126 @@ namespace pr::animation
 				for (size_t sample = 0; sample != row.size(); ++sample)
 					row[sample] *= static_cast<float>(signs[sample]);
 			}
+
+			// The sign-fixed keys must also keep one shortest-arc direction along every temporal segment.
+			ValidateSegmentArcs(rotations);
 			return rotations;
+		}
+
+		// Reject fields whose shortest-arc direction between consecutive keys, including the loop wrap, could change as the blend weights change.
+		static void ValidateSegmentArcs(std::vector<std::vector<v4>> const& rotations)
+		{
+			// One sample is a constant field, so a target cannot change its arc choice.
+			auto const roundoff = 8.0 * std::numeric_limits<float>::epsilon();
+			auto keys = rotations.size();
+			auto samples = keys != 0 ? rotations.front().size() : 0;
+			if (samples < 2)
+				return;
+
+			// Slerp changes its arc where the dot product of the blended end keys passes through zero. Both ends use the same convex weights 'w' of at
+			// most four samples, so that dot is f(w) = sum(w_k * w_l * M_kl) with M_kl = (dot(a_k, b_l) + dot(a_l, b_k)) / 2. Normalising the blends
+			// only scales it. The extreme values of f over a simplex of samples occur at stationary points inside one of its faces (or at its vertices),
+			// so the arc cannot flip if every such value has sample 1's sign. The check uses authored key-local rotations; mirroring a right-hand strike
+			// keeps dot products unchanged. Every group of up to four samples is checked, which covers every blend-space cell.
+			auto matrix = std::vector<double>(samples * samples);
+			for (size_t key = 0; key != keys; ++key)
+			{
+				// Build the bilinear form of the segment from 'key' to the next key, wrapping from the last key to the first.
+				auto next = (key + 1) % keys;
+				auto const& a = rotations[key];
+				auto const& b = rotations[next];
+				for (size_t k = 0; k != samples; ++k)
+				{
+					for (size_t l = 0; l != samples; ++l)
+						matrix[k * samples + l] = 0.5 * (static_cast<double>(Dot(a[k], b[l])) + static_cast<double>(Dot(a[l], b[k])));
+				}
+				auto reference = matrix[0] > 0 ? 1.0 : -1.0;
+
+				// Check the stationary value inside the face spanned by 'group'.
+				auto check = [&](std::initializer_list<size_t> group)
+				{
+					// Solve [M 1; 1' 0][w; mu] = [0; 1] by elimination with partial pivoting. A singular face has its extremes on its boundary.
+					auto n = static_cast<int>(group.size());
+					auto index = group.begin();
+					double system[5][6] = {};
+					for (int r = 0; r != n; ++r)
+					{
+						for (int c = 0; c != n; ++c)
+							system[r][c] = matrix[index[r] * samples + index[c]];
+
+						system[r][n] = 1;
+						system[n][r] = 1;
+					}
+					system[n][n + 1] = 1;
+					for (int col = 0; col != n + 1; ++col)
+					{
+						// Eliminate this column below the largest pivot.
+						auto pivot = col;
+						for (int r = col + 1; r != n + 1; ++r)
+						{
+							if (std::abs(system[r][col]) > std::abs(system[pivot][col]))
+								pivot = r;
+						}
+						if (std::abs(system[pivot][col]) <= 1e-12)
+							return;
+
+						std::swap(system[col], system[pivot]);
+						for (int r = 0; r != n + 1; ++r)
+						{
+							if (r == col)
+								continue;
+
+							auto scale = system[r][col] / system[col][col];
+							for (int c = col; c != n + 2; ++c)
+								system[r][c] -= scale * system[col][c];
+						}
+					}
+
+					// Only a point inside the face is a candidate; boundary points belong to smaller groups.
+					double weights[4] = {};
+					for (int r = 0; r != n; ++r)
+					{
+						weights[r] = system[r][n + 1] / system[r][r];
+						if (weights[r] <= 0)
+							return;
+					}
+					auto value = 0.0;
+					for (int r = 0; r != n; ++r)
+					{
+						for (int c = 0; c != n; ++c)
+							value += weights[r] * weights[c] * matrix[index[r] * samples + index[c]];
+					}
+					if (reference * value > roundoff)
+						return;
+
+					// Report the samples whose blend reaches the half-turn tie. A single sample disagrees with sample 1.
+					auto names = std::vector<size_t>(group);
+					if (n == 1 && names[0] != 0)
+						names.insert(names.begin(), 0);
+
+					auto text = std::to_string(names[0] + 1);
+					for (size_t i = 1; i != names.size(); ++i)
+						text += (i + 1 == names.size() ? " and " : ", ") + std::to_string(names[i] + 1);
+
+					throw std::invalid_argument(std::format("Strike keys {} and {} can change their shortest rotation direction where sample{} {} blend. Align the authored orientations or add an intermediate key", key + 1, next + 1, names.size() == 1 ? "" : "s", text));
+				};
+
+				// Visit every face of every simplex of up to four samples.
+				for (size_t i = 0; i != samples; ++i)
+				{
+					check({ i });
+					for (size_t j = i + 1; j != samples; ++j)
+					{
+						check({ i, j });
+						for (size_t k = j + 1; k != samples; ++k)
+						{
+							check({ i, j, k });
+							for (size_t l = k + 1; l != samples; ++l)
+								check({ i, j, k, l });
+						}
+					}
+				}
+			}
 		}
 
 		// The sides of the striking arms

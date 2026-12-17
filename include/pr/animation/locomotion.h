@@ -2901,6 +2901,12 @@ namespace pr::animation::tests
 			swing.samples[1].position = v4(0, 0, 2, 1);
 			swing.samples[0].poses[0] = StrikePose{.pos = v4(0, 1, 2, 1), .rot = v4(0, 0, 3.0f, 0)};
 			swing.samples[1].poses[0] = StrikePose{.pos = v4(2, 3, 4, 1), .rot = v4(0, 0, -3.0f, 0)};
+			for (size_t i = 1; i != swing.keys.size(); ++i)
+			{
+				// Matching rotations at every key keep each sample's temporal arcs unambiguous.
+				swing.samples[0].poses[i].rot = swing.samples[0].poses[0].rot;
+				swing.samples[1].poses[i].rot = swing.samples[1].poses[0].rot;
+			}
 			auto strike = Strikes(swing);
 			PR_EXPECT(FEqlAbsolute(strike.Poses(v4(0, 0, 0, 1))[0].pos, swing.samples[0].poses[0].pos, 1e-6f));
 			PR_EXPECT(FEqlAbsolute(strike.Poses(v4(0, 0, 2, 1))[0].pos, swing.samples[1].poses[0].pos, 1e-6f));
@@ -2953,14 +2959,78 @@ namespace pr::animation::tests
 			swing.samples[0].position = v4(0, 0, 0, 1);
 			swing.samples[1].position = v4(1, 0, 0, 1);
 			swing.samples[2].position = v4(0, 1, 0, 1);
-			swing.samples[0].poses[0].rot = v4::Zero();
-			swing.samples[1].poses[0].rot = v4(0, 0, constants<float>::tau_by_2, 0);
-			swing.samples[2].poses[0].rot = -swing.samples[1].poses[0].rot;
+			for (size_t i = 0; i != swing.keys.size(); ++i)
+			{
+				// Matching rotations at every key keep each sample's temporal arcs unambiguous.
+				swing.samples[0].poses[i].rot = v4::Zero();
+				swing.samples[1].poses[i].rot = v4(0, 0, constants<float>::tau_by_2, 0);
+				swing.samples[2].poses[i].rot = -swing.samples[1].poses[i].rot;
+			}
 			auto strike = Strikes(swing);
 			auto before = strike.Poses(v4(0.4f - 1e-5f, 0.2f, 0, 1))[0].rot;
 			auto after = strike.Poses(v4(0.4f + 1e-5f, 0.2f, 0, 1))[0].rot;
 			PR_EXPECT(Length(before - after) < 1e-3f);
 			PR_EXPECT(std::abs(std::abs(strike.Poses(v4(0.5f, 0.5f, 0, 1))[0].rot.z) - constants<float>::tau_by_2) < 1e-5f);
+		}
+		PRUnitTestMethod(ReversibleSegmentArcsAreRejected, Quick)
+		{
+			// Blending +3 and -3 radian key rotations passes through the half-turn tie with an identity next key, so the segment's arc could flip.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position = v4(0, 0, 2, 1);
+			for (auto& sample : swing.samples)
+			{
+				// Only the first key differs between the samples.
+				for (auto& pose : sample.poses)
+					pose.rot = v4::Zero();
+			}
+			swing.samples[0].poses[0].rot = v4(0, 0, 3.0f, 0);
+			swing.samples[1].poses[0].rot = v4(0, 0, -3.0f, 0);
+			auto message = std::string{};
+			try
+			{
+				// The diagnostic names the segment and the sample pair to correct.
+				(void)Strikes(swing);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				message = ex.what();
+			}
+			PR_EXPECT(message.find("keys 1 and 2") != std::string::npos);
+			PR_EXPECT(message.find("samples 1 and 2") != std::string::npos);
+
+			// The loop wrap from the last key back to the first is a segment too.
+			swing.samples[0].poses[0].rot = v4::Zero();
+			swing.samples[1].poses[0].rot = v4::Zero();
+			swing.samples[0].poses.back().rot = v4(0, 0, 3.0f, 0);
+			swing.samples[1].poses.back().rot = v4(0, 0, -3.0f, 0);
+			PR_THROWS((void)Strikes(swing), std::invalid_argument);
+		}
+		PRUnitTestMethod(IntermediatePhaseContinuity, Quick)
+		{
+			// A valid blend space changes each segment's mid-phase orientation continuously as the blend weights cross between samples.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position = v4(0, 0, 2, 1);
+			swing.samples[0].poses[0].rot = v4(0.52f, 0, 1.0f, 0);
+			swing.samples[1].poses[0].rot = v4(0.52f, 0, -1.0f, 0);
+			auto strike = Strikes(swing);
+			auto mid_phase = [&](float z, size_t key)
+			{
+				// Turn evenly halfway between two consecutive keys measured in identity frames.
+				auto poses = strike.Poses(v4(0, 0, z, 1));
+				auto next = (key + 1) % poses.size();
+				auto a = strike.KeyPose(swing.keys[key], poses[key], ESide::Left, xform::Identity(), xform::Identity(), 1, 0).rot;
+				auto b = strike.KeyPose(swing.keys[next], poses[next], ESide::Left, xform::Identity(), xform::Identity(), 1, 0).rot;
+				return Normalise(Slerp(a, b, 0.5f));
+			};
+			for (size_t key = 0; key != swing.keys.size(); ++key)
+			{
+				// Equal rotations have a dot product of one, in either quaternion sign.
+				auto before = mid_phase(1 - 1e-4f, key);
+				auto after = mid_phase(1 + 1e-4f, key);
+				PR_EXPECT(std::abs(Dot(before.xyzw, after.xyzw)) > 1 - 1e-5f);
+			}
 		}
 		PRUnitTestMethod(SignedTorsoTwist, Quick)
 		{
