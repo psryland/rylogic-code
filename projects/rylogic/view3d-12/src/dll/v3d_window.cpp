@@ -1498,6 +1498,9 @@ namespace pr::rdr12
 		auto dpi = Dpi();
 		auto viewport = static_cast<D3D12_VIEWPORT const&>(m_scene.m_viewport);
 		auto scissor = m_scene.m_viewport.m_clip[0];
+
+		// The window signals its next sync point after it submits this view's command lists (see Window::NextView and Window::Present),
+		// so that value marks the completion of everything a provider records for this view.
 		auto pass = Pass{
 			.m_header = {sizeof(Pass), HostStructVersion},
 			.m_pass = pass_id,
@@ -1520,6 +1523,8 @@ namespace pr::rdr12
 			.m_scissor = scissor,
 			.m_camera = UIProviderCamera(),
 			.m_resolved_depth = resolved_depth,
+			.m_sync_point = m_wnd.m_gsync.NextSyncPoint(),
+			.m_completed_sync_point = m_wnd.m_gsync.CompletedSyncPoint(),
 		};
 		// Record providers in attach order inside one target bracket. Copy the list so a provider cannot invalidate the iteration.
 		// Each provider sets its own pipeline state and descriptor heaps, so no state is shared between providers.

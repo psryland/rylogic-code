@@ -22,7 +22,7 @@ namespace pr::view3d::ui::tests
 
 		auto slot_a = GlyphSlot{};
 		auto new_page_a = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 8, 8, 0, 0, slot_a, new_page_a) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 1, 0, 8, 8, 0, 0, slot_a, new_page_a) == EStatus::Success);
 		PR_EXPECT(new_page_a);
 		PR_EXPECT(slot_a.page == 0);
 
@@ -31,7 +31,7 @@ namespace pr::view3d::ui::tests
 		// position), and must not report a fresh page allocation the second time.
 		auto slot_b = GlyphSlot{};
 		auto new_page_b = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 8, 8, 0, 0, slot_b, new_page_b) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 1, 0, 8, 8, 0, 0, slot_b, new_page_b) == EStatus::Success);
 		PR_EXPECT(!new_page_b);
 		PR_EXPECT(slot_b.page == slot_a.page);
 		PR_EXPECT(slot_b.pixel_x == slot_a.pixel_x);
@@ -45,7 +45,7 @@ namespace pr::view3d::ui::tests
 
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{7, 3}, 4, 4, -1, -2, slot, new_page) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{7, 3}, 1, 0, 4, 4, -1, -2, slot, new_page) == EStatus::Success);
 
 		auto const* found = cache.Find(GlyphKey{7, 3});
 		PR_EXPECT(found != nullptr);
@@ -64,14 +64,14 @@ namespace pr::view3d::ui::tests
 		{
 			auto slot = GlyphSlot{};
 			auto new_page = false;
-			PR_EXPECT(cache.Acquire(GlyphKey{0, i}, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
+			PR_EXPECT(cache.Acquire(GlyphKey{0, i}, 1, 0, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
 			PR_EXPECT(slot.page == 0);
 		}
 		PR_EXPECT(cache.PageCount() == 1);
 
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{0, 4}, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 4}, 1, 0, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
 		PR_EXPECT(new_page);
 		PR_EXPECT(slot.page == 1);
 		PR_EXPECT(cache.PageCount() == 2);
@@ -86,7 +86,7 @@ namespace pr::view3d::ui::tests
 
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 8, 8, 0, 0, slot, new_page) == EStatus::ResourceLimit);
+		PR_EXPECT(cache.Acquire(GlyphKey{1, 1}, 1, 0, 8, 8, 0, 0, slot, new_page) == EStatus::ResourceLimit);
 		PR_EXPECT(!new_page);
 		PR_EXPECT(cache.PageCount() == 0);
 		PR_EXPECT(cache.MaxPages() == 0);
@@ -105,14 +105,14 @@ namespace pr::view3d::ui::tests
 			auto slot = GlyphSlot{};
 			auto new_page = false;
 			// One 32x32 glyph fills an entire page on its own, forcing a fresh page each time.
-			PR_EXPECT(cache.Acquire(GlyphKey{0, i}, 32, 32, 0, 0, slot, new_page) == EStatus::Success);
+			PR_EXPECT(cache.Acquire(GlyphKey{0, i}, 1, 0, 32, 32, 0, 0, slot, new_page) == EStatus::Success);
 		}
 		PR_EXPECT(cache.PageCount() == 2);
 		PR_EXPECT(cache.BytesUsed() == 2048);
 
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{0, 2}, 32, 32, 0, 0, slot, new_page) == EStatus::ResourceLimit);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 2}, 1, 0, 32, 32, 0, 0, slot, new_page) == EStatus::ResourceLimit);
 	}
 
 	PRUnitTest(GlyphCacheGlyphLargerThanPageIsAlwaysRejected, Quick)
@@ -124,7 +124,7 @@ namespace pr::view3d::ui::tests
 
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 17, 8, 0, 0, slot, new_page) == EStatus::ResourceLimit);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 1, 0, 17, 8, 0, 0, slot, new_page) == EStatus::ResourceLimit);
 		PR_EXPECT(cache.PageCount() == 0);
 	}
 
@@ -133,7 +133,7 @@ namespace pr::view3d::ui::tests
 		auto cache = GlyphCache(16, 4, 16u * 16u * 4u);
 		auto slot = GlyphSlot{};
 		auto new_page = false;
-		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 1, 0, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
 		PR_EXPECT(cache.PageCount() == 1);
 
 		cache.Reset();
@@ -141,8 +141,47 @@ namespace pr::view3d::ui::tests
 		PR_EXPECT(cache.Find(GlyphKey{0, 0}) == nullptr);
 
 		// A device-loss reset must still allow the cache to be reused from scratch afterwards.
-		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 1, 0, 8, 8, 0, 0, slot, new_page) == EStatus::Success);
 		PR_EXPECT(new_page);
 		PR_EXPECT(cache.PageCount() == 1);
+	}
+
+	PRUnitTest(GlyphCacheRecyclesTheLeastRecentlyUsedPageWhenFull, Quick)
+	{
+		// Two 16x16 pages, each filled by one 16x16 glyph. Page 1 stays in use, page 0 goes unused.
+		auto cache = GlyphCache(16, 2, 16u * 16u * 2u);
+		auto slot = GlyphSlot{};
+		auto cleared = false;
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 1, 0, 16, 16, 0, 0, slot, cleared) == EStatus::Success);
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 1}, 1, 0, 16, 16, 0, 0, slot, cleared) == EStatus::Success);
+		PR_EXPECT(slot.page == 1);
+		PR_EXPECT(cache.Use(GlyphKey{0, 1}, 3) != nullptr);
+
+		// Once the GPU has completed the frame that last used page 0, a new glyph takes over page 0 and the old glyph is gone.
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 2}, 3, 1, 16, 16, 0, 0, slot, cleared) == EStatus::Success);
+		PR_EXPECT(cleared);
+		PR_EXPECT(slot.page == 0);
+		PR_EXPECT(cache.Find(GlyphKey{0, 0}) == nullptr);
+		PR_EXPECT(cache.Find(GlyphKey{0, 1}) != nullptr);
+		PR_EXPECT(cache.Find(GlyphKey{0, 2}) != nullptr);
+		PR_EXPECT(cache.PageCount() == 2);
+	}
+
+	PRUnitTest(GlyphCacheDoesNotRecycleARecentlyUsedPage, Quick)
+	{
+		// One full page whose last frame the GPU has not completed may still be read, so it is kept however many frames have passed.
+		auto cache = GlyphCache(16, 1, 16u * 16u);
+		auto slot = GlyphSlot{};
+		auto cleared = false;
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 0}, 1, 0, 16, 16, 0, 0, slot, cleared) == EStatus::Success);
+		PR_EXPECT(cache.Use(GlyphKey{0, 0}, 5) != nullptr);
+
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 1}, 100, 4, 16, 16, 0, 0, slot, cleared) == EStatus::ResourceLimit);
+		PR_EXPECT(cache.Find(GlyphKey{0, 0}) != nullptr);
+
+		// Once the completed sync point reaches the page's last use it is recycled.
+		PR_EXPECT(cache.Acquire(GlyphKey{0, 1}, 100, 5, 16, 16, 0, 0, slot, cleared) == EStatus::Success);
+		PR_EXPECT(cleared);
+		PR_EXPECT(cache.Find(GlyphKey{0, 0}) == nullptr);
 	}
 }

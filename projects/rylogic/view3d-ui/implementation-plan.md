@@ -463,6 +463,9 @@ ABI 10 adds image skins and role-based templates (section 6.3): `EResourceKind::
 bridge moves to version `0x00040000` and adds the `View3D_UIHostTextureResource` export. Native clients and managed mirrors must refresh together.
 ABI 11 appends `ControlDesc::text_align` (`ETextAlign`), the horizontal placement of a `Text` control's run. `ETextAlign` moves from the internal draw-packet
 header into the public types and is shared by `DrawItem::text_align`. Native clients and managed mirrors must refresh together.
+The private View3D host bridge version `0x00050000` (struct version 3) appends `Pass::m_sync_point` and `Pass::m_completed_sync_point`, the host fence values
+for the frame and its last completed frame. The renderer reuses glyph atlas pages and image slots only after the fence passes their last use. View3D, View3DUI
+and every bridge provider (for example imgui) must refresh together.
 Managed callers use `UiControlDesc.Visibility`; replace old `true` with `EVisibility.Visible` and old `false` with `EVisibility.Hidden` to preserve behavior.
 Choose `Collapsed` explicitly when controls should stop reserving space. The native demonstration and existing tests preserve their former Visible/Hidden intent.
 JSON schema version `2` uses `"visibility": "Visible" | "Hidden" | "Collapsed"` (default Visible); schema version `1` and the boolean `visible` property are rejected.
