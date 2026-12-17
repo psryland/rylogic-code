@@ -426,8 +426,9 @@ namespace pr::animation
 			for (auto name : StrikeFrameNames)
 				frames.push_back(name);
 
+			// Key times are half-open in [0,1), so the largest valid time is the float just below 1.
 			json::Array fields;
-			fields.push_back(json::Object{ { "name", "time" }, { "kind", "float" }, { "min", 0.0f }, { "max", 0.999f }, { "default", 0.0f } });
+			fields.push_back(json::Object{ { "name", "time" }, { "kind", "float" }, { "min", 0.0f }, { "max", std::nextafter(1.0f, 0.0f) }, { "default", 0.0f } });
 			fields.push_back(json::Object{ { "name", "frame" }, { "kind", "enum" }, { "items", std::move(frames) }, { "default", "body" } });
 
 			params.push_back(json::Object{ { "name", "keys" }, { "kind", "list" }, { "min_items", 2 }, { "fields", std::move(fields) }, { "default", WriteKeys(defaults.keys) } });

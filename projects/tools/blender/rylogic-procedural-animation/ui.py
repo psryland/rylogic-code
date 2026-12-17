@@ -501,7 +501,7 @@ def DrawStrike(layout, armature_obj):
 	"""Draw strike authoring controls for a resolved rig, independent of the selected object type."""
 	# Keep one-time tool setup separate from the controls used while posing the swing.
 	strike = armature_obj.data.rylogic_rig.strike
-	preview = strike_preview.SESSION
+	preview = strike_preview.SESSION if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj else None
 	params = strike_tool.ActiveStrike(armature_obj)
 	header, body = layout.panel("rylogic_strike_tool_setup", default_closed=strike.tool_instance is not None and strike.tool_frames is not None)
 	header.label(text="Tool Setup")
@@ -541,7 +541,7 @@ def DrawStrike(layout, armature_obj):
 			# Stopping restores the exact authored pose and evaluator settings.
 			row.operator("rylogic_rig.strike_preview", text="Stop", icon="PAUSE").stop = True
 			residual = "Head residual: waiting for pose"
-			if preview.armature == armature_obj and preview.sample:
+			if preview.sample:
 				# The numerical residual complements the red goal-to-actual line in the viewport.
 				error = max(hand["error"] for hand in preview.sample["hands"])
 				residual = f"Head residual: {error * 1000:.1f} mm"
@@ -557,7 +557,7 @@ def DrawStrike(layout, armature_obj):
 		body.label(text=status, icon="ERROR" if strike_preview.STATUS else "NONE")
 		body.prop(strike, "time", slider=True)
 		if params is not None:
-			_DrawStrikeParams(body, params, armature_obj, preview if preview is not None and preview.armature == armature_obj else None)
+			_DrawStrikeParams(body, params, armature_obj, preview)
 
 	# A surface supplies contact positions and normals; target examples are replaced by systematic domain testing.
 	header, body = layout.panel("rylogic_strike_test_targets", default_closed=True)

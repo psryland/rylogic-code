@@ -155,11 +155,18 @@ def Geometry(armature_obj, visible_only=False):
 	return vertices, triangles, normals
 
 
-def Contact(geometry, desired):
-	"""Project a world point onto the patch and return its interpolated outward unit normal."""
+def Tree(geometry):
+	"""Return a search tree over 'geometry' that can be reused for any number of 'Contact' queries on the same geometry."""
+	# The tree covers the triangles only; normals are interpolated by 'Contact'.
+	vertices, triangles, _ = geometry
+	return BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
+
+
+def Contact(geometry, desired, tree=None):
+	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None."""
 	# Projection constrains the contact to the actual mesh, including its finite boundary.
 	vertices, triangles, normals = geometry
-	tree = BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
+	tree = Tree(geometry) if tree is None else tree
 	point, face_normal, index, _ = tree.find_nearest(desired)
 	if point is None:
 		raise ValueError("The contact surface has no projectable face")
@@ -177,11 +184,10 @@ def RayContact(armature_obj, origin, direction):
 	"""Return the first world-space patch intersection, or None without changing the contact."""
 	# Ray-test only the evaluated target patch, so unrelated scene meshes cannot become contact targets.
 	geometry = Geometry(armature_obj, visible_only=True)
-	vertices, triangles, _ = geometry
-	tree = BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
+	tree = Tree(geometry)
 	point, _, _, _ = tree.ray_cast(origin, direction)
 	# Validate the normal and use the same projected position that synchronization will save.
-	return Contact(geometry, point)[0] if point is not None else None
+	return Contact(geometry, point, tree)[0] if point is not None else None
 
 
 def Sync(armature_obj, desired=None):
@@ -210,15 +216,20 @@ def Samples(armature_obj):
 	# Finite sampling exposes failures; it does not certify every continuous point on the patch.
 	Sync(armature_obj)
 	geometry = Geometry(armature_obj)
+	tree = Tree(geometry)
 	vertices, triangles, _ = geometry
 	points = [*vertices, *(sum((vertices[i] for i in triangle), Vector()) / 3 for triangle in triangles)]
 	for desired in points:
 		# Every tested point comes from authored geometry, not synthetic depth copies.
-		yield Contact(geometry, desired)
+		yield Contact(geometry, desired, tree)
+
+
+# Marks objects hidden by activity filtering. The mark is saved with the object, so the author's own hide state is never changed.
+FILTER_HIDDEN_KEY = "rylogic_activity_hidden"
 
 
 def Visibility(armature_obj):
-	"""Show only the active activity's contact patch and target."""
+	"""Hide the contact patches and targets of inactive activities, and show those of the active activity that this filtering hid."""
 	# Per-object hiding does not hide unrelated user geometry or require selection changes.
 	rig = armature_obj.data.rylogic_rig
 	visible = {}
@@ -227,5 +238,14 @@ def Visibility(armature_obj):
 			if obj is not None:
 				visible[obj] = visible.get(obj, False) or index == rig.active_activity
 	for obj, show in visible.items():
-		if obj.name in bpy.context.view_layer.objects:
-			obj.hide_set(not show)
+		if obj.name not in bpy.context.view_layer.objects:
+			continue
+
+		# Only undo hiding done here; objects the author hid or showed directly keep that state.
+		if show:
+			if obj.get(FILTER_HIDDEN_KEY):
+				del obj[FILTER_HIDDEN_KEY]
+				obj.hide_set(False)
+		elif not obj.get(FILTER_HIDDEN_KEY) and not obj.hide_get():
+			obj[FILTER_HIDDEN_KEY] = True
+			obj.hide_set(True)

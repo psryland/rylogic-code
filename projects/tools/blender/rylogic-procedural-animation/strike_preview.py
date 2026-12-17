@@ -171,8 +171,8 @@ def Restore(armature_obj):
 	if animation:
 		# Restore the action's original slot as well as all authored evaluator mute values.
 		animation.action = bpy.data.actions[state["action"]] if state["action"] else None
-		if animation.action:
-			# Slot identifiers survive undo and do not depend on RNA object identity.
+		if animation.action and hasattr(animation, "action_slot"):
+			# Slot identifiers survive undo and do not depend on RNA object identity. Blender before 4.4 has no action slots.
 			animation.action_slot = next(slot for slot in animation.action.slots if slot.identifier == state["slot"]) if state["slot"] else None
 		for name, muted in state["nla"]:
 			# Do not enable a track that the author had already muted.
@@ -310,7 +310,7 @@ class Preview:
 		self.pose = {bone.name: bone.matrix_basis.copy() for bone in armature_obj.pose.bones}
 		self.animation = armature_obj.animation_data
 		self.action = self.animation.action if self.animation else None
-		self.slot = self.animation.action_slot if self.animation else None
+		self.slot = getattr(self.animation, "action_slot", None) if self.animation else None
 		self.muted = [(constraint, constraint.mute) for bone in armature_obj.pose.bones for constraint in bone.constraints]
 		if self.animation:
 			# NLA and drivers can otherwise overwrite native matrices after a timeline change.
@@ -366,7 +366,7 @@ class Preview:
 			from . import strike_blend
 			strike_blend.Selected(activity.params_strike)
 			params["samples"] = [params["samples"][activity.params_strike.active_samples]]
-		next(item for item in self.gait["activities"] if item["name"] == self.activity)["params"] = params
+		gait = {**self.gait, "activities": [{**item, "params": params} if item["name"] == self.activity else item for item in self.gait["activities"]]}
 		# Limits can be widened while previewing; topology and measured gait still require Refresh Preview.
 		ignore_limits = self.ignore_limits if ignore_limits is None else ignore_limits
 		bones = []
@@ -376,7 +376,7 @@ class Preview:
 			if limit is not None:
 				desc["limit"] = limit
 			bones.append(desc)
-		request = {"rig": {**self.rig, "bones": bones}, "gait": self.gait, "activity": self.activity}
+		request = {"rig": {**self.rig, "bones": bones}, "gait": gait, "activity": self.activity}
 		contact = strike_surface.Sync(armature_obj)
 		if contact is not None:
 			# The surface defines both position and orientation; no target radius is inferred.
