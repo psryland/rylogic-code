@@ -262,7 +262,7 @@ namespace pr::view3d::ui
 		void PrepareText(ID3D12GraphicsCommandList* command_list, DrawPacket const& packet, bool& out_hit_limit, bool& out_missing_asset);
 
 		// Ensures every Image DrawItem's texture has a shader resource view in the SRV heap, so Draw only binds descriptors. Evicts
-		// images that the current packet does not use once the GPU has finished every frame that used them. Sets 'out_hit_limit' when an image could not get a descriptor slot, and
+		// images whose frames the GPU has finished, but only when no free image slot can be written. Sets 'out_hit_limit' when an image could not get a descriptor slot, and
 		// 'out_invalid' when a texture handle has no resource or its size does not match the item's declared image size. Both kinds of
 		// item are skipped by Draw while the rest of the frame still draws. Only called from Prepare.
 		void PrepareImages(DrawPacket const& packet, bool& out_hit_limit, bool& out_invalid);

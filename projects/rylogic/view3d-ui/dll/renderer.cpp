@@ -938,20 +938,27 @@ float4 PSImageFaded(VSOut i) : SV_TARGET
 				m_images.erase(existing);
 			}
 
-			// Images whose last frame the GPU has finished give their slots back before a new slot is chosen. An image used by the
-			// current frame always has a sync point later than the completed one, so it is never evicted here.
-			std::erase_if(m_images, [this](auto const& entry)
+			// Take the first slot that is safe to write.
+			auto const is_writable = [this](FreeImageSlot const& s) { return s.retire_sync_point <= m_completed_sync_point; };
+			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), is_writable);
+			if (free_slot == m_free_image_slots.end())
 			{
-				// The slot can no longer be read by unfinished GPU work, so it is free at once.
-				if (entry.second.last_sync_point > m_completed_sync_point)
-					return false;
+				// Only when no slot is writable, images whose last frame the GPU has finished give their slots back. Evicting them
+				// earlier would drop unchanged images that later items in this packet still use, forcing their views to be recreated.
+				// An image used by the current frame always has a sync point later than the completed one, so it is never evicted here.
+				std::erase_if(m_images, [this](auto const& entry)
+				{
+					// The slot can no longer be read by unfinished GPU work, so it is free at once.
+					if (entry.second.last_sync_point > m_completed_sync_point)
+						return false;
 
-				m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .retire_sync_point = entry.second.last_sync_point });
-				return true;
-			});
+					m_free_image_slots.push_back(FreeImageSlot{ .slot = entry.second.slot, .retire_sync_point = entry.second.last_sync_point });
+					return true;
+				});
+				free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), is_writable);
+			}
 
-			// Take the first slot that is safe to write. When none is, the image is skipped this frame and reported as a resource limit.
-			auto free_slot = std::find_if(m_free_image_slots.begin(), m_free_image_slots.end(), [this](FreeImageSlot const& s) { return s.retire_sync_point <= m_completed_sync_point; });
+			// When no slot is writable even after eviction, the image is skipped this frame and reported as a resource limit.
 			if (free_slot == m_free_image_slots.end())
 			{
 				out_hit_limit = true;
