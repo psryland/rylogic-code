@@ -497,8 +497,8 @@ class Preview:
 			# Re-read geometry between cycles so editing the surface does not leave a stale tour.
 			samples = list(strike_surface.Samples(self.armature))
 			self.tour_index = (self.tour_index + int(phase)) % len(samples)
-			point, _ = samples[self.tour_index]
-			strike_surface.Sync(self.armature, point)
+			point, normal = samples[self.tour_index]
+			strike_surface.Sync(self.armature, point, normal)
 			bpy.context.view_layer.update()
 		rig.strike.time = min(phase % 1, strike_tool.LAST_PHASE)
 

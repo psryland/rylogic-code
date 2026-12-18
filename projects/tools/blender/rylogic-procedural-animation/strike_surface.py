@@ -165,14 +165,20 @@ def Tree(geometry):
 	return BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
 
 
-def Contact(geometry, desired, tree=None):
-	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None."""
+def Contact(geometry, desired, tree=None, hint=None):
+	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None.
+	Where the projected point is shared by several triangles, such as on a sharp edge, 'hint' selects the side whose normal is closest to it."""
 	# Projection constrains the contact to the actual mesh, including its finite boundary.
 	tree = Tree(geometry) if tree is None else tree
 	point, face_normal, index, _ = tree.find_nearest(desired)
 	if point is None:
 		raise ValueError("The contact surface has no projectable face")
-	return _TriangleContact(geometry, point, index, face_normal)
+	if hint is None:
+		return _TriangleContact(geometry, point, index, face_normal)
+
+	# Triangles touching the projected point are equally near; the hint keeps the chosen side of a sharp edge or corner.
+	candidates = [_TriangleContact(geometry, point, other, other_normal) for _, other_normal, other, _ in tree.find_nearest_range(point, 1e-6)]
+	return max(candidates or [_TriangleContact(geometry, point, index, face_normal)], key=lambda contact: contact[1].dot(hint))
 
 
 def _TriangleContact(geometry, point, index, face_normal):
@@ -199,8 +205,9 @@ def RayContact(armature_obj, origin, direction):
 	return Contact(geometry, point, tree)[0] if point is not None else None
 
 
-def Sync(armature_obj, desired=None):
-	"""Constrain the contact to the collection's geometry, optionally at a desired world point; return point/normal or None without targets."""
+def Sync(armature_obj, desired=None, normal=None):
+	"""Constrain the contact to the collection's geometry, optionally at a desired world point; return point/normal or None without targets.
+	At a point shared by several triangles, the side nearest 'normal' is chosen, or the side the contact already faces when 'normal' is None."""
 	# Synchronization changes only the contact arrow, never any of the user's target meshes.
 	settings = Settings(armature_obj)
 	if settings.collection is None and settings.target is None:
@@ -210,7 +217,8 @@ def Sync(armature_obj, desired=None):
 	if settings.target.matrix_parent_inverse != Matrix.Identity(4):
 		raise ValueError("The contact target needs an identity parent inverse")
 	bpy.context.view_layer.update()
-	point, normal = Contact(Geometry(armature_obj), settings.target.matrix_world.translation if desired is None else desired)
+	hint = settings.target.matrix_world.to_3x3().col[2] if normal is None else normal
+	point, normal = Contact(Geometry(armature_obj), settings.target.matrix_world.translation if desired is None else desired, hint=hint)
 	local = armature_obj.matrix_world.inverted() @ point
 	if (settings.target.location - local).length_squared > 1e-14:
 		settings.target.location = local

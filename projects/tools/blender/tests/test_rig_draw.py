@@ -567,6 +567,36 @@ class RigDrawTests(unittest.TestCase):
 		_, normal = addon.strike_surface.Contact(addon.strike_surface.Geometry(self.obj), Vector((1 / 3, 0, 1 / 3)))
 		self.assertLess((normal - sum(normals, Vector()).normalized()).length, 1e-4)
 
+	def test_surface_sync_keeps_selected_side_of_sharp_edges(self):
+		"""Sharp-edge samples share positions, so synchronization must keep each sample's own normal and the contact's current side."""
+		# A flat-shaded cube gives every corner three distinct face normals at one position.
+		surface, target = self._ContactTarget()
+		mesh = surface.data
+		mesh.clear_geometry()
+		bm = bmesh.new()
+		try:
+			bmesh.ops.create_cube(bm, size=1)
+			bm.to_mesh(mesh)
+		finally:
+			bm.free()
+		for polygon in mesh.polygons:
+			polygon.use_smooth = False
+		mesh.update()
+		bpy.context.view_layer.update()
+		samples = list(addon.strike_surface.Samples(self.obj))
+		corner = surface.matrix_world @ mesh.vertices[0].co
+		sides = [normal for point, normal in samples if (point - corner).length < 1e-6]
+		self.assertEqual(len(sides), 3)
+		for side in sides:
+			# The tour and Show Worst Sample pass the sample normal; later preview requests re-sync without one.
+			with self.subTest(side=tuple(side)):
+				_, normal = addon.strike_surface.Sync(self.obj, corner, side)
+				self.assertLess((normal - side).length, 1e-5)
+				bpy.context.view_layer.update()
+				_, normal = addon.strike_surface.Sync(self.obj)
+				self.assertLess((normal - side).length, 1e-5)
+				self.assertLess((target.matrix_world.to_3x3().col[2].normalized() - side).length, 1e-5)
+
 	def test_legacy_surface_migration_keeps_only_current_patch_and_saved_sample_points(self):
 		"""Migration keeps the original patch/contact and never invents geometry or clamps a sample to a new depth."""
 		# Reproduce the old saved RNA pointer and mesh-parented contact.
