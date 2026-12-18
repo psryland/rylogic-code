@@ -1,4 +1,7 @@
-"""Editor-only contact surfaces: geometry owns the contact position and outward normal, not the animated torso."""
+"""Editor-only contacts use evaluated mesh corner normals, including flat faces, sharp edges and custom normals.
+
+Surface checks retain each triangle's side of a sharp boundary. A free point projected exactly onto that boundary uses the nearest triangle.
+"""
 
 import bpy
 from mathutils import Matrix, Vector
@@ -129,7 +132,7 @@ def Meshes(settings):
 
 
 def Geometry(armature_obj, visible_only=False):
-	"""Return combined world vertices, triangles and smooth normals of the evaluated target meshes."""
+	"""Return world vertices, triangles and three split corner normals per evaluated triangle."""
 	# Each mesh contributes its own evaluated transform and modifiers; no common parent or depth range is required.
 	vertices, triangles, normals = [], [], []
 	for obj in Meshes(Settings(armature_obj)):
@@ -145,7 +148,7 @@ def Geometry(armature_obj, visible_only=False):
 			start = len(vertices)
 			normal_matrix = evaluated.matrix_world.to_3x3().inverted().transposed()
 			vertices.extend(evaluated.matrix_world @ vertex.co for vertex in mesh.vertices)
-			normals.extend((normal_matrix @ vertex.normal).normalized() for vertex in mesh.vertices)
+			normals.extend(tuple((normal_matrix @ mesh.corner_normals[loop].vector).normalized() for loop in triangle.loops) for triangle in mesh.loop_triangles)
 			triangles.extend(tuple(start + index for index in triangle.vertices) for triangle in mesh.loop_triangles)
 		finally:
 			# Evaluated meshes are temporary even when invalid geometry stops preview.
@@ -162,16 +165,28 @@ def Tree(geometry):
 	return BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
 
 
-def Contact(geometry, desired, tree=None):
-	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None."""
+def Contact(geometry, desired, tree=None, hint=None):
+	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None.
+	Where the projected point is shared by several triangles, such as on a sharp edge, 'hint' selects the side whose normal is closest to it."""
 	# Projection constrains the contact to the actual mesh, including its finite boundary.
-	vertices, triangles, normals = geometry
 	tree = Tree(geometry) if tree is None else tree
 	point, face_normal, index, _ = tree.find_nearest(desired)
 	if point is None:
 		raise ValueError("The contact surface has no projectable face")
+	if hint is None:
+		return _TriangleContact(geometry, point, index, face_normal)
+
+	# Triangles touching the projected point are equally near; the hint keeps the chosen side of a sharp edge or corner.
+	candidates = [_TriangleContact(geometry, point, other, other_normal) for _, other_normal, other, _ in tree.find_nearest_range(point, 1e-6)]
+	return max(candidates or [_TriangleContact(geometry, point, index, face_normal)], key=lambda contact: contact[1].dot(hint))
+
+
+def _TriangleContact(geometry, point, index, face_normal):
+	"""Return a contact on a known triangle, preserving its side of a sharp boundary."""
+	# Face-corner normals retain flat shading, sharp edges and authored custom normals.
+	vertices, triangles, normals = geometry
 	a, b, c = triangles[index]
-	normal = barycentric_transform(point, vertices[a], vertices[b], vertices[c], normals[a], normals[b], normals[c])
+	normal = barycentric_transform(point, vertices[a], vertices[b], vertices[c], *normals[index])
 	if normal.length_squared < 1e-12:
 		raise ValueError("The contact surface has cancelling normals; check face winding")
 	normal.normalize()
@@ -190,8 +205,9 @@ def RayContact(armature_obj, origin, direction):
 	return Contact(geometry, point, tree)[0] if point is not None else None
 
 
-def Sync(armature_obj, desired=None):
-	"""Constrain the contact to the collection's geometry, optionally at a desired world point; return point/normal or None without targets."""
+def Sync(armature_obj, desired=None, normal=None):
+	"""Constrain the contact to the collection's geometry, optionally at a desired world point; return point/normal or None without targets.
+	At a point shared by several triangles, the side nearest 'normal' is chosen, or the side the contact already faces when 'normal' is None."""
 	# Synchronization changes only the contact arrow, never any of the user's target meshes.
 	settings = Settings(armature_obj)
 	if settings.collection is None and settings.target is None:
@@ -201,7 +217,8 @@ def Sync(armature_obj, desired=None):
 	if settings.target.matrix_parent_inverse != Matrix.Identity(4):
 		raise ValueError("The contact target needs an identity parent inverse")
 	bpy.context.view_layer.update()
-	point, normal = Contact(Geometry(armature_obj), settings.target.matrix_world.translation if desired is None else desired)
+	hint = settings.target.matrix_world.to_3x3().col[2] if normal is None else normal
+	point, normal = Contact(Geometry(armature_obj), settings.target.matrix_world.translation if desired is None else desired, hint=hint)
 	local = armature_obj.matrix_world.inverted() @ point
 	if (settings.target.location - local).length_squared > 1e-14:
 		settings.target.location = local
@@ -212,16 +229,23 @@ def Sync(armature_obj, desired=None):
 
 
 def Samples(armature_obj):
-	"""Return vertex and triangle-centre contacts on the actual target meshes."""
+	"""Return distinct corner and triangle-centre contacts, including both sides of sharp edges."""
 	# Finite sampling exposes failures; it does not certify every continuous point on the patch.
 	Sync(armature_obj)
 	geometry = Geometry(armature_obj)
-	tree = Tree(geometry)
 	vertices, triangles, _ = geometry
-	points = [*vertices, *(sum((vertices[i] for i in triangle), Vector()) / 3 for triangle in triangles)]
-	for desired in points:
-		# Every tested point comes from authored geometry, not synthetic depth copies.
-		yield Contact(geometry, desired, tree)
+	seen = set()
+	for index, triangle in enumerate(triangles):
+		# Keep the owning triangle: a nearest-face query at a shared vertex can choose the wrong normal.
+		a, b, c = (vertices[i] for i in triangle)
+		face_normal = (b - a).cross(c - a).normalized()
+		for desired in (a, b, c, (a + b + c) / 3):
+			# Shared smooth corners need one test, but sharp corners retain each distinct direction.
+			point, normal = _TriangleContact(geometry, desired, index, face_normal)
+			key = tuple(point), tuple(normal)
+			if key not in seen:
+				seen.add(key)
+				yield point, normal
 
 
 # Marks objects hidden by activity filtering. The mark is saved with the object, so the author's own hide state is never changed.

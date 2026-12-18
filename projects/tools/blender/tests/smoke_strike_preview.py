@@ -1050,7 +1050,7 @@ def CheckSurface(addon, preview, strike_tool, rig_obj, executable):
 	bpy.context.view_layer.update()
 	geometry = surfaces.Geometry(rig_obj)
 	vertices, triangles, normals = geometry
-	assert normals[0].y > 0.99 and normals[-1].z > 0.8, [list(normal) for normal in normals]
+	assert normals[0][0].y > 0.99 and normals[-1][-1].z > 0.8, [[list(normal) for normal in corners] for corners in normals]
 	mesh = surfaces.Meshes(surface)[0]
 	far = mesh.copy()
 	surface.collection.objects.link(far)

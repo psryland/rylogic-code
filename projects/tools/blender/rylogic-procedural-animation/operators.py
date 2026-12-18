@@ -1069,8 +1069,8 @@ class RYLOGIC_OT_strike_tour(_StrikeOperator):
 		if preview.touring:
 			strike_tool.ActiveStrike(armature_obj).blend_mode = "PREVIEW"
 			preview.tour_index = 0
-			point, _ = next(strike_surface.Samples(armature_obj))
-			strike_surface.Sync(armature_obj, point)
+			point, normal = next(strike_surface.Samples(armature_obj))
+			strike_surface.Sync(armature_obj, point, normal)
 			armature_obj.data.rylogic_rig.strike.time = 0
 		return ""
 
@@ -1110,7 +1110,7 @@ class RYLOGIC_OT_strike_show_worst(_StrikeOperator):
 			raise ValueError("Run a current surface check first")
 		worst = max(preview.check_results, key=lambda result: result["error"])
 		preview.playing = preview.touring = False
-		strike_surface.Sync(armature_obj, Vector(worst["point"]))
+		strike_surface.Sync(armature_obj, Vector(worst["point"]), Vector(worst["normal"]))
 		armature_obj.data.rylogic_rig.strike.time = worst["phase"]
 		return ""
 
