@@ -122,6 +122,21 @@ def CheckToolSwitch(addon, preview, rig_obj, executable):
 					assert (key.time, key.frame, key.interpolation) == (old.time, old.frame, old.interpolation)
 					assert max(abs(a - b) for a, b in zip((*key.pos, *key.rot), (*old.pos, *old.rot), strict=True)) < 1e-5
 
+		# A selected Body key rebinds with the tool, which is not a user edit, so the next timer tick must keep the scrubbed phase.
+		from_key = next(index for index, item in enumerate(params.keys) if item.frame == "body")
+		control = addon.strike_blend.Selected(params).poses[from_key].control
+		bpy.context.view_layer.objects.active = control
+		session.playing = False
+		preview.Update()
+		scrubbed = (params.keys[from_key].time + 0.5) % 1.0
+		for source in (original_source, alternate_source):
+			# Each switch changes the grip offset, so every Body control is rebound.
+			settings.time = scrubbed
+			settings.tool_file, settings.tool_collection, settings.handle_collection = source
+			assert bpy.ops.rylogic_rig.strike_link_tool() == {"FINISHED"}
+			preview.Update()
+			assert settings.time == scrubbed, "Tool rebinding was treated as an edit of the selected key"
+		bpy.context.view_layer.objects.active = rig_obj
 		# Stop must restore instances first linked during preview as well as the original skeleton and action state.
 		originals = json.loads(rig_obj[preview.RESTORE_KEY])["objects"]
 		assert originals
