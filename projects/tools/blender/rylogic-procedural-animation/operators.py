@@ -282,6 +282,12 @@ class RYLOGIC_OT_rig_expand_pose_limits(_ArmatureOperator):
 		armature_obj = ActiveArmature(context)
 		context.view_layer.update()
 		count = limits.ExpandToPose(armature_obj, armature_obj.data.rylogic_rig.rom_padding)
+
+		# Authored limit edits do not invalidate viewport overlays until each view is explicitly redrawn.
+		for window in context.window_manager.windows:
+			for area in window.screen.areas:
+				if area.type == "VIEW_3D":
+					area.tag_redraw()
 		self.report({"INFO"}, f"Expanded limits for {count} bones")
 		return {"FINISHED"}
 

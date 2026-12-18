@@ -26,8 +26,9 @@ Mirroring needs left and right bones whose names differ only by side and whose r
 
 For a pose found in Native Preview, turn on 'Ignore Joint Limits' under Range of Motion to see the unconstrained result. This temporary switch affects
 only native preview requests, not saved/exported ranges or the red diagnostics. 'Expand Limits to Current Pose' widens all enabled limits exceeded by
-the displayed evaluated pose, plus Padding. It never shrinks a range, changes an unlimited joint or mirrors a change to the other side. Turn off
-'Ignore Joint Limits' to check the pose with the expanded ranges. Preview picks up limit edits without restarting. The switch is not saved in the .blend.
+the displayed evaluated pose, plus Padding, and refreshes violation overlays in every 3D view. It never shrinks a range, changes an unlimited joint
+or mirrors a change to the other side. Turn off 'Ignore Joint Limits' to check the pose with the expanded ranges. Preview picks up limit edits without
+restarting. The switch is not saved in the .blend.
 
 'Find Worst in Loop' scans unconstrained native poses at the current target in small batches, pauses on the worst sampled violation and selects its
 bone. Loop Samples controls the uniform sampling grid; authored keys and phase boundaries are also checked, and the worst peak is refined locally.

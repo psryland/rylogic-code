@@ -118,6 +118,34 @@ class RigDrawTests(unittest.TestCase):
 		self.assertFalse(joint.use_limit)
 		self.assertAlmostEqual(joint.twist_max, 0.2)
 
+	def test_expand_pose_limits_redraws_all_viewports_after_expansion(self):
+		"""Expansion clears the violation overlay in every viewport without requiring a scene edit."""
+		# Use real joint diagnostics while recording redraw requests across separate Blender windows.
+		draw = addon.draw
+		self.armature.rylogic_rig.strike.show_path = False
+		lines = {}
+		draw._AddArmature(self.obj, lines)
+		self.assertIn((draw.COLOUR_VIOLATION, draw.WIDTH), lines)
+
+		# A redraw must observe the expanded ranges, not the pose's old violation.
+		def Redraw():
+			"""Check the overlay generated when a viewport receives its redraw request."""
+			# No dependency-graph or scene movement is needed to read the new limits.
+			lines = {}
+			draw._AddArmature(self.obj, lines)
+			self.assertNotIn((draw.COLOUR_VIOLATION, draw.WIDTH), lines)
+
+		# Only 3D views need the overlay notification, including views outside the invoking window.
+		views = [SimpleNamespace(type="VIEW_3D", tag_redraw=Mock(side_effect=Redraw)) for _ in range(2)]
+		properties = SimpleNamespace(type="PROPERTIES", tag_redraw=Mock())
+		windows = [SimpleNamespace(screen=SimpleNamespace(areas=[views[0], properties])), SimpleNamespace(screen=SimpleNamespace(areas=[views[1]]))]
+		context = SimpleNamespace(active_object=self.obj, view_layer=bpy.context.view_layer, window_manager=SimpleNamespace(windows=windows))
+		operator = SimpleNamespace(report=Mock())
+		self.assertEqual(addon.operators.RYLOGIC_OT_rig_expand_pose_limits.execute(operator, context), {"FINISHED"})
+		for view in views:
+			view.tag_redraw.assert_called_once()
+		properties.tag_redraw.assert_not_called()
+
 	def test_expand_pose_limits_contains_diagonal_and_locked_axis_swings(self):
 		"""Coupled swing expansion preserves the old ellipse and contains padded poses even near a half-turn."""
 		# Isolate one enabled joint; exercise zero radii, asymmetric quadrants and the pi-angle boundary.
