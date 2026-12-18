@@ -552,7 +552,7 @@ def _AddListItems(group: Any, fields: list[activity_types.EditorField], armature
 		layout = next(field for field in fields if field.name == "keys")
 		poses = next(item for field in fields if field.name == "samples" for item in field.fields if item.name == "poses")
 		if not group.keys:
-			strike_tool.WriteKeys(armature_obj, group, [strike_path.Key(time=k["time"], frame=k["frame"], pos=tuple(p[name] for name in ("x", "y", "z")), rot=tuple(p[name] for name in ("rx", "ry", "rz"))) for k, p in zip(layout.default_items, poses.default_items, strict=True)])
+			strike_tool.WriteKeys(armature_obj, group, [strike_path.Key(time=k["time"], frame=k["frame"], pos=tuple(p[name] for name in ("x", "y", "z")), rot=tuple(p[name] for name in ("rx", "ry", "rz")), interpolation=k["interpolation"]) for k, p in zip(layout.default_items, poses.default_items, strict=True)])
 		return
 	for f in fields:
 		if f.kind == "list":

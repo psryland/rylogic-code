@@ -16,6 +16,7 @@ Append --limits-only to check temporary native limit bypass, evaluated-pose expa
 Append --loop-limits-only to check worst-phase navigation, stale scans and expansion using all unconstrained loop poses.
 Append --playback-only to check reused stationary poses against fresh workers across scrubbing and live input changes.
 Append --undo-granularity-only to check separate completed key transforms and body-motion edits while paused or looping.
+Append --corners-only to compare Smooth/Corner native head goals with the Blender path across the production rig's full loop.
 """
 
 import argparse
@@ -1132,6 +1133,37 @@ def CheckSurface(addon, preview, strike_tool, rig_obj, executable):
 	return {"success": True, "surface_contacts": count, "native_normals": ["horizontal", "up", "down", "sloped"], "live_sliders": True, "loop_and_tour": True, "incremental_check": True, "stale_check": True, "undo_redo_and_save": True}, rig_obj
 
 
+def CheckCorners(addon, preview, rig_obj, executable):
+	"""Compare native and Blender positional interpolation for mixed frames, both hands and the loop seam."""
+	# Real source transforms and the native phase-specific frames must describe exactly the same requested trajectory.
+	preview.Start(bpy.context, rig_obj, executable)
+	session = preview.SESSION
+	request, _ = session.Request()
+	params = next(activity["params"] for activity in request["gait"]["activities"] if activity["name"] == request["activity"])
+	params["samples"] = [params["samples"][0]]
+	times = sorted({index / 96 for index in range(96)} | {key["time"] for key in params["keys"]})
+	request.update(times=[], goal_times=times)
+	comparisons = 0
+	for hand in ("left", "right"):
+		# Mirroring and Body/Strike key frames stay independent of the shared interpolation mode.
+		params["hands"] = hand
+		for mode in ("smooth", "contact_corner", "corner"):
+			# Test one isolated sharp hit as well as fully straight segments and the unchanged smooth path.
+			for item in params["keys"]:
+				item["interpolation"] = "corner" if mode == "corner" or mode == "contact_corner" and abs(item["time"] - params["contact"]) < 1e-4 else "smooth"
+			keys = [addon.strike_path.Key(item["time"], item["frame"], tuple(pose[name] for name in ("x", "y", "z")), tuple(pose[name] for name in ("rx", "ry", "rz")), item["interpolation"]) for item, pose in zip(params["keys"], params["samples"][0]["poses"], strict=True)]
+			goals = session.client.Request(request)["goals"]
+			for phase, result in zip(times, goals, strict=True):
+				# Use production torso frames rather than a rest-shoulder approximation of moving Body keys.
+				body, strike = preview.Frame(result["body"]), preview.Frame(result["strike"])
+				poses = [addon.strike_path.KeyPose(key, hand, (tuple(body.translation), tuple(body.to_quaternion())), (tuple(strike.translation), tuple(strike.to_quaternion()))) for key in keys]
+				expected = addon.strike_path.SamplePath(keys, poses, phase)
+				actual = preview.Frame(result["heads"][0]).translation
+				assert (actual - Vector(expected[0])).length < 3e-5, (hand, mode, phase, tuple(actual), expected[0])
+				comparisons += 1
+	return {"success": True, "native_blender_goal_comparisons": comparisons, "modes": ["smooth", "contact_corner", "corner"]}
+
+
 def CheckBodyMotion(preview, rig_obj, executable):
 	"""Check independent phase leans and unreachable-target behavior through the real native Mind solve."""
 	# Neutralize other controls so each authored lean can be measured in isolation.
@@ -1142,7 +1174,7 @@ def CheckBodyMotion(preview, rig_obj, executable):
 	params["samples"] = [params["samples"][0]]
 	motion = params["samples"][0]
 	controls = ("lean", "windup_lean", "follow_lean", "side_bend", "windup_side_bend", "follow_side_bend")
-	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch"), 0))
+	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch", "follow_crouch"), 0))
 	assert "max_stoop" not in motion
 	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"], 0.5 * (params["contact"] + params["follow"]), params["follow"], 0.5 * (params["follow"] + 1)], []
 	original_point = Vector(request["target"]["position"])
@@ -1661,6 +1693,8 @@ def Main(args):
 	try:
 		if args.undo_granularity_only:
 			return CheckUndoGranularity(preview, strike_tool, rig_obj, args.p3d)
+		if args.corners_only:
+			return CheckCorners(addon, preview, rig_obj, args.p3d)
 		if args.playback_only:
 			return CheckPlayback(preview, rig_obj, args.p3d)
 		if args.loop_limits_only:
@@ -1898,6 +1932,7 @@ if __name__ == "__main__":
 	parser.add_argument("--loop-limits-only", action="store_true")
 	parser.add_argument("--playback-only", action="store_true")
 	parser.add_argument("--undo-granularity-only", action="store_true")
+	parser.add_argument("--corners-only", action="store_true")
 	arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 	try:
 		# Atomically publish success only after every assertion and cleanup has completed.

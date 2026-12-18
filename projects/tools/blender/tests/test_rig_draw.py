@@ -1044,10 +1044,10 @@ class RigDrawTests(unittest.TestCase):
 		self.assertLess(order.index("template_list"), order.index("column"))
 		self.assertEqual(params.samples[0].bl_rna.properties["lean"].subtype, "ANGLE")
 		body_calls = calls[calls.index("lean"):]
-		self.assertEqual(body_calls, ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "striking_foot_offset", "opposite_foot_offset", "counter_swing"])
+		self.assertEqual(body_calls, ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "follow_crouch", "striking_foot_offset", "opposite_foot_offset", "counter_swing"])
 		self.assertEqual([params.samples[0].bl_rna.properties[name].name for name in body_calls], [
 			"Forward/Backward Lean - Contact", "Forward/Backward Lean - Windup", "Forward/Backward Lean - Follow-through", "Torso Twist", "Sideways Lean - Contact",
-			"Sideways Lean - Windup", "Sideways Lean - Follow-through", "Crouch - Contact", "Crouch - Windup", "Foot Offset - Striking", "Foot Offset - Opposite", "Free hand Counter Swing",
+			"Sideways Lean - Windup", "Sideways Lean - Follow-through", "Crouch - Contact", "Crouch - Windup", "Crouch - Follow-through", "Foot Offset - Striking", "Foot Offset - Opposite", "Free hand Counter Swing",
 		])
 		params.hands = "both"
 		layout.reset_mock()
@@ -1070,6 +1070,7 @@ class RigDrawTests(unittest.TestCase):
 		self.assertAlmostEqual(params.samples[0].side_bend, -0.32)
 		self.assertAlmostEqual(params.samples[0].follow_lean, 0.53)
 		self.assertAlmostEqual(params.samples[0].follow_side_bend, -0.32)
+		self.assertAlmostEqual(params.samples[0].follow_crouch, params.samples[0].crouch)
 		self.assertAlmostEqual(params.samples[0].windup_lean, -0.42)
 		self.assertNotIn("max_stoop", params)
 		self.assertAlmostEqual(params.samples[0].striking_foot_offset, -0.23)
@@ -1119,22 +1120,45 @@ class RigDrawTests(unittest.TestCase):
 		params.blend_version = 2
 		params.body_motion_version = 1
 		first = params.samples.add()
-		first.lean, first.side_bend = -0.46, 0.31
+		first.lean, first.side_bend, first.crouch = -0.46, 0.31, 0.24
 		params.samples.add()
 		addon.strike_blend.Ensure(activity)
 		self.assertAlmostEqual(first.follow_lean, -0.46)
 		self.assertAlmostEqual(first.follow_side_bend, 0.31)
+		self.assertAlmostEqual(first.follow_crouch, 0.24)
 		self.assertAlmostEqual(params.samples[1].follow_lean, params.samples[1].lean)
 		self.assertAlmostEqual(params.samples[1].follow_side_bend, params.samples[1].side_bend)
+		self.assertAlmostEqual(params.samples[1].follow_crouch, params.samples[1].crouch)
 
 		# Repeated preparation and export must preserve zero and negative authored overrides rather than recopying contact.
 		first.follow_lean, first.follow_side_bend = 0, -0.62
+		first.follow_crouch, first.crouch = 0, 0.6
 		first.lean, first.side_bend = 0.7, 0.2
 		addon.strike_blend.Ensure(activity)
 		exported = addon.gait_desc.ActivityParams(activity)["samples"]
 		self.assertAlmostEqual(exported[0]["follow_lean"], 0)
 		self.assertAlmostEqual(exported[0]["follow_side_bend"], -0.62)
+		self.assertAlmostEqual(exported[0]["follow_crouch"], 0)
 		self.assertAlmostEqual(exported[1]["follow_lean"], 0.25)
+		self.assertAlmostEqual(exported[1]["follow_crouch"], 0.08)
+
+	def test_corner_key_survives_export_rewrites_and_sample_selection(self):
+		"""Key interpolation belongs to the shared layout and survives edits without changing another key or saved transforms."""
+		# Use real key objects and per-sample pose records rather than a standalone enum field.
+		self._ContactTarget()
+		activity = self.armature.rylogic_rig.activities[0]
+		params = activity.params_strike
+		keys = [addon.strike_path.Key(0, "body", (0, 0, 0.25), (0, 0, 0)), addon.strike_path.Key(params.contact, "strike", (0, 0, 0), (0, 0, 0), "corner")]
+		addon.strike_tool.WriteKeys(self.obj, params, keys)
+		self.assertEqual(addon.strike_tool.ReadKeys(params), keys)
+		exported = addon.gait_desc.ActivityParams(activity)
+		self.assertEqual([key["interpolation"] for key in exported["keys"]], ["smooth", "corner"])
+		self.assertEqual(addon.activity_types.ValidateParams(addon.props.ACTIVITY_FIELDS["strike"], exported, "strike"), [])
+		addon.strike_tool.WriteKeys(self.obj, params, addon.strike_tool.ReadKeys(params))
+		self.assertEqual(params.keys[1].interpolation, "corner")
+		params.keys[1].interpolation = "smooth"
+		self.assertEqual(addon.strike_tool.ReadKeys(params)[1].interpolation, "smooth")
+		self.assertEqual(addon.gait_desc.ActivityParams(activity)["keys"][1]["interpolation"], "smooth")
 
 	def test_strike_blend_captures_independent_samples_and_restores_bookmark(self):
 		"""Near/far captures own their body controls while keys/timing and source file remain shared."""

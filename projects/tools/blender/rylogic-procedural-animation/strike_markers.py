@@ -39,7 +39,7 @@ def ReadKey(item, pose):
 	# Body controls move the grip; the saved rigid binding derives the head synchronously without a second pose store.
 	matrix = _ControlPose(pose) @ _ControlHead(pose)
 	position, rotation, _ = matrix.decompose()
-	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)))
+	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
 
 
 def BindControls(armature_obj, params):
@@ -156,7 +156,7 @@ def WriteKey(armature_obj, activity, sample, item, pose, key):
 		pose.control = control
 	control = pose.control
 	_LinkControl(collection, control, armature_obj.data.rylogic_rig.strike.key_collection)
-	item.time, item.frame = key.time, key.frame
+	item.time, item.frame, item.interpolation = key.time, key.frame, key.interpolation
 	pose.control_version = 1
 	matrix = Matrix.LocRotScale(Vector(key.pos), Quaternion(strike_path.FromRotationVector(key.rot)), None) @ _ControlHead(pose).inverted()
 	control.location = matrix.translation
@@ -308,9 +308,9 @@ def MigrateActivity(armature_obj, activity):
 				raise ValueError("A legacy strike key empty is missing or belongs to another rig; Undo its deletion before migrating")
 			matrix = control.matrix_basis @ Matrix.Diagonal((*control.scale, 1.0)) @ Matrix(tuple(tuple(offset[i:i + 4]) for i in range(0, 16, 4)))
 			position, rotation, _ = matrix.decompose()
-			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)))
+			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
 		else:
-			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(item.get(name, 0.0) for name in POSE_FIELDS[:3]), rot=tuple(item.get(name, 0.0) for name in POSE_FIELDS[3:]))
+			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(item.get(name, 0.0) for name in POSE_FIELDS[:3]), rot=tuple(item.get(name, 0.0) for name in POSE_FIELDS[3:]), interpolation=item.interpolation)
 		legacy.append((key, control, offset))
 	for sample_index, sample in enumerate(params.samples):
 		# Every sample starts with the complete existing path, not blank transforms or references to another sample's objects.

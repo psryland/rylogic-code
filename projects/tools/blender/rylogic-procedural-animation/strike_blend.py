@@ -38,6 +38,7 @@ def Ensure(activity):
 		_MigrateFootOffsets(params)
 		params["follow_lean"] = params.get("lean", 0.25)
 		params["follow_side_bend"] = params.get("side_bend", 0.0)
+		params["follow_crouch"] = params.get("crouch", 0.08)
 		sample = params.samples[0] if params.samples else params.samples.add()
 		for field in Fields():
 			if field.name not in ("x", "y", "z"):
@@ -62,6 +63,8 @@ def Ensure(activity):
 			sample.follow_lean = sample.lean
 		if "follow_side_bend" not in sample:
 			sample.follow_side_bend = sample.side_bend
+		if "follow_crouch" not in sample:
+			sample.follow_crouch = sample.crouch
 		for name in ("surface_distance", "surface_point"):
 			if name in sample:
 				del sample[name]

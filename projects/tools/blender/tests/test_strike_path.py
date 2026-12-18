@@ -99,6 +99,44 @@ def _Keys(*times_frames):
 	return [strike_path.Key(time=t, frame=f, pos=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)) for t, f in times_frames]
 
 
+def test_corner_changes_direction_at_impact_without_overshooting():
+	"""A contact corner has separate, nonzero approach and rebound velocities instead of continuing below the hit."""
+	# Unequal key heights make the shared smooth tangent continue down through the impact.
+	keys = [
+		strike_path.Key(0.0, "body", (0, 0, 1), (0, 0, 0)),
+		strike_path.Key(0.6, "strike", (0, 0, 0), (0, 0, 0)),
+		strike_path.Key(0.8, "body", (0, 0, 0.1), (0, 0, 0)),
+	]
+	poses = [(key.pos, strike_path.IDENTITY) for key in keys]
+	epsilon = 1e-5
+	assert strike_path.SamplePath(keys, poses, 0.6 + epsilon)[0][2] < 0
+	keys[1].interpolation = "corner"
+	before = strike_path.SamplePath(keys, poses, 0.6 - epsilon)[0][2]
+	after = strike_path.SamplePath(keys, poses, 0.6 + epsilon)[0][2]
+	assert before > 0 and after > 0
+	assert -before / epsilon == pytest.approx(-1 / 0.6, abs=0.001)
+	assert after / epsilon == pytest.approx(0.1 / 0.2, abs=0.001)
+	assert strike_path.SamplePath(keys, poses, 0.6)[0] == (0, 0, 0)
+
+
+@pytest.mark.parametrize("phase", [0.0, 0.1, 0.3, 0.6, 0.7, 0.8, 0.9, 0.99999])
+def test_corner_segments_follow_chords_including_loop_wrap(phase):
+	"""Two corner endpoints give a straight segment even with unequal durations and a wrapped first key."""
+	# The first key is after zero so both sides of the wrap must select the same unrolled segment.
+	keys = [
+		strike_path.Key(0.1, "body", (0, 0, 1), (0, 0, 0), "corner"),
+		strike_path.Key(0.6, "strike", (0, 0, 0), (0, 0, 0), "corner"),
+		strike_path.Key(0.8, "body", (1, 0, 0.1), (0, 0, 0), "corner"),
+	]
+	poses = [(key.pos, strike_path.IDENTITY) for key in keys]
+	index = next((index - 1 for index, key in enumerate(keys) if phase < key.time), len(keys) - 1) % len(keys)
+	end = (index + 1) % len(keys)
+	duration = (keys[end].time - keys[index].time) % 1
+	weight = ((phase - keys[index].time) % 1) / duration
+	expected = tuple(a + weight * (b - a) for a, b in zip(keys[index].pos, keys[end].pos))
+	assert _Close(strike_path.SamplePath(keys, poses, phase)[0], expected)
+
+
 def test_validate_keys_accepts_ordered_keys_with_a_contact_key():
 	"""Increasing times with a strike-frame key at the contact time are valid."""
 	keys = _Keys((0.0, "body"), (0.45, "body"), (0.6, "strike"), (0.8, "body"))

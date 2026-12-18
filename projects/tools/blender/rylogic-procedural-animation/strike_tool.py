@@ -76,7 +76,7 @@ def WriteKeys(armature_obj: bpy.types.Object, params: Any, keys: list[strike_pat
 			pose = sample.poses[index] if index < len(sample.poses) else sample.poses.add()
 			if pose.control is None or sample_index == params.active_samples:
 				strike_markers.WriteKey(armature_obj, activity, sample, item, pose, key)
-		item.time, item.frame = key.time, key.frame
+		item.time, item.frame, item.interpolation = key.time, key.frame, key.interpolation
 	params.blend_version = 2
 	PlaceKeys(armature_obj, params)
 	strike_markers.SyncActivityControls(armature_obj)

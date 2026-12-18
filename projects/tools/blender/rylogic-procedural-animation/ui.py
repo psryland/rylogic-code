@@ -61,6 +61,7 @@ class RYLOGIC_UL_activity_list_items(UIList):
 			# Pose editing uses ordinary object transforms, not duplicated numeric key fields.
 			row.prop(item, "time", text="")
 			row.prop(item, "frame", text="")
+			row.prop(item, "interpolation", text="")
 			from . import strike_blend
 			sample = strike_blend.Selected(data)
 			control = sample.poses[index].control if index < len(sample.poses) else None
@@ -437,7 +438,7 @@ def _DrawStrikeParams(layout, params, armature_obj=None, preview=None):
 		return
 	sample = strike_blend.Selected(params)
 	layout.label(text=f"Body Motion - {sample.name}")
-	names = ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "striking_foot_offset", "opposite_foot_offset"]
+	names = ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "follow_crouch", "striking_foot_offset", "opposite_foot_offset"]
 	if params.hands == "both":
 		names.append("spacing")
 	else:

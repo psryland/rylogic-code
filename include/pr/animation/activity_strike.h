@@ -14,7 +14,7 @@
 //  - Wind-up: the torso turns and leans back, and the hips sink.
 //  - Strike: the torso leans and turns into the blow, and the hips sink further. The tool head reaches the target at the "contact" mark,
 //    where a key in the strike frame must be.
-//  - Follow-through: the body stays leaned into the blow.
+//  - Follow-through: the body moves from its contact lean and crouch to independently authored follow-through values.
 //  - Recovery: the torso returns to its ready position, where the next cycle starts.
 // The feet stay planted, with the foot opposite the striking hand a little forward. Authored lean and crouch alone set the torso pose;
 // unreachable targets do not add extra body motion. The striking hands clench. The free hand of a one-hand strike moves with the
@@ -40,7 +40,8 @@
 //    "keys": [              // >= 2 keys in increasing time order. One must be in the strike frame at the 'contact' time.
 //      {
 //        "time": 0.0,       // in [0,1). The fraction of the cycle at which the tool head has this pose.
-//        "frame": "body" | "strike"  // the shared frame that corresponding sample poses are measured in
+//        "frame": "body" | "strike", // the shared frame that corresponding sample poses are measured in
+//        "interpolation": "smooth" | "corner" // smooth shares a tangent across the key; corner uses each adjacent segment's own direction
 //      }, ...
 //    ],
 //    "samples": [{         // >= 1 distinct model-space contact points. Key layout and timing are shared across the whole blend space.
@@ -56,6 +57,7 @@
 //    "follow_side_bend": 0.0, // independent sideways bend at the end of follow-through, with the same sign convention as contact
 //    "windup_crouch": 0.0,  // the hips' drop at the top of the wind-up, as a fraction of the spine's length
 //    "crouch": 0.08,        // the hips' drop at contact, as a fraction of the spine's length
+//    "follow_crouch": 0.08, // the hips' drop at the end of follow-through, as a fraction of the spine's length
 //    "striking_foot_offset": -0.1, // signed forward offset of the striking-side foot in a one-hand strike, as a fraction of the legs' mean reach
 //    "opposite_foot_offset": 0.1,  // independent signed forward offset of the opposite foot; zero keeps its normal stance position
 //    "counter_swing": 0.12  // >= 0. The distance that the free hand of a one-hand strike swings back at contact, and forward at the top of the
@@ -109,11 +111,22 @@ namespace pr::animation
 	// The names of 'EStrikeFrame' values in the file, in enum order
 	inline constexpr std::array<std::string_view, 2> StrikeFrameNames = { "body", "strike" };
 
+	// Whether a key shares one path tangent or allows a sharp change between its incoming and outgoing segments.
+	enum class EStrikeInterpolation
+	{
+		Smooth,
+		Corner,
+	};
+
+	// The names of interpolation values in file order.
+	inline constexpr std::array<std::string_view, 2> StrikeInterpolationNames = { "smooth", "corner" };
+
 	// Shared phase and coordinate frame for corresponding tool-head poses in every sample.
 	struct StrikeKey
 	{
 		float time;          // The fraction of the cycle, in [0,1)
 		EStrikeFrame frame;  // The frame that 'pos' and 'rot' are measured in
+		EStrikeInterpolation interpolation = EStrikeInterpolation::Smooth;
 	};
 
 	// One sample's tool-head transform, authored for a left-hand strike in its shared key's frame.
@@ -162,6 +175,7 @@ namespace pr::animation
 		float follow_side_bend = 0.0f;
 		float windup_crouch = 0.0f;
 		float crouch = 0.08f;
+		float follow_crouch = 0.08f;
 		float striking_foot_offset = -0.1f;
 		float opposite_foot_offset = 0.1f;
 		float counter_swing = 0.12f;
@@ -186,6 +200,7 @@ namespace pr::animation
 		StrikeMotionField{"follow_side_bend", -0.8f, 0.8f, &StrikeMotion::follow_side_bend},
 		StrikeMotionField{"windup_crouch", 0, 0.8f, &StrikeMotion::windup_crouch},
 		StrikeMotionField{"crouch", 0, 0.8f, &StrikeMotion::crouch},
+		StrikeMotionField{"follow_crouch", 0, 0.8f, &StrikeMotion::follow_crouch},
 		StrikeMotionField{"striking_foot_offset", -0.4f, 0.4f, &StrikeMotion::striking_foot_offset},
 		StrikeMotionField{"opposite_foot_offset", -0.4f, 0.4f, &StrikeMotion::opposite_foot_offset},
 		StrikeMotionField{"counter_swing", 0, 0.5f, &StrikeMotion::counter_swing},
@@ -329,6 +344,7 @@ namespace pr::animation
 				keys.push_back(StrikeKey{
 					.time = field("time"),
 					.frame = ParseEnum<EStrikeFrame>(ReadString(Member(kobj, "frame", kctx), kctx + ".frame"), StrikeFrameNames, kctx + ".frame"),
+					.interpolation = ParseEnum<EStrikeInterpolation>(ReadString(Member(kobj, "interpolation", kctx), kctx + ".interpolation"), StrikeInterpolationNames, kctx + ".interpolation"),
 				});
 			}
 
@@ -386,6 +402,7 @@ namespace pr::animation
 				list.push_back(json::Object{
 					{ "time", key.time },
 					{ "frame", rig_json::EnumName(key.frame, StrikeFrameNames) },
+					{ "interpolation", rig_json::EnumName(key.interpolation, StrikeInterpolationNames) },
 				});
 			}
 			return list;
@@ -432,11 +449,15 @@ namespace pr::animation
 			json::Array frames;
 			for (auto name : StrikeFrameNames)
 				frames.push_back(name);
+			json::Array interpolation;
+			for (auto name : StrikeInterpolationNames)
+				interpolation.push_back(name);
 
 			// Key times are half-open in [0,1), so the largest valid time is the float just below 1.
 			json::Array fields;
 			fields.push_back(json::Object{ { "name", "time" }, { "kind", "float" }, { "min", 0.0f }, { "max", std::nextafter(1.0f, 0.0f) }, { "default", 0.0f } });
 			fields.push_back(json::Object{ { "name", "frame" }, { "kind", "enum" }, { "items", std::move(frames) }, { "default", "body" } });
+			fields.push_back(json::Object{ { "name", "interpolation" }, { "kind", "enum" }, { "items", std::move(interpolation) }, { "default", "smooth" } });
 
 			params.push_back(json::Object{ { "name", "keys" }, { "kind", "list" }, { "min_items", 2 }, { "fields", std::move(fields) }, { "default", WriteKeys(defaults.keys) } });
 
@@ -614,12 +635,14 @@ namespace pr::animation
 			auto chest_goal = input.spine >= 0 ? output.targets[input.spine].frame : xform::Identity();
 			if (input.spine >= 0)
 			{
+				// Follow-through can deepen or release the contact crouch, measured along model Z in spine-length units.
 				auto const& guide = input.guide[input.spine];
+				auto follow_drop = phase.follow_weight * (plan.motion.follow_crouch - plan.motion.crouch) * Length(guide.frame.pos - guide.base.pos);
 				auto drive = TorsoDrive{
 					.yaw = phase.windup_weight * plan.windup.yaw + phase.contact_weight * plan.contact.yaw,
 					.lean = phase.windup_weight * plan.windup.lean + phase.contact_weight * plan.contact.lean + phase.follow_weight * (plan.motion.follow_lean - plan.contact.lean),
 					.tilt = phase.windup_weight * plan.windup.tilt + phase.contact_weight * plan.contact.tilt + phase.follow_weight * HandSign() * (plan.motion.follow_side_bend - plan.motion.side_bend),
-					.hips = plan.windup.hips * phase.windup_weight + plan.contact.hips * phase.contact_weight,
+					.hips = plan.windup.hips * phase.windup_weight + plan.contact.hips * phase.contact_weight - v4::ZAxis() * follow_drop,
 				};
 				DriveChest(drive, guide.base.pos, guide.frame.pos);
 				ApplyTorsoDrive(output.targets[input.spine], drive, PelvisShare);
@@ -699,7 +722,7 @@ namespace pr::animation
 		{
 			float windup_weight;   // How much of the wind-up drive the torso has
 			float contact_weight;  // How much of the contact drive the torso has
-			float follow_weight = 0; // How much the lean has moved from contact towards its follow-through value
+			float follow_weight = 0; // How much the body controls have moved from contact towards their follow-through values
 		};
 
 		// One striking hand. Positions are in model space.
@@ -1004,7 +1027,7 @@ namespace pr::animation
 		}
 
 		// The tool head's pose for 'hand' at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
-		// them on a smooth looping curve, with each key's speed set by its neighbours, and turns between them at an even rate.
+		// them on a looping curve. Smooth keys share a neighbour-derived tangent; corners use separate segment directions. Rotation turns at an even rate.
 		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float spacing, std::span<StrikePose const> source, float u) const
 		{
 			// The key poses in model space
@@ -1032,10 +1055,24 @@ namespace pr::animation
 				// The key's position, which is the same in every cycle
 				return poses[index(j)].pos;
 			};
-			auto tangent = [&](int j)
+			auto tangent = [&](int j, int neighbour)
 			{
-				// The rate of change through key 'j', from its neighbours
-				return (pos_of(j + 1) - pos_of(j - 1)) / (time_of(j + 1) - time_of(j - 1));
+				// A corner follows this segment's chord without borrowing a direction from the other side of the impact.
+				switch (keys[index(j)].interpolation)
+				{
+					case EStrikeInterpolation::Smooth:
+					{
+						return (pos_of(j + 1) - pos_of(j - 1)) / (time_of(j + 1) - time_of(j - 1));
+					}
+					case EStrikeInterpolation::Corner:
+					{
+						return (pos_of(neighbour) - pos_of(j)) / (time_of(neighbour) - time_of(j));
+					}
+					default:
+					{
+						throw std::invalid_argument("Unknown strike key interpolation");
+					}
+				}
 			};
 
 			// Find the segment that 'u' is in. Before the first key, 'u' is in the last segment, which wraps into the next cycle.
@@ -1056,9 +1093,9 @@ namespace pr::animation
 			auto s3 = s2 * s;
 			auto pos =
 				(2 * s3 - 3 * s2 + 1) * pos_of(i) +
-				(s3 - 2 * s2 + s) * h * tangent(i) +
+				(s3 - 2 * s2 + s) * h * tangent(i, i + 1) +
 				(-2 * s3 + 3 * s2) * pos_of(i + 1) +
-				(s3 - s2) * h * tangent(i + 1);
+				(s3 - s2) * h * tangent(i + 1, i);
 
 			// Turn evenly between the segment's ends
 			auto rot = Slerp(poses[index(i)].rot, poses[index(i + 1)].rot, s);
