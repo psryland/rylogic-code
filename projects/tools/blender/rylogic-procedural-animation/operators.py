@@ -1122,10 +1122,19 @@ class RYLOGIC_OT_strike_link_tool(_StrikeOperator):
 	bl_label = "Link Tool"
 
 	def Run(self, context, armature_obj):
-		# Stop before replacing the instance owned by an active preview.
+		# Keep the current phase and playback state while rebinding the preview's visual tool.
 		from . import strike_preview
-		strike_preview.Stop()
-		strike_preview.LinkTool(context, armature_obj)
+		session = strike_preview.SESSION
+		try:
+			strike_preview.LinkTool(context, armature_obj)
+			if session is not None and session.armature == armature_obj:
+				session.BindTool(armature_obj.data.rylogic_rig.strike.tool_instance)
+				session.Update()
+		except (ValueError, RuntimeError, OSError):
+			# A failed replacement cannot leave the old solved pose presented as the newly linked tool.
+			if session is not None and session.armature == armature_obj:
+				strike_preview.Stop()
+			raise
 		return "Linked tool; its grip and striking head come from the source markers"
 
 

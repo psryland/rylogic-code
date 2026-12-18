@@ -17,6 +17,7 @@ Append --loop-limits-only to check worst-phase navigation, stale scans and expan
 Append --playback-only to check reused stationary poses against fresh workers across scrubbing and live input changes.
 Append --undo-granularity-only to check separate completed key transforms and body-motion edits while paused or looping.
 Append --corners-only to compare Smooth/Corner native head goals with the Blender path across the production rig's full loop.
+Append --tool-switch-only to change linked tools at the current phase without stopping paused or looping native preview.
 """
 
 import argparse
@@ -69,6 +70,76 @@ def CheckPreviewRestart(addon, preview, rig_obj, executable):
 		if preview.SESSION is not None:
 			# A live session must have a solved pose and a running native worker, not merely a non-null wrapper.
 			assert preview.SESSION.sample and preview.SESSION.client.process.poll() is None
+
+
+def CheckToolSwitch(addon, preview, rig_obj, executable):
+	"""Switch tools through the real operator while preserving phase, playback, authored keys and preview restoration."""
+	# Start bare-handed so the first link must also adopt a visual instance created after preview began.
+	settings = rig_obj.data.rylogic_rig.strike
+	settings.tool_instance = None
+	settings.tool_frames = None
+	params = addon.strike_tool.ActiveStrike(rig_obj)
+	settings.time = 0.375
+	preview.Start(bpy.context, rig_obj, executable)
+	session = preview.SESSION
+	client = session.client
+	keys_before = [addon.strike_tool.ReadKeys(params, sample) for sample in params.samples]
+	original_source = settings.tool_file, settings.tool_collection, settings.handle_collection
+	with tempfile.TemporaryDirectory() as directory:
+		# A second library supplies deliberately different grip/head dimensions without editing either production asset.
+		model = bpy.data.collections.new("ToolSwitchModel")
+		frames = bpy.data.collections.new("ToolSwitchFrames")
+		for name, point in (("grip.main.L", (0.1, 0, 0.1)), ("grip.main.R", (-0.1, 0, 0.1)), ("head", (0, 0.05, 0.8))):
+			marker = bpy.data.objects.new(name, None)
+			marker.location = point
+			frames.objects.link(marker)
+		bpy.context.scene.collection.children.link(frames)
+		bpy.context.view_layer.update()
+		library = Path(directory) / "switch-tool.blend"
+		bpy.data.libraries.write(str(library), {model, frames})
+		alternate_source = str(library), model.name, frames.name
+		for playing, source in ((False, original_source), (False, alternate_source), (True, original_source), (True, alternate_source)):
+			# Linking must solve the unchanged phase immediately, not advance playback by the library-loading delay.
+			session.playing = playing
+			old_clock = session.clock = time.monotonic() - 60
+			phase = settings.time
+			before, _ = session.Request()
+			settings.tool_file, settings.tool_collection, settings.handle_collection = source
+			assert bpy.ops.rylogic_rig.strike_link_tool() == {"FINISHED"}
+			assert preview.SESSION is session and session.client is client, "Link Tool stopped or restarted Native Preview"
+			assert client.process.poll() is None
+			assert session.playing == playing and settings.time == phase and session.last_time == phase
+			assert session.clock >= old_clock + 60, "Tool loading time remained in the playback clock"
+			request, grip = session.Request()
+			assert request["tool"] != before.get("tool"), "The native tool dimensions did not change"
+			if source == alternate_source:
+				assert abs(request["tool"]["position"][2] - 0.7) < 1e-5
+			expected = preview.Frame(session.sample["hands"][0]["hold"]) @ grip.inverted()
+			assert max(abs(settings.tool_instance.matrix_world[row][column] - expected[row][column]) for row in range(4) for column in range(4)) < 1e-5
+			for sample, old_keys in zip(params.samples, keys_before, strict=True):
+				# Grip rebinding may move editing origins, but cannot rewrite any sample's authored head poses.
+				for key, old in zip(addon.strike_tool.ReadKeys(params, sample), old_keys, strict=True):
+					assert (key.time, key.frame, key.interpolation) == (old.time, old.frame, old.interpolation)
+					assert max(abs(a - b) for a, b in zip((*key.pos, *key.rot), (*old.pos, *old.rot), strict=True)) < 1e-5
+
+		# Stop must restore instances first linked during preview as well as the original skeleton and action state.
+		originals = json.loads(rig_obj[preview.RESTORE_KEY])["objects"]
+		assert originals
+		preview.Stop()
+		for name, matrix in originals:
+			assert max(abs(bpy.data.objects[name].matrix_world[row][column] - matrix[row][column]) for row in range(4) for column in range(4)) < 1e-5
+
+		# Invalid replacement metadata must report failure and clean up rather than display an obsolete solved pose.
+		preview.Start(bpy.context, rig_obj, executable)
+		settings.handle_collection = "MissingToolFrames"
+		try:
+			addon.operators.RYLOGIC_OT_strike_link_tool.Run(None, bpy.context, rig_obj)
+		except ValueError as error:
+			assert "Choose existing model and handle-frame collection names" in str(error)
+		else:
+			raise AssertionError("Invalid replacement tool was accepted")
+		assert preview.SESSION is None and preview.RESTORE_KEY not in rig_obj
+	return {"success": True, "tool_switches": 4, "same_worker": True, "phase_and_playback_preserved": True, "head_keys_preserved": True, "late_link_restored": True, "invalid_tool_reports_and_stops": True}
 
 
 def CheckPlayback(preview, rig_obj, executable):
@@ -1691,6 +1762,8 @@ def Main(args):
 	slot = rig_obj.animation_data.action_slot if rig_obj.animation_data else None
 	target = addon.strike_surface.Settings(rig_obj).target.matrix_world.copy()
 	try:
+		if args.tool_switch_only:
+			return CheckToolSwitch(addon, preview, rig_obj, args.p3d)
 		if args.undo_granularity_only:
 			return CheckUndoGranularity(preview, strike_tool, rig_obj, args.p3d)
 		if args.corners_only:
@@ -1933,6 +2006,7 @@ if __name__ == "__main__":
 	parser.add_argument("--playback-only", action="store_true")
 	parser.add_argument("--undo-granularity-only", action="store_true")
 	parser.add_argument("--corners-only", action="store_true")
+	parser.add_argument("--tool-switch-only", action="store_true")
 	arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 	try:
 		# Atomically publish success only after every assertion and cleanup has completed.

@@ -96,7 +96,8 @@ on the target's surface, with +Y along its outward normal and +Z as upright as p
 Path section, under Activities when the active activity is a strike, authors the keys (see 'strike_tool.py'):
 	1. In Tool Setup, choose the held tool's .blend library, then select its visible model and grip/head collections from the searchable dropdowns. 'Link Tool'
 	   links the visual collection and reads 'grip.main.L', 'grip.main.R' and 'head' markers, including optional Blender numeric suffixes. The two
-	   collections share the source model's coordinates. Tool Setup can stay collapsed after linking.
+	   collections share the source model's coordinates. Linking another tool during Native Preview keeps the current time and playing/paused state,
+	   re-solving with the new tool's dimensions without rewriting the authored head keys. Tool Setup can stay collapsed after linking.
 	2. In Advanced Setup, select a current p3d executable and set Grip Radius to the handle radius used for finger wrap.
 	3. In Edit Swing, press 'Start Native Preview'. Use Loop Swing while adjusting parameters, or scrub Time. Hands, Keys and all swing parameters
 	   stay together in Edit Swing; Add Key at Current Time is beside Keys. The real native locomotion, torso, arm IK, wrist and finger solvers pose the rig. The linked tool follows the solved hand;
