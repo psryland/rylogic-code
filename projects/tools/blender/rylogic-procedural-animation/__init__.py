@@ -26,8 +26,9 @@ Mirroring needs left and right bones whose names differ only by side and whose r
 
 For a pose found in Native Preview, turn on 'Ignore Joint Limits' under Range of Motion to see the unconstrained result. This temporary switch affects
 only native preview requests, not saved/exported ranges or the red diagnostics. 'Expand Limits to Current Pose' widens all enabled limits exceeded by
-the displayed evaluated pose, plus Padding. It never shrinks a range, changes an unlimited joint or mirrors a change to the other side. Turn off
-'Ignore Joint Limits' to check the pose with the expanded ranges. Preview picks up limit edits without restarting. The switch is not saved in the .blend.
+the displayed evaluated pose, plus Padding, and refreshes violation overlays in every 3D view. It never shrinks a range, changes an unlimited joint
+or mirrors a change to the other side. Turn off 'Ignore Joint Limits' to check the pose with the expanded ranges. Preview picks up limit edits without
+restarting. The switch is not saved in the .blend.
 
 'Find Worst in Loop' scans unconstrained native poses at the current target in small batches, pauses on the worst sampled violation and selects its
 bone. Loop Samples controls the uniform sampling grid; authored keys and phase boundaries are also checked, and the worst peak is refined locally.
@@ -95,7 +96,8 @@ on the target's surface, with +Y along its outward normal and +Z as upright as p
 Path section, under Activities when the active activity is a strike, authors the keys (see 'strike_tool.py'):
 	1. In Tool Setup, choose the held tool's .blend library, then select its visible model and grip/head collections from the searchable dropdowns. 'Link Tool'
 	   links the visual collection and reads 'grip.main.L', 'grip.main.R' and 'head' markers, including optional Blender numeric suffixes. The two
-	   collections share the source model's coordinates. Tool Setup can stay collapsed after linking.
+	   collections share the source model's coordinates. Linking another tool during Native Preview keeps the current time and playing/paused state,
+	   re-solving with the new tool's dimensions without rewriting the authored head keys. Tool Setup can stay collapsed after linking.
 	2. In Advanced Setup, select a current p3d executable and set Grip Radius to the handle radius used for finger wrap.
 	3. In Edit Swing, press 'Start Native Preview'. Use Loop Swing while adjusting parameters, or scrub Time. Hands, Keys and all swing parameters
 	   stay together in Edit Swing; Add Key at Current Time is beside Keys. The real native locomotion, torso, arm IK, wrist and finger solvers pose the rig. The linked tool follows the solved hand;
@@ -138,7 +140,10 @@ Pick Target Point saves a new 3D position for the selected sample; ordinary targ
 Test Blend evaluates native interpolation in the viewport while locking the selected sample's sliders and hiding its editable keys.
 Start Native Preview and Loop Swing, then move the target to test coverage. Returning to Edit Sample restores the selected bookmark.
 Key count, times, Body/Strike frame choices, hands and timing remain shared; all samples save in the same .blend and export inside
-one activity in the same schema-17 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
+one activity in the same schema-19 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
+Each key's Smooth/Corner selector controls its positional tangent for every sample. Smooth shares one direction through the key; Corner follows the
+incoming and outgoing segments separately, allowing a sharp impact or rebound without forcing the tool to slow to zero. Two corner endpoints give a
+straight segment. Existing keys remain Smooth until edited. Other smooth endpoints can still curve a mixed segment; this is not collision avoidance.
 Foot Offset - Striking and Foot Offset - Opposite set each foot's planted position independently for one-hand strikes: positive forward, negative
 backward, zero unchanged. Existing Stance Stagger tuning converts without changing the stance. Preview shows the prepared stance; gameplay
 uses normal footfalls to reach it, rather than taking another step on every blow.
@@ -181,7 +186,7 @@ Scripted use, e.g. from an asset exporter:
 bl_info = {
 	"name": "Rylogic Procedural Animation",
 	"author": "Paul Ryland",
-	"version": (2, 8, 8),
+	"version": (2, 8, 11),
 	"blender": (4, 2, 0),
 	"description": "Author and export rig and gait descriptions for the Rylogic procedural animation system",
 	"location": "Properties > Armature > Rylogic Rig (including Movement Cycles), and Properties > Bone > Rylogic Rig Joint",

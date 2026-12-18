@@ -28,12 +28,13 @@ CONTACT_KEY_TOLERANCE = 1e-4
 
 @dataclass
 class Key:
-	"""One key of the path, as stored in the '.gait': its time in [0,1), its frame ("body" or "strike"), its position and its rotation vector."""
+	"""One path key: time in [0,1), coordinate frame, position, rotation vector and Smooth/Corner positional interpolation."""
 
 	time: float
 	frame: str
 	pos: Vec
 	rot: Vec
+	interpolation: str = "smooth"
 
 
 def Mirror(pos: Vec, rot: Vec) -> tuple[Vec, Vec]:
@@ -92,7 +93,7 @@ def StrikeFrame(point: Vec | None, normal: Vec | None, shoulder: Vec, reach: flo
 def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 	"""Return the tool head's pose at 'u' in [0,1) through the cycle, given each key's model-space pose. Matches 'Strikes::SamplePath'.
 
-	The head moves through the keys on a smooth looping curve, with each key's speed set by its neighbours, and turns between them at an even rate.
+	Smooth keys share a neighbour-derived tangent; corners use each adjacent segment's own direction. Rotation turns at an even rate.
 	"""
 	# Unroll the loop so that key 'j' of any cycle has a time and position
 	n = len(keys)
@@ -100,8 +101,16 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 		return keys[j % n].time + (-1.0 if j < 0 else 1.0 if j >= n else 0.0)
 	def PosOf(j: int) -> Vec:
 		return poses[j % n][0]
-	def Tangent(j: int) -> Vec:
-		return _Scale(_Sub(PosOf(j + 1), PosOf(j - 1)), 1.0 / (TimeOf(j + 1) - TimeOf(j - 1)))
+	def Tangent(j: int, neighbour: int) -> Vec:
+		"""Return this segment's endpoint velocity without smoothing across a corner."""
+		# Separate one-sided chord velocities allow an impact to change direction without slowing to zero.
+		match keys[j % n].interpolation:
+			case "smooth":
+				return _Scale(_Sub(PosOf(j + 1), PosOf(j - 1)), 1.0 / (TimeOf(j + 1) - TimeOf(j - 1)))
+			case "corner":
+				return _Scale(_Sub(PosOf(neighbour), PosOf(j)), 1.0 / (TimeOf(neighbour) - TimeOf(j)))
+			case _:
+				raise ValueError(f"Unknown strike key interpolation '{keys[j % n].interpolation}'")
 
 	# Find the segment that 'u' is in. Before the first key, 'u' is in the last segment, which wraps into the next cycle.
 	i = n - 1
@@ -116,7 +125,7 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 	s = min(max((u - TimeOf(i)) / h, 0.0), 1.0)
 	s2, s3 = s * s, s * s * s
 	weights = (2 * s3 - 3 * s2 + 1, (s3 - 2 * s2 + s) * h, -2 * s3 + 3 * s2, (s3 - s2) * h)
-	terms = (PosOf(i), Tangent(i), PosOf(i + 1), Tangent(i + 1))
+	terms = (PosOf(i), Tangent(i, i + 1), PosOf(i + 1), Tangent(i + 1, i))
 	pos = tuple(sum(w * t[c] for w, t in zip(weights, terms)) for c in range(3))
 
 	# Turn evenly between the segment's ends

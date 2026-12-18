@@ -14,6 +14,10 @@ Append --body-motion-only to check independent signed phase leans without automa
 Append --save-only to check that saving retains edited keys, sample tuning and the displayed native preview.
 Append --limits-only to check temporary native limit bypass, evaluated-pose expansion and live range updates.
 Append --loop-limits-only to check worst-phase navigation, stale scans and expansion using all unconstrained loop poses.
+Append --playback-only to check reused stationary poses against fresh workers across scrubbing and live input changes.
+Append --undo-granularity-only to check separate completed key transforms and body-motion edits while paused or looping.
+Append --corners-only to compare Smooth/Corner native head goals with the Blender path across the production rig's full loop.
+Append --tool-switch-only to change linked tools at the current phase without stopping paused or looping native preview.
 """
 
 import argparse
@@ -68,6 +72,155 @@ def CheckPreviewRestart(addon, preview, rig_obj, executable):
 			assert preview.SESSION.sample and preview.SESSION.client.process.poll() is None
 
 
+def CheckToolSwitch(addon, preview, rig_obj, executable):
+	"""Switch tools through the real operator while preserving phase, playback, authored keys and preview restoration."""
+	# Start bare-handed so the first link must also adopt a visual instance created after preview began.
+	settings = rig_obj.data.rylogic_rig.strike
+	settings.tool_instance = None
+	settings.tool_frames = None
+	params = addon.strike_tool.ActiveStrike(rig_obj)
+	settings.time = 0.375
+	preview.Start(bpy.context, rig_obj, executable)
+	session = preview.SESSION
+	client = session.client
+	keys_before = [addon.strike_tool.ReadKeys(params, sample) for sample in params.samples]
+	original_source = settings.tool_file, settings.tool_collection, settings.handle_collection
+	with tempfile.TemporaryDirectory() as directory:
+		# A second library supplies deliberately different grip/head dimensions without editing either production asset.
+		model = bpy.data.collections.new("ToolSwitchModel")
+		frames = bpy.data.collections.new("ToolSwitchFrames")
+		for name, point in (("grip.main.L", (0.1, 0, 0.1)), ("grip.main.R", (-0.1, 0, 0.1)), ("head", (0, 0.05, 0.8))):
+			marker = bpy.data.objects.new(name, None)
+			marker.location = point
+			frames.objects.link(marker)
+		bpy.context.scene.collection.children.link(frames)
+		bpy.context.view_layer.update()
+		library = Path(directory) / "switch-tool.blend"
+		bpy.data.libraries.write(str(library), {model, frames})
+		alternate_source = str(library), model.name, frames.name
+		for playing, source in ((False, original_source), (False, alternate_source), (True, original_source), (True, alternate_source)):
+			# Linking must solve the unchanged phase immediately, not advance playback by the library-loading delay.
+			session.playing = playing
+			old_clock = session.clock = time.monotonic() - 60
+			phase = settings.time
+			before, _ = session.Request()
+			settings.tool_file, settings.tool_collection, settings.handle_collection = source
+			assert bpy.ops.rylogic_rig.strike_link_tool() == {"FINISHED"}
+			assert preview.SESSION is session and session.client is client, "Link Tool stopped or restarted Native Preview"
+			assert client.process.poll() is None
+			assert session.playing == playing and settings.time == phase and session.last_time == phase
+			assert session.clock >= old_clock + 60, "Tool loading time remained in the playback clock"
+			request, grip = session.Request()
+			assert request["tool"] != before.get("tool"), "The native tool dimensions did not change"
+			if source == alternate_source:
+				assert abs(request["tool"]["position"][2] - 0.7) < 1e-5
+			expected = preview.Frame(session.sample["hands"][0]["hold"]) @ grip.inverted()
+			assert max(abs(settings.tool_instance.matrix_world[row][column] - expected[row][column]) for row in range(4) for column in range(4)) < 1e-5
+			for sample, old_keys in zip(params.samples, keys_before, strict=True):
+				# Grip rebinding may move editing origins, but cannot rewrite any sample's authored head poses.
+				for key, old in zip(addon.strike_tool.ReadKeys(params, sample), old_keys, strict=True):
+					assert (key.time, key.frame, key.interpolation) == (old.time, old.frame, old.interpolation)
+					assert max(abs(a - b) for a, b in zip((*key.pos, *key.rot), (*old.pos, *old.rot), strict=True)) < 1e-5
+
+		# A selected Body key rebinds with the tool, which is not a user edit, so the next timer tick must keep the scrubbed phase.
+		from_key = next(index for index, item in enumerate(params.keys) if item.frame == "body")
+		control = addon.strike_blend.Selected(params).poses[from_key].control
+		bpy.context.view_layer.objects.active = control
+		session.playing = False
+		preview.Update()
+		scrubbed = (params.keys[from_key].time + 0.5) % 1.0
+		for source in (original_source, alternate_source):
+			# Each switch changes the grip offset, so every Body control is rebound.
+			settings.time = scrubbed
+			settings.tool_file, settings.tool_collection, settings.handle_collection = source
+			assert bpy.ops.rylogic_rig.strike_link_tool() == {"FINISHED"}
+			preview.Update()
+			assert settings.time == scrubbed, "Tool rebinding was treated as an edit of the selected key"
+		bpy.context.view_layer.objects.active = rig_obj
+		# Stop must restore instances first linked during preview as well as the original skeleton and action state.
+		originals = json.loads(rig_obj[preview.RESTORE_KEY])["objects"]
+		assert originals
+		preview.Stop()
+		for name, matrix in originals:
+			assert max(abs(bpy.data.objects[name].matrix_world[row][column] - matrix[row][column]) for row in range(4) for column in range(4)) < 1e-5
+
+		# Invalid replacement metadata must report failure and clean up rather than display an obsolete solved pose.
+		preview.Start(bpy.context, rig_obj, executable)
+		settings.handle_collection = "MissingToolFrames"
+		try:
+			addon.operators.RYLOGIC_OT_strike_link_tool.Run(None, bpy.context, rig_obj)
+		except ValueError as error:
+			assert "Choose existing model and handle-frame collection names" in str(error)
+		else:
+			raise AssertionError("Invalid replacement tool was accepted")
+		assert preview.SESSION is None and preview.RESTORE_KEY not in rig_obj
+	return {"success": True, "tool_switches": 4, "same_worker": True, "phase_and_playback_preserved": True, "head_keys_preserved": True, "late_link_restored": True, "invalid_tool_reports_and_stops": True}
+
+
+def CheckPlayback(preview, rig_obj, executable):
+	"""Compare retained native preparation with fresh workers across independent phases and authoring revisions."""
+	# A fresh process is the reference for each configuration, so the reused worker cannot conceal stale native state.
+	preview.Start(bpy.context, rig_obj, executable)
+	assert preview.SESSION is not None, preview.STATUS
+	client = preview.SESSION.client
+	request = json.loads(preview.SESSION.signature)
+	request.update(times=[], goal_times=[0, 0.6])
+	phases = [0.6, 0.1, 0.95, 0, 0.6]
+	comparisons = 0
+	for revision in range(6):
+		# Change every prepared input independently, including rig limits and the selected activity's sample controls.
+		match revision:
+			case 1:
+				request["target"]["position"][0] += 0.08
+			case 2:
+				request["tool"]["position"][2] += 0.03
+			case 3:
+				params = next(item["params"] for item in request["gait"]["activities"] if item["name"] == request["activity"])
+				params["samples"][0]["follow_lean"] -= 0.1
+			case 4:
+				for bone in request["rig"]["bones"]:
+					bone.pop("limit", None)
+			case 5:
+				request["activity"] = next(item["name"] for item in request["gait"]["activities"] if item["type"] == "strike" and item["name"] != request["activity"])
+		reference = preview.native_preview.Client([executable, "-PreviewActivity"], timeout_s=10)
+		try:
+			# Goal-only evaluation must not prevent later preparation, nor acquire history from earlier full solves.
+			request["times"] = []
+			assert client.Request(request) == reference.Request(request)
+			request["times"] = phases
+			expected = reference.Request(request)
+			for phase, sample in zip(phases, expected["samples"], strict=True):
+				request["times"] = [phase]
+				actual = client.Request(request)
+				assert actual["samples"] == [sample], (revision, phase)
+				assert actual["goals"] == expected["goals"] and actual["blend"] == expected["blend"]
+				comparisons += 1
+			request["times"] = list(reversed(phases))
+			assert client.Request(request)["samples"] == list(reversed(expected["samples"]))
+			request["times"] = []
+			assert client.Request(request)["goals"] == expected["goals"]
+			bad_phase = json.loads(json.dumps(request))
+			bad_phase["target"]["position"][2] += 0.01
+			bad_phase["times"] = [1]
+			try:
+				client.Request(bad_phase)
+				raise AssertionError("Invalid phase was accepted after a configuration change")
+			except ValueError as error:
+				assert "[0,1)" in str(error), str(error)
+			assert client.Request(request)["goals"] == expected["goals"]
+			bad = {**request, "activity": "missing-preview-activity"}
+			try:
+				client.Request(bad)
+				raise AssertionError("Invalid activity reused the previous prepared state")
+			except ValueError as error:
+				assert "Unknown preview activity" in str(error), str(error)
+			assert client.Request(request)["goals"] == expected["goals"]
+		finally:
+			# Every reference process belongs to this one disposable check.
+			reference.Close()
+	return {"success": True, "independent_pose_comparisons": comparisons, "live_configurations": 6, "reverse_scrubbing": True, "invalid_configuration_recovery": True}
+
+
 def CheckGoalSampling(preview, settings):
 	"""Compare goal-only sampling with full production solves across the cycle and changed targets."""
 	# Use the full solve as the reference; lightweight samples must preserve both torso frames and head goals.
@@ -101,6 +254,62 @@ def CheckGoalSampling(preview, settings):
 	request["goal_times"] = [settings.time]
 	assert preview.SESSION.client.Request(request)["goals"]
 	return {"full_response_bytes": full_bytes, "goal_response_bytes": goal_bytes}
+
+
+def CheckUndoGranularity(preview, strike_tool, rig_obj, executable):
+	"""Undo and redo each completed key transform or body-control edit without manual per-edit checkpoints."""
+	# Snapshot authored inputs only; native preview poses and playback time are temporary display state.
+	rig_name = rig_obj.name
+	rig = rig_obj.data.rylogic_rig
+	activity_index = rig.active_activity
+	sample_index = strike_tool.ActiveStrike(rig_obj).active_samples
+
+	def Snapshot():
+		"""Read current authored values after Blender may have replaced every RNA wrapper."""
+		# Only stable datablock identity and collection indices survive real undo.
+		current = bpy.data.objects[rig_name]
+		params = current.data.rylogic_rig.activities[activity_index].params_strike
+		return (strike_tool.ReadKeys(params), params.samples[sample_index].lean)
+
+	for playing in (False, True):
+		# Ordinary Blender operators own each completed edit; the fixture initializes history only once per case.
+		current = bpy.data.objects[rig_name]
+		params = current.data.rylogic_rig.activities[activity_index].params_strike
+		control = params.samples[sample_index].poses[0].control
+		for obj in bpy.context.selected_objects:
+			obj.select_set(False)
+		control.select_set(True)
+		bpy.context.view_layer.objects.active = control
+		preview.Start(bpy.context, current, executable)
+		preview.SESSION.playing = playing
+		bpy.ops.ed.undo_push(message="Before independent strike edits")
+		states = [Snapshot()]
+		for offset in (0.01, 0.02):
+			# Consecutive edits to the same key must not merge into one undo context.
+			assert bpy.ops.transform.translate("EXEC_DEFAULT", True, value=(0, 0, offset), orient_type="GLOBAL") == {"FINISHED"}
+			preview.Tick()
+			states.append(Snapshot())
+		assert bpy.ops.transform.rotate("EXEC_DEFAULT", True, value=0.1, orient_axis="Z", orient_type="LOCAL") == {"FINISHED"}
+		preview.Tick()
+		states.append(Snapshot())
+		path = f"scene.objects[{rig_name!r}].data.rylogic_rig.activities[{activity_index}].params_strike.samples[{sample_index}].lean"
+		for value in (-0.2, 0.4):
+			# This built-in undoable RNA assignment models one completed property-button edit, not intermediate drag updates.
+			assert bpy.ops.wm.context_set_float("EXEC_DEFAULT", True, data_path=path, value=value) == {"FINISHED"}
+			preview.Tick()
+			states.append(Snapshot())
+		assert all(before != after for before, after in zip(states, states[1:]))
+		for operation, expected_states in ((bpy.ops.ed.undo, list(reversed(states[:-1]))), (bpy.ops.ed.redo, states[1:])):
+			# Resume the real native preview between history operations, as the event-loop timer does interactively.
+			for index, expected in enumerate(expected_states):
+				assert operation() == {"FINISHED"}
+				assert Snapshot() == expected, (playing, operation.idname(), index, Snapshot(), expected)
+				preview.Tick()
+				assert preview.SESSION is not None, preview.STATUS
+				assert preview.SESSION.playing == playing
+				assert Snapshot() == expected
+		preview.Stop()
+	return {"success": True, "edits_per_mode": 5, "modes": ["paused", "looping"], "undo_redo_transitions": 20}
 
 
 def CheckUndoPreview(preview, strike_tool, rig_obj, executable):
@@ -1010,6 +1219,37 @@ def CheckSurface(addon, preview, strike_tool, rig_obj, executable):
 	return {"success": True, "surface_contacts": count, "native_normals": ["horizontal", "up", "down", "sloped"], "live_sliders": True, "loop_and_tour": True, "incremental_check": True, "stale_check": True, "undo_redo_and_save": True}, rig_obj
 
 
+def CheckCorners(addon, preview, rig_obj, executable):
+	"""Compare native and Blender positional interpolation for mixed frames, both hands and the loop seam."""
+	# Real source transforms and the native phase-specific frames must describe exactly the same requested trajectory.
+	preview.Start(bpy.context, rig_obj, executable)
+	session = preview.SESSION
+	request, _ = session.Request()
+	params = next(activity["params"] for activity in request["gait"]["activities"] if activity["name"] == request["activity"])
+	params["samples"] = [params["samples"][0]]
+	times = sorted({index / 96 for index in range(96)} | {key["time"] for key in params["keys"]})
+	request.update(times=[], goal_times=times)
+	comparisons = 0
+	for hand in ("left", "right"):
+		# Mirroring and Body/Strike key frames stay independent of the shared interpolation mode.
+		params["hands"] = hand
+		for mode in ("smooth", "contact_corner", "corner"):
+			# Test one isolated sharp hit as well as fully straight segments and the unchanged smooth path.
+			for item in params["keys"]:
+				item["interpolation"] = "corner" if mode == "corner" or mode == "contact_corner" and abs(item["time"] - params["contact"]) < 1e-4 else "smooth"
+			keys = [addon.strike_path.Key(item["time"], item["frame"], tuple(pose[name] for name in ("x", "y", "z")), tuple(pose[name] for name in ("rx", "ry", "rz")), item["interpolation"]) for item, pose in zip(params["keys"], params["samples"][0]["poses"], strict=True)]
+			goals = session.client.Request(request)["goals"]
+			for phase, result in zip(times, goals, strict=True):
+				# Use production torso frames rather than a rest-shoulder approximation of moving Body keys.
+				body, strike = preview.Frame(result["body"]), preview.Frame(result["strike"])
+				poses = [addon.strike_path.KeyPose(key, hand, (tuple(body.translation), tuple(body.to_quaternion())), (tuple(strike.translation), tuple(strike.to_quaternion()))) for key in keys]
+				expected = addon.strike_path.SamplePath(keys, poses, phase)
+				actual = preview.Frame(result["heads"][0]).translation
+				assert (actual - Vector(expected[0])).length < 3e-5, (hand, mode, phase, tuple(actual), expected[0])
+				comparisons += 1
+	return {"success": True, "native_blender_goal_comparisons": comparisons, "modes": ["smooth", "contact_corner", "corner"]}
+
+
 def CheckBodyMotion(preview, rig_obj, executable):
 	"""Check independent phase leans and unreachable-target behavior through the real native Mind solve."""
 	# Neutralize other controls so each authored lean can be measured in isolation.
@@ -1019,10 +1259,10 @@ def CheckBodyMotion(preview, rig_obj, executable):
 	params = next(activity["params"] for activity in request["gait"]["activities"] if activity["name"] == request["activity"])
 	params["samples"] = [params["samples"][0]]
 	motion = params["samples"][0]
-	controls = ("lean", "windup_lean", "side_bend", "windup_side_bend")
-	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch"), 0))
+	controls = ("lean", "windup_lean", "follow_lean", "side_bend", "windup_side_bend", "follow_side_bend")
+	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch", "follow_crouch"), 0))
 	assert "max_stoop" not in motion
-	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"]], []
+	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"], 0.5 * (params["contact"] + params["follow"]), params["follow"], 0.5 * (params["follow"] + 1)], []
 	original_point = Vector(request["target"]["position"])
 	cases = 0
 	for hand, sign in (("right", -1), ("left", 1)):
@@ -1030,8 +1270,8 @@ def CheckBodyMotion(preview, rig_obj, executable):
 		params["hands"] = hand
 		neutral = [preview.Frame(sample["body"]).to_quaternion() for sample in session.client.Request(request)["samples"]]
 		for field in controls:
-			# Wind-up influence fades with the complementary quadratic weight used by contact influence.
-			weights = (1, 0.75, 0) if field.startswith("windup") else (0, 0.25, 1)
+			# Contact transfers its lean to follow-through before recovery; wind-up keeps its quadratic approach.
+			weights = (1, 0.75, 0, 0, 0, 0) if field.startswith("windup") else (0, 0, 0, 0.5, 1, 0.5) if field.startswith("follow") else (0, 0.25, 1, 0.5, 0, 0)
 			for angle in (-0.6, 0.6):
 				# A deliberately unreachable target must not change the authored torso pose.
 				motion[field] = angle
@@ -1537,6 +1777,14 @@ def Main(args):
 	slot = rig_obj.animation_data.action_slot if rig_obj.animation_data else None
 	target = addon.strike_surface.Settings(rig_obj).target.matrix_world.copy()
 	try:
+		if args.tool_switch_only:
+			return CheckToolSwitch(addon, preview, rig_obj, args.p3d)
+		if args.undo_granularity_only:
+			return CheckUndoGranularity(preview, strike_tool, rig_obj, args.p3d)
+		if args.corners_only:
+			return CheckCorners(addon, preview, rig_obj, args.p3d)
+		if args.playback_only:
+			return CheckPlayback(preview, rig_obj, args.p3d)
 		if args.loop_limits_only:
 			return CheckLoopLimits(addon, preview, rig_obj, args.p3d)
 		if args.limits_only:
@@ -1770,6 +2018,10 @@ if __name__ == "__main__":
 	parser.add_argument("--blend-only", action="store_true")
 	parser.add_argument("--limits-only", action="store_true")
 	parser.add_argument("--loop-limits-only", action="store_true")
+	parser.add_argument("--playback-only", action="store_true")
+	parser.add_argument("--undo-granularity-only", action="store_true")
+	parser.add_argument("--corners-only", action="store_true")
+	parser.add_argument("--tool-switch-only", action="store_true")
 	arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 	try:
 		# Atomically publish success only after every assertion and cleanup has completed.

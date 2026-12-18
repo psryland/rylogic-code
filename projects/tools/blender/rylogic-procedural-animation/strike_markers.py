@@ -39,12 +39,13 @@ def ReadKey(item, pose):
 	# Body controls move the grip; the saved rigid binding derives the head synchronously without a second pose store.
 	matrix = _ControlPose(pose) @ _ControlHead(pose)
 	position, rotation, _ = matrix.decompose()
-	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)))
+	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
 
 
 def BindControls(armature_obj, params):
 	"""Place Body editing origins at the configured grip while preserving the existing tool-head keys."""
 	# Tool metadata determines the editing origin only; changing tools must not rewrite the authored head path.
+	global _LAST_SELECTION
 	from . import strike_preview
 	settings = armature_obj.data.rylogic_rig.strike
 	head = Matrix.Identity(4)
@@ -57,6 +58,7 @@ def BindControls(armature_obj, params):
 	mirror = Matrix.Diagonal((-1.0 if params.hands == "right" else 1.0, 1.0, 1.0, 1.0))
 	head = mirror @ head @ mirror
 	from . import strike_blend
+	rebound = False
 	for item, pose in zip(params.keys, strike_blend.Selected(params).poses, strict=True):
 		match item.frame:
 			case "body":
@@ -74,6 +76,11 @@ def BindControls(armature_obj, params):
 		pose.control.location = matrix.translation
 		pose.control.rotation_quaternion = matrix.to_quaternion()
 		pose.control_to_head = tuple(value for row in offset for value in row)
+		rebound = True
+
+	# Rebinding can change a selected key's projected head by rounding; that is not a user edit, so it must not move the editing phase.
+	if rebound:
+		_LAST_SELECTION = _SelectionState(armature_obj)
 
 
 def ActivityCollection(armature_obj, activity):
@@ -156,7 +163,7 @@ def WriteKey(armature_obj, activity, sample, item, pose, key):
 		pose.control = control
 	control = pose.control
 	_LinkControl(collection, control, armature_obj.data.rylogic_rig.strike.key_collection)
-	item.time, item.frame = key.time, key.frame
+	item.time, item.frame, item.interpolation = key.time, key.frame, key.interpolation
 	pose.control_version = 1
 	matrix = Matrix.LocRotScale(Vector(key.pos), Quaternion(strike_path.FromRotationVector(key.rot)), None) @ _ControlHead(pose).inverted()
 	control.location = matrix.translation
@@ -266,17 +273,26 @@ def FindKey(armature_obj, obj):
 	return next((index for index, pose in enumerate(strike_blend.Selected(params).poses) if pose.control == obj), None) if params is not None and params.samples else None
 
 
-def FollowSelection(armature_obj):
-	"""Select the editing phase when a key is selected or transformed, without pinning ordinary timeline playback."""
+def _SelectionState(armature_obj):
+	"""Return the selected key's identity and projected input, or None when no active key is selected."""
 	# Track input channels, not world placement: target/frame updates are display changes rather than user key edits.
-	global _LAST_SELECTION
-	from . import strike_tool
+	from . import strike_blend, strike_tool
 	obj = bpy.context.active_object
 	index = FindKey(armature_obj, obj) if obj is not None else None
+	if index is None:
+		return None
 	params = strike_tool.ActiveStrike(armature_obj)
-	from . import strike_blend
-	state = (obj.as_pointer(), ReadKey(params.keys[index], strike_blend.Selected(params).poses[index])) if index is not None else None
-	if state != _LAST_SELECTION and index is not None:
+	return index, obj.as_pointer(), ReadKey(params.keys[index], strike_blend.Selected(params).poses[index])
+
+
+def FollowSelection(armature_obj):
+	"""Select the editing phase when a key is selected or transformed, without pinning ordinary timeline playback."""
+	# A changed selection or key input moves the editing phase to that key.
+	global _LAST_SELECTION
+	from . import strike_tool
+	state = _SelectionState(armature_obj)
+	if state != _LAST_SELECTION and state is not None:
+		index = state[0]
 		params = strike_tool.ActiveStrike(armature_obj)
 		settings = armature_obj.data.rylogic_rig.strike
 		params.active_keys = index
@@ -308,9 +324,9 @@ def MigrateActivity(armature_obj, activity):
 				raise ValueError("A legacy strike key empty is missing or belongs to another rig; Undo its deletion before migrating")
 			matrix = control.matrix_basis @ Matrix.Diagonal((*control.scale, 1.0)) @ Matrix(tuple(tuple(offset[i:i + 4]) for i in range(0, 16, 4)))
 			position, rotation, _ = matrix.decompose()
-			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)))
+			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
 		else:
-			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(item.get(name, 0.0) for name in POSE_FIELDS[:3]), rot=tuple(item.get(name, 0.0) for name in POSE_FIELDS[3:]))
+			key = strike_path.Key(time=item.time, frame=item.frame, pos=tuple(item.get(name, 0.0) for name in POSE_FIELDS[:3]), rot=tuple(item.get(name, 0.0) for name in POSE_FIELDS[3:]), interpolation=item.interpolation)
 		legacy.append((key, control, offset))
 	for sample_index, sample in enumerate(params.samples):
 		# Every sample starts with the complete existing path, not blank transforms or references to another sample's objects.

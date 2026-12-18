@@ -52,60 +52,83 @@ namespace
 		xform head_offset;
 	};
 
-	// Evaluate a stationary strike on level ground using the production locomotion and IK solvers.
-	json::Object Preview(json::Object const& request)
+	// Own one validated rig and stationary controller until its authoring inputs change.
+	struct PreviewState
 	{
-		// Validate the real exported rig and gait before resolving the selected strike.
-		auto rig = anim::Rig(anim::ReadRigDesc(Member(request, "rig", "preview")));
-		auto gait = anim::ReadGaitDesc(Member(request, "gait", "preview"));
-		auto name = ReadString(Member(request, "activity", "preview"), "activity");
-		auto initial = anim::Locomotion(rig, std::move(gait));
-		auto index = initial.FindActivity(name);
-		if (index < 0)
-			throw std::invalid_argument(std::format("Unknown preview activity '{}'", name));
+		anim::Rig m_rig;
+		anim::Locomotion m_initial;
+		int m_index;
+		anim::ActivityTargets m_targets;
+		bool m_prepared = false;
 
-		auto const* strike = dynamic_cast<anim::Strikes const*>(initial.gait().activities[index].activity.get());
-		if (strike == nullptr)
-			throw std::invalid_argument("The preview activity must be a strike");
-
-		// The editor supplies the tool head relative to the authored grip, just as a runtime caller does.
-		auto targets = anim::ActivityTargets{};
-		if (auto value = request.find("target"))
+		// Validate the authored configuration and start its stationary activity.
+		explicit PreviewState(json::Object const& request)
+			:m_rig(anim::ReadRigDesc(Member(request, "rig", "preview")))
+			,m_initial(m_rig, anim::ReadGaitDesc(Member(request, "gait", "preview")))
 		{
-			// Surface contacts use the same explicit point and outward normal as gameplay.
-			auto const& object = ReadObject(*value, "target");
-			auto point = ReadVec(Member(object, "position", "target"), 1, "target.position");
-			auto normal = ReadVec(Member(object, "normal", "target"), 0, "target.normal");
-			if (!IsFinite(point) || !IsFinite(normal) || !FEqlAbsolute(Length(normal), 1.0f, 1e-4f))
-				throw std::invalid_argument("Preview target needs a finite position and an outward unit normal");
+			// Resolve against the validated gait; the controller borrows the rig owned by this same state.
+			auto name = ReadString(Member(request, "activity", "preview"), "activity");
+			auto& initial = m_initial;
+			auto index = m_index = initial.FindActivity(name);
+			if (index < 0)
+				throw std::invalid_argument(std::format("Unknown preview activity '{}'", name));
 
-			targets.strike = anim::Strike{ .point = point, .normal = normal };
+			auto const* strike = dynamic_cast<anim::Strikes const*>(initial.gait().activities[index].activity.get());
+			if (strike == nullptr)
+				throw std::invalid_argument("The preview activity must be a strike");
+
+			// The editor supplies the tool head relative to the authored grip, just as a runtime caller does.
+			auto& targets = m_targets;
+			if (auto value = request.find("target"))
+			{
+				// Surface contacts use the same explicit point and outward normal as gameplay.
+				auto const& object = ReadObject(*value, "target");
+				auto point = ReadVec(Member(object, "position", "target"), 1, "target.position");
+				auto normal = ReadVec(Member(object, "normal", "target"), 0, "target.normal");
+				if (!IsFinite(point) || !IsFinite(normal) || !FEqlAbsolute(Length(normal), 1.0f, 1e-4f))
+					throw std::invalid_argument("Preview target needs a finite position and an outward unit normal");
+
+				targets.strike = anim::Strike{ .point = point, .normal = normal };
+			}
+			if (auto value = request.find("tool"))
+			{
+				// Grip offsets and rotations must be rigid because the solver does not scale a tool.
+				auto const& object = ReadObject(*value, "tool");
+				auto position = ReadVec(Member(object, "position", "tool"), 1, "tool.position");
+				auto rotation = ReadQuat(Member(object, "rotation", "tool"), "tool.rotation");
+				auto wrap = Scalar(object, "wrap");
+				if (wrap < 0 || !IsFinite(position) || !IsFinite(rotation.xyzw) || !FEqlAbsolute(Length(rotation.xyzw), 1.0f, 1e-4f))
+					throw std::invalid_argument("Preview tool needs a rigid head frame and a wrap radius >= 0");
+
+				targets.tool = anim::Tool{ .head = xform(position, rotation), .wrap = wrap };
+			}
+
+			// Start in the requested posture, without a family-transition transient. The preview is a stationary, fully weighted activity.
+			auto ground = PreviewGround{};
+			auto body = anim::BodyState{ .gravity = v4(0, 0, -9.81f, 0) };
+			initial.RequestFamily(initial.activity_info(index).posture, 1.0f);
+			initial.Step(1.0f, body, ground);
+			initial.StartActivity(index, 0.0, 0.0f);
+			initial.SetActivityTargets(index, targets);
 		}
-		if (auto value = request.find("tool"))
-		{
-			// Grip offsets and rotations must be rigid because the solver does not scale a tool.
-			auto const& object = ReadObject(*value, "tool");
-			auto position = ReadVec(Member(object, "position", "tool"), 1, "tool.position");
-			auto rotation = ReadQuat(Member(object, "rotation", "tool"), "tool.rotation");
-			auto wrap = Scalar(object, "wrap");
-			if (wrap < 0 || !IsFinite(position) || !IsFinite(rotation.xyzw) || !FEqlAbsolute(Length(rotation.xyzw), 1.0f, 1e-4f))
-				throw std::invalid_argument("Preview tool needs a rigid head frame and a wrap radius >= 0");
+	};
 
-			targets.tool = anim::Tool{ .head = xform(position, rotation), .wrap = wrap };
-		}
-
-		// Start in the requested posture, without a family-transition transient. The preview is a stationary, fully weighted activity.
+	// Evaluate independent phases of a stationary strike using the production locomotion and IK solvers.
+	json::Object Preview(json::Object const& request, PreviewState& state)
+	{
+		// Only the sample phases vary between playback frames; each solve copies the same prepared stationary state.
+		auto& rig = state.m_rig;
+		auto& initial = state.m_initial;
+		auto index = state.m_index;
+		auto const& targets = state.m_targets;
+		auto const* strike = static_cast<anim::Strikes const*>(initial.gait().activities[index].activity.get());
 		auto ground = PreviewGround{};
 		auto body = anim::BodyState{ .gravity = v4(0, 0, -9.81f, 0) };
-		initial.RequestFamily(initial.activity_info(index).posture, 1.0f);
-		initial.Step(1.0f, body, ground);
-		initial.StartActivity(index, 0.0, 0.0f);
-		initial.SetActivityTargets(index, targets);
 
 		// Let production footfalls step into the activity's stance before phase scrubbing freezes locomotion. Two slowest cycles allow each foot
 		// to wait for its lift window and finish landing. Hold the activity at phase zero while preparing the stance; this is not swing playback.
 		auto const& times = ReadArray(Member(request, "times", "preview"), "times");
-		if (!times.empty())
+		if (!times.empty() && !state.m_prepared)
 		{
 			// Preparation uses small positive simulation steps, not one large delta that can skip a foot's lift window.
 			auto const& cycle = initial.gait().families[initial.activity_info(index).posture].cycles.front();
@@ -116,6 +139,7 @@ namespace
 				initial.Step(static_cast<float>(dt), body, ground);
 				remaining -= dt;
 			}
+			state.m_prepared = true;
 		}
 
 		// The stationary guide is the activity posture. Reuse its native strike frames when capturing authoring keys.
@@ -241,14 +265,24 @@ namespace
 
 int RunActivityPreview(std::istream& input, std::ostream& output)
 {
-	// Keep failures request-local so an author can correct a key without restarting the editor.
+	// Retain only the current configuration; the client replaces it on authoring edits and sends only phases during playback.
+	auto state = std::unique_ptr<PreviewState>{};
 	for (std::string line; std::getline(input, line);)
 	{
 		try
 		{
 			// One complete response per line makes the pipe independent of file and process-start races.
 			auto request = json::Read(std::string_view(line));
-			output << json::Write(Preview(pr::animation::rig_json::ReadObject(request, "preview")), json::Options{ .Indent = false }) << std::endl;
+			auto const& object = pr::animation::rig_json::ReadObject(request, "preview");
+			if (auto configuration = object.find("configuration"))
+			{
+				// A replacement is complete, not a patch: removing a tool or target must not retain its previous value.
+				state = std::make_unique<PreviewState>(ReadObject(*configuration, "configuration"));
+			}
+			if (!state)
+				throw std::invalid_argument("Configure native preview before sampling");
+
+			output << json::Write(Preview(object, *state), json::Options{ .Indent = false }) << std::endl;
 		}
 		catch (std::exception const& error)
 		{

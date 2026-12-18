@@ -79,6 +79,15 @@ class RigDrawTests(unittest.TestCase):
 		bpy.data.objects.remove(self.obj, do_unlink=True)
 		bpy.data.armatures.remove(self.armature)
 
+	def test_preview_timer_includes_solve_time_in_playback_budget(self):
+		"""Playback leaves only the remaining frame budget, while idle authoring keeps its slower polling rate."""
+		# A slow solve must not add another full frame delay or produce a busy-spin timer.
+		preview = addon.strike_preview
+		for playing, cost, expected in ((True, 0.006, 1 / 60 - 0.006), (True, 0.05, 0.001), (False, 0.006, 1 / 30 - 0.006)):
+			session = SimpleNamespace(playing=playing)
+			with patch.object(preview, "SESSION", session), patch.object(preview, "_RESUME_AFTER_CHANGE", None), patch.object(preview, "Update"), patch.object(preview.time, "monotonic", side_effect=(0, cost)):
+				self.assertAlmostEqual(preview.Tick(), expected)
+
 	def test_expand_pose_limits_preserves_ranges_and_unlimited_joints(self):
 		"""Expansion includes evaluated rotations without shrinking, touching in-range joints or capturing an action."""
 		# The fixture has one violated twist and one allowed rest pose.
@@ -108,6 +117,34 @@ class RigDrawTests(unittest.TestCase):
 		self.assertEqual(limits.ExpandToPose(self.obj, 0.1), 0)
 		self.assertFalse(joint.use_limit)
 		self.assertAlmostEqual(joint.twist_max, 0.2)
+
+	def test_expand_pose_limits_redraws_all_viewports_after_expansion(self):
+		"""Expansion clears the violation overlay in every viewport without requiring a scene edit."""
+		# Use real joint diagnostics while recording redraw requests across separate Blender windows.
+		draw = addon.draw
+		self.armature.rylogic_rig.strike.show_path = False
+		lines = {}
+		draw._AddArmature(self.obj, lines)
+		self.assertIn((draw.COLOUR_VIOLATION, draw.WIDTH), lines)
+
+		# A redraw must observe the expanded ranges, not the pose's old violation.
+		def Redraw():
+			"""Check the overlay generated when a viewport receives its redraw request."""
+			# No dependency-graph or scene movement is needed to read the new limits.
+			lines = {}
+			draw._AddArmature(self.obj, lines)
+			self.assertNotIn((draw.COLOUR_VIOLATION, draw.WIDTH), lines)
+
+		# Only 3D views need the overlay notification, including views outside the invoking window.
+		views = [SimpleNamespace(type="VIEW_3D", tag_redraw=Mock(side_effect=Redraw)) for _ in range(2)]
+		properties = SimpleNamespace(type="PROPERTIES", tag_redraw=Mock())
+		windows = [SimpleNamespace(screen=SimpleNamespace(areas=[views[0], properties])), SimpleNamespace(screen=SimpleNamespace(areas=[views[1]]))]
+		context = SimpleNamespace(active_object=self.obj, view_layer=bpy.context.view_layer, window_manager=SimpleNamespace(windows=windows))
+		operator = SimpleNamespace(report=Mock())
+		self.assertEqual(addon.operators.RYLOGIC_OT_rig_expand_pose_limits.execute(operator, context), {"FINISHED"})
+		for view in views:
+			view.tag_redraw.assert_called_once()
+		properties.tag_redraw.assert_not_called()
 
 	def test_expand_pose_limits_contains_diagonal_and_locked_axis_swings(self):
 		"""Coupled swing expansion preserves the old ellipse and contains padded poses even near a half-turn."""
@@ -993,7 +1030,7 @@ class RigDrawTests(unittest.TestCase):
 		params = activity.params_strike
 		addon.strike_blend.Ensure(activity)
 		sample = params.samples[0]
-		fields = [field for field in addon.strike_blend.Fields() if field.name in ("side_bend", "windup_side_bend", "windup_lean")]
+		fields = [field for field in addon.strike_blend.Fields() if field.name in ("side_bend", "windup_side_bend", "windup_lean", "follow_lean", "follow_side_bend")]
 		for hand in ("left", "right"):
 			# Hand mirroring must not clamp away either authored bend direction.
 			params.hands = hand
@@ -1002,11 +1039,15 @@ class RigDrawTests(unittest.TestCase):
 				sample.side_bend = angle
 				sample.windup_side_bend = -angle
 				sample.windup_lean = angle
+				sample.follow_lean = -angle
+				sample.follow_side_bend = angle
 				exported = addon.gait_desc.ActivityParams(activity)
 				self.assertAlmostEqual(sample.side_bend, angle)
 				self.assertAlmostEqual(exported["samples"][0]["side_bend"], angle)
 				self.assertAlmostEqual(exported["samples"][0]["windup_side_bend"], -angle)
 				self.assertAlmostEqual(exported["samples"][0]["windup_lean"], angle)
+				self.assertAlmostEqual(exported["samples"][0]["follow_lean"], -angle)
+				self.assertAlmostEqual(exported["samples"][0]["follow_side_bend"], angle)
 				self.assertEqual(addon.activity_types.ValidateParams(fields, exported["samples"][0], activity.name), [])
 
 	def test_strike_parameters_put_keys_before_sliders_and_hide_unused_hands(self):
@@ -1031,10 +1072,10 @@ class RigDrawTests(unittest.TestCase):
 		self.assertLess(order.index("template_list"), order.index("column"))
 		self.assertEqual(params.samples[0].bl_rna.properties["lean"].subtype, "ANGLE")
 		body_calls = calls[calls.index("lean"):]
-		self.assertEqual(body_calls, ["lean", "windup_lean", "twist", "side_bend", "windup_side_bend", "crouch", "windup_crouch", "striking_foot_offset", "opposite_foot_offset", "counter_swing"])
+		self.assertEqual(body_calls, ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "follow_crouch", "striking_foot_offset", "opposite_foot_offset", "counter_swing"])
 		self.assertEqual([params.samples[0].bl_rna.properties[name].name for name in body_calls], [
-			"Forward/Backward Lean - Contact", "Forward/Backward Lean - Windup", "Torso Twist", "Sideways Lean - Contact",
-			"Sideways Lean - Windup", "Crouch - Contact", "Crouch - Windup", "Foot Offset - Striking", "Foot Offset - Opposite", "Free hand Counter Swing",
+			"Forward/Backward Lean - Contact", "Forward/Backward Lean - Windup", "Forward/Backward Lean - Follow-through", "Torso Twist", "Sideways Lean - Contact",
+			"Sideways Lean - Windup", "Sideways Lean - Follow-through", "Crouch - Contact", "Crouch - Windup", "Crouch - Follow-through", "Foot Offset - Striking", "Foot Offset - Opposite", "Free hand Counter Swing",
 		])
 		params.hands = "both"
 		layout.reset_mock()
@@ -1055,6 +1096,9 @@ class RigDrawTests(unittest.TestCase):
 		self.assertEqual(len(params.samples), 1)
 		self.assertAlmostEqual(params.samples[0].lean, 0.53)
 		self.assertAlmostEqual(params.samples[0].side_bend, -0.32)
+		self.assertAlmostEqual(params.samples[0].follow_lean, 0.53)
+		self.assertAlmostEqual(params.samples[0].follow_side_bend, -0.32)
+		self.assertAlmostEqual(params.samples[0].follow_crouch, params.samples[0].crouch)
 		self.assertAlmostEqual(params.samples[0].windup_lean, -0.42)
 		self.assertNotIn("max_stoop", params)
 		self.assertAlmostEqual(params.samples[0].striking_foot_offset, -0.23)
@@ -1094,6 +1138,55 @@ class RigDrawTests(unittest.TestCase):
 		self.assertAlmostEqual(exported["samples"][0]["windup_side_bend"], -0.41)
 		self.assertAlmostEqual(exported["samples"][1]["windup_side_bend"], 0)
 		self.assertNotIn("max_stoop", exported["samples"][0])
+
+	def test_followthrough_migration_preserves_each_sample_once(self):
+		"""Existing samples retain their contact pose until their independent follow-through controls are edited."""
+		# Saved samples may use either explicit contact values or RNA defaults.
+		activity = self.armature.rylogic_rig.activities.add()
+		activity.type = "strike"
+		params = activity.params_strike
+		params.blend_version = 2
+		params.body_motion_version = 1
+		first = params.samples.add()
+		first.lean, first.side_bend, first.crouch = -0.46, 0.31, 0.24
+		params.samples.add()
+		addon.strike_blend.Ensure(activity)
+		self.assertAlmostEqual(first.follow_lean, -0.46)
+		self.assertAlmostEqual(first.follow_side_bend, 0.31)
+		self.assertAlmostEqual(first.follow_crouch, 0.24)
+		self.assertAlmostEqual(params.samples[1].follow_lean, params.samples[1].lean)
+		self.assertAlmostEqual(params.samples[1].follow_side_bend, params.samples[1].side_bend)
+		self.assertAlmostEqual(params.samples[1].follow_crouch, params.samples[1].crouch)
+
+		# Repeated preparation and export must preserve zero and negative authored overrides rather than recopying contact.
+		first.follow_lean, first.follow_side_bend = 0, -0.62
+		first.follow_crouch, first.crouch = 0, 0.6
+		first.lean, first.side_bend = 0.7, 0.2
+		addon.strike_blend.Ensure(activity)
+		exported = addon.gait_desc.ActivityParams(activity)["samples"]
+		self.assertAlmostEqual(exported[0]["follow_lean"], 0)
+		self.assertAlmostEqual(exported[0]["follow_side_bend"], -0.62)
+		self.assertAlmostEqual(exported[0]["follow_crouch"], 0)
+		self.assertAlmostEqual(exported[1]["follow_lean"], 0.25)
+		self.assertAlmostEqual(exported[1]["follow_crouch"], 0.08)
+
+	def test_corner_key_survives_export_rewrites_and_sample_selection(self):
+		"""Key interpolation belongs to the shared layout and survives edits without changing another key or saved transforms."""
+		# Use real key objects and per-sample pose records rather than a standalone enum field.
+		self._ContactTarget()
+		activity = self.armature.rylogic_rig.activities[0]
+		params = activity.params_strike
+		keys = [addon.strike_path.Key(0, "body", (0, 0, 0.25), (0, 0, 0)), addon.strike_path.Key(params.contact, "strike", (0, 0, 0), (0, 0, 0), "corner")]
+		addon.strike_tool.WriteKeys(self.obj, params, keys)
+		self.assertEqual(addon.strike_tool.ReadKeys(params), keys)
+		exported = addon.gait_desc.ActivityParams(activity)
+		self.assertEqual([key["interpolation"] for key in exported["keys"]], ["smooth", "corner"])
+		self.assertEqual(addon.activity_types.ValidateParams(addon.props.ACTIVITY_FIELDS["strike"], exported, "strike"), [])
+		addon.strike_tool.WriteKeys(self.obj, params, addon.strike_tool.ReadKeys(params))
+		self.assertEqual(params.keys[1].interpolation, "corner")
+		params.keys[1].interpolation = "smooth"
+		self.assertEqual(addon.strike_tool.ReadKeys(params)[1].interpolation, "smooth")
+		self.assertEqual(addon.gait_desc.ActivityParams(activity)["keys"][1]["interpolation"], "smooth")
 
 	def test_strike_blend_captures_independent_samples_and_restores_bookmark(self):
 		"""Near/far captures own their body controls while keys/timing and source file remain shared."""

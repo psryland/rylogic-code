@@ -27,7 +27,7 @@ from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 19
 
 # The number of harmonics in each bone motion
 HARMONICS = 2
@@ -165,7 +165,7 @@ def ActivityParams(activity: Any) -> dict[str, Any]:
 	from . import strike_blend
 	strike_blend.Ensure(activity)
 	params = activity_types.ReadParams([field for field in fields if field.name not in ("keys", "samples")], group)
-	params["keys"] = [{"time": key.time, "frame": key.frame} for key in group.keys]
+	params["keys"] = [{"time": key.time, "frame": key.frame, "interpolation": key.interpolation} for key in group.keys]
 	params["samples"] = []
 	for sample in group.samples:
 		# Object transforms are authoritative; export every sample directly rather than temporarily selecting it.
@@ -202,7 +202,7 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 				if len(sample["poses"]) != len(params["keys"]):
 					errors.append(f"{ctx} sample {index + 1} needs one pose per shared key")
 					continue
-				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"])) for k, p in zip(params["keys"], sample["poses"], strict=True)]
+				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"]) for k, p in zip(params["keys"], sample["poses"], strict=True)]
 				errors.extend(f"{ctx} sample {index + 1} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
 
 	for family in desc["families"]:

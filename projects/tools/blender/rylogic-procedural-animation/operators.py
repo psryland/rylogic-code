@@ -282,6 +282,12 @@ class RYLOGIC_OT_rig_expand_pose_limits(_ArmatureOperator):
 		armature_obj = ActiveArmature(context)
 		context.view_layer.update()
 		count = limits.ExpandToPose(armature_obj, armature_obj.data.rylogic_rig.rom_padding)
+
+		# Authored limit edits do not invalidate viewport overlays until each view is explicitly redrawn.
+		for window in context.window_manager.windows:
+			for area in window.screen.areas:
+				if area.type == "VIEW_3D":
+					area.tag_redraw()
 		self.report({"INFO"}, f"Expanded limits for {count} bones")
 		return {"FINISHED"}
 
@@ -552,7 +558,7 @@ def _AddListItems(group: Any, fields: list[activity_types.EditorField], armature
 		layout = next(field for field in fields if field.name == "keys")
 		poses = next(item for field in fields if field.name == "samples" for item in field.fields if item.name == "poses")
 		if not group.keys:
-			strike_tool.WriteKeys(armature_obj, group, [strike_path.Key(time=k["time"], frame=k["frame"], pos=tuple(p[name] for name in ("x", "y", "z")), rot=tuple(p[name] for name in ("rx", "ry", "rz"))) for k, p in zip(layout.default_items, poses.default_items, strict=True)])
+			strike_tool.WriteKeys(armature_obj, group, [strike_path.Key(time=k["time"], frame=k["frame"], pos=tuple(p[name] for name in ("x", "y", "z")), rot=tuple(p[name] for name in ("rx", "ry", "rz")), interpolation=k["interpolation"]) for k, p in zip(layout.default_items, poses.default_items, strict=True)])
 		return
 	for f in fields:
 		if f.kind == "list":
@@ -1116,10 +1122,19 @@ class RYLOGIC_OT_strike_link_tool(_StrikeOperator):
 	bl_label = "Link Tool"
 
 	def Run(self, context, armature_obj):
-		# Stop before replacing the instance owned by an active preview.
+		# Keep the current phase and playback state while rebinding the preview's visual tool.
 		from . import strike_preview
-		strike_preview.Stop()
-		strike_preview.LinkTool(context, armature_obj)
+		session = strike_preview.SESSION
+		try:
+			strike_preview.LinkTool(context, armature_obj)
+			if session is not None and session.armature == armature_obj:
+				session.BindTool(armature_obj.data.rylogic_rig.strike.tool_instance)
+				session.Update()
+		except (ValueError, RuntimeError, OSError):
+			# A failed replacement cannot leave the old solved pose presented as the newly linked tool.
+			if session is not None and session.armature == armature_obj:
+				strike_preview.Stop()
+			raise
 		return "Linked tool; its grip and striking head come from the source markers"
 
 

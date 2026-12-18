@@ -322,9 +322,7 @@ class Preview:
 			# NLA and drivers can otherwise overwrite native matrices after a timeline change.
 			self.muted += [(track, track.mute) for track in self.animation.nla_tracks]
 			self.muted += [(driver, driver.mute) for driver in self.animation.drivers]
-		settings = armature_obj.data.rylogic_rig.strike
-		self.tool = settings.tool_instance
-		self.tool_matrix = self.tool.matrix_world.copy() if self.tool else None
+		self.tool = None
 		self.activity = armature_obj.data.rylogic_rig.activities[armature_obj.data.rylogic_rig.active_activity].name
 
 	def Begin(self, context, executable):
@@ -340,9 +338,10 @@ class Preview:
 			"connected": [(bone.name, bone.use_connect) for bone in armature_obj.data.bones],
 			"nla": [(track.name, track.mute) for track in animation.nla_tracks] if animation else [],
 			"drivers": [(driver.data_path, driver.array_index, driver.mute) for driver in animation.drivers] if animation else [],
-			"objects": [(self.tool.name, [list(row) for row in self.tool_matrix])] if self.tool else [],
+			"objects": [],
 		}
 		armature_obj[RESTORE_KEY] = json.dumps(state)
+		self.BindTool(armature_obj.data.rylogic_rig.strike.tool_instance)
 		self.rig = rig_desc.BuildRigDesc(armature_obj)
 		self.gait = gait_desc.BuildGaitDesc(armature_obj, context)
 		self.client = native_preview.Client([str(executable), "-PreviewActivity"], timeout_s=10)
@@ -353,6 +352,19 @@ class Preview:
 			# Native playback is the sole pose authority during preview.
 			item.mute = True
 		SetConnections(armature_obj, [(bone.name, False) for bone in armature_obj.data.bones])
+
+	def BindTool(self, tool):
+		"""Adopt a visual tool at the current phase, retaining its original transform for preview restoration."""
+		# A tool first linked during preview needs the same Stop/Undo restoration as one present at startup.
+		state = json.loads(self.armature[RESTORE_KEY])
+		if tool is not None and all(name != tool.name for name, _ in state["objects"]):
+			state["objects"].append((tool.name, [list(row) for row in tool.matrix_world]))
+			self.armature[RESTORE_KEY] = json.dumps(state)
+
+		# Reposition even an identical replacement, and exclude library-loading time from the playback clock.
+		self.tool = tool
+		self.signature = None
+		self.clock = time.monotonic()
 
 	def Request(self, blended=False, ignore_limits=None):
 		"""Build the current native input from authoritative keys, surface geometry and tool metadata."""
@@ -680,6 +692,7 @@ def Tick():
 	"""Watch target and parameter edits without doing native work inside dependency-graph evaluation."""
 	# Timers continue during Blender's modal G/R tools; reads use object input channels, never delayed RNA copies.
 	global BUSY, STATUS
+	started = time.monotonic()
 	if not BUSY and _RESUME_AFTER_CHANGE is not None:
 		# History replacement and failed saves restore authored state only; restart once Blender returns to its event loop.
 		ResumeAfterChange()
@@ -703,7 +716,9 @@ def Tick():
 				STATUS = str(error)
 			finally:
 				BUSY = False
-	return 1 / 30
+	# Playback targets 60 updates per second including solve time, rather than adding a full frame delay after each solve.
+	interval = 1 / 60 if SESSION is not None and SESSION.playing else 1 / 30
+	return max(0.001, interval - (time.monotonic() - started))
 
 
 def ResumeAfterChange():

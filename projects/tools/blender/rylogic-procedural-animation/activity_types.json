@@ -101,28 +101,42 @@
 							"strike"
 						],
 						"default": "body"
+					},
+					{
+						"name": "interpolation",
+						"kind": "enum",
+						"items": [
+							"smooth",
+							"corner"
+						],
+						"default": "smooth"
 					}
 				],
 				"default": [
 					{
 						"time": 0,
-						"frame": "body"
+						"frame": "body",
+						"interpolation": "smooth"
 					},
 					{
 						"time": 0.44999998807907104,
-						"frame": "body"
+						"frame": "body",
+						"interpolation": "smooth"
 					},
 					{
 						"time": 0.5299999713897705,
-						"frame": "body"
+						"frame": "body",
+						"interpolation": "smooth"
 					},
 					{
 						"time": 0.6000000238418579,
-						"frame": "strike"
+						"frame": "strike",
+						"interpolation": "smooth"
 					},
 					{
 						"time": 0.75,
-						"frame": "body"
+						"frame": "body",
+						"interpolation": "smooth"
 					}
 				]
 			},
@@ -174,6 +188,13 @@
 						"default": -0.15000000596046448
 					},
 					{
+						"name": "follow_lean",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": 0.25
+					},
+					{
 						"name": "twist",
 						"kind": "float",
 						"min": -1,
@@ -195,6 +216,13 @@
 						"default": 0
 					},
 					{
+						"name": "follow_side_bend",
+						"kind": "float",
+						"min": -0.800000011920929,
+						"max": 0.800000011920929,
+						"default": 0
+					},
+					{
 						"name": "windup_crouch",
 						"kind": "float",
 						"min": 0,
@@ -203,6 +231,13 @@
 					},
 					{
 						"name": "crouch",
+						"kind": "float",
+						"min": 0,
+						"max": 0.800000011920929,
+						"default": 0.07999999821186066
+					},
+					{
+						"name": "follow_crouch",
 						"kind": "float",
 						"min": 0,
 						"max": 0.800000011920929,
@@ -329,11 +364,14 @@
 						"spacing": 0.30000001192092896,
 						"lean": 0.25,
 						"windup_lean": -0.15000000596046448,
+						"follow_lean": 0.25,
 						"twist": 0.4000000059604645,
 						"side_bend": 0,
 						"windup_side_bend": 0,
+						"follow_side_bend": 0,
 						"windup_crouch": 0,
 						"crouch": 0.07999999821186066,
+						"follow_crouch": 0.07999999821186066,
 						"striking_foot_offset": -0.10000000149011612,
 						"opposite_foot_offset": 0.10000000149011612,
 						"counter_swing": 0.11999999731779099,

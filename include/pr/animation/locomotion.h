@@ -3103,6 +3103,28 @@ namespace pr::animation::tests
 			auto text = std::string(std::istreambuf_iterator<char>(file), {});
 			PR_EXPECT(json::Write(json::Read(std::string_view(text))) == ActivityTypesJson());
 		}
+		PRUnitTestMethod(FollowthroughControlsBlendPerSample, Quick)
+		{
+			// Opposed sample controls must survive serialization and blend independently at the target.
+			auto swing = StrikeSwing{};
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position.z = 2;
+			swing.samples[0].motion.follow_lean = -0.6f;
+			swing.samples[1].motion.follow_lean = 0.2f;
+			swing.samples[0].motion.follow_side_bend = 0.4f;
+			swing.samples[1].motion.follow_side_bend = -0.2f;
+			swing.samples[0].motion.follow_crouch = 0.6f;
+			swing.samples[1].motion.follow_crouch = 0.2f;
+			auto strike = Strikes(swing);
+			auto params = strike.WriteParams();
+			auto restored = Strikes::Read(params, "strike");
+			PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
+			auto middle = strike.Motion(v4(0, 0, 1, 1));
+			PR_EXPECT(std::abs(middle.follow_lean + 0.2f) < 1e-6f);
+			PR_EXPECT(std::abs(middle.follow_side_bend - 0.1f) < 1e-6f);
+			PR_EXPECT(std::abs(middle.follow_crouch - 0.4f) < 1e-6f);
+			PR_EXPECT(strike.Motion(std::nullopt).follow_lean == -0.6f);
+		}
 	};
 
 	PRUnitTestClass(LocomotionTests)
@@ -4757,7 +4779,7 @@ namespace pr::animation::tests
 		}
 		PRUnitTestMethod(StrikeAuthoredBodyPhases, Quick)
 		{
-			// Wind-up and contact have independent signed leans; target reach must never add a hidden torso drive.
+			// Wind-up, contact and follow-through have independent leans and crouch; target reach must never add a hidden torso drive.
 			auto rig = TestRig();
 			auto loco = Locomotion(rig, TestActivityGait());
 			auto limbs = std::vector<ActivityLimb>{};
@@ -4780,10 +4802,14 @@ namespace pr::animation::tests
 					auto& motion = swing.samples.front().motion;
 					motion.lean = -angle;
 					motion.windup_lean = angle;
+					motion.follow_lean = angle;
 					motion.twist = 0;
 					motion.side_bend = -angle;
 					motion.windup_side_bend = angle;
-					motion.crouch = motion.windup_crouch = 0;
+					motion.follow_side_bend = -0.5f * angle;
+					motion.windup_crouch = 0.1f;
+					motion.crouch = 0.4f;
+					motion.follow_crouch = angle < 0 ? 0.0f : 0.7f;
 					auto strike = Strikes(swing);
 					auto params = strike.WriteParams();
 					auto restored = Strikes::Read(params, "strike");
@@ -4792,22 +4818,68 @@ namespace pr::animation::tests
 					{
 						// Both reachable and unreachable contacts must leave the requested body pose unchanged.
 						targets.strike = Strike{ .point = point, .normal = v4::YAxis() };
-						for (auto phase : {v2(swing.windup, angle), v2(0.5f * (swing.windup + swing.contact), 0.5f * angle), v2(swing.contact, -angle)})
+						for (auto phase : {v4(swing.windup, angle, angle, 0.1f), v4(0.5f * (swing.windup + swing.contact), 0.5f * angle, 0.5f * angle, 0.175f), v4(swing.contact, -angle, -angle, 0.4f), v4(0.5f * (swing.contact + swing.follow), 0, -0.75f * angle, 0.5f * (0.4f + motion.follow_crouch)), v4(swing.follow, angle, -0.5f * angle, motion.follow_crouch), v4(0.5f * (swing.follow + 1), 0.5f * angle, -0.25f * angle, 0.5f * motion.follow_crouch), v4(1, 0, 0, 0)})
 						{
-							// The phase midpoint uses the strike's quadratic blend, not key selection or linear time interpolation.
+							// Approach uses the strike's quadratic blend; follow-through and recovery ease between independent lean endpoints.
 							auto out = guide;
 							auto curl = std::vector<float>(rig.chains.size());
 							auto wrap = std::vector<float>(rig.chains.size());
 							restored->Evaluate(phase.x, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
-							auto expected_rot = quat(v4::YAxis(), side * phase.y) * quat(v4::XAxis(), phase.y);
+							auto expected_rot = quat(v4::YAxis(), side * phase.z) * quat(v4::XAxis(), phase.y);
 							PR_EXPECT(FEqlAbsolute(Rotate(out[spine].frame.rot, v4::ZAxis()), Rotate(expected_rot * guide[spine].frame.rot, v4::ZAxis()), 1e-5f));
 							auto pelvis = guide[spine].base.pos;
-							auto expected_pos = pelvis + Rotate(expected_rot, guide[spine].frame.pos - pelvis);
+							auto drop = v4::ZAxis() * (phase.w * Length(guide[spine].frame.pos - pelvis));
+							auto expected_pos = pelvis + Rotate(expected_rot, guide[spine].frame.pos - pelvis) - drop;
 							PR_EXPECT(FEqlAbsolute(out[spine].frame.pos, expected_pos, 1e-5f));
+							PR_EXPECT(FEqlAbsolute(out[spine].base.pos, pelvis - drop, 1e-5f));
 						}
 					}
 				}
 			}
+		}
+		PRUnitTestMethod(StrikeCornerChangesDirectionAtContact, Quick)
+		{
+			// Compare actual native head goals before and after impact, without IK hiding the requested path.
+			auto rig = TestRig();
+			auto loco = Locomotion(rig, TestActivityGait());
+			auto limbs = std::vector<ActivityLimb>{};
+			for (auto const& limb : loco.limbs())
+				limbs.push_back(ActivityLimb{ .chain = limb.chain, .reach = limb.reach, .stance_rot = limb.stance_rot, .sole_up = limb.sole_up, .hold = limb.hold });
+
+			// Fixed strike-frame keys isolate the curve from torso motion and use deliberately unequal segment durations.
+			auto guide = PoseTargets(rig, rig.rest_model);
+			auto targets = ActivityTargets{};
+			targets.strike = Strike{ .point = v4(0, -0.5f, 1, 1), .normal = v4::YAxis() };
+			auto input = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = -1, .world_to_model = xform::Identity(), .targets = targets };
+			auto swing = StrikeSwing{ .hands = EStrikeHands::Left, .duration = 1.0f };
+			swing.keys = {{ .time = 0, .frame = EStrikeFrame::Strike }, { .time = 0.6f, .frame = EStrikeFrame::Strike }, { .time = 0.8f, .frame = EStrikeFrame::Strike }};
+			swing.samples.front().poses = {{ .pos = v4(0, 0, 1, 1), .rot = v4::Zero() }, { .pos = v4::Origin(), .rot = v4::Zero() }, { .pos = v4(0, 0, 0.1f, 1), .rot = v4::Zero() }};
+			auto arm = ArmChain(rig, ESide::Left);
+			auto const& limb = *std::ranges::find(limbs, arm, &ActivityLimb::chain);
+			auto sample = [&](Strikes const& strike, float phase)
+			{
+				// Convert the requested held frame back to the authored tool-head frame at the contact.
+				auto out = guide;
+				auto curl = std::vector<float>(rig.chains.size());
+				auto wrap = std::vector<float>(rig.chains.size());
+				auto frames = strike.EvaluateFrames(phase, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
+				return (Invert(frames.strike) * out[arm].frame * *limb.hold).pos;
+			};
+			constexpr auto epsilon = 1e-4f;
+			PR_EXPECT(sample(Strikes(swing), swing.contact + epsilon).z < 0);
+
+			// Round-trip the key mode through the required native schema before checking the sharp rebound.
+			swing.keys[1].interpolation = EStrikeInterpolation::Corner;
+			auto restored = Strikes::Read(Strikes(swing).WriteParams(), "strike");
+			auto const& corner = dynamic_cast<Strikes const&>(*restored);
+			PR_EXPECT(corner.swing().keys[1].interpolation == EStrikeInterpolation::Corner);
+			auto before = sample(corner, swing.contact - epsilon);
+			auto hit = sample(corner, swing.contact);
+			auto after = sample(corner, swing.contact + epsilon);
+			PR_EXPECT(FEqlAbsolute(hit, v4::Origin(), 1e-5f));
+			PR_EXPECT(before.z > 0 && after.z > 0);
+			PR_EXPECT(std::abs(before.z / epsilon - 1 / 0.6f) < 0.005f);
+			PR_EXPECT(std::abs(after.z / epsilon - 0.1f / 0.2f) < 0.005f);
 		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
 		{
