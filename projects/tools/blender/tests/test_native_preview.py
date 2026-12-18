@@ -12,6 +12,44 @@ _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
 
+def test_configuration_is_sent_only_on_input_changes():
+	"""Playback sends phases alone; edits and removal of optional inputs replace the complete native configuration."""
+	# Echo the wire request so this test checks actual bytes received by the subprocess, not a local cache field.
+	script = "import sys,json\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'success':True,'request':r}),flush=True)"
+	client = _module.Client([sys.executable, "-u", "-c", script], timeout_s=2)
+	request = {"rig": {"limit": 1}, "gait": {}, "activity": "strike", "target": {"position": [0, 1, 0]}, "times": [0.2], "goal_times": []}
+	try:
+		# Phase order and output selection do not invalidate the stationary setup.
+		first = client.Request(request)["request"]
+		assert first["configuration"]["target"] == request["target"]
+		request.update(times=[0.6, 0.1], diagnostics_only=True)
+		assert client.Request(request)["request"] == {"times": [0.6, 0.1], "goal_times": [], "diagnostics_only": True}
+		request["rig"]["limit"] = 2
+		assert client.Request(request)["request"]["configuration"]["rig"] == {"limit": 2}
+		request.pop("target")
+		assert "target" not in client.Request(request)["request"]["configuration"]
+	finally:
+		# No worker survives a failed assertion.
+		client.Close()
+
+
+def test_rejected_sample_resends_configuration():
+	"""A rejected sample can follow an accepted configuration, so the next request must resynchronize native state."""
+	# Simulate configuration acceptance followed by a sampling error, as a native time-domain rejection does.
+	script = "import sys,json\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'success':False,'error':'Invalid phase'} if r['times']==[1] else {'success':True,'request':r}),flush=True)"
+	client = _module.Client([sys.executable, "-u", "-c", script], timeout_s=2)
+	request = {"rig": {}, "gait": {}, "activity": "first", "times": [0.2]}
+	try:
+		# Returning to the earlier configuration must not sample a newly installed, failed revision.
+		client.Request(request)
+		with pytest.raises(ValueError, match="Invalid phase"):
+			client.Request({**request, "activity": "second", "times": [1]})
+		assert client.Request(request)["request"]["configuration"]["activity"] == "first"
+	finally:
+		# The recovery assertion owns the same single subprocess.
+		client.Close()
+
+
 def test_round_trip_and_native_validation():
 	"""A rejected sample must not corrupt the following valid request."""
 	# Exercise the real pipe client without depending on Blender or a particular native build.

@@ -1,4 +1,4 @@
-"""A bounded JSON-line client for the native authoring process; independent of Blender."""
+"""A bounded JSON-line preview session; send configuration changes once and sample phases without resending the rig."""
 
 import json
 import queue
@@ -8,12 +8,13 @@ import threading
 
 
 class Client:
-	"""Own one preview subprocess. The caller supplies its command and response deadline in seconds."""
+	"""Own one configured preview subprocess. The caller supplies its command and response deadline in seconds."""
 
 	def __init__(self, command: list[str], timeout_s: float):
 		"""Start the tool with private pipes, retaining stderr for diagnostics."""
 		# Keep pipe I/O on a worker thread so a crashed or incompatible tool cannot block Blender indefinitely.
 		self.timeout_s = timeout_s
+		self.configuration = None
 		self.responses = queue.Queue()
 		self.requests = queue.Queue()
 		self.error_output = ""
@@ -55,11 +56,20 @@ class Client:
 				pass
 
 	def Request(self, request: dict) -> dict:
-		"""Return a successful native response or raise ValueError with its diagnostic."""
+		"""Sample the caller's complete current configuration; return a successful native response or raise ValueError with its diagnostic."""
+		# Compare the caller's complete inputs, including live rig limits and target/tool changes, before reusing the native configuration.
+		fields = ("rig", "gait", "activity", "target", "tool")
+		configuration = {name: request[name] for name in fields if name in request}
+		signature = json.dumps(configuration, separators=(",", ":"), sort_keys=True, allow_nan=False)
+		sampling = {name: value for name, value in request.items() if name not in fields}
+		if signature != self.configuration:
+			# Configuration and its first sample share one round trip; optional fields disappear when omitted from this replacement.
+			sampling["configuration"] = configuration
+
 		# Keep the operation request/response ordered; Blender calls it only from its main thread.
 		try:
 			# Compact JSON avoids extra lines in the pipe protocol.
-			self.requests.put(json.dumps(request, separators=(",", ":"), allow_nan=False) + "\n")
+			self.requests.put(json.dumps(sampling, separators=(",", ":"), allow_nan=False) + "\n")
 			line = self.responses.get(timeout=self.timeout_s)
 			if isinstance(line, (OSError, ValueError)):
 				# Preserve a write failure or closed-pipe diagnostic from the exchange thread.
@@ -82,8 +92,10 @@ class Client:
 			self.Close()
 			raise ValueError("Native preview returned an invalid response")
 		if not response["success"]:
-			# Validation is performed by the same native code that consumes the cooked activity.
+			# A sampling failure may follow configuration acceptance; force a complete replacement on the next request.
+			self.configuration = None
 			raise ValueError(response.get("error", "Native preview returned an invalid response"))
+		self.configuration = signature
 		return response
 
 	def _FailureDetails(self) -> str:

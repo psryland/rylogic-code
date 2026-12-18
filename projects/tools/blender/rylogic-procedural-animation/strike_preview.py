@@ -680,6 +680,7 @@ def Tick():
 	"""Watch target and parameter edits without doing native work inside dependency-graph evaluation."""
 	# Timers continue during Blender's modal G/R tools; reads use object input channels, never delayed RNA copies.
 	global BUSY, STATUS
+	started = time.monotonic()
 	if not BUSY and _RESUME_AFTER_CHANGE is not None:
 		# History replacement and failed saves restore authored state only; restart once Blender returns to its event loop.
 		ResumeAfterChange()
@@ -703,7 +704,9 @@ def Tick():
 				STATUS = str(error)
 			finally:
 				BUSY = False
-	return 1 / 30
+	# Playback targets 60 updates per second including solve time, rather than adding a full frame delay after each solve.
+	interval = 1 / 60 if SESSION is not None and SESSION.playing else 1 / 30
+	return max(0.001, interval - (time.monotonic() - started))
 
 
 def ResumeAfterChange():

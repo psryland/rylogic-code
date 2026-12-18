@@ -49,9 +49,11 @@
 //    "spacing": 0.3,        // the distance between the fists of a two-hand strike, as a fraction of the arm's reach
 //    "lean": 0.25,          // signed torso lean at contact: positive forward, negative backward
 //    "windup_lean": -0.15,  // signed torso lean at the top of the wind-up: positive forward, negative backward
+//    "follow_lean": 0.25,   // signed torso lean at the end of follow-through, before recovery to ready
 //    "twist": 0.4,          // signed torso turn at contact: positive brings the striking shoulder forward, negative takes it back. Wind-up turns half as far the other way. One-hand strikes only.
 //    "side_bend": 0.0,      // the torso's sideways bend at contact: positive lowers the striking shoulder, negative raises it. One-hand strikes only.
 //    "windup_side_bend": 0.0, // independent sideways bend at wind-up, with the same sign convention as contact
+//    "follow_side_bend": 0.0, // independent sideways bend at the end of follow-through, with the same sign convention as contact
 //    "windup_crouch": 0.0,  // the hips' drop at the top of the wind-up, as a fraction of the spine's length
 //    "crouch": 0.08,        // the hips' drop at contact, as a fraction of the spine's length
 //    "striking_foot_offset": -0.1, // signed forward offset of the striking-side foot in a one-hand strike, as a fraction of the legs' mean reach
@@ -153,9 +155,11 @@ namespace pr::animation
 		float spacing = 0.3f;
 		float lean = 0.25f;
 		float windup_lean = -0.15f;
+		float follow_lean = 0.25f;
 		float twist = 0.4f;
 		float side_bend = 0.0f;
 		float windup_side_bend = 0.0f;
+		float follow_side_bend = 0.0f;
 		float windup_crouch = 0.0f;
 		float crouch = 0.08f;
 		float striking_foot_offset = -0.1f;
@@ -175,9 +179,11 @@ namespace pr::animation
 		StrikeMotionField{"spacing", 0, 1, &StrikeMotion::spacing},
 		StrikeMotionField{"lean", -1, 1, &StrikeMotion::lean},
 		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
+		StrikeMotionField{"follow_lean", -1, 1, &StrikeMotion::follow_lean},
 		StrikeMotionField{"twist", -1, 1, &StrikeMotion::twist},
 		StrikeMotionField{"side_bend", -0.8f, 0.8f, &StrikeMotion::side_bend},
 		StrikeMotionField{"windup_side_bend", -0.8f, 0.8f, &StrikeMotion::windup_side_bend},
+		StrikeMotionField{"follow_side_bend", -0.8f, 0.8f, &StrikeMotion::follow_side_bend},
 		StrikeMotionField{"windup_crouch", 0, 0.8f, &StrikeMotion::windup_crouch},
 		StrikeMotionField{"crouch", 0, 0.8f, &StrikeMotion::crouch},
 		StrikeMotionField{"striking_foot_offset", -0.4f, 0.4f, &StrikeMotion::striking_foot_offset},
@@ -581,7 +587,7 @@ namespace pr::animation
 		}
 
 		// Pose the body 'time' seconds into the cycle. The blow is planned at contact first: the strike frame and authored torso pose
-		// for the arms to reach the contact pose. The torso blends between its wind-up and contact drives, and each striking hand reaches for the
+		// for the arms to reach the contact pose. The torso blends its wind-up, contact and follow-through controls, and each striking hand reaches for the
 		// tool head's pose on the keyed path.
 		void Evaluate(float time, ActivityInput const& input, ActivityOutput const& output) const override
 		{
@@ -611,8 +617,8 @@ namespace pr::animation
 				auto const& guide = input.guide[input.spine];
 				auto drive = TorsoDrive{
 					.yaw = phase.windup_weight * plan.windup.yaw + phase.contact_weight * plan.contact.yaw,
-					.lean = phase.windup_weight * plan.windup.lean + phase.contact_weight * plan.contact.lean,
-					.tilt = phase.windup_weight * plan.windup.tilt + phase.contact_weight * plan.contact.tilt,
+					.lean = phase.windup_weight * plan.windup.lean + phase.contact_weight * plan.contact.lean + phase.follow_weight * (plan.motion.follow_lean - plan.contact.lean),
+					.tilt = phase.windup_weight * plan.windup.tilt + phase.contact_weight * plan.contact.tilt + phase.follow_weight * HandSign() * (plan.motion.follow_side_bend - plan.motion.side_bend),
 					.hips = plan.windup.hips * phase.windup_weight + plan.contact.hips * phase.contact_weight,
 				};
 				DriveChest(drive, guide.base.pos, guide.frame.pos);
@@ -693,6 +699,7 @@ namespace pr::animation
 		{
 			float windup_weight;   // How much of the wind-up drive the torso has
 			float contact_weight;  // How much of the contact drive the torso has
+			float follow_weight = 0; // How much the lean has moved from contact towards its follow-through value
 		};
 
 		// One striking hand. Positions are in model space.
@@ -957,7 +964,7 @@ namespace pr::animation
 		}
 
 		// The torso's blend at 'u' in [0,1] through the cycle. Each phase starts where the previous one ends, and the recovery ends where the wind-up
-		// starts, so the loop has no jumps. The contact drive applies alone from contact to the end of the follow-through.
+		// starts, so the loop has no jumps. Follow-through changes only the authored forward and sideways leans.
 		Phase PhaseAt(float u) const
 		{
 			auto const& s = m_swing;
@@ -975,12 +982,13 @@ namespace pr::animation
 			}
 			if (u < s.follow)
 			{
-				// Stay in the blow through the follow-through
-				return Phase{ .windup_weight = 0, .contact_weight = 1 };
+				// Keep the contact twist and crouch while the leans move smoothly towards their follow-through values.
+				return Phase{ .windup_weight = 0, .contact_weight = 1, .follow_weight = Ease(s.contact, s.follow, u) };
 			}
 
 			// Ease back to the ready position
-			return Phase{ .windup_weight = 0, .contact_weight = 1 - Ease(s.follow, 1, u) };
+			auto recovery = 1 - Ease(s.follow, 1, u);
+			return Phase{ .windup_weight = 0, .contact_weight = recovery, .follow_weight = recovery };
 		}
 
 		// The body frame: on the striking shoulders of a body whose chest is at 'chest', turned by 'carry' from the guide pose

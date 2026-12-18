@@ -14,6 +14,8 @@ Append --body-motion-only to check independent signed phase leans without automa
 Append --save-only to check that saving retains edited keys, sample tuning and the displayed native preview.
 Append --limits-only to check temporary native limit bypass, evaluated-pose expansion and live range updates.
 Append --loop-limits-only to check worst-phase navigation, stale scans and expansion using all unconstrained loop poses.
+Append --playback-only to check reused stationary poses against fresh workers across scrubbing and live input changes.
+Append --undo-granularity-only to check separate completed key transforms and body-motion edits while paused or looping.
 """
 
 import argparse
@@ -68,6 +70,70 @@ def CheckPreviewRestart(addon, preview, rig_obj, executable):
 			assert preview.SESSION.sample and preview.SESSION.client.process.poll() is None
 
 
+def CheckPlayback(preview, rig_obj, executable):
+	"""Compare retained native preparation with fresh workers across independent phases and authoring revisions."""
+	# A fresh process is the reference for each configuration, so the reused worker cannot conceal stale native state.
+	preview.Start(bpy.context, rig_obj, executable)
+	assert preview.SESSION is not None, preview.STATUS
+	client = preview.SESSION.client
+	request = json.loads(preview.SESSION.signature)
+	request.update(times=[], goal_times=[0, 0.6])
+	phases = [0.6, 0.1, 0.95, 0, 0.6]
+	comparisons = 0
+	for revision in range(6):
+		# Change every prepared input independently, including rig limits and the selected activity's sample controls.
+		match revision:
+			case 1:
+				request["target"]["position"][0] += 0.08
+			case 2:
+				request["tool"]["position"][2] += 0.03
+			case 3:
+				params = next(item["params"] for item in request["gait"]["activities"] if item["name"] == request["activity"])
+				params["samples"][0]["follow_lean"] -= 0.1
+			case 4:
+				for bone in request["rig"]["bones"]:
+					bone.pop("limit", None)
+			case 5:
+				request["activity"] = next(item["name"] for item in request["gait"]["activities"] if item["type"] == "strike" and item["name"] != request["activity"])
+		reference = preview.native_preview.Client([executable, "-PreviewActivity"], timeout_s=10)
+		try:
+			# Goal-only evaluation must not prevent later preparation, nor acquire history from earlier full solves.
+			request["times"] = []
+			assert client.Request(request) == reference.Request(request)
+			request["times"] = phases
+			expected = reference.Request(request)
+			for phase, sample in zip(phases, expected["samples"], strict=True):
+				request["times"] = [phase]
+				actual = client.Request(request)
+				assert actual["samples"] == [sample], (revision, phase)
+				assert actual["goals"] == expected["goals"] and actual["blend"] == expected["blend"]
+				comparisons += 1
+			request["times"] = list(reversed(phases))
+			assert client.Request(request)["samples"] == list(reversed(expected["samples"]))
+			request["times"] = []
+			assert client.Request(request)["goals"] == expected["goals"]
+			bad_phase = json.loads(json.dumps(request))
+			bad_phase["target"]["position"][2] += 0.01
+			bad_phase["times"] = [1]
+			try:
+				client.Request(bad_phase)
+				raise AssertionError("Invalid phase was accepted after a configuration change")
+			except ValueError as error:
+				assert "[0,1)" in str(error), str(error)
+			assert client.Request(request)["goals"] == expected["goals"]
+			bad = {**request, "activity": "missing-preview-activity"}
+			try:
+				client.Request(bad)
+				raise AssertionError("Invalid activity reused the previous prepared state")
+			except ValueError as error:
+				assert "Unknown preview activity" in str(error), str(error)
+			assert client.Request(request)["goals"] == expected["goals"]
+		finally:
+			# Every reference process belongs to this one disposable check.
+			reference.Close()
+	return {"success": True, "independent_pose_comparisons": comparisons, "live_configurations": 6, "reverse_scrubbing": True, "invalid_configuration_recovery": True}
+
+
 def CheckGoalSampling(preview, settings):
 	"""Compare goal-only sampling with full production solves across the cycle and changed targets."""
 	# Use the full solve as the reference; lightweight samples must preserve both torso frames and head goals.
@@ -101,6 +167,62 @@ def CheckGoalSampling(preview, settings):
 	request["goal_times"] = [settings.time]
 	assert preview.SESSION.client.Request(request)["goals"]
 	return {"full_response_bytes": full_bytes, "goal_response_bytes": goal_bytes}
+
+
+def CheckUndoGranularity(preview, strike_tool, rig_obj, executable):
+	"""Undo and redo each completed key transform or body-control edit without manual per-edit checkpoints."""
+	# Snapshot authored inputs only; native preview poses and playback time are temporary display state.
+	rig_name = rig_obj.name
+	rig = rig_obj.data.rylogic_rig
+	activity_index = rig.active_activity
+	sample_index = strike_tool.ActiveStrike(rig_obj).active_samples
+
+	def Snapshot():
+		"""Read current authored values after Blender may have replaced every RNA wrapper."""
+		# Only stable datablock identity and collection indices survive real undo.
+		current = bpy.data.objects[rig_name]
+		params = current.data.rylogic_rig.activities[activity_index].params_strike
+		return (strike_tool.ReadKeys(params), params.samples[sample_index].lean)
+
+	for playing in (False, True):
+		# Ordinary Blender operators own each completed edit; the fixture initializes history only once per case.
+		current = bpy.data.objects[rig_name]
+		params = current.data.rylogic_rig.activities[activity_index].params_strike
+		control = params.samples[sample_index].poses[0].control
+		for obj in bpy.context.selected_objects:
+			obj.select_set(False)
+		control.select_set(True)
+		bpy.context.view_layer.objects.active = control
+		preview.Start(bpy.context, current, executable)
+		preview.SESSION.playing = playing
+		bpy.ops.ed.undo_push(message="Before independent strike edits")
+		states = [Snapshot()]
+		for offset in (0.01, 0.02):
+			# Consecutive edits to the same key must not merge into one undo context.
+			assert bpy.ops.transform.translate("EXEC_DEFAULT", True, value=(0, 0, offset), orient_type="GLOBAL") == {"FINISHED"}
+			preview.Tick()
+			states.append(Snapshot())
+		assert bpy.ops.transform.rotate("EXEC_DEFAULT", True, value=0.1, orient_axis="Z", orient_type="LOCAL") == {"FINISHED"}
+		preview.Tick()
+		states.append(Snapshot())
+		path = f"scene.objects[{rig_name!r}].data.rylogic_rig.activities[{activity_index}].params_strike.samples[{sample_index}].lean"
+		for value in (-0.2, 0.4):
+			# This built-in undoable RNA assignment models one completed property-button edit, not intermediate drag updates.
+			assert bpy.ops.wm.context_set_float("EXEC_DEFAULT", True, data_path=path, value=value) == {"FINISHED"}
+			preview.Tick()
+			states.append(Snapshot())
+		assert all(before != after for before, after in zip(states, states[1:]))
+		for operation, expected_states in ((bpy.ops.ed.undo, list(reversed(states[:-1]))), (bpy.ops.ed.redo, states[1:])):
+			# Resume the real native preview between history operations, as the event-loop timer does interactively.
+			for index, expected in enumerate(expected_states):
+				assert operation() == {"FINISHED"}
+				assert Snapshot() == expected, (playing, operation.idname(), index, Snapshot(), expected)
+				preview.Tick()
+				assert preview.SESSION is not None, preview.STATUS
+				assert preview.SESSION.playing == playing
+				assert Snapshot() == expected
+		preview.Stop()
+	return {"success": True, "edits_per_mode": 5, "modes": ["paused", "looping"], "undo_redo_transitions": 20}
 
 
 def CheckUndoPreview(preview, strike_tool, rig_obj, executable):
@@ -1019,10 +1141,10 @@ def CheckBodyMotion(preview, rig_obj, executable):
 	params = next(activity["params"] for activity in request["gait"]["activities"] if activity["name"] == request["activity"])
 	params["samples"] = [params["samples"][0]]
 	motion = params["samples"][0]
-	controls = ("lean", "windup_lean", "side_bend", "windup_side_bend")
+	controls = ("lean", "windup_lean", "follow_lean", "side_bend", "windup_side_bend", "follow_side_bend")
 	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch"), 0))
 	assert "max_stoop" not in motion
-	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"]], []
+	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"], 0.5 * (params["contact"] + params["follow"]), params["follow"], 0.5 * (params["follow"] + 1)], []
 	original_point = Vector(request["target"]["position"])
 	cases = 0
 	for hand, sign in (("right", -1), ("left", 1)):
@@ -1030,8 +1152,8 @@ def CheckBodyMotion(preview, rig_obj, executable):
 		params["hands"] = hand
 		neutral = [preview.Frame(sample["body"]).to_quaternion() for sample in session.client.Request(request)["samples"]]
 		for field in controls:
-			# Wind-up influence fades with the complementary quadratic weight used by contact influence.
-			weights = (1, 0.75, 0) if field.startswith("windup") else (0, 0.25, 1)
+			# Contact transfers its lean to follow-through before recovery; wind-up keeps its quadratic approach.
+			weights = (1, 0.75, 0, 0, 0, 0) if field.startswith("windup") else (0, 0, 0, 0.5, 1, 0.5) if field.startswith("follow") else (0, 0.25, 1, 0.5, 0, 0)
 			for angle in (-0.6, 0.6):
 				# A deliberately unreachable target must not change the authored torso pose.
 				motion[field] = angle
@@ -1537,6 +1659,10 @@ def Main(args):
 	slot = rig_obj.animation_data.action_slot if rig_obj.animation_data else None
 	target = addon.strike_surface.Settings(rig_obj).target.matrix_world.copy()
 	try:
+		if args.undo_granularity_only:
+			return CheckUndoGranularity(preview, strike_tool, rig_obj, args.p3d)
+		if args.playback_only:
+			return CheckPlayback(preview, rig_obj, args.p3d)
 		if args.loop_limits_only:
 			return CheckLoopLimits(addon, preview, rig_obj, args.p3d)
 		if args.limits_only:
@@ -1770,6 +1896,8 @@ if __name__ == "__main__":
 	parser.add_argument("--blend-only", action="store_true")
 	parser.add_argument("--limits-only", action="store_true")
 	parser.add_argument("--loop-limits-only", action="store_true")
+	parser.add_argument("--playback-only", action="store_true")
+	parser.add_argument("--undo-granularity-only", action="store_true")
 	arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 	try:
 		# Atomically publish success only after every assertion and cleanup has completed.

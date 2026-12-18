@@ -138,7 +138,7 @@ Pick Target Point saves a new 3D position for the selected sample; ordinary targ
 Test Blend evaluates native interpolation in the viewport while locking the selected sample's sliders and hiding its editable keys.
 Start Native Preview and Loop Swing, then move the target to test coverage. Returning to Edit Sample restores the selected bookmark.
 Key count, times, Body/Strike frame choices, hands and timing remain shared; all samples save in the same .blend and export inside
-one activity in the same schema-17 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
+one activity in the same schema-18 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
 Foot Offset - Striking and Foot Offset - Opposite set each foot's planted position independently for one-hand strikes: positive forward, negative
 backward, zero unchanged. Existing Stance Stagger tuning converts without changing the stance. Preview shows the prepared stance; gameplay
 uses normal footfalls to reach it, rather than taking another step on every blow.
@@ -181,7 +181,7 @@ Scripted use, e.g. from an asset exporter:
 bl_info = {
 	"name": "Rylogic Procedural Animation",
 	"author": "Paul Ryland",
-	"version": (2, 8, 8),
+	"version": (2, 8, 10),
 	"blender": (4, 2, 0),
 	"description": "Author and export rig and gait descriptions for the Rylogic procedural animation system",
 	"location": "Properties > Armature > Rylogic Rig (including Movement Cycles), and Properties > Bone > Rylogic Rig Joint",
