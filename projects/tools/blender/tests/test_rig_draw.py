@@ -509,6 +509,64 @@ class RigDrawTests(unittest.TestCase):
 		self.assertEqual({round(point.y, 3) for point, _ in addon.strike_surface.Samples(self.obj)}, {-0.4, -0.8})
 		self.assertFalse({"mesh", "distance", "near_distance", "far_distance"} & set(surface.bl_rna.properties.keys()))
 
+	def test_surface_cylinder_contacts_respect_flat_and_sharp_normals(self):
+		"""Capped cylinders keep cap normals separate from side normals, including after nonuniform transforms."""
+		# A shared-vertex cylinder exposes the averaged-normal error at both rims.
+		surface, _ = self._ContactTarget()
+		mesh = surface.data
+		mesh.clear_geometry()
+		bm = bmesh.new()
+		try:
+			bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=8, radius1=1, radius2=1, depth=2)
+			bm.to_mesh(mesh)
+		finally:
+			bm.free()
+		surface.scale = (1.7, 0.6, 1.2)
+		surface.rotation_euler = (0.2, -0.3, 0.4)
+		for smooth in (False, True):
+			# Smooth side walls still have sharp rims; flat walls must follow each polygon exactly.
+			for polygon in mesh.polygons:
+				polygon.use_smooth = smooth
+			for edge in mesh.edges:
+				edge.use_edge_sharp = abs(mesh.vertices[edge.vertices[0]].co.z - mesh.vertices[edge.vertices[1]].co.z) < 1e-6
+			mesh.update()
+			bpy.context.view_layer.update()
+			geometry = addon.strike_surface.Geometry(self.obj)
+			normal_matrix = surface.matrix_world.to_3x3().inverted().transposed()
+			for polygon in mesh.polygons:
+				# Face centres have an unambiguous owner and a known cylinder normal.
+				point = surface.matrix_world @ polygon.center
+				_, normal = addon.strike_surface.Contact(geometry, point)
+				expected = (normal_matrix @ polygon.normal).normalized()
+				with self.subTest(smooth=smooth, polygon=polygon.index):
+					if smooth and abs(polygon.normal.z) < 1e-5:
+						self.assertLess(abs((normal_matrix.inverted() @ normal).normalized().z), 1e-5)
+					else:
+						self.assertLess((normal - expected).length, 1e-5)
+			inverse_normal = normal_matrix.inverted()
+			samples = list(addon.strike_surface.Samples(self.obj))
+			for vertex in mesh.vertices:
+				# Every rim position must test both its horizontal side and vertical cap directions.
+				point = surface.matrix_world @ vertex.co
+				normals = [(inverse_normal @ normal).normalized() for sample, normal in samples if (sample - point).length < 1e-6]
+				with self.subTest(smooth=smooth, vertex=vertex.index):
+					self.assertTrue(any(abs(normal.z) < 1e-5 for normal in normals))
+					self.assertTrue(any(abs(normal.z) > 1 - 1e-5 for normal in normals))
+
+	def test_surface_contacts_interpolate_authored_corner_normals(self):
+		"""Custom split normals are interpolated within their triangle rather than replaced by vertex averages."""
+		# A planar triangle with tilted corner normals distinguishes authored normals from geometry normals.
+		surface, _ = self._ContactTarget()
+		mesh = surface.data
+		mesh.clear_geometry()
+		mesh.from_pydata([(0, 0, 0), (1, 0, 0), (0, 0, 1)], [], [(0, 1, 2)])
+		mesh.polygons[0].use_smooth = True
+		normals = [Vector(value).normalized() for value in ((0.3, -1, 0), (0, -1, 0.4), (-0.2, -1, 0))]
+		mesh.normals_split_custom_set(normals)
+		bpy.context.view_layer.update()
+		_, normal = addon.strike_surface.Contact(addon.strike_surface.Geometry(self.obj), Vector((1 / 3, 0, 1 / 3)))
+		self.assertLess((normal - sum(normals, Vector()).normalized()).length, 1e-4)
+
 	def test_legacy_surface_migration_keeps_only_current_patch_and_saved_sample_points(self):
 		"""Migration keeps the original patch/contact and never invents geometry or clamps a sample to a new depth."""
 		# Reproduce the old saved RNA pointer and mesh-parented contact.

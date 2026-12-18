@@ -600,7 +600,7 @@ class Preview:
 		request, _ = self.Request(blended=True)
 		request.pop("target", None)
 		vertices, triangles, normals = strike_surface.Geometry(self.armature)
-		return json.dumps([request, [list(vertex) for vertex in vertices], triangles, [list(normal) for normal in normals], surface.check_phases, surface.check_tolerance], sort_keys=True)
+		return json.dumps([request, [list(vertex) for vertex in vertices], triangles, [[list(normal) for normal in corners] for corners in normals], surface.check_phases, surface.check_tolerance], sort_keys=True)
 
 	def ResumeState(self):
 		"""Return plain identity and playback options that remain valid after saving or replacing Blender history."""

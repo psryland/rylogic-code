@@ -1,4 +1,7 @@
-"""Editor-only contact surfaces: geometry owns the contact position and outward normal, not the animated torso."""
+"""Editor-only contacts use evaluated mesh corner normals, including flat faces, sharp edges and custom normals.
+
+Surface checks retain each triangle's side of a sharp boundary. A free point projected exactly onto that boundary uses the nearest triangle.
+"""
 
 import bpy
 from mathutils import Matrix, Vector
@@ -129,7 +132,7 @@ def Meshes(settings):
 
 
 def Geometry(armature_obj, visible_only=False):
-	"""Return combined world vertices, triangles and smooth normals of the evaluated target meshes."""
+	"""Return world vertices, triangles and three split corner normals per evaluated triangle."""
 	# Each mesh contributes its own evaluated transform and modifiers; no common parent or depth range is required.
 	vertices, triangles, normals = [], [], []
 	for obj in Meshes(Settings(armature_obj)):
@@ -145,7 +148,7 @@ def Geometry(armature_obj, visible_only=False):
 			start = len(vertices)
 			normal_matrix = evaluated.matrix_world.to_3x3().inverted().transposed()
 			vertices.extend(evaluated.matrix_world @ vertex.co for vertex in mesh.vertices)
-			normals.extend((normal_matrix @ vertex.normal).normalized() for vertex in mesh.vertices)
+			normals.extend(tuple((normal_matrix @ mesh.corner_normals[loop].vector).normalized() for loop in triangle.loops) for triangle in mesh.loop_triangles)
 			triangles.extend(tuple(start + index for index in triangle.vertices) for triangle in mesh.loop_triangles)
 		finally:
 			# Evaluated meshes are temporary even when invalid geometry stops preview.
@@ -165,13 +168,19 @@ def Tree(geometry):
 def Contact(geometry, desired, tree=None):
 	"""Project a world point onto the patch and return its interpolated outward unit normal. 'tree' is from 'Tree(geometry)', built when None."""
 	# Projection constrains the contact to the actual mesh, including its finite boundary.
-	vertices, triangles, normals = geometry
 	tree = Tree(geometry) if tree is None else tree
 	point, face_normal, index, _ = tree.find_nearest(desired)
 	if point is None:
 		raise ValueError("The contact surface has no projectable face")
+	return _TriangleContact(geometry, point, index, face_normal)
+
+
+def _TriangleContact(geometry, point, index, face_normal):
+	"""Return a contact on a known triangle, preserving its side of a sharp boundary."""
+	# Face-corner normals retain flat shading, sharp edges and authored custom normals.
+	vertices, triangles, normals = geometry
 	a, b, c = triangles[index]
-	normal = barycentric_transform(point, vertices[a], vertices[b], vertices[c], normals[a], normals[b], normals[c])
+	normal = barycentric_transform(point, vertices[a], vertices[b], vertices[c], *normals[index])
 	if normal.length_squared < 1e-12:
 		raise ValueError("The contact surface has cancelling normals; check face winding")
 	normal.normalize()
@@ -212,16 +221,23 @@ def Sync(armature_obj, desired=None):
 
 
 def Samples(armature_obj):
-	"""Return vertex and triangle-centre contacts on the actual target meshes."""
+	"""Return distinct corner and triangle-centre contacts, including both sides of sharp edges."""
 	# Finite sampling exposes failures; it does not certify every continuous point on the patch.
 	Sync(armature_obj)
 	geometry = Geometry(armature_obj)
-	tree = Tree(geometry)
 	vertices, triangles, _ = geometry
-	points = [*vertices, *(sum((vertices[i] for i in triangle), Vector()) / 3 for triangle in triangles)]
-	for desired in points:
-		# Every tested point comes from authored geometry, not synthetic depth copies.
-		yield Contact(geometry, desired, tree)
+	seen = set()
+	for index, triangle in enumerate(triangles):
+		# Keep the owning triangle: a nearest-face query at a shared vertex can choose the wrong normal.
+		a, b, c = (vertices[i] for i in triangle)
+		face_normal = (b - a).cross(c - a).normalized()
+		for desired in (a, b, c, (a + b + c) / 3):
+			# Shared smooth corners need one test, but sharp corners retain each distinct direction.
+			point, normal = _TriangleContact(geometry, desired, index, face_normal)
+			key = tuple(point), tuple(normal)
+			if key not in seen:
+				seen.add(key)
+				yield point, normal
 
 
 # Marks objects hidden by activity filtering. The mark is saved with the object, so the author's own hide state is never changed.
