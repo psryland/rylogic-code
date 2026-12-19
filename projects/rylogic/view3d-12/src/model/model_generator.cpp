@@ -1704,9 +1704,16 @@ namespace pr::rdr12
 			// Bones without a track hold their bind-pose transform relative to their parent bone, with zero velocity and acceleration.
 			static void ToSkeletonOrder(p3d::Animation& anim, Skeleton const& skel)
 			{
-				// Nothing to do when the tracks already match the skeleton bones
+				// Bone indices come from the file, so they must be checked against the skeleton before they are used
 				auto bone_count = skel.BoneCount();
 				auto track_count = anim.track_count();
+				for (int t = 0; t != track_count; ++t)
+				{
+					if (anim.m_bone_map[t] >= bone_count)
+						throw std::runtime_error(std::format("Animation '{}' has a track for bone {}, but its skeleton has {} bones", anim.m_name, anim.m_bone_map[t], bone_count));
+				}
+
+				// Nothing to do when the tracks already match the skeleton bones
 				auto is_identity = track_count == bone_count;
 				for (int t = 0; is_identity && t != track_count; ++t)
 					is_identity = anim.m_bone_map[t] == t;
@@ -1745,10 +1752,7 @@ namespace pr::rdr12
 							out[k * bone_count + b] = rest.empty() ? track_default : rest[b];
 
 						for (int t = 0; t != track_count; ++t)
-						{
-							assert(anim.m_bone_map[t] < bone_count && "Animation track refers to a bone outside the skeleton");
 							out[k * bone_count + anim.m_bone_map[t]] = chan.empty() ? track_default : chan[k * track_count + t];
-						}
 					}
 					chan = std::move(out);
 				};
@@ -1795,6 +1799,13 @@ namespace pr::rdr12
 					}
 					case p3d::EAnimKind::Kinematic:
 					{
+						// Kinematic playback ignores scale, so a scaled bone (driven, or at a non-unit bind scale) cannot be played back correctly
+						for (auto const& scale : p3danim.m_scale)
+						{
+							if (!FEql(scale, v3::One()))
+								throw std::runtime_error(std::format("Kinematic animation '{}' scales bones, which is not supported", p3danim.m_name));
+						}
+
 						KinematicKeyFrameAnimationPtr anim(::pr::compute::New<KinematicKeyFrameAnimation>(skel_id), true);
 						anim->m_native_duration = p3danim.m_duration;
 						anim->m_native_frame_rate = p3danim.m_frame_rate;
