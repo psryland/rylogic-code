@@ -3047,13 +3047,20 @@ namespace pr::animation::tests
 					// Opposite sample values must survive the runtime boundary and blend through zero.
 					swing.samples[0].motion.twist = twist;
 					swing.samples[1].motion.twist = -twist;
+					swing.samples[0].motion.windup_twist = -twist;
+					swing.samples[1].motion.windup_twist = 0;
+					swing.samples[0].motion.follow_twist = 0;
+					swing.samples[1].motion.follow_twist = twist;
 					auto strike = Strikes(swing);
 					auto params = strike.WriteParams();
 					auto restored = Strikes::Read(params, "strike");
 					PR_EXPECT(json::Write(json::Value(restored->WriteParams())) == json::Write(json::Value(std::move(params))));
 					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 0, 1)).twist, twist, 1e-6f));
 					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 2, 1)).twist, -twist, 1e-6f));
-					PR_EXPECT(FEqlAbsolute(strike.Motion(v4(0, 0, 1, 1)).twist, 0.0f, 1e-6f));
+					auto middle = strike.Motion(v4(0, 0, 1, 1));
+					PR_EXPECT(FEqlAbsolute(middle.windup_twist, -0.5f * twist, 1e-6f));
+					PR_EXPECT(FEqlAbsolute(middle.twist, 0.0f, 1e-6f));
+					PR_EXPECT(FEqlAbsolute(middle.follow_twist, 0.5f * twist, 1e-6f));
 				}
 			}
 		}
@@ -4803,7 +4810,7 @@ namespace pr::animation::tests
 					motion.lean = -angle;
 					motion.windup_lean = angle;
 					motion.follow_lean = angle;
-					motion.twist = 0;
+					motion.windup_twist = motion.twist = motion.follow_twist = 0;
 					motion.side_bend = -angle;
 					motion.windup_side_bend = angle;
 					motion.follow_side_bend = -0.5f * angle;

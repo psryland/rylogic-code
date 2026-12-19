@@ -27,7 +27,7 @@ from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 # The number of harmonics in each bone motion
 HARMONICS = 2

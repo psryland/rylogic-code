@@ -14,7 +14,7 @@
 //  - Wind-up: the torso turns and leans back, and the hips sink.
 //  - Strike: the torso leans and turns into the blow, and the hips sink further. The tool head reaches the target at the "contact" mark,
 //    where a key in the strike frame must be.
-//  - Follow-through: the body moves from its contact lean and crouch to independently authored follow-through values.
+//  - Follow-through: the body moves from its contact pose to independently authored leans, twist and crouch.
 //  - Recovery: the torso returns to its ready position, where the next cycle starts.
 // The feet stay planted, with the foot opposite the striking hand a little forward. Authored lean and crouch alone set the torso pose;
 // unreachable targets do not add extra body motion. The striking hands clench. The free hand of a one-hand strike moves with the
@@ -51,7 +51,9 @@
 //    "lean": 0.25,          // signed torso lean at contact: positive forward, negative backward
 //    "windup_lean": -0.15,  // signed torso lean at the top of the wind-up: positive forward, negative backward
 //    "follow_lean": 0.25,   // signed torso lean at the end of follow-through, before recovery to ready
-//    "twist": 0.4,          // signed torso turn at contact: positive brings the striking shoulder forward, negative takes it back. Wind-up turns half as far the other way. One-hand strikes only.
+//    "twist": 0.4,          // signed torso turn at contact: positive brings the striking shoulder forward, negative takes it back. One-hand strikes only.
+//    "windup_twist": 0.4,   // independent turn at wind-up, with the same sign convention as contact
+//    "follow_twist": 0.4,   // independent turn at the end of follow-through, with the same sign convention as contact
 //    "side_bend": 0.0,      // the torso's sideways bend at contact: positive lowers the striking shoulder, negative raises it. One-hand strikes only.
 //    "windup_side_bend": 0.0, // independent sideways bend at wind-up, with the same sign convention as contact
 //    "follow_side_bend": 0.0, // independent sideways bend at the end of follow-through, with the same sign convention as contact
@@ -170,6 +172,8 @@ namespace pr::animation
 		float windup_lean = -0.15f;
 		float follow_lean = 0.25f;
 		float twist = 0.4f;
+		float windup_twist = 0.4f;
+		float follow_twist = 0.4f;
 		float side_bend = 0.0f;
 		float windup_side_bend = 0.0f;
 		float follow_side_bend = 0.0f;
@@ -195,6 +199,8 @@ namespace pr::animation
 		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
 		StrikeMotionField{"follow_lean", -1, 1, &StrikeMotion::follow_lean},
 		StrikeMotionField{"twist", -1, 1, &StrikeMotion::twist},
+		StrikeMotionField{"windup_twist", -1, 1, &StrikeMotion::windup_twist},
+		StrikeMotionField{"follow_twist", -1, 1, &StrikeMotion::follow_twist},
 		StrikeMotionField{"side_bend", -0.8f, 0.8f, &StrikeMotion::side_bend},
 		StrikeMotionField{"windup_side_bend", -0.8f, 0.8f, &StrikeMotion::windup_side_bend},
 		StrikeMotionField{"follow_side_bend", -0.8f, 0.8f, &StrikeMotion::follow_side_bend},
@@ -639,7 +645,7 @@ namespace pr::animation
 				auto const& guide = input.guide[input.spine];
 				auto follow_drop = phase.follow_weight * (plan.motion.follow_crouch - plan.motion.crouch) * Length(guide.frame.pos - guide.base.pos);
 				auto drive = TorsoDrive{
-					.yaw = phase.windup_weight * plan.windup.yaw + phase.contact_weight * plan.contact.yaw,
+					.yaw = phase.windup_weight * plan.windup.yaw + phase.contact_weight * plan.contact.yaw - phase.follow_weight * HandSign() * (plan.motion.follow_twist - plan.motion.twist),
 					.lean = phase.windup_weight * plan.windup.lean + phase.contact_weight * plan.contact.lean + phase.follow_weight * (plan.motion.follow_lean - plan.contact.lean),
 					.tilt = phase.windup_weight * plan.windup.tilt + phase.contact_weight * plan.contact.tilt + phase.follow_weight * HandSign() * (plan.motion.follow_side_bend - plan.motion.side_bend),
 					.hips = plan.windup.hips * phase.windup_weight + plan.contact.hips * phase.contact_weight - v4::ZAxis() * follow_drop,
@@ -987,7 +993,7 @@ namespace pr::animation
 		}
 
 		// The torso's blend at 'u' in [0,1] through the cycle. Each phase starts where the previous one ends, and the recovery ends where the wind-up
-		// starts, so the loop has no jumps. Follow-through changes only the authored forward and sideways leans.
+		// starts, so the loop has no jumps. The follow weight applies the difference from contact to follow-through.
 		Phase PhaseAt(float u) const
 		{
 			auto const& s = m_swing;
@@ -1005,7 +1011,7 @@ namespace pr::animation
 			}
 			if (u < s.follow)
 			{
-				// Keep the contact twist and crouch while the leans move smoothly towards their follow-through values.
+				// Ease all four body controls from contact to follow-through.
 				return Phase{ .windup_weight = 0, .contact_weight = 1, .follow_weight = Ease(s.contact, s.follow, u) };
 			}
 
@@ -1109,7 +1115,7 @@ namespace pr::animation
 			auto plan = BlowPlan{
 				.motion = motion,
 				.poses = {},
-				.windup = TorsoDrive{ .yaw = 0.5f * HandSign() * motion.twist, .lean = motion.windup_lean, .tilt = HandSign() * motion.windup_side_bend },
+				.windup = TorsoDrive{ .yaw = -HandSign() * motion.windup_twist, .lean = motion.windup_lean, .tilt = HandSign() * motion.windup_side_bend },
 				.contact = TorsoDrive{ .yaw = -HandSign() * motion.twist, .lean = motion.lean, .tilt = HandSign() * motion.side_bend },
 				.strike = xform::Identity(),
 				.reach = 0.0f,

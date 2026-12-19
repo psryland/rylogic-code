@@ -1159,12 +1159,17 @@ class RigDrawTests(unittest.TestCase):
 		order = [call[0] for call in layout.method_calls]
 		self.assertLess(order.index("template_list"), order.index("column"))
 		self.assertEqual(params.samples[0].bl_rna.properties["lean"].subtype, "ANGLE")
-		body_calls = calls[calls.index("lean"):]
-		self.assertEqual(body_calls, ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "follow_crouch", "striking_foot_offset", "opposite_foot_offset", "counter_swing"])
-		self.assertEqual([params.samples[0].bl_rna.properties[name].name for name in body_calls], [
-			"Forward/Backward Lean - Contact", "Forward/Backward Lean - Windup", "Forward/Backward Lean - Follow-through", "Torso Twist", "Sideways Lean - Contact",
-			"Sideways Lean - Windup", "Sideways Lean - Follow-through", "Crouch - Contact", "Crouch - Windup", "Crouch - Follow-through", "Foot Offset - Striking", "Foot Offset - Opposite", "Free hand Counter Swing",
+		self.assertEqual(calls[-3:], ["striking_foot_offset", "opposite_foot_offset", "counter_swing"])
+
+		# Each row has one caption followed by the three independent phase sliders.
+		grid = layout.grid_flow.return_value
+		self.assertEqual(layout.grid_flow.call_args.kwargs["columns"], 4)
+		self.assertEqual([call.kwargs["text"] for call in grid.label.call_args_list], ["", "Wind-up", "Contact", "Follow-through", "Fwd/Back", "Sideways", "Torso Twist", "Crouch"])
+		self.assertEqual([call.args[1] for call in grid.prop.call_args_list], [
+			"windup_lean", "lean", "follow_lean", "windup_side_bend", "side_bend", "follow_side_bend",
+			"windup_twist", "twist", "follow_twist", "windup_crouch", "crouch", "follow_crouch",
 		])
+		self.assertTrue(all(call.kwargs["slider"] for call in grid.prop.call_args_list))
 		params.hands = "both"
 		layout.reset_mock()
 		addon.ui._DrawStrikeParams(layout, params)
@@ -1179,10 +1184,13 @@ class RigDrawTests(unittest.TestCase):
 		activity.type = "strike"
 		params = activity.params_strike
 		params["lean"], params["side_bend"], params["stagger"] = 0.53, -0.32, 0.23
+		params["twist"] = -0.33
 		params["windup_lean"], params["max_stoop"] = 0.42, 0.6
 		addon.strike_blend.Ensure(activity)
 		self.assertEqual(len(params.samples), 1)
 		self.assertAlmostEqual(params.samples[0].lean, 0.53)
+		self.assertAlmostEqual(params.samples[0].windup_twist, -0.33)
+		self.assertAlmostEqual(params.samples[0].follow_twist, -0.33)
 		self.assertAlmostEqual(params.samples[0].side_bend, -0.32)
 		self.assertAlmostEqual(params.samples[0].follow_lean, 0.53)
 		self.assertAlmostEqual(params.samples[0].follow_side_bend, -0.32)
@@ -1237,8 +1245,13 @@ class RigDrawTests(unittest.TestCase):
 		params.body_motion_version = 1
 		first = params.samples.add()
 		first.lean, first.side_bend, first.crouch = -0.46, 0.31, 0.24
+		first.twist = -0.47
 		params.samples.add()
+		first = params.samples[0]
 		addon.strike_blend.Ensure(activity)
+		for sample in params.samples:
+			self.assertAlmostEqual(sample.windup_twist, sample.twist)
+			self.assertAlmostEqual(sample.follow_twist, sample.twist)
 		self.assertAlmostEqual(first.follow_lean, -0.46)
 		self.assertAlmostEqual(first.follow_side_bend, 0.31)
 		self.assertAlmostEqual(first.follow_crouch, 0.24)
@@ -1248,11 +1261,15 @@ class RigDrawTests(unittest.TestCase):
 
 		# Repeated preparation and export must preserve zero and negative authored overrides rather than recopying contact.
 		first.follow_lean, first.follow_side_bend = 0, -0.62
+		first.windup_twist, first.twist, first.follow_twist = 0, 0.25, -0.6
 		first.follow_crouch, first.crouch = 0, 0.6
 		first.lean, first.side_bend = 0.7, 0.2
 		addon.strike_blend.Ensure(activity)
 		exported = addon.gait_desc.ActivityParams(activity)["samples"]
 		self.assertAlmostEqual(exported[0]["follow_lean"], 0)
+		self.assertAlmostEqual(exported[0]["windup_twist"], 0)
+		self.assertAlmostEqual(exported[0]["twist"], 0.25)
+		self.assertAlmostEqual(exported[0]["follow_twist"], -0.6)
 		self.assertAlmostEqual(exported[0]["follow_side_bend"], -0.62)
 		self.assertAlmostEqual(exported[0]["follow_crouch"], 0)
 		self.assertAlmostEqual(exported[1]["follow_lean"], 0.25)
