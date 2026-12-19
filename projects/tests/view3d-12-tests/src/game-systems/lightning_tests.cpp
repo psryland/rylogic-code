@@ -190,9 +190,12 @@ namespace render_tests
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 10.0, ground_lights, ProceduralSky::StrikesMax) == 0, "The leader lights the ground");
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 9.9, ground_lights, ProceduralSky::StrikesMax) == 0, "The strike lights the ground before it starts");
 
-		// The strike is visible from the start of its leader, even before it lights the ground, until the end of its fade.
+		// The strike is visible from the start of its leader, even before it lights the ground, through the return stroke, until the end of its fade.
+		// The leader takes at most 0.09 s and the first stroke holds for 0.06 s, then the strike fades for at least 0.5 s, so 10.55 is always in the fade.
 		BOOL visible = FALSE;
 		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.0, &visible) && visible, "The leader is not visible");
+		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.1, &visible) && visible, "The return stroke is not visible");
+		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.55, &visible) && visible, "The fading strike is not visible");
 		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 9.9, &visible) && !visible, "The strike is visible before it starts");
 		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 15.0, &visible) && !visible, "An ended strike is still visible");
 
