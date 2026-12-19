@@ -50,13 +50,14 @@ namespace pr::geometry::p3d
 	//  Although there will be some redundancy with vertex position data, it's the only option for fast loading.
 	//  Skinned meshes carry a skin that holds the bone influences for each vertex. The skin names a skeleton in
 	//  the scene, which holds the bones in depth-first order with their inverse bind poses.
-	//
-	// TODO:
-	//  - Add structures for bone-track animation data
+	//  Animations name a skeleton in the scene and hold bone tracks. Each track drives one bone, and the track data
+	//  is stored key-major ([key][track]) so that it maps directly onto the renderer's animation types. A key-frame
+	//  animation has one key per frame at a fixed frame rate. A kinematic animation also stores the velocity and
+	//  acceleration of each key so that sparse keys can be joined by smooth curves.
 
 	struct ChunkHeader;
 	struct ChunkIndex;
-	static constexpr uint32_t Version = 0x00010103U;
+	static constexpr uint32_t Version = 0x00010104U;
 	static constexpr uint32_t NoIndex = ~0U;
 	ChunkIndex const& NullChunk();
 
@@ -75,6 +76,8 @@ namespace pr::geometry::p3d
 		x(Texture               ,= 0x00002120)/*    │     └─ Texture (Str id, u8 type, u8 addr_mode, u16 flags, [sampler, texcoord, scale, uv-xform]) */\
 		x(Skeletons             ,= 0x00005000)/*    ├─ Skeletons                                                                                 */\
 		x(Skeleton              ,= 0x00005100)/*    │  └─ Skeleton (Str name, pad, u32 count, count*[m4x4 o2bp], count*[u8 level], pad, count*[Str bone name], pad) */\
+		x(Animations            ,= 0x00006000)/*    ├─ Animations                                                                                */\
+		x(Animation             ,= 0x00006100)/*    │  └─ Animation (Str name, Str skeleton, pad, u8 kind, pad, f64 duration, f64 frame rate, u32 key count, then counted arrays: [u16 bone map], pad, [quat rot], [v3 ang vel], [v3 ang acc], [v3 pos], [v3 lin vel], [v3 lin acc], [v3 scale], [f32 time], [i32 frame]) */\
 		x(Meshes                ,= 0x00003000)/*    └─ Meshes                                                                                    */\
 		x(Mesh                  ,= 0x00003100)/*       ├─ Mesh (can be nested)                                                                   */\
 		x(MeshName              ,= 0x00003101)/*       │  ├─ Name (cstr)                                                                         */\
@@ -305,7 +308,9 @@ namespace pr::geometry::p3d
 	struct Mesh;
 	struct Material;
 	struct Skeleton;
+	struct Animation;
 	using SkelCont = std::vector<Skeleton>;
+	using AnimCont = std::vector<Animation>;
 	using Nuggets = std::vector<Nugget>;
 	using MatCont = std::vector<Material>;
 	using MeshCont = std::vector<Mesh>;
@@ -507,6 +512,63 @@ namespace pr::geometry::p3d
 		int bone_count() const
 		{
 			return s_cast<int>(m_bone_names.size());
+		}
+	};
+	enum class EAnimKind : uint8_t
+	{
+		// One key per frame at a fixed frame rate. Only the rotation, position, and scale tracks are used.
+		KeyFrame = 0,
+
+		// Keys with velocities and accelerations, optionally at uneven times.
+		Kinematic = 1,
+	};
+	struct Animation
+	{
+		// Notes:
+		//  - Track data is key-major: the value for key 'k' and track 't' is at index 'k * track_count() + t'.
+		//  - Each track channel is either empty (meaning the default value: identity rotation, zero position,
+		//    unit scale, zero velocity and acceleration) or has 'm_key_count * track_count()' entries.
+		//  - Positions, velocities, and accelerations are in the parent space of each bone, in units per second.
+		//  - 'm_times' is empty when keys are spaced at '1 / m_frame_rate'. Otherwise it has one time (in seconds) per key.
+		//  - 'm_fidxs' is empty when there is one key per source frame. Otherwise it has the source frame index of each key.
+		//  - Key-frame animations must leave the velocity, acceleration, time, and frame index channels empty.
+
+		// The name of the animation
+		std::string m_name;
+
+		// The name of the skeleton the animation drives
+		std::string m_skeleton;
+
+		// How the keys are interpreted
+		EAnimKind m_kind = EAnimKind::KeyFrame;
+
+		// The length of the animation (in seconds) and its frame rate
+		double m_duration = 0;
+		double m_frame_rate = 0;
+
+		// The number of keys
+		int m_key_count = 0;
+
+		// The skeleton bone index driven by each track. Length = track count.
+		std::vector<uint16_t> m_bone_map;
+
+		// Per-key, per-track channels
+		std::vector<quat> m_rotation;
+		std::vector<v3> m_ang_vel;
+		std::vector<v3> m_ang_acc;
+		std::vector<v3> m_position;
+		std::vector<v3> m_lin_vel;
+		std::vector<v3> m_lin_acc;
+		std::vector<v3> m_scale;
+
+		// Per-key timing
+		std::vector<float> m_times;
+		std::vector<int> m_fidxs;
+
+		// The number of bone tracks
+		int track_count() const
+		{
+			return s_cast<int>(m_bone_map.size());
 		}
 	};
 	struct Skin
@@ -797,11 +859,13 @@ namespace pr::geometry::p3d
 	{
 		MatCont m_materials;
 		SkelCont m_skeletons;
+		AnimCont m_animations;
 		MeshCont m_meshes;
 
 		Scene()
 			:m_materials()
 			,m_skeletons()
+			,m_animations()
 			,m_meshes()
 		{}
 	};
@@ -1354,6 +1418,87 @@ namespace pr::geometry::p3d
 		// Skeleton data
 		for (auto const& skel : skels)
 			hdr.m_length += WriteSkeleton(out, skel);
+
+		UpdateHeader(out, offset, hdr);
+		return hdr.m_length;
+	}
+
+	// Write an animation to 'out'
+	template <typename TOut> uint32_t WriteAnimation(TOut& out, Animation const& anim)
+	{
+		// Every channel must be empty or have one entry per key (and per track for track channels), otherwise it cannot be read back consistently
+		{
+			auto track_size = s_cast<size_t>(anim.m_key_count) * anim.track_count();
+			auto key_size = s_cast<size_t>(anim.m_key_count);
+			auto valid = [](size_t size, size_t expected) { return size == 0 || size == expected; };
+			auto tracks_valid =
+				valid(anim.m_rotation.size(), track_size) && valid(anim.m_ang_vel.size(), track_size) && valid(anim.m_ang_acc.size(), track_size) &&
+				valid(anim.m_position.size(), track_size) && valid(anim.m_lin_vel.size(), track_size) && valid(anim.m_lin_acc.size(), track_size) &&
+				valid(anim.m_scale.size(), track_size);
+			auto keys_valid = valid(anim.m_times.size(), key_size) && valid(anim.m_fidxs.size(), key_size);
+			if (!tracks_valid || !keys_valid)
+				throw std::runtime_error(Fmt("Animation '%s' has inconsistent per-key data", anim.m_name.c_str()));
+
+			auto has_kinematic_data = !anim.m_ang_vel.empty() || !anim.m_ang_acc.empty() || !anim.m_lin_vel.empty() || !anim.m_lin_acc.empty() || !anim.m_times.empty() || !anim.m_fidxs.empty();
+			if (anim.m_kind == EAnimKind::KeyFrame && has_kinematic_data)
+				throw std::runtime_error(Fmt("Key-frame animation '%s' contains kinematic data", anim.m_name.c_str()));
+		}
+
+		auto offset = traits<TOut>::tellp(out);
+		ChunkHeader hdr(EChunkId::Animation, 0U);
+		Write<ChunkHeader>(out, hdr);
+
+		// Names
+		hdr.m_length += WriteStr(out, anim.m_name);
+		hdr.m_length += WriteStr(out, anim.m_skeleton);
+		hdr.m_length += PadToU32(out, hdr.m_length);
+
+		// Kind, timing, and key count. The kind is padded to keep the following fields 4-byte aligned.
+		hdr.m_length += Write(out, anim.m_kind);
+		hdr.m_length += Write(out, "\0\0\0", 3);
+		hdr.m_length += Write(out, anim.m_duration);
+		hdr.m_length += Write(out, anim.m_frame_rate);
+		hdr.m_length += Write(out, s_cast<uint32_t>(anim.m_key_count));
+
+		// Each array is written as a count followed by its elements
+		auto write_array = [&](auto const& arr)
+		{
+			hdr.m_length += Write(out, s_cast<uint32_t>(arr.size()));
+			hdr.m_length += Write(out, arr.data(), arr.size());
+		};
+
+		// Bone map. Its 16-bit entries need padding before the 4-byte aligned channels.
+		write_array(anim.m_bone_map);
+		hdr.m_length += PadToU32(out, hdr.m_length);
+
+		// Track channels then key timing
+		write_array(anim.m_rotation);
+		write_array(anim.m_ang_vel);
+		write_array(anim.m_ang_acc);
+		write_array(anim.m_position);
+		write_array(anim.m_lin_vel);
+		write_array(anim.m_lin_acc);
+		write_array(anim.m_scale);
+		write_array(anim.m_times);
+		write_array(anim.m_fidxs);
+
+		UpdateHeader(out, offset, hdr);
+		return hdr.m_length;
+	}
+
+	// Write a collection of animations to 'out'
+	template <typename TOut> uint32_t WriteAnimations(TOut& out, std::span<Animation const> anims)
+	{
+		if (anims.empty())
+			return 0;
+
+		auto offset = traits<TOut>::tellp(out);
+		ChunkHeader hdr(EChunkId::Animations, 0U);
+		Write<ChunkHeader>(out, hdr);
+
+		// Animation data
+		for (auto const& anim : anims)
+			hdr.m_length += WriteAnimation(out, anim);
 
 		UpdateHeader(out, offset, hdr);
 		return hdr.m_length;
@@ -1925,6 +2070,9 @@ namespace pr::geometry::p3d
 		// Scene skeletons. These precede the meshes so that readers can resolve skins as meshes are read.
 		hdr.m_length += WriteSkeletons(out, scene.m_skeletons);
 
+		// Scene animations. These refer to the skeletons by name.
+		hdr.m_length += WriteAnimations(out, scene.m_animations);
+
 		// Scene meshes
 		hdr.m_length += WriteMeshes(out, scene.m_meshes, flags);
 
@@ -2482,6 +2630,56 @@ namespace pr::geometry::p3d
 		return skel;
 	}
 
+	// Read an animation. 'src' is assumed to point to the start of EChunkId::Animation chunk data
+	template <typename TSrc> Animation ReadAnimation(TSrc& src, uint32_t)
+	{
+		Animation anim;
+
+		// Offsets are measured from the start of the chunk header, matching the writer's padding
+		auto consumed = s_cast<uint32_t>(sizeof(ChunkHeader));
+
+		// Names
+		anim.m_name = ReadStr(src, 0U);
+		anim.m_skeleton = ReadStr(src, 0U);
+		consumed += s_cast<uint32_t>(2 * sizeof(uint32_t) + anim.m_name.size() + anim.m_skeleton.size());
+		consumed += SkipPad(src, consumed);
+
+		// Kind, timing, and key count
+		char kind_pad[3];
+		anim.m_kind = Read<EAnimKind>(src);
+		Read(src, &kind_pad[0], 3);
+		anim.m_duration = Read<double>(src);
+		anim.m_frame_rate = Read<double>(src);
+		anim.m_key_count = s_cast<int>(Read<uint32_t>(src));
+		consumed += s_cast<uint32_t>(4 + 2 * sizeof(double) + sizeof(uint32_t));
+
+		// Each array is a count followed by its elements
+		auto read_array = [&](auto& arr)
+		{
+			auto count = Read<uint32_t>(src);
+			arr.resize(count);
+			Read(src, arr.data(), arr.size());
+			consumed += s_cast<uint32_t>(sizeof(uint32_t) + count * sizeof(arr[0]));
+		};
+
+		// Bone map, padded to the 4-byte aligned channels
+		read_array(anim.m_bone_map);
+		consumed += SkipPad(src, consumed);
+
+		// Track channels then key timing
+		read_array(anim.m_rotation);
+		read_array(anim.m_ang_vel);
+		read_array(anim.m_ang_acc);
+		read_array(anim.m_position);
+		read_array(anim.m_lin_vel);
+		read_array(anim.m_lin_acc);
+		read_array(anim.m_scale);
+		read_array(anim.m_times);
+		read_array(anim.m_fidxs);
+
+		return anim;
+	}
+
 	// Read the bone influences of a mesh. 'src' is assumed to point to the start of EChunkId::MeshSkin chunk data
 	template <typename TSrc> Skin ReadMeshSkin(TSrc& src, uint32_t)
 	{
@@ -2628,6 +2826,25 @@ namespace pr::geometry::p3d
 		return skels;
 	}
 
+	// Fill a container of animations. 'src' is assumed to point to the start of EChunkId::Animations chunk data
+	template <typename TSrc> AnimCont ReadSceneAnimations(TSrc& src, uint32_t len)
+	{
+		AnimCont anims;
+		Find(src, len, [&](ChunkHeader hdr, TSrc& src)
+		{
+			switch (hdr.m_id)
+			{
+				case EChunkId::Animation:
+				{
+					anims.emplace_back(ReadAnimation(src, hdr.payload()));
+					break;
+				}
+			}
+			return false;
+		});
+		return anims;
+	}
+
 	// Fill a container of meshes. 'src' is assumed to point to the start of EChunkId::Meshes chunk data
 	template <typename TSrc> MeshCont ReadSceneMeshes(TSrc& src, uint32_t len)
 	{
@@ -2661,6 +2878,11 @@ namespace pr::geometry::p3d
 				case EChunkId::Skeletons:
 					{
 						scene.m_skeletons = ReadSceneSkeletons(src, hdr.payload());
+						break;
+					}
+				case EChunkId::Animations:
+					{
+						scene.m_animations = ReadSceneAnimations(src, hdr.payload());
 						break;
 					}
 				case EChunkId::Meshes:
@@ -2740,6 +2962,25 @@ namespace pr::geometry::p3d
 					// Extract the skeleton. 'out' returns true to stop
 					if (hdr.m_id != EChunkId::Skeleton) return false;
 					return out(ReadSkeleton(src, hdr.payload()));
+				});
+		}
+	}
+
+	// Extract the animations in the given P3D stream
+	template <typename TSrc, typename TOut> void ExtractAnimations(TSrc& src, TOut out)
+	{
+		// Restore the src position on return
+		auto save = SaveG(src);
+
+		// Find the animations chunk
+		auto animations = Find(src, ~0U, {EChunkId::Main, EChunkId::Scene, EChunkId::Animations});
+		if (animations.m_id == EChunkId::Animations)
+		{
+			Find(src, animations.payload(), [&](ChunkHeader hdr, TSrc& src)
+				{
+					// Extract the animation. 'out' returns true to stop
+					if (hdr.m_id != EChunkId::Animation) return false;
+					return out(ReadAnimation(src, hdr.payload()));
 				});
 		}
 	}
@@ -3209,6 +3450,22 @@ namespace pr::geometry
 			file.m_scene.m_skeletons.push_back(skel);
 			file.m_scene.m_meshes.push_back(mesh);
 
+			// An uneven kinematic animation with two keys and two tracks. Odd-length names exercise the padding.
+			Animation anim;
+			anim.m_name = "wave";
+			anim.m_skeleton = "rig";
+			anim.m_kind = EAnimKind::Kinematic;
+			anim.m_duration = 1.5;
+			anim.m_frame_rate = 30.0;
+			anim.m_key_count = 2;
+			anim.m_bone_map = { 0, 2 };
+			anim.m_rotation = { quat::Identity(), quat{0, 0, 0.6f, 0.8f}, quat{0.6f, 0, 0, 0.8f}, quat::Identity() };
+			anim.m_ang_vel = { v3{1, 2, 3}, v3{4, 5, 6}, v3{7, 8, 9}, v3{10, 11, 12} };
+			anim.m_position = { v3{0, 1, 0}, v3{0, 2, 0}, v3{0, 3, 0}, v3{0, 4, 0} };
+			anim.m_times = { 0.0f, 1.5f };
+			anim.m_fidxs = { 1, 45 };
+			file.m_scene.m_animations.push_back(anim);
+
 			// A child mesh, positioned relative to its parent, exercises nested mesh chunks
 			Mesh child;
 			child.m_name = "child";
@@ -3289,6 +3546,32 @@ namespace pr::geometry
 				PR_EXPECT(s0.m_o2bp.size() == s1.m_o2bp.size());
 				for (size_t j = 0; j != s1.m_o2bp.size(); ++j)
 					PR_EXPECT(FEql(s0.m_o2bp[j], s1.m_o2bp[j]));
+			}
+			PR_EXPECT(cmp.m_scene.m_animations.size() == file.m_scene.m_animations.size());
+			for (size_t i = 0; i != file.m_scene.m_animations.size(); ++i)
+			{
+				auto& a0 = cmp.m_scene.m_animations[i];
+				auto& a1 = file.m_scene.m_animations[i];
+				auto bytes_equal = [](auto const& lhs, auto const& rhs)
+				{
+					return lhs.size() == rhs.size() && (lhs.empty() || std::memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(lhs[0])) == 0);
+				};
+				PR_EXPECT(a0.m_name == a1.m_name);
+				PR_EXPECT(a0.m_skeleton == a1.m_skeleton);
+				PR_EXPECT(a0.m_kind == a1.m_kind);
+				PR_EXPECT(a0.m_duration == a1.m_duration);
+				PR_EXPECT(a0.m_frame_rate == a1.m_frame_rate);
+				PR_EXPECT(a0.m_key_count == a1.m_key_count);
+				PR_EXPECT(a0.m_bone_map == a1.m_bone_map);
+				PR_EXPECT(bytes_equal(a0.m_rotation, a1.m_rotation));
+				PR_EXPECT(bytes_equal(a0.m_ang_vel, a1.m_ang_vel));
+				PR_EXPECT(bytes_equal(a0.m_ang_acc, a1.m_ang_acc));
+				PR_EXPECT(bytes_equal(a0.m_position, a1.m_position));
+				PR_EXPECT(bytes_equal(a0.m_lin_vel, a1.m_lin_vel));
+				PR_EXPECT(bytes_equal(a0.m_lin_acc, a1.m_lin_acc));
+				PR_EXPECT(bytes_equal(a0.m_scale, a1.m_scale));
+				PR_EXPECT(a0.m_times == a1.m_times);
+				PR_EXPECT(a0.m_fidxs == a1.m_fidxs);
 			}
 			for (size_t i = 0; i != file.m_scene.m_meshes.size(); ++i)
 			{

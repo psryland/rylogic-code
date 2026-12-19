@@ -289,6 +289,11 @@ namespace pr::rdr12
 				// Output animation receiver
 				return EResult::Stop; // Read more animations or stop
 			}
+			virtual EResult Animation(KinematicKeyFrameAnimationPtr&&)
+			{
+				// Output kinematic animation receiver
+				return EResult::Stop; // Read more animations or stop
+			}
 			virtual bool Progress(int64_t step, int64_t total, char const* message, int nest)
 			{
 				//OutputDebugStringA(std::format("{}{} ({} of {}){}", Indent(nest), message, step, total, nest == 0 ? '\n' : '\r').c_str());

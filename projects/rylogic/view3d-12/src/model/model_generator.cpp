@@ -1700,6 +1700,56 @@ namespace pr::rdr12
 				return false;
 			}
 
+			// Functor called from 'ExtractAnimations'
+			bool operator()(p3d::Animation&& p3danim)
+			{
+				// Apply the caller's animation filter
+				if (!m_out.AnimationFilter(p3danim.m_name))
+					return false;
+
+				// Animations refer to their skeleton by name, and filtered-out skeletons drop their animations too
+				auto it = m_skels.find(p3danim.m_skeleton);
+				if (it == m_skels.end())
+					return false;
+
+				// Convert to the renderer animation for the key kind
+				auto skel_id = it->second->Id();
+				switch (p3danim.m_kind)
+				{
+					case p3d::EAnimKind::KeyFrame:
+					{
+						KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(skel_id, p3danim.m_duration, p3danim.m_frame_rate), true);
+						anim->m_bone_map.assign(p3danim.m_bone_map.begin(), p3danim.m_bone_map.end());
+						anim->m_rotation.assign(p3danim.m_rotation.begin(), p3danim.m_rotation.end());
+						anim->m_position.assign(p3danim.m_position.begin(), p3danim.m_position.end());
+						anim->m_scale.assign(p3danim.m_scale.begin(), p3danim.m_scale.end());
+						return m_out.Animation(std::move(anim)) == IModelOut::Stop;
+					}
+					case p3d::EAnimKind::Kinematic:
+					{
+						KinematicKeyFrameAnimationPtr anim(::pr::compute::New<KinematicKeyFrameAnimation>(skel_id), true);
+						anim->m_native_duration = p3danim.m_duration;
+						anim->m_native_frame_rate = p3danim.m_frame_rate;
+						anim->m_key_count = p3danim.m_key_count;
+						anim->m_bone_map.assign(p3danim.m_bone_map.begin(), p3danim.m_bone_map.end());
+						anim->m_rotation.assign(p3danim.m_rotation.begin(), p3danim.m_rotation.end());
+						anim->m_ang_vel.assign(p3danim.m_ang_vel.begin(), p3danim.m_ang_vel.end());
+						anim->m_ang_acc.assign(p3danim.m_ang_acc.begin(), p3danim.m_ang_acc.end());
+						anim->m_position.assign(p3danim.m_position.begin(), p3danim.m_position.end());
+						anim->m_lin_vel.assign(p3danim.m_lin_vel.begin(), p3danim.m_lin_vel.end());
+						anim->m_lin_acc.assign(p3danim.m_lin_acc.begin(), p3danim.m_lin_acc.end());
+						anim->m_scale.assign(p3danim.m_scale.begin(), p3danim.m_scale.end());
+						anim->m_times.assign(p3danim.m_times.begin(), p3danim.m_times.end());
+						anim->m_fidxs.assign(p3danim.m_fidxs.begin(), p3danim.m_fidxs.end());
+						return m_out.Animation(std::move(anim)) == IModelOut::Stop;
+					}
+					default:
+					{
+						throw std::runtime_error(std::format("Unknown P3D animation kind {}", s_cast<int>(p3danim.m_kind)));
+					}
+				}
+			}
+
 			// Functor called from 'ExtractMeshes'
 			bool operator()(p3d::Mesh&& mesh)
 			{
@@ -1829,6 +1879,10 @@ namespace pr::rdr12
 		// Skeletons must be read before the meshes whose skins refer to them
 		if (AllSet(out.Parts(), ESceneParts::Skeletons))
 			p3d::ExtractSkeletons<std::istream, ModelOut&>(src, model_out);
+
+		// Animations refer to skeletons by name, so they are read after the skeletons
+		if (AllSet(out.Parts(), ESceneParts::Skeletons | ESceneParts::Animation))
+			p3d::ExtractAnimations<std::istream, ModelOut&>(src, model_out);
 
 		// Load each mesh in the P3D stream and emit it as a model
 		p3d::ExtractMeshes<std::istream, ModelOut&>(src, model_out);

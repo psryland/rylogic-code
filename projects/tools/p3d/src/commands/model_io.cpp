@@ -524,7 +524,10 @@ namespace
 		};
 		std::vector<TreeNode> m_tree;
 
-		GltfToP3d(p3d::File& out, path source_dir, path texture_dir)
+		// The error allowed when reducing animation frames to kinematic keys
+		animation::KeyTolerance m_key_tol;
+
+		GltfToP3d(p3d::File& out, path source_dir, path texture_dir, animation::KeyTolerance key_tol)
 			:m_p3d(out)
 			,m_images(std::move(source_dir), std::move(texture_dir))
 			,m_mesh_index()
@@ -532,6 +535,7 @@ namespace
 			,m_skins()
 			,m_skeletons()
 			,m_tree()
+			,m_key_tol(key_tol)
 		{}
 
 		// Return the p3d id for a glTF material, adding the material to the scene the first time it is seen.
@@ -704,6 +708,69 @@ namespace
 			m_p3d.m_scene.m_skeletons.push_back(std::move(out));
 		}
 
+		// Convert a glTF animation into a reduced set of kinematic keys
+		bool CreateAnimation(gltf::Animation const& anim) override
+		{
+			// Skeletons are read before animations, so the driven skeleton is known
+			auto skel = m_skeletons.find(anim.m_skel_id);
+			if (skel == m_skeletons.end())
+				throw std::runtime_error(std::format("Animation '{}' drives a skeleton that was not read", anim.m_name));
+
+			// Map each track's bone node id to the skeleton bone index
+			auto track_count = isize(anim.m_bone_map);
+			p3d::Animation out;
+			out.m_name = std::string(anim.m_name);
+			out.m_skeleton = skel->second.m_name;
+			out.m_kind = p3d::EAnimKind::Kinematic;
+			out.m_frame_rate = anim.m_frame_rate;
+			out.m_bone_map.reserve(track_count);
+			for (auto id : anim.m_bone_map)
+			{
+				auto bone = skel->second.m_bone_index.find(id);
+				if (bone == skel->second.m_bone_index.end() || bone->second > 0xFFFF)
+					throw std::runtime_error(std::format("Animation '{}' has a track for a bone outside its skeleton", anim.m_name));
+
+				out.m_bone_map.push_back(s_cast<uint16_t>(bone->second));
+			}
+
+			// Kinematic keys have no scale, and runtime animation ignores it, so a scaled bone cannot be represented
+			for (auto const& scale : anim.m_scale)
+			{
+				if (!FEql(scale, v3::One()))
+					throw std::runtime_error(std::format("Animation '{}' scales bones, which is not supported", anim.m_name));
+			}
+
+			// Combine the sampled channels into frame-major transforms. An empty channel holds its default value in every frame.
+			// The frame count comes from the non-empty channels, so an animation with neither has no motion to store.
+			auto frame_count = std::max(isize(anim.m_rotation), isize(anim.m_position)) / std::max(track_count, 1);
+			if (track_count == 0 || frame_count == 0)
+				return true;
+
+			std::vector<xform> samples;
+			samples.reserve(frame_count * track_count);
+			for (int i = 0, iend = frame_count * track_count; i != iend; ++i)
+			{
+				auto pos = anim.m_position.empty() ? v3::Zero() : anim.m_position[i];
+				auto rot = anim.m_rotation.empty() ? quat::Identity() : anim.m_rotation[i];
+				samples.push_back(xform{ pos.w1(), rot });
+			}
+
+			// Reduce the frames to the keys needed to reproduce the motion within tolerance
+			auto keys = animation::BuildKinematicKeys(samples, track_count, anim.m_frame_rate, m_key_tol);
+			out.m_duration = (frame_count - 1) / anim.m_frame_rate;
+			out.m_key_count = keys.key_count();
+			out.m_rotation = std::move(keys.m_rotation);
+			out.m_ang_vel = std::move(keys.m_ang_vel);
+			out.m_ang_acc = std::move(keys.m_ang_acc);
+			out.m_position = std::move(keys.m_position);
+			out.m_lin_vel = std::move(keys.m_lin_vel);
+			out.m_lin_acc = std::move(keys.m_lin_acc);
+			out.m_times = std::move(keys.m_times);
+			out.m_fidxs = std::move(keys.m_frames);
+			m_p3d.m_scene.m_animations.push_back(std::move(out));
+			return true;
+		}
+
 		// Attach the influences of skinned meshes now that all skeletons are known
 		void ResolveSkins()
 		{
@@ -734,7 +801,7 @@ namespace
 
 // Populates the p3d data structures from a glTF or GLB file.
 // Embedded images are written into 'texture_dir' and referenced by a content-derived id.
-std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir)
+std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir, animation::KeyTolerance key_tol)
 {
 	p3d::File p3d;
 
@@ -743,12 +810,12 @@ std::unique_ptr<p3d::File> CreateFromGLTF(std::filesystem::path const& filepath,
 	auto path_str = filepath.string();
 	gltf::Scene scene(path_str.c_str());
 
-	// Skeletons and skins are included so that rigged models keep their bind data. Animations are not stored in P3D.
+	// Skeletons and skins are included so that rigged models keep their bind data. Animations are stored as kinematic keys.
 	gltf::ReadOptions opts = {};
-	opts.m_parts = gltf::EParts::Materials | gltf::EParts::Meshes | gltf::EParts::NodeHierarchy | gltf::EParts::Skins;
+	opts.m_parts = gltf::EParts::Materials | gltf::EParts::Meshes | gltf::EParts::NodeHierarchy | gltf::EParts::Skins | gltf::EParts::Animation;
 
 	// Packing requires a consumer that understands the omitted-channel flags. Only opt in for this tool process.
-	GltfToP3d out(p3d, filepath.parent_path(), texture_dir);
+	GltfToP3d out(p3d, filepath.parent_path(), texture_dir, key_tol);
 	scene.Read(out, opts);
 	out.ResolveSkins();
 	out.BuildHierarchy();

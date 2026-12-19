@@ -20,6 +20,7 @@
 #include "pr/algorithm/vp_tree.h"
 #include "pr/animation/aim_chain.h"
 #include "pr/animation/gait.h"
+#include "pr/animation/kinematic_keys.h"
 #include "pr/animation/locomotion.h"
 #include "pr/animation/pose.h"
 #include "pr/animation/rig_json.h"

@@ -6598,16 +6598,37 @@ namespace pr::rdr12::ldraw
 	}
 
 	// Create an ldr object from a p3d model stream.
+	// The object is posed with the first animation in the file. The caller drives that pose with 'AnimTime', so the object is not
+	// flagged 'Animated' and the window animation clock does not move it. Times outside the animation clamp to its first or last key.
 	static LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, std::istream& src, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
 	{
 		// The P3D loader emits one tree per root mesh, so collect them all before building the object hierarchy
 		struct ModelOut :ModelGenerator::IModelOut
 		{
 			ModelTree m_tree;
+			vector<SkeletonPtr> m_skels;
+			AnimatorPtr m_animator;
 			virtual EResult Model(ModelTree&& tree) override
 			{
 				m_tree.insert(m_tree.end(), tree.begin(), tree.end());
 				return EResult::Continue;
+			}
+			virtual EResult Skeleton(SkeletonPtr&& skel) override
+			{
+				m_skels.push_back(std::move(skel));
+				return EResult::Continue;
+			}
+			virtual EResult Animation(KeyFrameAnimationPtr&& anim) override
+			{
+				// Only the first animation is used, so stop reading after it
+				m_animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(anim), true };
+				return EResult::Stop;
+			}
+			virtual EResult Animation(KinematicKeyFrameAnimationPtr&& anim) override
+			{
+				// Only the first animation is used, so stop reading after it
+				m_animator = AnimatorPtr{ ::pr::compute::New<Animator_InterpolatedAnimation>(anim), true };
+				return EResult::Stop;
 			}
 		} model_out;
 
@@ -6616,6 +6637,22 @@ namespace pr::rdr12::ldraw
 		ModelGenerator::LoadP3DModel(factory, src, model_out, opts);
 		LdrObjectPtr obj(new LdrObject(type, nullptr, context_id), true);
 		ModelTreeToLdr(obj.get(), model_out.m_tree);
+
+		// Pose the skinned models with the animation
+		if (model_out.m_animator)
+		{
+			// The loader only emits animations whose skeleton was loaded
+			auto iter = std::ranges::find_if(model_out.m_skels, [&](SkeletonPtr const& skel) { return skel->Id() == model_out.m_animator->SkelId(); });
+			assert(iter != std::end(model_out.m_skels) && "Animation skeleton not loaded");
+			auto time_range = TimeRange{ 0, model_out.m_animator->Duration() };
+			PosePtr pose{ ::pr::compute::New<Pose>(factory, *iter, model_out.m_animator, EAnimStyle::Once, EAnimFlags::None, time_range, 1.0, 0.0), true };
+			obj->Apply([&](LdrObject* ob)
+			{
+				// Every object in the hierarchy shares the pose, as for animated LDraw models
+				ob->m_pose = pose;
+				return true;
+			}, "");
+		}
 		return obj;
 	}
 
