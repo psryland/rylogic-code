@@ -17,8 +17,9 @@ namespace pr::rdr12
 		// Derive the rest pose bone-to-parent transforms from the inverse bind pose: b2p = o2bp(parent) * bp2o.
 		WalkHierarchy<m4x4>([this](int idx, m4x4 const* parent_o2bp) -> m4x4
 		{
-			// Return this bone's inverse bind pose for its children
-			auto b2o = InvertAffine(m_o2bp[idx]);
+			// Return this bone's inverse bind pose for its children.
+			// Use the general inverse because bind matrices can have non-orthogonal axes (e.g. rotated non-uniform scale).
+			auto b2o = Invert(m_o2bp[idx]);
 			m_rest_b2p[idx] = parent_o2bp ? *parent_o2bp * b2o : b2o;
 			return m_o2bp[idx];
 		});

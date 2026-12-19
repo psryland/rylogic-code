@@ -265,6 +265,18 @@ namespace pr::rdr12::tests
 			return SkeletonPtr{ ::pr::compute::New<Skeleton>(1U, bone_ids, names, o2bp, hierarchy), true };
 		}
 
+		// The rest pose inverts bind matrices with non-orthogonal axes exactly.
+		PRUnitTestMethod(RestPoseInvertsSkewedBindMatrix, Quick)
+		{
+			auto bone_ids = std::array<uint32_t, 1>{ 0 };
+			auto names = std::array<string32, 1>{ "root" };
+			auto bp2o = m4x4{ v4(1, 0, 0, 0), v4(1, 1, 0, 0), v4(0, 0, 1, 0), v4(0.5f, 0, 0, 1) };
+			auto o2bp = std::array<m4x4, 1>{ Invert(bp2o) };
+			auto hierarchy = std::array<uint8_t, 1>{ 0 };
+			auto skel = SkeletonPtr{ ::pr::compute::New<Skeleton>(1U, bone_ids, names, o2bp, hierarchy), true };
+			PR_EXPECT(FEqlAbsolute(skel->m_rest_b2p[0], bp2o, 0.0001f));
+		}
+
 		// The rest pose is shown until the first snapshot is published.
 		PRUnitTestMethod(RestPoseBeforePublish, Quick)
 		{
