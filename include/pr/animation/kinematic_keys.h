@@ -129,7 +129,7 @@ namespace pr::animation
 		for (auto f : kept)
 		{
 			keys.m_frames.push_back(f);
-			keys.m_times.push_back(f * dt);
+			keys.m_times.push_back(static_cast<float>(f / frame_rate));
 			for (int t = 0; t != track_count; ++t)
 			{
 				auto const& d = dynamics[f * track_count + t];
@@ -159,6 +159,14 @@ namespace pr::animation::tests
 			PR_EXPECT(keys.key_count() == 2);
 			PR_EXPECT(keys.m_frames[0] == 0 && keys.m_frames[1] == 29);
 			PR_EXPECT(FEqlAbsolute(keys.m_times[1], 29.0f / 30.0f, 1e-6f));
+		}
+		PRUnitTestMethod(LastKeyTimeMatchesClipDuration, Quick)
+		{
+			// The final key of a 600 second clip must not lie past the clip duration, otherwise playback clamps before reaching it
+			std::vector<xform> samples(18001, xform{ v4(1, 2, 3, 1), quat(v4::ZAxis(), 0.3f) });
+			auto keys = BuildKinematicKeys(samples, 1, 30.0, {});
+			PR_EXPECT(keys.m_frames.back() == 18000);
+			PR_EXPECT(keys.m_times.back() == 600.0f);
 		}
 		PRUnitTestMethod(LongStationaryClipReducesInLinearWork, Quick)
 		{

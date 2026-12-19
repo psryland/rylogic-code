@@ -5211,6 +5211,10 @@ namespace pr::rdr12::ldraw
 			// Set the pose for each model in the hierarchy.
 			obj->Apply([&](LdrObject* ob)
 			{
+				// Meshes skinned to a different skeleton cannot use this pose's bone matrices, so they stay unposed
+				if (ob->m_model && ob->m_model->m_skin && ob->m_model->m_skin.m_skeleton->Id() != pose->m_skeleton->Id())
+					return true;
+
 				ob->m_pose = pose;
 				ob->Flags(ELdrFlags::Animated, m_anim_info.m_mods.m_style != EAnimStyle::NoAnimation);
 				ob->Flags(ELdrFlags::HideWhenNotAnimating, m_anim_info.m_mods.m_hide_when_not_animating);
