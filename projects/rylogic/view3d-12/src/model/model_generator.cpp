@@ -1700,6 +1700,71 @@ namespace pr::rdr12
 				return false;
 			}
 
+			// Reorder the tracks of 'anim' so that track 'i' drives bone 'i' of 'skel'.
+			// Bones without a track hold their bind-pose transform relative to their parent bone, with zero velocity and acceleration.
+			static void ToSkeletonOrder(p3d::Animation& anim, Skeleton const& skel)
+			{
+				// Nothing to do when the tracks already match the skeleton bones
+				auto bone_count = skel.BoneCount();
+				auto track_count = anim.track_count();
+				auto is_identity = track_count == bone_count;
+				for (int t = 0; is_identity && t != track_count; ++t)
+					is_identity = anim.m_bone_map[t] == t;
+
+				if (is_identity)
+					return;
+
+				// Find each bone's bind-pose transform relative to its parent bone
+				std::vector<quat> rest_rot(bone_count);
+				std::vector<v3> rest_pos(bone_count);
+				std::vector<v3> rest_scl(bone_count);
+				skel.WalkHierarchy<m4x4>([&](int idx, m4x4 const* p2o) -> m4x4
+				{
+					// Return this bone's bind-pose bone-to-object transform for its children
+					auto b2o = InvertAffine(skel.m_o2bp[idx]);
+					auto b2p = xform{ p2o ? InvertAffine(*p2o) * b2o : b2o };
+					rest_rot[idx] = b2p.rot;
+					rest_pos[idx] = b2p.pos.xyz;
+					rest_scl[idx] = b2p.scl.xyz;
+					return b2o;
+				});
+
+				// Rebuild a channel in bone order. An empty channel holds 'track_default' for every track, and an empty 'rest' means bones without a track also use it.
+				auto key_count = anim.m_key_count;
+				auto expand = [&]<typename T>(std::vector<T>& chan, std::vector<T> const& rest, T track_default)
+				{
+					// Empty channels stay empty when every bone would hold the default
+					if (chan.empty() && rest.empty())
+						return;
+
+					// Start every bone at rest, then copy each track's keys to its bone
+					std::vector<T> out(s_cast<size_t>(key_count) * bone_count);
+					for (int k = 0; k != key_count; ++k)
+					{
+						for (int b = 0; b != bone_count; ++b)
+							out[k * bone_count + b] = rest.empty() ? track_default : rest[b];
+
+						for (int t = 0; t != track_count; ++t)
+						{
+							assert(anim.m_bone_map[t] < bone_count && "Animation track refers to a bone outside the skeleton");
+							out[k * bone_count + anim.m_bone_map[t]] = chan.empty() ? track_default : chan[k * track_count + t];
+						}
+					}
+					chan = std::move(out);
+				};
+				expand(anim.m_rotation, rest_rot, quat::Identity());
+				expand(anim.m_position, rest_pos, v3::Zero());
+				expand(anim.m_scale, rest_scl, v3::One());
+				expand(anim.m_ang_vel, {}, v3::Zero());
+				expand(anim.m_ang_acc, {}, v3::Zero());
+				expand(anim.m_lin_vel, {}, v3::Zero());
+				expand(anim.m_lin_acc, {}, v3::Zero());
+
+				// The tracks now map one-to-one to the skeleton bones
+				anim.m_bone_map.resize(bone_count);
+				std::iota(anim.m_bone_map.begin(), anim.m_bone_map.end(), uint16_t(0));
+			}
+
 			// Functor called from 'ExtractAnimations'
 			bool operator()(p3d::Animation&& p3danim)
 			{
@@ -1711,6 +1776,9 @@ namespace pr::rdr12
 				auto it = m_skels.find(p3danim.m_skeleton);
 				if (it == m_skels.end())
 					return false;
+
+				// The renderer's animators index tracks by bone, so put the tracks in skeleton bone order
+				ToSkeletonOrder(p3danim, *it->second.get());
 
 				// Convert to the renderer animation for the key kind
 				auto skel_id = it->second->Id();
