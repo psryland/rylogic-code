@@ -741,10 +741,13 @@ namespace
 			}
 
 			// Combine the sampled channels into frame-major transforms. An empty channel holds its default value in every frame.
-			// The frame count comes from the non-empty channels, so an animation with neither has no motion to store.
-			auto frame_count = std::max(isize(anim.m_rotation), isize(anim.m_position)) / std::max(track_count, 1);
-			if (track_count == 0 || frame_count == 0)
+			// The frame count comes from the duration, as the reader samples it, so a stationary clip whose channels were all trimmed keeps its length.
+			auto frame_count = s_cast<int>(std::ceil(anim.m_duration * anim.m_frame_rate)) + 1;
+			if (track_count == 0)
 				return true;
+
+			assert((anim.m_rotation.empty() || isize(anim.m_rotation) == frame_count * track_count) && "Rotation channel does not match the duration");
+			assert((anim.m_position.empty() || isize(anim.m_position) == frame_count * track_count) && "Position channel does not match the duration");
 
 			std::vector<xform> samples;
 			samples.reserve(frame_count * track_count);

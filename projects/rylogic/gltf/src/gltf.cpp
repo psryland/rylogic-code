@@ -1125,6 +1125,18 @@ namespace pr::geometry::gltf
 						for (int k = 0; k != key_count; ++k)
 							cgltf_accessor_read_float(input_acc, k, &times[k], 1);
 
+						// Only rotation, translation, and scale drive bones. Other paths (e.g. morph weights) are ignored.
+						int comps = 0;
+						switch (chan.target_path)
+						{
+							case cgltf_animation_path_type_rotation: comps = 4; break;
+							case cgltf_animation_path_type_translation: comps = 3; break;
+							case cgltf_animation_path_type_scale: comps = 3; break;
+							default: break;
+						}
+						if (comps == 0)
+							continue;
+
 						// Sample at each frame
 						for (int f = 0; f != num_keys; ++f)
 						{
@@ -1144,35 +1156,85 @@ namespace pr::geometry::gltf
 							if (k0 != k1 && times[k1] > times[k0])
 								t = Clamp((time - times[k0]) / (times[k1] - times[k0]), 0.f, 1.f);
 
+							// Evaluate the sampler using its interpolation mode
+							cgltf_float v[4] = {};
+							switch (sampler->interpolation)
+							{
+								case cgltf_interpolation_type_step:
+								{
+									// Hold each key's value until the next key's time is reached
+									auto k = (k0 != k1 && t >= 1.0f) ? k1 : k0;
+									cgltf_accessor_read_float(output_acc, k, v, comps);
+									break;
+								}
+								case cgltf_interpolation_type_linear:
+								{
+									// Rotations use spherical interpolation, as the glTF specification requires
+									cgltf_float v0[4], v1[4];
+									cgltf_accessor_read_float(output_acc, k0, v0, comps);
+									cgltf_accessor_read_float(output_acc, k1, v1, comps);
+									if (comps == 4)
+									{
+										auto q = Slerp(ToQuat(v0), ToQuat(v1), t);
+										v[0] = q.x; v[1] = q.y; v[2] = q.z; v[3] = q.w;
+									}
+									else
+									{
+										for (int i = 0; i != comps; ++i)
+											v[i] = Lerp(v0[i], v1[i], t);
+									}
+									break;
+								}
+								case cgltf_interpolation_type_cubic_spline:
+								{
+									// The output holds [in-tangent, value, out-tangent] for each key. Tangents are per unit time, so they scale by the key interval.
+									cgltf_float v0[4], b0[4], a1[4], v1[4];
+									cgltf_accessor_read_float(output_acc, 3 * k0 + 1, v0, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k0 + 2, b0, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k1 + 0, a1, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k1 + 1, v1, comps);
+									auto dt = times[k1] - times[k0];
+									auto t2 = t * t, t3 = t2 * t;
+									auto h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+									for (int i = 0; i != comps; ++i)
+										v[i] = h00 * v0[i] + h10 * dt * b0[i] + h01 * v1[i] + h11 * dt * a1[i];
+
+									// A cubic blend of quaternions is not unit length
+									if (comps == 4)
+									{
+										auto q = Normalise(ToQuat(v));
+										v[0] = q.x; v[1] = q.y; v[2] = q.z; v[3] = q.w;
+									}
+									break;
+								}
+								default:
+								{
+									throw std::runtime_error("Animation '" + std::string(name) + "' uses an unsupported sampler interpolation mode");
+								}
+							}
+
+							// Store the sample in the channel it drives
 							switch (chan.target_path)
 							{
 								case cgltf_animation_path_type_rotation:
 								{
-									cgltf_float v0[4], v1[4];
-									cgltf_accessor_read_float(output_acc, k0, v0, 4);
-									cgltf_accessor_read_float(output_acc, k1, v1, 4);
-									auto q0 = ToQuat(v0);
-									auto q1 = ToQuat(v1);
-									anim.m_rotation[idx] = Slerp(q0, q1, t);
+									anim.m_rotation[idx] = ToQuat(v);
 									break;
 								}
 								case cgltf_animation_path_type_translation:
 								{
-									cgltf_float v0[3], v1[3];
-									cgltf_accessor_read_float(output_acc, k0, v0, 3);
-									cgltf_accessor_read_float(output_acc, k1, v1, 3);
-									anim.m_position[idx] = Lerp(ToV3(v0), ToV3(v1), t);
+									anim.m_position[idx] = ToV3(v);
 									break;
 								}
 								case cgltf_animation_path_type_scale:
 								{
-									cgltf_float v0[3], v1[3];
-									cgltf_accessor_read_float(output_acc, k0, v0, 3);
-									cgltf_accessor_read_float(output_acc, k1, v1, 3);
-									anim.m_scale[idx] = Lerp(ToV3(v0), ToV3(v1), t);
+									anim.m_scale[idx] = ToV3(v);
 									break;
 								}
-								default: break;
+								default:
+								{
+									throw std::runtime_error("Unexpected animation channel path");
+								}
 							}
 						}
 					}

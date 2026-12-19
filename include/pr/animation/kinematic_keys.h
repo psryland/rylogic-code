@@ -103,10 +103,16 @@ namespace pr::animation
 			return true;
 		};
 
-		// Grow each interval for as long as it fits, then start the next interval from its last fitting frame
+		// Grow each interval for as long as it fits, then start the next interval from its last fitting frame.
+		// Each new interval first tries to reach the final frame in one step, so clips that fit with few keys need linear rather than quadratic work.
 		std::vector<int> kept = { 0 };
 		for (int a = 0, b = 1; b < frame_count; )
 		{
+			if (b == a + 1 && b + 1 < frame_count && fits(a, frame_count - 1))
+			{
+				b = frame_count - 1;
+				continue;
+			}
 			if (b + 1 < frame_count && fits(a, b + 1))
 			{
 				++b;
@@ -152,6 +158,14 @@ namespace pr::animation::tests
 			PR_EXPECT(keys.key_count() == 2);
 			PR_EXPECT(keys.m_frames[0] == 0 && keys.m_frames[1] == 29);
 			PR_EXPECT(FEqlAbsolute(keys.m_times[1], 29.0f / 30.0f, 1e-6f));
+		}
+		PRUnitTestMethod(LongStationaryClipReducesInLinearWork, Quick)
+		{
+			// Ten minutes at 30fps would take billions of curve evaluations if each segment grew one frame at a time
+			std::vector<xform> samples(18000 * 10, xform{ v4(1, 2, 3, 1), quat(v4::ZAxis(), 0.3f) });
+			auto keys = BuildKinematicKeys(samples, 10, 30.0, {});
+			PR_EXPECT(keys.key_count() == 2);
+			PR_EXPECT(keys.m_frames[1] == 17999);
 		}
 		PRUnitTestMethod(SingleFrame, Quick)
 		{

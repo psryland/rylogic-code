@@ -6648,7 +6648,10 @@ namespace pr::rdr12::ldraw
 			PosePtr pose{ ::pr::compute::New<Pose>(factory, *iter, model_out.m_animator, EAnimStyle::Once, EAnimFlags::None, time_range, 1.0, 0.0), true };
 			obj->Apply([&](LdrObject* ob)
 			{
-				// Every object in the hierarchy shares the pose, as for animated LDraw models
+				// Objects in the hierarchy share the pose, as for animated LDraw models. Meshes skinned to a different skeleton stay unposed.
+				if (ob->m_model && ob->m_model->m_skin && ob->m_model->m_skin.m_skeleton->Id() != pose->m_skeleton->Id())
+					return true;
+
 				ob->m_pose = pose;
 				return true;
 			}, "");
