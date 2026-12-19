@@ -230,6 +230,23 @@ namespace pr::rdr12
 			return std::string_view(material.m_id);
 		}
 
+		// Return the number of keys in loader key-frame data (FBX, glTF). These loaders drop channels that hold only default values and do not report
+		// a key count, so a clip with every channel dropped is treated as a single key.
+		template <typename Anim>
+		static int KeyCount(Anim const& anim)
+		{
+			// Channels hold one entry per track per key, so any non-empty channel gives the key count
+			auto track_count = isize(anim.m_bone_map);
+			auto count =
+				!anim.m_rotation.empty() ? isize(anim.m_rotation) :
+				!anim.m_position.empty() ? isize(anim.m_position) :
+				!anim.m_scale.empty() ? isize(anim.m_scale) :
+				track_count;
+
+			assert(count % track_count == 0 && "Expect track length to be a multiple of the track count");
+			return s_cast<int>(count / track_count);
+		}
+
 		// Return the identity of the GPU resource for an image named by 'key'.
 		// The colour space is part of the identity because the same image sampled in a different colour space needs a different resource format.
 		static RdrId ImageResourceId(std::span<uint8_t const> key, EColourSpace colour_space)
@@ -1740,7 +1757,7 @@ namespace pr::rdr12
 				{
 					case p3d::EAnimKind::KeyFrame:
 					{
-						KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(skel_id, p3danim.m_duration, p3danim.m_frame_rate), true);
+						KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(skel_id, p3danim.m_key_count, p3danim.m_duration, p3danim.m_frame_rate), true);
 						anim->m_bone_map.assign(p3danim.m_bone_map.begin(), p3danim.m_bone_map.end());
 						anim->m_rotation.assign(p3danim.m_rotation.begin(), p3danim.m_rotation.end());
 						anim->m_position.assign(p3danim.m_position.begin(), p3danim.m_position.end());
@@ -2264,10 +2281,14 @@ namespace pr::rdr12
 			virtual bool CreateAnimation(fbx::Animation const& fbxanim)
 			{
 				// Create an animation for 'fbxanim'
-				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(fbxanim.m_skel_id, fbxanim.m_duration, fbxanim.m_frame_rate), true);
+				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(fbxanim.m_skel_id, model_generator::KeyCount(fbxanim), fbxanim.m_duration, fbxanim.m_frame_rate), true);
+
+				// The renderer's bone map holds skeleton bone indices, but the FBX map holds scene-wide bone ids.
+				// FBX tracks are in the same hierarchy order as the skeleton's bones, so each track's bone index is its track index.
+				anim->m_bone_map.resize(fbxanim.m_bone_map.size());
+				std::iota(anim->m_bone_map.begin(), anim->m_bone_map.end(), uint16_t(0));
 
 				// Read the key frame data
-				anim->m_bone_map = fbxanim.m_bone_map;
 				anim->m_rotation = fbxanim.m_rotation;
 				anim->m_position = fbxanim.m_position;
 				anim->m_scale = fbxanim.m_scale;
@@ -2514,7 +2535,7 @@ namespace pr::rdr12
 			// Create an animation
 			virtual bool CreateAnimation(gltf::Animation const& gltfanim)
 			{
-				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(gltfanim.m_skel_id, gltfanim.m_duration, gltfanim.m_frame_rate), true);
+				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(gltfanim.m_skel_id, model_generator::KeyCount(gltfanim), gltfanim.m_duration, gltfanim.m_frame_rate), true);
 
 				// The renderer's bone map holds skeleton bone indices. glTF tracks are already in skeleton bone order, so each track's bone index is its track index.
 				anim->m_bone_map.resize(gltfanim.m_bone_map.size());

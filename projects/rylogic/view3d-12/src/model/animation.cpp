@@ -114,10 +114,11 @@ namespace pr::rdr12
 
 	// --------------------------------------------------------------------------------------------
 
-	KeyFrameAnimation::KeyFrameAnimation(uint32_t skel_id, double native_duration, double native_frame_rate)
+	KeyFrameAnimation::KeyFrameAnimation(uint32_t skel_id, int key_count, double native_duration, double native_frame_rate)
 		: m_skel_id(skel_id)
 		, m_native_duration(native_duration)
 		, m_native_frame_rate(native_frame_rate)
+		, m_key_count(key_count)
 		, m_bone_map()
 		, m_rotation()
 		, m_position()
@@ -146,14 +147,11 @@ namespace pr::rdr12
 	// Number of keys in this animation
 	int KeyFrameAnimation::key_count() const
 	{
-		auto count = s_cast<int>(
-			!m_rotation.empty() ? isize(m_rotation) :
-			!m_position.empty() ? isize(m_position) :
-			!m_scale.empty() ? isize(m_scale) :
-			track_count());
-
-		assert(count % track_count() == 0 && "Expect track length to be a multiple of the track count");
-		return count / track_count();
+		// Non-empty channels must hold one entry per track per key
+		assert(m_rotation.empty() || isize(m_rotation) == m_key_count * track_count());
+		assert(m_position.empty() || isize(m_position) == m_key_count * track_count());
+		assert(m_scale.empty() || isize(m_scale) == m_key_count * track_count());
+		return m_key_count;
 	}
 
 	// The length (in seconds) of this animation
