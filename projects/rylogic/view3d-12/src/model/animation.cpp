@@ -166,6 +166,15 @@ namespace pr::rdr12
 		return m_native_frame_rate;
 	}
 
+	// Return the index of the last key at or before 'time_s', for 'kcount' keys spaced at '1 / frame_rate'.
+	// Times before the first key select key 0, and times after the last key select the last key.
+	static int ImplicitKeyIndex(double time_s, double frame_rate, int kcount)
+	{
+		// Clamp in floating point so that large times cannot overflow the integer conversion
+		auto kidx = std::floor(time_s * frame_rate);
+		return static_cast<int>(Clamp(kidx, 0.0, static_cast<double>(kcount - 1)));
+	}
+
 	// Convert a time in seconds to a key index. Returns the key with time just less that 'time_s'
 	int KeyFrameAnimation::TimeToKeyIndex(float time_s) const
 	{
@@ -173,11 +182,9 @@ namespace pr::rdr12
 		if (kcount == 0 || duration() == 0)
 			return 0;
 
-		// Convert the time into a key number.
-		// Note, by scaling 'm_duration' or 'time_s' the playback rate of the animation can be changed.
-		auto tfrac = Frac<double>(0.0, time_s, duration());
-		auto kidx = static_cast<int>(Lerp(0.0, static_cast<double>(kcount - 1), tfrac));
-		return Clamp(kidx, 0, kcount - 1);
+		// Keys are spaced by the frame rate, consistent with 'KeyIndexToTime'.
+		// Note, by scaling 'time_s' the playback rate of the animation can be changed.
+		return ImplicitKeyIndex(time_s, frame_rate(), kcount);
 	}
 
 	// Converts a key index to a time in seconds
@@ -392,14 +399,12 @@ namespace pr::rdr12
 		if (kcount <= 1 || duration() == 0)
 			return 0;
 
-		// If using a fixed frame rate, we can directly compute the key index.
+		// If using a fixed frame rate, we can directly compute the key index (consistent with 'KeyIndexToTime').
 		// If the kinematic keys are sparce, we need to binary search for the surrounding keys
-		// Note, by scaling 'm_duration' or 'time_s' the playback rate of the animation can be changed.
+		// Note, by scaling 'time_s' the playback rate of the animation can be changed.
 		if (m_times.empty())
 		{
-			auto tfrac = Frac<double>(0.0, time_s, duration());
-			auto kidx = static_cast<int>(Lerp(0.0, static_cast<double>(kcount - 1), tfrac));
-			return Clamp(kidx, 0, kcount - 1);
+			return ImplicitKeyIndex(time_s, frame_rate(), kcount);
 		}
 		else
 		{

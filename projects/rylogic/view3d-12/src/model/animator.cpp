@@ -132,8 +132,10 @@ namespace pr::rdr12
 	{
 		auto const& kkfa = *m_anim.get();
 
-		// Clamp seeks to the sequence and retain the final interval at its endpoint rather than extrapolating an earlier curve.
-		auto const key_time = s_cast<float>(Clamp(time_s, 0.0, kkfa.duration()));
+		// Clamp seeks to the first and last key times, so the first and last poses are held rather than extrapolated by the edge curves.
+		// The duration can extend beyond the keys.
+		auto const last_key = std::max(0, kkfa.key_count() - 1);
+		auto const key_time = Clamp(s_cast<float>(time_s), kkfa.KeyIndexToTime(0), kkfa.KeyIndexToTime(last_key));
 		if (m_interp_time_range.empty() || key_time < m_interp_time_range.begin() || key_time > m_interp_time_range.end())
 		{
 			auto kidx = std::min(kkfa.TimeToKeyIndex(key_time), std::max(0, kkfa.key_count() - 2));

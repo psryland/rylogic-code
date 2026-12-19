@@ -193,6 +193,36 @@ namespace pr::rdr12::tests
 			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1, 0, 0, 1), 0.0001f));
 		}
 
+		// A duration that extends beyond the last key time holds the last key instead of extrapolating the final curve.
+		PRUnitTestMethod(DurationBeyondKeysHoldsLastKey, Quick)
+		{
+			auto anim = KinematicKeyFrameAnimationPtr{ ::pr::compute::New<KinematicKeyFrameAnimation>(1), true };
+			anim->m_key_count = 2;
+			anim->m_native_duration = 2.0;
+			anim->m_native_frame_rate = 1.0;
+			anim->m_bone_map = {0};
+			anim->m_times = {0.f, 1.f};
+			anim->m_position = {v3(0, 0, 0), v3(1, 0, 0)};
+			auto animator = Animator_InterpolatedAnimation(anim);
+			auto bones = std::array<m4x4, 1>{};
+			animator.Animate(bones, 2.f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1, 0, 0, 1), 0.0001f));
+		}
+
+		// Implicit key intervals follow the frame rate, even when the duration does not equal (key count - 1) / frame rate.
+		PRUnitTestMethod(ImplicitKeysFollowFrameRate, Quick)
+		{
+			auto anim = KeyFrameAnimationPtr{ ::pr::compute::New<KeyFrameAnimation>(1U, 3, 4.0, 1.0), true };
+			anim->m_bone_map = {0};
+			anim->m_position = {v3(0, 0, 0), v3(1, 0, 0), v3(2, 0, 0)};
+			auto animator = Animator_KeyFrameAnimation(anim);
+			auto bones = std::array<m4x4, 1>{};
+			animator.Animate(bones, 1.5f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1.5f, 0, 0, 1), 0.0001f));
+			animator.Animate(bones, 3.5f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(2, 0, 0, 1), 0.0001f));
+		}
+
 		// Root-motion display flags do not change the underlying interpolated motion.
 		PRUnitTestMethod(RootMotionFlagsPreserveCurves, Quick)
 		{
