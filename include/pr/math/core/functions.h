@@ -3226,6 +3226,70 @@ namespace pr::math
 		using Vec = typename vt::component_t;
 		pr_assert(IsAffine(mat) && "Matrix is not affine");
 
+		// SSE version for 'Mat4x4<float>'. It follows the same steps and arithmetic order as the scalar version below, but holds the three axes in
+		// structure-of-arrays form: lane 'i' of 'xs', 'ys', 'zs' is the x, y, z component of axis 'i'. In that form, lane 'i' of the cofactor vectors
+		// 'cof_x', 'cof_y', 'cof_z' holds column 'i' of the inverse, so the inverse rows come out directly without a transpose.
+		if !consteval
+		{
+			if constexpr (PR_MATHS_USE_INTRINSICS && std::is_same_v<Mat, Mat4x4<float>>)
+			{
+				// Transpose the axes into structure-of-arrays form. The w components of the axes are zero, so lane 3 is zero.
+				auto xs = _mm_load_ps(mat.x.arr);
+				auto ys = _mm_load_ps(mat.y.arr);
+				auto zs = _mm_load_ps(mat.z.arr);
+				auto ws = _mm_setzero_ps();
+				_MM_TRANSPOSE4_PS(xs, ys, zs, ws);
+
+				// Find the axis lengths and normalise the axes. Lane 3 of the lengths is set to 1 so that lane 3 stays zero (not NaN) in later steps.
+				auto const one = _mm_set_ps1(1.0f);
+				auto const lane3_one = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+				auto len = _mm_sqrt_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(xs, xs), _mm_mul_ps(ys, ys)), _mm_mul_ps(zs, zs)));
+				pr_assert((_mm_movemask_ps(_mm_cmpeq_ps(len, _mm_setzero_ps())) & 0b0111) == 0 && "Cannot invert a degenerate matrix");
+				len = _mm_or_ps(len, lane3_one);
+				xs = _mm_div_ps(xs, len);
+				ys = _mm_div_ps(ys, len);
+				zs = _mm_div_ps(zs, len);
+
+				// Cross product of axes 'i+1' and 'i+2' in lane 'i'. 'Rot1' and 'Rot2' move lanes (0,1,2) to (1,2,0) and (2,0,1), keeping lane 3.
+				auto xs1 = _mm_shuffle_ps(xs, xs, _MM_SHUFFLE(3, 0, 2, 1));
+				auto ys1 = _mm_shuffle_ps(ys, ys, _MM_SHUFFLE(3, 0, 2, 1));
+				auto zs1 = _mm_shuffle_ps(zs, zs, _MM_SHUFFLE(3, 0, 2, 1));
+				auto xs2 = _mm_shuffle_ps(xs, xs, _MM_SHUFFLE(3, 1, 0, 2));
+				auto ys2 = _mm_shuffle_ps(ys, ys, _MM_SHUFFLE(3, 1, 0, 2));
+				auto zs2 = _mm_shuffle_ps(zs, zs, _MM_SHUFFLE(3, 1, 0, 2));
+				auto cof_x = _mm_sub_ps(_mm_mul_ps(ys1, zs2), _mm_mul_ps(zs1, ys2));
+				auto cof_y = _mm_sub_ps(_mm_mul_ps(zs1, xs2), _mm_mul_ps(xs1, zs2));
+				auto cof_z = _mm_sub_ps(_mm_mul_ps(xs1, ys2), _mm_mul_ps(ys1, xs2));
+
+				// The determinant is the dot product of axis 0 with its cofactor vector (lane 0), broadcast to all lanes.
+				auto det = _mm_add_ps(_mm_add_ps(_mm_mul_ps(xs, cof_x), _mm_mul_ps(ys, cof_y)), _mm_mul_ps(zs, cof_z));
+				det = _mm_shuffle_ps(det, det, _MM_SHUFFLE(0, 0, 0, 0));
+				pr_assert(_mm_cvtss_f32(det) != 0.0f && "Cannot invert a degenerate matrix");
+
+				// Scale the cofactors by the inverse determinant and then by the inverse axis lengths. See the scalar version for why these are separate.
+				auto det_inv = _mm_div_ps(one, det);
+				auto len_inv = _mm_div_ps(one, len);
+				auto inv_x = _mm_mul_ps(_mm_mul_ps(cof_x, det_inv), len_inv);
+				auto inv_y = _mm_mul_ps(_mm_mul_ps(cof_y, det_inv), len_inv);
+				auto inv_z = _mm_mul_ps(_mm_mul_ps(cof_z, det_inv), len_inv);
+
+				// Invert translation: t' = -inv_rot_scale * t. Lane 3 of the rows is zero, so lane 3 of 't'' is replaced with 1.
+				auto t = _mm_add_ps(_mm_add_ps(
+					_mm_mul_ps(_mm_set_ps1(mat.w.x), inv_x),
+					_mm_mul_ps(_mm_set_ps1(mat.w.y), inv_y)),
+					_mm_mul_ps(_mm_set_ps1(mat.w.z), inv_z)
+				);
+				t = _mm_or_ps(_mm_sub_ps(_mm_setzero_ps(), t), lane3_one);
+
+				Mat m;
+				_mm_store_ps(m.x.arr, inv_x);
+				_mm_store_ps(m.y.arr, inv_y);
+				_mm_store_ps(m.z.arr, inv_z);
+				_mm_store_ps(m.w.arr, t);
+				return m;
+			}
+		}
+
 		// Normalise the axes first, so the cofactors and the determinant stay within floating point range for very large or very small scales.
 		// The matrix is then 'S * A', where 'S' holds the axis lengths and 'A' has unit length rows, so its inverse is 'A^-1 * S^-1'.
 		auto sx = Length(vec(mat).x);
