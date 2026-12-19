@@ -1442,7 +1442,11 @@ namespace pr::geometry::p3d
 		if (!tracks_valid || !keys_valid)
 			throw std::runtime_error(Fmt("Animation '%s' has inconsistent per-key data", anim.m_name.c_str()));
 
-		// Key times must be usable for interval searches: implicit times need a finite positive frame rate, explicit times must be finite and strictly increasing
+		// Timing must be usable for playback: a finite non-negative duration, and key times that support interval searches.
+		// Implicit times need a finite positive frame rate; explicit times must be finite and strictly increasing.
+		if (!std::isfinite(anim.m_duration) || anim.m_duration < 0)
+			throw std::runtime_error(Fmt("Animation '%s' has an invalid duration", anim.m_name.c_str()));
+
 		if (anim.m_times.empty())
 		{
 			if (!std::isfinite(anim.m_frame_rate) || anim.m_frame_rate <= 0)
@@ -3647,6 +3651,10 @@ namespace pr::geometry
 				bad = file.m_scene.m_animations[0];
 				bad.m_times.clear();
 				bad.m_frame_rate = 0.0;
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_duration = -1.0;
 				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
 			}
 
