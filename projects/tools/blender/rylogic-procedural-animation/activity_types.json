@@ -202,6 +202,20 @@
 						"default": 0.4000000059604645
 					},
 					{
+						"name": "windup_twist",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": 0.4000000059604645
+					},
+					{
+						"name": "follow_twist",
+						"kind": "float",
+						"min": -1,
+						"max": 1,
+						"default": 0.4000000059604645
+					},
+					{
 						"name": "side_bend",
 						"kind": "float",
 						"min": -0.800000011920929,
@@ -366,6 +380,8 @@
 						"windup_lean": -0.15000000596046448,
 						"follow_lean": 0.25,
 						"twist": 0.4000000059604645,
+						"windup_twist": 0.4000000059604645,
+						"follow_twist": 0.4000000059604645,
 						"side_bend": 0,
 						"windup_side_bend": 0,
 						"follow_side_bend": 0,

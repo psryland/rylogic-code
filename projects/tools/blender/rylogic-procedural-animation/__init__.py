@@ -125,11 +125,11 @@ Path section, under Activities when the active activity is a strike, authors the
 	   the real IK over that domain and a phase grid, including every authored key phase and exact contact. Set an acceptable Allowed Head Error in
 	   metres; Show Worst Sample inspects the worst head-position residual. Edits invalidate results, or cancel a running check. Finite sampling does not
 	   guarantee reachability between samples, collision clearance or a valid gameplay stance.
-The shared parameter editor orders Hands, Keys, Timing and Body Motion together. Angles display angle units. Forward/Backward Lean - Contact and
-Forward/Backward Lean - Windup are signed: positive leans forward, negative leans backward. Each phase has its own sideways lean and crouch.
+Body Motion has columns for Wind-up, Contact and Follow-through. Each has independent forward/backward lean, sideways lean, torso twist and crouch.
+Angles display angle units. Positive forward/backward lean bends forward, negative bends backward.
 Only authored controls drive the torso; unreachable targets do not add extra stooping. Spacing is only for both hands; counter-swing is for one hand.
-Sideways Lean - Contact and Sideways Lean - Windup are signed: positive bends towards the striking side and lowers that shoulder; negative bends away and raises it.
-Torso Twist is signed: positive brings the striking shoulder forward at contact, negative takes it back; wind-up turns half as far the other way.
+Positive sideways lean bends towards the striking side and lowers that shoulder; negative bends away and raises it.
+Positive torso twist brings the striking shoulder forward, negative takes it back. A saved single twist seeds all three phases once.
 The strike requests a down-and-out elbow that turns with the chest. Arm limits clamp that requested bend rather than selecting another bend to
 reach the goal, so constrained poses can miss the requested path. Refine the keys against the orange achieved path and Head Residual.
 Target Blend Space holds independent trajectory and body-control samples at model-space contacts inside this activity. Existing shared keys copy into
@@ -140,7 +140,7 @@ Pick Target Point saves a new 3D position for the selected sample; ordinary targ
 Test Blend evaluates native interpolation in the viewport while locking the selected sample's sliders and hiding its editable keys.
 Start Native Preview and Loop Swing, then move the target to test coverage. Returning to Edit Sample restores the selected bookmark.
 Key count, times, Body/Strike frame choices, hands and timing remain shared; all samples save in the same .blend and export inside
-one activity in the same schema-19 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
+one activity in the same schema-20 .gait. Adding a key samples each sample's own path; removing one removes every corresponding transform.
 Each key's Smooth/Corner selector controls its positional tangent for every sample. Smooth shares one direction through the key; Corner follows the
 incoming and outgoing segments separately, allowing a sharp impact or rebound without forcing the tool to slow to zero. Two corner endpoints give a
 straight segment. Existing keys remain Smooth until edited. Other smooth endpoints can still curve a mixed segment; this is not collision avoidance.

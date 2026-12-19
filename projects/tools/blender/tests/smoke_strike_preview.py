@@ -9,7 +9,7 @@ Append --hand-controls-only to check grip editing with unchanged exported head-k
 Append --actual-path-only to check achieved-path sampling and refresh after authoring edits.
 Append --elbow-only to check constrained arm continuity across the contact surface.
 Append --feet-only to check independent one-foot stance changes and history-independent planted foot poses.
-Append --twist-only to check signed torso turns at wind-up and contact for both striking hands.
+Append --twist-only to check signed torso turns across all three phases and recovery for both striking hands.
 Append --body-motion-only to check independent signed phase leans without automatic target-driven stooping.
 Append --save-only to check that saving retains edited keys, sample tuning and the displayed native preview.
 Append --limits-only to check temporary native limit bypass, evaluated-pose expansion and live range updates.
@@ -1260,7 +1260,7 @@ def CheckBodyMotion(preview, rig_obj, executable):
 	params["samples"] = [params["samples"][0]]
 	motion = params["samples"][0]
 	controls = ("lean", "windup_lean", "follow_lean", "side_bend", "windup_side_bend", "follow_side_bend")
-	motion.update(dict.fromkeys((*controls, "twist", "crouch", "windup_crouch", "follow_crouch"), 0))
+	motion.update(dict.fromkeys((*controls, "windup_twist", "twist", "follow_twist", "crouch", "windup_crouch", "follow_crouch"), 0))
 	assert "max_stoop" not in motion
 	request["times"], request["goal_times"] = [params["windup"], 0.5 * (params["windup"] + params["contact"]), params["contact"], 0.5 * (params["contact"] + params["follow"]), params["follow"], 0.5 * (params["follow"] + 1)], []
 	original_point = Vector(request["target"]["position"])
@@ -1300,21 +1300,22 @@ def CheckTorsoTwist(preview, rig_obj, executable):
 	params = next(activity["params"] for activity in request["gait"]["activities"] if activity["name"] == request["activity"])
 	params["samples"] = [params["samples"][0]]
 	motion = params["samples"][0]
-	motion.update(lean=0, windup_lean=0, side_bend=0, windup_side_bend=0)
-	request["times"], request["goal_times"] = [params["windup"], params["contact"]], []
+	motion.update(lean=0, windup_lean=0, follow_lean=0, side_bend=0, windup_side_bend=0, follow_side_bend=0)
+	windup, contact, follow = params["windup"], params["contact"], params["follow"]
+	request["times"], request["goal_times"] = [windup, (windup + contact) / 2, contact, (contact + follow) / 2, follow, (follow + 1) / 2], []
 	results = {}
 	for hand, sign in (("right", -1), ("left", 1)):
 		# Measure rotation relative to each hand's neutral frame, not the rig's authored rest orientation.
 		params["hands"] = hand
-		motion["twist"] = 0
+		motion.update(windup_twist=0, twist=0, follow_twist=0)
 		neutral = [preview.Frame(sample["body"]).to_quaternion() for sample in session.client.Request(request)["samples"]]
 		results[hand] = {}
 		for twist in (-1.0, -0.4, 0.4, 1.0):
-			# The wind-up turns half as far as contact and in the opposite direction.
-			motion["twist"] = twist
+			# Distinct endpoints expose any coupling to contact during the approach, follow-through or recovery.
+			motion.update(windup_twist=-twist, twist=twist, follow_twist=0.5 * twist)
 			samples = session.client.Request(request)["samples"]
 			yaws = [(preview.Frame(sample["body"]).to_quaternion() @ baseline.conjugated()).to_euler("XYZ").z for sample, baseline in zip(samples, neutral, strict=True)]
-			expected = [0.5 * sign * twist, -sign * twist]
+			expected = [-sign * twist * weight for weight in (-1, -0.5, 1, 0.75, 0.5, 0.25)]
 			assert all(sample["bones"] for sample in samples), "Native solve produced no skeleton"
 			assert all(abs(actual - target) < 1e-5 for actual, target in zip(yaws, expected, strict=True)), (hand, twist, yaws, expected)
 			results[hand][str(twist)] = yaws

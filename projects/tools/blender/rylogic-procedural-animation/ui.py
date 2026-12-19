@@ -438,16 +438,24 @@ def _DrawStrikeParams(layout, params, armature_obj=None, preview=None):
 		return
 	sample = strike_blend.Selected(params)
 	layout.label(text=f"Body Motion - {sample.name}")
-	names = ["lean", "windup_lean", "follow_lean", "twist", "side_bend", "windup_side_bend", "follow_side_bend", "crouch", "windup_crouch", "follow_crouch", "striking_foot_offset", "opposite_foot_offset"]
-	if params.hands == "both":
-		names.append("spacing")
-	else:
-		names.append("counter_swing")
-	sample_fields = {field.name: field for field in fields["samples"].fields}
+
 	# Keep the selected sample's sliders visible but locked while the viewport tests the full blend.
 	column = layout.column(align=True)
 	column.enabled = params.blend_mode == "EDIT"
-	_DrawParams(column, sample, [sample_fields[name] for name in names])
+	grid = column.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
+	for heading in ("", "Wind-up", "Contact", "Follow-through"):
+		grid.label(text=heading)
+	for label, name in (("Fwd/Back", "lean"), ("Sideways", "side_bend"), ("Torso Twist", "twist"), ("Crouch", "crouch")):
+		# Contact uses the unprefixed property shared with the native strike description.
+		grid.label(text=label)
+		for prefix in ("windup_", "", "follow_"):
+			grid.prop(sample, prefix + name, text="", slider=True)
+
+	# Foot placements and hand spacing or balance apply throughout the swing.
+	column.separator()
+	column.prop(sample, "striking_foot_offset")
+	column.prop(sample, "opposite_foot_offset")
+	column.prop(sample, "spacing" if params.hands == "both" else "counter_swing")
 	layout.label(text="Sliders update this sample immediately." if params.blend_mode == "EDIT" else "Test Blend: sample sliders locked; move the target.")
 
 	# Coverage and workflow guidance share a permanent row in both modes.
