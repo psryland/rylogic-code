@@ -3226,20 +3226,25 @@ namespace pr::math
 		using Vec = typename vt::component_t;
 		pr_assert(IsAffine(mat) && "Matrix is not affine");
 
-		// Invert the 3x3 part from its cofactors: the rows of the inverse are the cross products of pairs of axes divided by the determinant.
-		// The cross products have w = 0, so the inverse keeps an exact affine w row.
-		Mat m = mat;
-		vec(m).x = Cross(vec(mat).y, vec(mat).z);
-		vec(m).y = Cross(vec(mat).z, vec(mat).x);
-		vec(m).z = Cross(vec(mat).x, vec(mat).y);
-		m = Transpose3x3(m);
-
-		auto det = Dot(vec(mat).x, Cross(vec(mat).y, vec(mat).z));
+		// Normalise the axes first, so the cofactors and the determinant stay within floating point range for very large or very small scales.
+		// The matrix is then 'S * A', where 'S' holds the axis lengths and 'A' has unit length rows, so its inverse is 'A^-1 * S^-1'.
+		auto sx = Length(vec(mat).x);
+		auto sy = Length(vec(mat).y);
+		auto sz = Length(vec(mat).z);
+		pr_assert(sx != S(0) && sy != S(0) && sz != S(0) && "Cannot invert a degenerate matrix");
+		auto ax = vec(mat).x / sx;
+		auto ay = vec(mat).y / sy;
+		auto az = vec(mat).z / sz;
+		auto det = Dot(ax, Cross(ay, az));
 		pr_assert(det != S(0) && "Cannot invert a degenerate matrix");
-		auto det_inv = S(1) / det;
-		vec(m).x *= det_inv;
-		vec(m).y *= det_inv;
-		vec(m).z *= det_inv;
+
+		// Invert the 3x3 part from its cofactors: column 'j' of 'A^-1' is the cross product of the other two unit axes divided by the determinant.
+		// Dividing that column by axis length 'j' applies 'S^-1'. The cross products have w = 0, so the inverse keeps an exact affine w row.
+		Mat m = mat;
+		vec(m).x = Cross(ay, az) * (S(1) / (sx * det));
+		vec(m).y = Cross(az, ax) * (S(1) / (sy * det));
+		vec(m).z = Cross(ax, ay) * (S(1) / (sz * det));
+		m = Transpose3x3(m);
 
 		// Invert translation: t' = -inv_rot_scale * t
 		if constexpr (vt::dimension == 4)

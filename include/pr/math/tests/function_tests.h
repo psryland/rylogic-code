@@ -1893,6 +1893,22 @@ namespace pr::math::tests
 					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
 				}
 			}
+
+			// Very large and very small uniform scales, where the cube of the scale is outside the floating point range.
+			for (auto scale : { S(1e13), S(1e-13) })
+			{
+				auto make = [](Mat3x3<S> const& rot)
+				{
+					if constexpr (vt::dimension == 4)
+						return mat_t(rot, vec4_t(S(0), S(0), S(0), S(1)));
+					else
+						return mat_t(rot);
+				};
+				auto m = make(Mat3x3<S>::Scale(scale));
+				auto m_inv = InvertAffine(m);
+				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>::Scale(S(1) / scale))));
+				PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+			}
 		}
 
 		// ---- Invert (functions.h line ~2016) ----
