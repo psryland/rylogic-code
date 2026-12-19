@@ -5195,6 +5195,16 @@ namespace pr::rdr12::ldraw
 			// The time/frame range in the anim info is the portion of the animation to use during playback
 			auto time_range = TimeRange{ 0, animator->Duration() };
 
+			// Loaders trim key-frame animations to the requested frame range, but kinematic keys are loaded whole, so restrict playback to the requested range here.
+			// Kinematic clips with explicit key times may have no frame rate, in which case only a time range can select a portion of the clip.
+			if (m_model_kanim)
+			{
+				if (animator->FrameRate() > 0)
+					time_range = Intersect(time_range, ToTimeRange(m_anim_info.m_frame_range, animator->FrameRate()));
+
+				time_range = Intersect(time_range, m_anim_info.m_time_range);
+			}
+
 			// Create an animator that uses the animation and a pose for it to animate
 			PosePtr pose{ ::pr::compute::New<Pose>(m_pp.m_factory, skeleton, animator, m_anim_info.m_mods.m_style, m_anim_info.m_mods.m_flags, time_range, m_anim_info.m_mods.m_stretch, m_anim_info.m_mods.m_bias), true };
 
