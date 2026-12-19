@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <string_view>
 #include <functional>
 #include <atomic>
@@ -1263,6 +1264,16 @@ namespace pr::geometry::gltf
 						}
 					}
 
+					// Nodes that this clip moves. Helpers between joints are composed from their rest transforms, so they must not be animated.
+					std::unordered_set<cgltf_node const*> animated_nodes;
+					for (cgltf_size ci = 0; ci != cganim.channels_count; ++ci)
+					{
+						auto const& chan = cganim.channels[ci];
+						auto is_trs = chan.target_path == cgltf_animation_path_type_rotation || chan.target_path == cgltf_animation_path_type_translation || chan.target_path == cgltf_animation_path_type_scale;
+						if (chan.target_node != nullptr && is_trs)
+							animated_nodes.insert(chan.target_node);
+					}
+
 					// Tracks are relative to the nearest joint ancestor, so non-joint nodes between a joint and that ancestor are folded into the
 					// joint's track. The helper product is constant, and it must have uniform scale so that composing it with the joint's rotation
 					// does not create shear. Joints without a joint ancestor are roots and keep their own local transform.
@@ -1272,14 +1283,21 @@ namespace pr::geometry::gltf
 						auto const* joint = cgskin.joints[joint_order[ti].m_joint];
 						auto helpers = m4x4::Identity();
 						auto has_helpers = false;
+						cgltf_node const* animated_helper = nullptr;
 						auto const* p = joint->parent;
 						for (; p != nullptr && joint_map.count(p) == 0; p = p->parent)
 						{
 							helpers = NodeLocalTransform(p) * helpers;
 							has_helpers = true;
+							if (animated_nodes.count(p) != 0)
+								animated_helper = p;
 						}
 						if (p == nullptr || !has_helpers)
 							continue;
+
+						// An animated helper would change the joint's motion in every frame, which the constant helper product cannot represent
+						if (animated_helper != nullptr)
+							throw std::runtime_error("Animation '" + std::string(name) + "' animates non-joint node '" + std::string(animated_helper->name ? animated_helper->name : "") + "' between joints, which is not supported");
 
 						// Pre-multiply the helpers into every frame of the track
 						auto pre = DecomposeTransform(helpers, true, "The non-joint parents of joint '" + std::string(joint->name ? joint->name : "") + "'");
