@@ -1873,6 +1873,26 @@ namespace pr::math::tests
 					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
 				}
 			}
+
+			// Skewed axes (e.g. a rotated non-uniform scale) + translation. The inverse keeps an exact affine w row.
+			{
+				auto skew = Mat3x3<S>{ Vec3<S>(S(1), S(0), S(0)), Vec3<S>(S(1), S(1), S(0)), Vec3<S>(S(0.3), S(0.2), S(1.7)) };
+				if constexpr (vt::dimension == 4)
+				{
+					auto m = mat_t(skew, vec4_t(S(0.5), S(-3), S(2), S(1)));
+					auto m_inv = InvertAffine(m);
+					PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
+					PR_EXPECT(IsAffine(m_inv));
+				}
+				else
+				{
+					auto m = mat_t(skew);
+					auto m_inv = InvertAffine(m);
+					PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
+				}
+			}
 		}
 
 		// ---- Invert (functions.h line ~2016) ----

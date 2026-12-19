@@ -3217,7 +3217,7 @@ namespace pr::math
 		return m;
 	}
 
-	// Invert the orthonormal matrix 'mat'
+	// Invert the affine matrix 'mat'. Any non-singular rotation/scale/skew part is supported, and the result is exactly affine.
 	template <VectorTypeFP Mat> requires (IsRank2<Mat> && vector_traits<Mat>::dimension >= 3)
 	constexpr Mat pr_vectorcall InvertAffine(Mat const& mat) noexcept
 	{
@@ -3226,41 +3226,20 @@ namespace pr::math
 		using Vec = typename vt::component_t;
 		pr_assert(IsAffine(mat) && "Matrix is not affine");
 
+		// Invert the 3x3 part from its cofactors: the rows of the inverse are the cross products of pairs of axes divided by the determinant.
+		// The cross products have w = 0, so the inverse keeps an exact affine w row.
 		Mat m = mat;
-
-		// Extract per-axis scale from row lengths.
-		// This assumes 'mat' was constructed as R with each row scaled independently.
-		auto scale = Vec{
-			Length(vec(mat).x),
-			Length(vec(mat).y),
-			Length(vec(mat).z)
-		};
-		pr_assert(vec(scale).x != 0 && vec(scale).y != 0 && vec(scale).z != 0 && "Cannot invert a degenerate matrix");
-
-		// Remove scale from rows
-		vec(m).x /= vec(scale).x;
-		vec(m).y /= vec(scale).y;
-		vec(m).z /= vec(scale).z;
-
-		// Invert rotation: R^T
+		vec(m).x = Cross(vec(mat).y, vec(mat).z);
+		vec(m).y = Cross(vec(mat).z, vec(mat).x);
+		vec(m).z = Cross(vec(mat).x, vec(mat).y);
 		m = Transpose3x3(m);
 
-		// Apply inverse scale: R^T * S^-1 (divide columns by scale)
-		// After transpose, column j corresponds to original row j which had scale s_j.
-		// Dividing each element [i][j] by scale[j] is equivalent to dividing each row by the scale vector component-wise.
-		auto scale_inv = S(1) / scale;
-
-		vec(vec(m).x).x *= vec(scale_inv).x;
-		vec(vec(m).x).y *= vec(scale_inv).y;
-		vec(vec(m).x).z *= vec(scale_inv).z;
-
-		vec(vec(m).y).x *= vec(scale_inv).x;
-		vec(vec(m).y).y *= vec(scale_inv).y;
-		vec(vec(m).y).z *= vec(scale_inv).z;
-
-		vec(vec(m).z).x *= vec(scale_inv).x;
-		vec(vec(m).z).y *= vec(scale_inv).y;
-		vec(vec(m).z).z *= vec(scale_inv).z;
+		auto det = Dot(vec(mat).x, Cross(vec(mat).y, vec(mat).z));
+		pr_assert(det != S(0) && "Cannot invert a degenerate matrix");
+		auto det_inv = S(1) / det;
+		vec(m).x *= det_inv;
+		vec(m).y *= det_inv;
+		vec(m).z *= det_inv;
 
 		// Invert translation: t' = -inv_rot_scale * t
 		if constexpr (vt::dimension == 4)
