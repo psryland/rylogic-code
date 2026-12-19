@@ -31,7 +31,8 @@ namespace pr::rdr12
 		// The length of the underlying animation
 		virtual double Duration() const = 0;
 
-		// Apply an animation to the given bones
+		// Apply an animation to the given bones. 'bones' holds bone-to-parent transforms in skeleton bone order and can be a leading subset of the skeleton.
+		// Only bones that the animation drives are written, so callers should initialise 'bones' (typically to the skeleton's rest pose) first.
 		virtual void Animate(std::span<m4x4> bones, double time_s, EAnimFlags flags) = 0;
 
 		// Clone this animator
@@ -201,6 +202,23 @@ namespace pr::rdr12::tests
 			PR_EXPECT(FEqlAbsolute(bones[0], m4x4::Identity(), 0.0001f));
 			animator.Animate(bones, 0.2f, EAnimFlags::None);
 			PR_EXPECT(bones[0].pos.x > 1.f);
+		}
+
+		// A sparse track drives only its mapped bone, so untracked bones keep their caller-initialised transform.
+		PRUnitTestMethod(SparseTrackDrivesMappedBone, Quick)
+		{
+			auto anim = MakeAnimation();
+			anim->m_bone_map = {1};
+			auto animator = Animator_InterpolatedAnimation(anim);
+			auto bones = std::array<m4x4, 2>{ m4x4::Translation(7.f, 0.f, 0.f), m4x4::Identity() };
+			animator.Animate(bones, 0.35f, EAnimFlags::NoTranslation);
+			PR_EXPECT(FEqlAbsolute(bones[0], m4x4::Translation(7.f, 0.f, 0.f), 0.0001f));
+			PR_EXPECT(FEqlAbsolute(bones[1].pos, v4(1 + 0.7f + 2*0.35f*0.35f + 0.35f*0.35f*0.35f*0.35f, 0, 0, 1), 0.0001f));
+
+			// A request for the root bone only does not touch the bone beyond the span
+			auto root = m4x4::Translation(3.f, 0.f, 0.f);
+			animator.Animate({ &root, 1ULL }, 0.35f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(root, m4x4::Translation(3.f, 0.f, 0.f), 0.0001f));
 		}
 	};
 

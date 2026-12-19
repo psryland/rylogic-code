@@ -572,9 +572,14 @@ namespace pr::rdr12
 			// Initialize the mapping from track index to bone index
 			void InitBoneMap()
 			{
+				// Copy the source's track to bone mapping
 				m_out.m_bone_map.resize(m_src.track_count());
 				for (int i = 0, iend = isize(m_out.m_bone_map); i != iend; ++i)
 					m_out.m_bone_map[i] = m_src.track_to_bone(i);
+
+				// Root motion is read from and written to track 0, so sparse sources must still have the root bone as their first track
+				if (!m_out.m_bone_map.empty() && m_out.m_bone_map[0] != RootBoneTrack)
+					throw std::runtime_error("Kinematic animations can only be built from sources whose first track drives the root bone");
 			}
 
 			// Copy the frame indices and times to 'm_out'
@@ -846,7 +851,7 @@ namespace pr::rdr12
 			// Apply the given transform to the root bone track at 'kidx'
 			void ApplyXform(int kidx, xform const& r2a) const
 			{
-				auto idx = kidx * m_out.track_count(); // Root is always track 0
+				auto idx = kidx * m_out.track_count(); // Root is always track 0 (see InitBoneMap)
 				Set(m_out.m_rotation, idx, (r2a * Get(m_out.m_rotation, idx, quat::Identity())));
 				Set(m_out.m_ang_vel , idx, (r2a * Get(m_out.m_ang_vel , idx, v3::Zero()).w0()).xyz);
 				Set(m_out.m_ang_acc , idx, (r2a * Get(m_out.m_ang_acc , idx, v3::Zero()).w0()).xyz);
@@ -963,6 +968,14 @@ namespace pr::rdr12
 				, m_unified_keys(key_refs.size())
 				, m_total()
 			{
+				// Tracks are read by index from every source, so all sources must map their tracks to the same bones
+				for (auto const& source : sources)
+				{
+					if (!std::ranges::equal(source->m_bone_map, sources[0]->m_bone_map))
+						throw std::runtime_error("Kinematic animation sources must all animate the same bones in the same track order");
+				}
+
+				// Assign each source a range of virtual frame indices
 				vector<int> offsets(sources.size());
 				for (int i = 0; i != isize(sources); ++i)
 				{

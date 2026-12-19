@@ -44,7 +44,7 @@ namespace pr::rdr12
 	//  - Model hierarchies need to include a transform from child model to root model space, because the pose transforms
 	//    are the same for all models in the hierarchy, i.e., in object space.
 
-	// The root bone is always track 0
+	// The root bone is skeleton bone 0. Kinematic root motion also requires it to be track 0 (see KinematicKeyFrameAnimation::Populate).
 	static constexpr int RootBoneTrack = 0;
 
 	// Simple animation styles
@@ -219,7 +219,7 @@ namespace pr::rdr12
 		double m_native_duration;   // The length (in seconds) of this animation
 		double m_native_frame_rate; // The native frame rate of the animation (for reference. frame rate is implied key_count and duration)
 
-		vector<uint16_t, 0> m_bone_map; // The bone id for each track. Length = track count.
+		vector<uint16_t, 0> m_bone_map; // The skeleton bone index driven by each track. Length = track count. Bones without a track hold their rest pose.
 
 		// Any of these tracks can be empty. Length = track count * key count
 		vector<quat, 0> m_rotation;
@@ -278,7 +278,7 @@ namespace pr::rdr12
 		double m_native_frame_rate; // The native frame rate of the animation. This doesn't really have meaning when the keys are not evenly spaced
 		int m_key_count;            // The number of kinematic frames. Track lengths should match this or be empty
 
-		vector<uint16_t, 0> m_bone_map;  // The bone id for each track. Length = track count.
+		vector<uint16_t, 0> m_bone_map;  // The skeleton bone index driven by each track. Length = track count. Bones without a track hold their rest pose.
 		vector<uint8_t, 0> m_fcurve_ids; // Identifiers for the float curves. Length = fcurve count
 		vector<uint8_t, 0> m_tcurve_ids; // Identifiers for the transform curves. Length = tcurve count
 
