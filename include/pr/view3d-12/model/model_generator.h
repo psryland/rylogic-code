@@ -254,11 +254,6 @@ namespace pr::rdr12
 			{
 				return geometry::ESceneParts::All;
 			}
-			virtual rdr12::FrameRange FrameRange() const
-			{
-				// The frame range of animation data to return
-				return { 0, std::numeric_limits<int>::max() };
-			}
 			virtual bool ModelFilter(std::string_view model_name) const
 			{
 				(void)model_name;

@@ -2355,7 +2355,6 @@ namespace pr::rdr12
 		#endif
 		scene.Read(read_out, fbx::ReadOptions{
 			.m_parts = out.Parts(),
-			.m_frame_range = out.FrameRange(),
 			.m_mesh_filter = std::bind(&IModelOut::ModelFilter, &out, _1),
 			.m_skel_filter = std::bind(&IModelOut::SkeletonFilter, &out, _1),
 			.m_anim_filter = std::bind(&IModelOut::AnimationFilter, &out, _1),
