@@ -1895,19 +1895,29 @@ namespace pr::math::tests
 			}
 
 			// Very large and very small uniform scales, where the cube of the scale is outside the floating point range.
+			auto make = [](Mat3x3<S> const& rot)
+			{
+				if constexpr (vt::dimension == 4)
+					return mat_t(rot, vec4_t(S(0), S(0), S(0), S(1)));
+				else
+					return mat_t(rot);
+			};
 			for (auto scale : { S(1e13), S(1e-13) })
 			{
-				auto make = [](Mat3x3<S> const& rot)
-				{
-					if constexpr (vt::dimension == 4)
-						return mat_t(rot, vec4_t(S(0), S(0), S(0), S(1)));
-					else
-						return mat_t(rot);
-				};
 				auto m = make(Mat3x3<S>::Scale(scale));
 				auto m_inv = InvertAffine(m);
 				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>::Scale(S(1) / scale))));
 				PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+			}
+
+			// Small scale combined with strong skew. The product of the inverse scale and the inverse determinant overflows float, but the inverse does not.
+			{
+				auto s = std::ldexp(S(1), -43);
+				auto m = make(Mat3x3<S>{ Vec3<S>(s, S(0), S(0)), Vec3<S>(s, s * s, S(0)), Vec3<S>(s, S(0), s * s) });
+				auto m_inv = InvertAffine(m);
+				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>{ Vec3<S>(S(1) / s, S(0), S(0)), Vec3<S>(S(-1) / (s * s), S(1) / (s * s), S(0)), Vec3<S>(S(-1) / (s * s), S(0), S(1) / (s * s)) })));
+				if constexpr (vt::dimension == 4)
+					PR_EXPECT(IsAffine(m_inv));
 			}
 		}
 

@@ -3239,11 +3239,13 @@ namespace pr::math
 		pr_assert(det != S(0) && "Cannot invert a degenerate matrix");
 
 		// Invert the 3x3 part from its cofactors: column 'j' of 'A^-1' is the cross product of the other two unit axes divided by the determinant.
-		// Dividing that column by axis length 'j' applies 'S^-1'. The cross products have w = 0, so the inverse keeps an exact affine w row.
+		// Dividing that column by axis length 'j' applies 'S^-1'. The two reciprocals are applied separately because their product can be outside
+		// the floating point range even when the inverse is not. The cross products have w = 0, so the inverse keeps an exact affine w row.
+		auto det_inv = S(1) / det;
 		Mat m = mat;
-		vec(m).x = Cross(ay, az) * (S(1) / (sx * det));
-		vec(m).y = Cross(az, ax) * (S(1) / (sy * det));
-		vec(m).z = Cross(ax, ay) * (S(1) / (sz * det));
+		vec(m).x = Cross(ay, az) * det_inv * (S(1) / sx);
+		vec(m).y = Cross(az, ax) * det_inv * (S(1) / sy);
+		vec(m).z = Cross(ax, ay) * det_inv * (S(1) / sz);
 		m = Transpose3x3(m);
 
 		// Invert translation: t' = -inv_rot_scale * t
