@@ -1,4 +1,4 @@
-﻿//********************************
+//********************************
 // glTF Model loader
 //  Copyright (c) Rylogic Ltd 2025
 //********************************
@@ -104,6 +104,22 @@ namespace pr
 		cgltf_node_transform_local(node, mat);
 		return ToM4x4(mat);
 	}
+
+	// Decompose an affine transform into position, rotation, and scale. Throws if 'm' contains shear or reflection,
+	// or non-uniform scale when 'uniform_scale' is true, because a rotation and per-axis scale cannot represent them.
+	inline xform DecomposeTransform(m4x4 const& m, bool uniform_scale, std::string_view what)
+	{
+		// Separate the scale from the rotation, then check the remainder is a pure rotation
+		constexpr float tol = 1e-4f;
+		auto [rot, scale] = Normalise(m.rot);
+		auto sheared = !IsOrthogonal(rot, tol) || Determinant(rot) <= 0;
+		auto nonuniform = Abs(scale.x - scale.y) > tol * scale.x || Abs(scale.x - scale.z) > tol * scale.x;
+		if (sheared || (uniform_scale && nonuniform))
+			throw std::runtime_error(std::string(what) + " has non-uniform scale or shear, which animation tracks cannot represent");
+
+		return xform{ m.pos, quat(rot), v4{ scale.x, scale.y, scale.z, 1 } };
+	}
+
 	inline geometry::ETopo ToETopo(cgltf_primitive_type type)
 	{
 		using namespace pr::geometry;
@@ -1093,10 +1109,18 @@ namespace pr::geometry::gltf
 					anim.m_scale.resize(bone_count * num_keys, v3::One());
 					for (int ti = 0; ti != bone_count; ++ti)
 					{
+						// Matrix-authored nodes have no separate TRS fields, so decompose their matrix instead
 						auto const& node = *cgskin.joints[joint_order[ti].m_joint];
 						auto rot = node.has_rotation ? ToQuat(node.rotation) : quat::Identity();
 						auto pos = node.has_translation ? ToV3(node.translation) : v3::Zero();
 						auto scl = node.has_scale ? ToV3(node.scale) : v3::One();
+						if (node.has_matrix)
+						{
+							auto x = DecomposeTransform(NodeLocalTransform(&node), false, "Joint '" + std::string(node.name ? node.name : "") + "'");
+							rot = x.rot;
+							pos = x.pos.xyz;
+							scl = x.scl.xyz;
+						}
 						for (int f = 0; f != num_keys; ++f)
 						{
 							anim.m_rotation[f * bone_count + ti] = rot;
@@ -1236,6 +1260,36 @@ namespace pr::geometry::gltf
 									throw std::runtime_error("Unexpected animation channel path");
 								}
 							}
+						}
+					}
+
+					// Tracks are relative to the nearest joint ancestor, so non-joint nodes between a joint and that ancestor are folded into the
+					// joint's track. The helper product is constant, and it must have uniform scale so that composing it with the joint's rotation
+					// does not create shear. Joints without a joint ancestor are roots and keep their own local transform.
+					for (int ti = 0; ti != bone_count; ++ti)
+					{
+						// Collect the helpers' transforms, from the joint up to its nearest joint ancestor
+						auto const* joint = cgskin.joints[joint_order[ti].m_joint];
+						auto helpers = m4x4::Identity();
+						auto has_helpers = false;
+						auto const* p = joint->parent;
+						for (; p != nullptr && joint_map.count(p) == 0; p = p->parent)
+						{
+							helpers = NodeLocalTransform(p) * helpers;
+							has_helpers = true;
+						}
+						if (p == nullptr || !has_helpers)
+							continue;
+
+						// Pre-multiply the helpers into every frame of the track
+						auto pre = DecomposeTransform(helpers, true, "The non-joint parents of joint '" + std::string(joint->name ? joint->name : "") + "'");
+						for (int f = 0; f != num_keys; ++f)
+						{
+							auto idx = f * bone_count + ti;
+							auto x = pre * xform{ anim.m_position[idx].w1(), anim.m_rotation[idx], anim.m_scale[idx].w1() };
+							anim.m_rotation[idx] = x.rot;
+							anim.m_position[idx] = x.pos.xyz;
+							anim.m_scale[idx] = x.scl.xyz;
 						}
 					}
 
