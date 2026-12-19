@@ -1423,26 +1423,36 @@ namespace pr::geometry::p3d
 		return hdr.m_length;
 	}
 
+	// Throw if 'anim' breaks the layout rules described in 'Animation'
+	inline void ValidateAnimation(Animation const& anim)
+	{
+		// An animation must have at least one key and one track
+		if (anim.m_key_count <= 0 || anim.track_count() == 0)
+			throw std::runtime_error(Fmt("Animation '%s' has no keys or no tracks", anim.m_name.c_str()));
+
+		// Every channel must be empty or have one entry per key (and per track for track channels)
+		auto track_size = s_cast<size_t>(anim.m_key_count) * anim.track_count();
+		auto key_size = s_cast<size_t>(anim.m_key_count);
+		auto valid = [](size_t size, size_t expected) { return size == 0 || size == expected; };
+		auto tracks_valid =
+			valid(anim.m_rotation.size(), track_size) && valid(anim.m_ang_vel.size(), track_size) && valid(anim.m_ang_acc.size(), track_size) &&
+			valid(anim.m_position.size(), track_size) && valid(anim.m_lin_vel.size(), track_size) && valid(anim.m_lin_acc.size(), track_size) &&
+			valid(anim.m_scale.size(), track_size);
+		auto keys_valid = valid(anim.m_times.size(), key_size) && valid(anim.m_fidxs.size(), key_size);
+		if (!tracks_valid || !keys_valid)
+			throw std::runtime_error(Fmt("Animation '%s' has inconsistent per-key data", anim.m_name.c_str()));
+
+		// Key-frame animations only use the rotation, position, and scale channels
+		auto has_kinematic_data = !anim.m_ang_vel.empty() || !anim.m_ang_acc.empty() || !anim.m_lin_vel.empty() || !anim.m_lin_acc.empty() || !anim.m_times.empty() || !anim.m_fidxs.empty();
+		if (anim.m_kind == EAnimKind::KeyFrame && has_kinematic_data)
+			throw std::runtime_error(Fmt("Key-frame animation '%s' contains kinematic data", anim.m_name.c_str()));
+	}
+
 	// Write an animation to 'out'
 	template <typename TOut> uint32_t WriteAnimation(TOut& out, Animation const& anim)
 	{
-		// Every channel must be empty or have one entry per key (and per track for track channels), otherwise it cannot be read back consistently
-		{
-			auto track_size = s_cast<size_t>(anim.m_key_count) * anim.track_count();
-			auto key_size = s_cast<size_t>(anim.m_key_count);
-			auto valid = [](size_t size, size_t expected) { return size == 0 || size == expected; };
-			auto tracks_valid =
-				valid(anim.m_rotation.size(), track_size) && valid(anim.m_ang_vel.size(), track_size) && valid(anim.m_ang_acc.size(), track_size) &&
-				valid(anim.m_position.size(), track_size) && valid(anim.m_lin_vel.size(), track_size) && valid(anim.m_lin_acc.size(), track_size) &&
-				valid(anim.m_scale.size(), track_size);
-			auto keys_valid = valid(anim.m_times.size(), key_size) && valid(anim.m_fidxs.size(), key_size);
-			if (!tracks_valid || !keys_valid)
-				throw std::runtime_error(Fmt("Animation '%s' has inconsistent per-key data", anim.m_name.c_str()));
-
-			auto has_kinematic_data = !anim.m_ang_vel.empty() || !anim.m_ang_acc.empty() || !anim.m_lin_vel.empty() || !anim.m_lin_acc.empty() || !anim.m_times.empty() || !anim.m_fidxs.empty();
-			if (anim.m_kind == EAnimKind::KeyFrame && has_kinematic_data)
-				throw std::runtime_error(Fmt("Key-frame animation '%s' contains kinematic data", anim.m_name.c_str()));
-		}
+		// Invalid animations cannot be read back consistently
+		ValidateAnimation(anim);
 
 		auto offset = traits<TOut>::tellp(out);
 		ChunkHeader hdr(EChunkId::Animation, 0U);
@@ -2677,6 +2687,8 @@ namespace pr::geometry::p3d
 		read_array(anim.m_times);
 		read_array(anim.m_fidxs);
 
+		// The file is untrusted input, so reject animations that consumers would read out of bounds
+		ValidateAnimation(anim);
 		return anim;
 	}
 
@@ -3572,6 +3584,21 @@ namespace pr::geometry
 				PR_EXPECT(bytes_equal(a0.m_scale, a1.m_scale));
 				PR_EXPECT(a0.m_times == a1.m_times);
 				PR_EXPECT(a0.m_fidxs == a1.m_fidxs);
+			}
+
+			// Animations whose channels do not match their key and track counts are rejected
+			{
+				auto bad = file.m_scene.m_animations[0];
+				bad.m_rotation.resize(1);
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_bone_map.clear();
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_key_count = 0;
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
 			}
 			for (size_t i = 0; i != file.m_scene.m_meshes.size(); ++i)
 			{
