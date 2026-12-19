@@ -114,10 +114,11 @@ namespace pr::rdr12
 
 	// --------------------------------------------------------------------------------------------
 
-	KeyFrameAnimation::KeyFrameAnimation(uint32_t skel_id, double native_duration, double native_frame_rate)
+	KeyFrameAnimation::KeyFrameAnimation(uint32_t skel_id, int key_count, double native_duration, double native_frame_rate)
 		: m_skel_id(skel_id)
 		, m_native_duration(native_duration)
 		, m_native_frame_rate(native_frame_rate)
+		, m_key_count(key_count)
 		, m_bone_map()
 		, m_rotation()
 		, m_position()
@@ -146,14 +147,11 @@ namespace pr::rdr12
 	// Number of keys in this animation
 	int KeyFrameAnimation::key_count() const
 	{
-		auto count = s_cast<int>(
-			!m_rotation.empty() ? isize(m_rotation) :
-			!m_position.empty() ? isize(m_position) :
-			!m_scale.empty() ? isize(m_scale) :
-			track_count());
-
-		assert(count % track_count() == 0 && "Expect track length to be a multiple of the track count");
-		return count / track_count();
+		// Non-empty channels must hold one entry per track per key
+		assert(m_rotation.empty() || isize(m_rotation) == m_key_count * track_count());
+		assert(m_position.empty() || isize(m_position) == m_key_count * track_count());
+		assert(m_scale.empty() || isize(m_scale) == m_key_count * track_count());
+		return m_key_count;
 	}
 
 	// The length (in seconds) of this animation
@@ -168,6 +166,15 @@ namespace pr::rdr12
 		return m_native_frame_rate;
 	}
 
+	// Return the index of the last key at or before 'time_s', for 'kcount' keys spaced at '1 / frame_rate'.
+	// Times before the first key select key 0, and times after the last key select the last key.
+	static int ImplicitKeyIndex(double time_s, double frame_rate, int kcount)
+	{
+		// Clamp in floating point so that large times cannot overflow the integer conversion
+		auto kidx = std::floor(time_s * frame_rate);
+		return static_cast<int>(Clamp(kidx, 0.0, static_cast<double>(kcount - 1)));
+	}
+
 	// Convert a time in seconds to a key index. Returns the key with time just less that 'time_s'
 	int KeyFrameAnimation::TimeToKeyIndex(float time_s) const
 	{
@@ -175,11 +182,9 @@ namespace pr::rdr12
 		if (kcount == 0 || duration() == 0)
 			return 0;
 
-		// Convert the time into a key number.
-		// Note, by scaling 'm_duration' or 'time_s' the playback rate of the animation can be changed.
-		auto tfrac = Frac<double>(0.0, time_s, duration());
-		auto kidx = static_cast<int>(Lerp(0.0, static_cast<double>(kcount - 1), tfrac));
-		return Clamp(kidx, 0, kcount - 1);
+		// Keys are spaced by the frame rate, consistent with 'KeyIndexToTime'.
+		// Note, by scaling 'time_s' the playback rate of the animation can be changed.
+		return ImplicitKeyIndex(time_s, frame_rate(), kcount);
 	}
 
 	// Converts a key index to a time in seconds
@@ -394,14 +399,12 @@ namespace pr::rdr12
 		if (kcount <= 1 || duration() == 0)
 			return 0;
 
-		// If using a fixed frame rate, we can directly compute the key index.
+		// If using a fixed frame rate, we can directly compute the key index (consistent with 'KeyIndexToTime').
 		// If the kinematic keys are sparce, we need to binary search for the surrounding keys
-		// Note, by scaling 'm_duration' or 'time_s' the playback rate of the animation can be changed.
+		// Note, by scaling 'time_s' the playback rate of the animation can be changed.
 		if (m_times.empty())
 		{
-			auto tfrac = Frac<double>(0.0, time_s, duration());
-			auto kidx = static_cast<int>(Lerp(0.0, static_cast<double>(kcount - 1), tfrac));
-			return Clamp(kidx, 0, kcount - 1);
+			return ImplicitKeyIndex(time_s, frame_rate(), kcount);
 		}
 		else
 		{
@@ -572,9 +575,14 @@ namespace pr::rdr12
 			// Initialize the mapping from track index to bone index
 			void InitBoneMap()
 			{
+				// Copy the source's track to bone mapping
 				m_out.m_bone_map.resize(m_src.track_count());
 				for (int i = 0, iend = isize(m_out.m_bone_map); i != iend; ++i)
 					m_out.m_bone_map[i] = m_src.track_to_bone(i);
+
+				// Root motion is read from and written to track 0, so sparse sources must still have the root bone as their first track
+				if (!m_out.m_bone_map.empty() && m_out.m_bone_map[0] != RootBoneTrack)
+					throw std::runtime_error("Kinematic animations can only be built from sources whose first track drives the root bone");
 			}
 
 			// Copy the frame indices and times to 'm_out'
@@ -846,7 +854,7 @@ namespace pr::rdr12
 			// Apply the given transform to the root bone track at 'kidx'
 			void ApplyXform(int kidx, xform const& r2a) const
 			{
-				auto idx = kidx * m_out.track_count(); // Root is always track 0
+				auto idx = kidx * m_out.track_count(); // Root is always track 0 (see InitBoneMap)
 				Set(m_out.m_rotation, idx, (r2a * Get(m_out.m_rotation, idx, quat::Identity())));
 				Set(m_out.m_ang_vel , idx, (r2a * Get(m_out.m_ang_vel , idx, v3::Zero()).w0()).xyz);
 				Set(m_out.m_ang_acc , idx, (r2a * Get(m_out.m_ang_acc , idx, v3::Zero()).w0()).xyz);
@@ -963,6 +971,14 @@ namespace pr::rdr12
 				, m_unified_keys(key_refs.size())
 				, m_total()
 			{
+				// Tracks are read by index from every source, so all sources must map their tracks to the same bones
+				for (auto const& source : sources)
+				{
+					if (!std::ranges::equal(source->m_bone_map, sources[0]->m_bone_map))
+						throw std::runtime_error("Kinematic animation sources must all animate the same bones in the same track order");
+				}
+
+				// Assign each source a range of virtual frame indices
 				vector<int> offsets(sources.size());
 				for (int i = 0; i != isize(sources); ++i)
 				{

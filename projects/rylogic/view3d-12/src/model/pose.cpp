@@ -53,8 +53,9 @@ namespace pr::rdr12
 	// The root bone transform in animation space at 'time'
 	m4x4 Pose::RootToAnim(double time, EAnimFlags flags) const
 	{
-		// Use the same 'm_flags' that are used for 'Update' because this will give the current root bone position
-		m4x4 root;
+		// Use the same 'm_flags' that are used for 'Update' because this will give the current root bone position.
+		// A root bone without an animation track holds its rest pose.
+		auto root = m_skeleton->m_rest_b2p[RootBoneTrack];
 		m_animator->Animate({ &root, 1ULL }, SrcAnimTime(time), flags);
 		return root;
 	}
@@ -161,8 +162,9 @@ namespace pr::rdr12
 
 		assert(m_animator->SkelId() == m_skeleton->Id() && "Skeleton mismatch");
 
-		// Read the deformed bone transforms into the buffer to start with.
-		// These are bone-to-parent transforms for each bone.
+		// Read the deformed bone transforms into the buffer to start with. These are bone-to-parent transforms for each bone.
+		// Animations need not have a track for every bone, so bones without a track hold their rest pose.
+		std::ranges::copy(m_skeleton->m_rest_b2p, pose.begin());
 		m_animator->Animate(pose, SrcAnimTime(m_time1), m_flags);
 
 		// Convert the pose into object space skinning transforms

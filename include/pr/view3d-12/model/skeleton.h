@@ -20,6 +20,7 @@ namespace pr::rdr12
 		Names m_names;         // A name for each bone (debugging mostly)
 		Bones m_o2bp;          // The inverse of the bind-pose to object-space transform for each bone
 		Hierarchy m_hierarchy; // Depth-first ordered list of bones. First == root == 0.
+		Bones m_rest_b2p;      // The bind-pose bone-to-parent transform for each bone (bone-to-object for the root)
 
 		Skeleton(uint32_t id, std::span<uint32_t const> bone_ids, std::span<string32 const> names, std::span<m4x4 const> o2bp, std::span<uint8_t const> hierarchy);
 

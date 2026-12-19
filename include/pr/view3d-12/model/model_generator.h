@@ -254,11 +254,6 @@ namespace pr::rdr12
 			{
 				return geometry::ESceneParts::All;
 			}
-			virtual rdr12::FrameRange FrameRange() const
-			{
-				// The frame range of animation data to return
-				return { 0, std::numeric_limits<int>::max() };
-			}
 			virtual bool ModelFilter(std::string_view model_name) const
 			{
 				(void)model_name;
@@ -287,6 +282,11 @@ namespace pr::rdr12
 			virtual EResult Animation(KeyFrameAnimationPtr&&)
 			{
 				// Output animation receiver
+				return EResult::Stop; // Read more animations or stop
+			}
+			virtual EResult Animation(KinematicKeyFrameAnimationPtr&&)
+			{
+				// Output kinematic animation receiver
 				return EResult::Stop; // Read more animations or stop
 			}
 			virtual bool Progress(int64_t step, int64_t total, char const* message, int nest)

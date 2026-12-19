@@ -31,7 +31,8 @@ namespace pr::rdr12
 		// The length of the underlying animation
 		virtual double Duration() const = 0;
 
-		// Apply an animation to the given bones
+		// Apply an animation to the given bones. 'bones' holds bone-to-parent transforms in skeleton bone order and can be a leading subset of the skeleton.
+		// Only bones that the animation drives are written, so callers should initialise 'bones' (typically to the skeleton's rest pose) first.
 		virtual void Animate(std::span<m4x4> bones, double time_s, EAnimFlags flags) = 0;
 
 		// Clone this animator
@@ -192,6 +193,36 @@ namespace pr::rdr12::tests
 			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1, 0, 0, 1), 0.0001f));
 		}
 
+		// A duration that extends beyond the last key time holds the last key instead of extrapolating the final curve.
+		PRUnitTestMethod(DurationBeyondKeysHoldsLastKey, Quick)
+		{
+			auto anim = KinematicKeyFrameAnimationPtr{ ::pr::compute::New<KinematicKeyFrameAnimation>(1), true };
+			anim->m_key_count = 2;
+			anim->m_native_duration = 2.0;
+			anim->m_native_frame_rate = 1.0;
+			anim->m_bone_map = {0};
+			anim->m_times = {0.f, 1.f};
+			anim->m_position = {v3(0, 0, 0), v3(1, 0, 0)};
+			auto animator = Animator_InterpolatedAnimation(anim);
+			auto bones = std::array<m4x4, 1>{};
+			animator.Animate(bones, 2.f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1, 0, 0, 1), 0.0001f));
+		}
+
+		// Implicit key intervals follow the frame rate, even when the duration does not equal (key count - 1) / frame rate.
+		PRUnitTestMethod(ImplicitKeysFollowFrameRate, Quick)
+		{
+			auto anim = KeyFrameAnimationPtr{ ::pr::compute::New<KeyFrameAnimation>(1U, 3, 4.0, 1.0), true };
+			anim->m_bone_map = {0};
+			anim->m_position = {v3(0, 0, 0), v3(1, 0, 0), v3(2, 0, 0)};
+			auto animator = Animator_KeyFrameAnimation(anim);
+			auto bones = std::array<m4x4, 1>{};
+			animator.Animate(bones, 1.5f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(1.5f, 0, 0, 1), 0.0001f));
+			animator.Animate(bones, 3.5f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(bones[0].pos, v4(2, 0, 0, 1), 0.0001f));
+		}
+
 		// Root-motion display flags do not change the underlying interpolated motion.
 		PRUnitTestMethod(RootMotionFlagsPreserveCurves, Quick)
 		{
@@ -201,6 +232,23 @@ namespace pr::rdr12::tests
 			PR_EXPECT(FEqlAbsolute(bones[0], m4x4::Identity(), 0.0001f));
 			animator.Animate(bones, 0.2f, EAnimFlags::None);
 			PR_EXPECT(bones[0].pos.x > 1.f);
+		}
+
+		// A sparse track drives only its mapped bone, so untracked bones keep their caller-initialised transform.
+		PRUnitTestMethod(SparseTrackDrivesMappedBone, Quick)
+		{
+			auto anim = MakeAnimation();
+			anim->m_bone_map = {1};
+			auto animator = Animator_InterpolatedAnimation(anim);
+			auto bones = std::array<m4x4, 2>{ m4x4::Translation(7.f, 0.f, 0.f), m4x4::Identity() };
+			animator.Animate(bones, 0.35f, EAnimFlags::NoTranslation);
+			PR_EXPECT(FEqlAbsolute(bones[0], m4x4::Translation(7.f, 0.f, 0.f), 0.0001f));
+			PR_EXPECT(FEqlAbsolute(bones[1].pos, v4(1 + 0.7f + 2*0.35f*0.35f + 0.35f*0.35f*0.35f*0.35f, 0, 0, 1), 0.0001f));
+
+			// A request for the root bone only does not touch the bone beyond the span
+			auto root = m4x4::Translation(3.f, 0.f, 0.f);
+			animator.Animate({ &root, 1ULL }, 0.35f, EAnimFlags::None);
+			PR_EXPECT(FEqlAbsolute(root, m4x4::Translation(3.f, 0.f, 0.f), 0.0001f));
 		}
 	};
 
@@ -215,6 +263,18 @@ namespace pr::rdr12::tests
 			auto o2bp = std::array<m4x4, 2>{ m4x4::Identity(), m4x4::Translation(-1.f, 0.f, 0.f) };
 			auto hierarchy = std::array<uint8_t, 2>{ 0, 1 };
 			return SkeletonPtr{ ::pr::compute::New<Skeleton>(1U, bone_ids, names, o2bp, hierarchy), true };
+		}
+
+		// The rest pose inverts bind matrices with non-orthogonal axes exactly.
+		PRUnitTestMethod(RestPoseInvertsSkewedBindMatrix, Quick)
+		{
+			auto bone_ids = std::array<uint32_t, 1>{ 0 };
+			auto names = std::array<string32, 1>{ "root" };
+			auto bp2o = m4x4{ v4(1, 0, 0, 0), v4(1, 1, 0, 0), v4(0, 0, 1, 0), v4(0.5f, 0, 0, 1) };
+			auto o2bp = std::array<m4x4, 1>{ Invert(bp2o) };
+			auto hierarchy = std::array<uint8_t, 1>{ 0 };
+			auto skel = SkeletonPtr{ ::pr::compute::New<Skeleton>(1U, bone_ids, names, o2bp, hierarchy), true };
+			PR_EXPECT(FEqlAbsolute(skel->m_rest_b2p[0], bp2o, 0.0001f));
 		}
 
 		// The rest pose is shown until the first snapshot is published.

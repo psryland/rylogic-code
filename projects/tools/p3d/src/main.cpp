@@ -18,6 +18,7 @@ struct Main
 	path m_base_dir;
 	path m_infile;
 	path m_texture_dir;
+	animation::KeyTolerance m_key_tol;
 	path m_script_filepath;
 	int m_verbosity;
 
@@ -26,6 +27,7 @@ struct Main
 		,m_base_dir()
 		,m_infile()
 		,m_texture_dir()
+		,m_key_tol()
 		,m_script_filepath()
 		,m_verbosity(1)
 	{}
@@ -62,6 +64,11 @@ struct Main
 			"        Set where images embedded in the source model are written to.\n"
 			"        Each image is named by a hash of its content, so models that share an image\n"
 			"        share the file. Defaults to the directory containing the input model.\n"
+			"\n"
+			"    -KeyTolerance <degrees>:<distance>\n"
+			"        Set the largest error allowed when reducing glTF animations to kinematic keys.\n"
+			"        <degrees> is the bone rotation error and <distance> the bone position error in model units.\n"
+			"        Applies to models loaded after it. Defaults to 0.5:0.0005.\n"
 			"\n"
 			"    Environment: P3D_PACK_LINEAR_MAPS=1\n"
 			"        Pack opaque 8-bit PNG data with white channels in glTF normal and metallic-roughness slots.\n"
@@ -207,6 +214,19 @@ struct Main
 						if (str::EqualI(option, "-TextureDir"))
 						{
 							ss << "*TextureDir {" << Quote(*arg++) << "}\n";
+							break;
+						}
+						if (str::EqualI(option, "-KeyTolerance"))
+						{
+							if (arg == arg_end || IsOption(*arg))
+								throw std::runtime_error("KeyTolerance - expected <degrees>:<distance>");
+
+							auto fields = Narrow(*arg++);
+							auto colon = fields.find(':');
+							if (colon == std::string::npos)
+								throw std::runtime_error("KeyTolerance - expected <degrees>:<distance>");
+
+							ss << "*KeyTolerance {" << fields.substr(0, colon) << " " << fields.substr(colon + 1) << "}\n";
 							break;
 						}
 						if (str::EqualI(option, "-fo"))
@@ -367,6 +387,20 @@ struct Main
 					m_texture_dir = path(dir).is_relative() ? m_base_dir / dir : path(dir);
 					continue;
 				}
+				if (str::EqualI(kw, "KeyTolerance"))
+				{
+					// Tolerances are given in degrees and model units
+					float degrees, distance;
+					reader.SectionStart();
+					reader.Real(degrees);
+					reader.Real(distance);
+					reader.SectionEnd();
+					if (degrees <= 0 || distance <= 0)
+						throw std::runtime_error("KeyTolerance values must be positive");
+
+					m_key_tol = animation::KeyTolerance{ .m_angle = DegreesToRadians(degrees), .m_distance = distance };
+					continue;
+				}
 				if (str::EqualI(kw, "fo"))
 				{
 					ExportFile(reader);
@@ -439,8 +473,8 @@ struct Main
 				str::EqualI(extn, ".p3d") ? CreateFromP3D(m_infile, texture_dir) :
 				str::EqualI(extn, ".3ds") ? CreateFrom3DS(m_infile) :
 				str::EqualI(extn, ".stl") ? CreateFromSTL(m_infile) :
-				str::EqualI(extn, ".gltf") ? CreateFromGLTF(m_infile, texture_dir) :
-				str::EqualI(extn, ".glb") ? CreateFromGLTF(m_infile, texture_dir) :
+				str::EqualI(extn, ".gltf") ? CreateFromGLTF(m_infile, texture_dir, m_key_tol) :
+				str::EqualI(extn, ".glb") ? CreateFromGLTF(m_infile, texture_dir, m_key_tol) :
 				nullptr;
 			if (m_model == nullptr)
 				throw std::runtime_error("Model format '"s + extn + "' is not supported");

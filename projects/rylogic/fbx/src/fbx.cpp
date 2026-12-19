@@ -1683,11 +1683,11 @@ namespace pr::geometry::fbx
 				// Native frame rate
 				anim.m_frame_rate = m_fbxscene.settings.frames_per_second;
 
-				// Limit the time span based on the options. Round to whole multiples of frames
-				auto frame_range = Intersect(m_opts.m_frame_range, Range<int>(
+				// Read the whole clip. Round to whole multiples of frames
+				auto frame_range = Range<int>(
 					static_cast<int>(std::ceil(fbxanim.time_begin * anim.m_frame_rate)),
 					static_cast<int>(std::floor(fbxanim.time_end * anim.m_frame_rate))
-				));
+				);
 				auto num_keys = frame_range.size() + 1;
 				if (num_keys == 0)
 					continue;

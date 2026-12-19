@@ -17,7 +17,8 @@ std::unique_ptr<pr::geometry::p3d::File> CreateFromSTL(std::filesystem::path con
 
 // Populates the p3d data structures from a glTF or GLB file.
 // Images embedded in the model are written into 'texture_dir' and referenced by a content-derived id.
-std::unique_ptr<pr::geometry::p3d::File> CreateFromGLTF(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir);
+// Animations are reduced to kinematic keys that reproduce the sampled poses within 'key_tol'.
+std::unique_ptr<pr::geometry::p3d::File> CreateFromGLTF(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir, pr::animation::KeyTolerance key_tol);
 
 // Popultes the p3d data structures from an obj file
 std::unique_ptr<pr::geometry::p3d::File> CreateFromOBJ(std::filesystem::path const& filepath);

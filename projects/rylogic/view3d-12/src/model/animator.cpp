@@ -52,12 +52,15 @@ namespace pr::rdr12
 
 		// Key frame times are stored in single precision
 		auto const key_time = s_cast<float>(time_s);
+		auto const bone_count = isize(bones);
 
-		// Can evaluate a subset of the bones
-		assert(isize(bones) <= kfa.track_count());
-		auto EvaluateKey = [&kfa, key_time, flags, &bones](m4x4& key)
+		// Evaluate one track and write it to its bone. Bones outside 'bones' are not requested.
+		auto EvaluateTrack = [&kfa, key_time, flags, bones, bone_count](int track_index)
 		{
-			auto track_index = s_cast<int>(&key - bones.data());
+			// Skip tracks for bones that were not requested
+			auto bone_index = s_cast<int>(kfa.m_bone_map[track_index]);
+			if (bone_index >= bone_count)
+				return;
 
 			// Get the keys to interpolate between
 			BoneKey keys[2];
@@ -70,21 +73,22 @@ namespace pr::rdr12
 
 			// Interpolate the key
 			auto interp_key = Interp(keys[0], keys[1], frac, keys[0].m_interp);
-			if (AllSet(flags, EAnimFlags::NoTranslation) && track_index == RootBoneTrack)
+			if (AllSet(flags, EAnimFlags::NoTranslation) && bone_index == RootBoneTrack)
 				interp_key.m_pos = v3::Zero();
-			if (AllSet(flags, EAnimFlags::NoRotation) && track_index == RootBoneTrack)
+			if (AllSet(flags, EAnimFlags::NoRotation) && bone_index == RootBoneTrack)
 				interp_key.m_rot = quat::Identity();
 
 			// Type convert
-			key = interp_key;
+			bones[bone_index] = interp_key;
 		};
 
-		// Evaluate each bone
-		constexpr size_t ParallelizeCount = 10;
-		if (bones.size() >= ParallelizeCount)
-			std::for_each(std::execution::par_unseq, std::begin(bones), std::end(bones), EvaluateKey);
+		// Evaluate each track. A request for just the root bone is not worth parallelising.
+		constexpr int ParallelizeCount = 10;
+		auto tracks = std::views::iota(0, kfa.track_count());
+		if (kfa.track_count() >= ParallelizeCount && bone_count > 1)
+			std::for_each(std::execution::par_unseq, tracks.begin(), tracks.end(), EvaluateTrack);
 		else
-			std::for_each(std::execution::seq, std::begin(bones), std::end(bones), EvaluateKey);
+			std::for_each(std::execution::seq, tracks.begin(), tracks.end(), EvaluateTrack);
 	}
 
 	// Clone this animator
@@ -128,8 +132,10 @@ namespace pr::rdr12
 	{
 		auto const& kkfa = *m_anim.get();
 
-		// Clamp seeks to the sequence and retain the final interval at its endpoint rather than extrapolating an earlier curve.
-		auto const key_time = s_cast<float>(Clamp(time_s, 0.0, kkfa.duration()));
+		// Clamp seeks to the first and last key times, so the first and last poses are held rather than extrapolated by the edge curves.
+		// The duration can extend beyond the keys.
+		auto const last_key = std::max(0, kkfa.key_count() - 1);
+		auto const key_time = Clamp(s_cast<float>(time_s), kkfa.KeyIndexToTime(0), kkfa.KeyIndexToTime(last_key));
 		if (m_interp_time_range.empty() || key_time < m_interp_time_range.begin() || key_time > m_interp_time_range.end())
 		{
 			auto kidx = std::min(kkfa.TimeToKeyIndex(key_time), std::max(0, kkfa.key_count() - 2));
@@ -160,25 +166,29 @@ namespace pr::rdr12
 			}
 		}
 
-		// Read the bone transforms from the interpolators
-		for (auto& bone : bones)
+		// Read the bone transforms from the interpolators. Each track drives its mapped bone, and bones outside 'bones' are not requested.
+		auto const bone_count = isize(bones);
+		for (int track_index = 0, tend = isize(m_interp); track_index != tend; ++track_index)
 		{
-			auto track_index = s_cast<int>(&bone - bones.data());
-			auto& interp = m_interp[track_index];
+			// Skip tracks for bones that were not requested
+			auto bone_index = s_cast<int>(kkfa.m_bone_map[track_index]);
+			if (bone_index >= bone_count)
+				continue;
 
 			// Evaluate the interpolators
+			auto const& interp = m_interp[track_index];
 			auto time0 = s_cast<float>(m_interp_time_range.begin());
 			auto rot = interp.rot.Eval(key_time - time0);
 			auto pos = interp.pos.Eval(key_time - time0);
 
 			// Apply root motion flags
-			if (AllSet(flags, EAnimFlags::NoTranslation) && track_index == RootBoneTrack)
+			if (AllSet(flags, EAnimFlags::NoTranslation) && bone_index == RootBoneTrack)
 				pos = v4::Origin();
-			if (AllSet(flags, EAnimFlags::NoRotation) && track_index == RootBoneTrack)
+			if (AllSet(flags, EAnimFlags::NoRotation) && bone_index == RootBoneTrack)
 				rot = quat::Identity();
 
 			// Update the bone
-			bone = m4x4{ToMatrix<m3x3>(rot), pos};
+			bones[bone_index] = m4x4{ToMatrix<m3x3>(rot), pos};
 		}
 	}
 
@@ -197,15 +207,9 @@ namespace pr::rdr12
 		, m_bones(2 * skeleton->BoneCount())
 		, m_time{ -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() }
 	{
-		// Derive the rest pose bone-to-parent transforms from the skeleton's inverse bind pose: b2p = o2bp(parent) * bp2o.
-		skeleton->WalkHierarchy<m4x4>([this, &o2bp = skeleton->m_o2bp](int idx, m4x4 const* parent_o2bp) -> m4x4
-		{
-			// Store the rest transform in both snapshots
-			auto b2o = InvertOrthonormal(o2bp[idx]);
-			m_bones[idx] = parent_o2bp ? *parent_o2bp * b2o : b2o;
-			m_bones[m_bone_count + idx] = m_bones[idx];
-			return o2bp[idx];
-		});
+		// Start both snapshots at the skeleton's rest pose
+		std::ranges::copy(skeleton->m_rest_b2p, m_bones.begin());
+		std::ranges::copy(skeleton->m_rest_b2p, m_bones.begin() + m_bone_count);
 	}
 
 	// Return the ID of the skeleton we're animating

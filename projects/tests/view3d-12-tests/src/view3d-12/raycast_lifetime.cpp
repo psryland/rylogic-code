@@ -285,7 +285,7 @@ namespace render_tests
 					auto inverse_bind = std::array{pr::m4x4::Identity()};
 					auto hierarchy = std::array<uint8_t, 1>{0};
 					auto skeleton = rdr::SkeletonPtr(gpu::New<rdr::Skeleton>(0xD034, bone_ids, names, inverse_bind, hierarchy), true);
-					auto animation = rdr::KeyFrameAnimationPtr(gpu::New<rdr::KeyFrameAnimation>(skeleton->Id(), 1.0, 1.0), true);
+					auto animation = rdr::KeyFrameAnimationPtr(gpu::New<rdr::KeyFrameAnimation>(skeleton->Id(), 2, 1.0, 1.0), true);
 					animation->m_bone_map = {0};
 					animation->m_position = {pr::v3(0, 0, 0), pr::v3(0, 0, -4)};
 					auto animator = rdr::AnimatorPtr(gpu::New<rdr::Animator_KeyFrameAnimation>(animation), true);

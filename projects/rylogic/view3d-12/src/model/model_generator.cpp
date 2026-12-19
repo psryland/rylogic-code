@@ -230,6 +230,23 @@ namespace pr::rdr12
 			return std::string_view(material.m_id);
 		}
 
+		// Return the number of keys in loader key-frame data (FBX, glTF). These loaders drop channels that hold only default values and do not report
+		// a key count, so a clip with every channel dropped is treated as a single key.
+		template <typename Anim>
+		static int KeyCount(Anim const& anim)
+		{
+			// Channels hold one entry per track per key, so any non-empty channel gives the key count
+			auto track_count = isize(anim.m_bone_map);
+			auto count =
+				!anim.m_rotation.empty() ? isize(anim.m_rotation) :
+				!anim.m_position.empty() ? isize(anim.m_position) :
+				!anim.m_scale.empty() ? isize(anim.m_scale) :
+				track_count;
+
+			assert(count % track_count == 0 && "Expect track length to be a multiple of the track count");
+			return s_cast<int>(count / track_count);
+		}
+
 		// Return the identity of the GPU resource for an image named by 'key'.
 		// The colour space is part of the identity because the same image sampled in a different colour space needs a different resource format.
 		static RdrId ImageResourceId(std::span<uint8_t const> key, EColourSpace colour_space)
@@ -1700,6 +1717,85 @@ namespace pr::rdr12
 				return false;
 			}
 
+			// Check that each track of 'anim' drives a distinct bone of 'skel'. Tracks stay in file order, and the animators write each track to its mapped bone.
+			static void ValidateBoneMap(p3d::Animation const& anim, Skeleton const& skel)
+			{
+				// Bone indices come from the file, so they must be checked against the skeleton before they are used
+				auto bone_count = skel.BoneCount();
+				std::vector<bool> tracked(bone_count);
+				for (int t = 0, tend = anim.track_count(); t != tend; ++t)
+				{
+					// Reject out of range bones, and bones driven by more than one track
+					auto bone = anim.m_bone_map[t];
+					if (bone >= bone_count)
+						throw std::runtime_error(std::format("Animation '{}' has a track for bone {}, but its skeleton has {} bones", anim.m_name, bone, bone_count));
+					if (tracked[bone])
+						throw std::runtime_error(std::format("Animation '{}' has more than one track for bone {}", anim.m_name, bone));
+
+					tracked[bone] = true;
+				}
+			}
+
+			// Functor called from 'ExtractAnimations'
+			bool operator()(p3d::Animation&& p3danim)
+			{
+				// Apply the caller's animation filter
+				if (!m_out.AnimationFilter(p3danim.m_name))
+					return false;
+
+				// Animations refer to their skeleton by name, and filtered-out skeletons drop their animations too
+				auto it = m_skels.find(p3danim.m_skeleton);
+				if (it == m_skels.end())
+					return false;
+
+				// Tracks are kept sparse, so memory grows only with the file's data. Untracked bones hold the skeleton's rest pose at playback.
+				ValidateBoneMap(p3danim, *it->second.get());
+
+				// Convert to the renderer animation for the key kind
+				auto skel_id = it->second->Id();
+				switch (p3danim.m_kind)
+				{
+					case p3d::EAnimKind::KeyFrame:
+					{
+						KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(skel_id, p3danim.m_key_count, p3danim.m_duration, p3danim.m_frame_rate), true);
+						anim->m_bone_map.assign(p3danim.m_bone_map.begin(), p3danim.m_bone_map.end());
+						anim->m_rotation.assign(p3danim.m_rotation.begin(), p3danim.m_rotation.end());
+						anim->m_position.assign(p3danim.m_position.begin(), p3danim.m_position.end());
+						anim->m_scale.assign(p3danim.m_scale.begin(), p3danim.m_scale.end());
+						return m_out.Animation(std::move(anim)) == IModelOut::Stop;
+					}
+					case p3d::EAnimKind::Kinematic:
+					{
+						// Kinematic playback ignores scale, so a driven bone cannot be scaled. Untracked bones hold their full rest transform.
+						for (auto const& scale : p3danim.m_scale)
+						{
+							if (!FEql(scale, v3::One()))
+								throw std::runtime_error(std::format("Kinematic animation '{}' scales bones, which is not supported", p3danim.m_name));
+						}
+
+						KinematicKeyFrameAnimationPtr anim(::pr::compute::New<KinematicKeyFrameAnimation>(skel_id), true);
+						anim->m_native_duration = p3danim.m_duration;
+						anim->m_native_frame_rate = p3danim.m_frame_rate;
+						anim->m_key_count = p3danim.m_key_count;
+						anim->m_bone_map.assign(p3danim.m_bone_map.begin(), p3danim.m_bone_map.end());
+						anim->m_rotation.assign(p3danim.m_rotation.begin(), p3danim.m_rotation.end());
+						anim->m_ang_vel.assign(p3danim.m_ang_vel.begin(), p3danim.m_ang_vel.end());
+						anim->m_ang_acc.assign(p3danim.m_ang_acc.begin(), p3danim.m_ang_acc.end());
+						anim->m_position.assign(p3danim.m_position.begin(), p3danim.m_position.end());
+						anim->m_lin_vel.assign(p3danim.m_lin_vel.begin(), p3danim.m_lin_vel.end());
+						anim->m_lin_acc.assign(p3danim.m_lin_acc.begin(), p3danim.m_lin_acc.end());
+						anim->m_scale.assign(p3danim.m_scale.begin(), p3danim.m_scale.end());
+						anim->m_times.assign(p3danim.m_times.begin(), p3danim.m_times.end());
+						anim->m_fidxs.assign(p3danim.m_fidxs.begin(), p3danim.m_fidxs.end());
+						return m_out.Animation(std::move(anim)) == IModelOut::Stop;
+					}
+					default:
+					{
+						throw std::runtime_error(std::format("Unknown P3D animation kind {}", s_cast<int>(p3danim.m_kind)));
+					}
+				}
+			}
+
 			// Functor called from 'ExtractMeshes'
 			bool operator()(p3d::Mesh&& mesh)
 			{
@@ -1829,6 +1925,10 @@ namespace pr::rdr12
 		// Skeletons must be read before the meshes whose skins refer to them
 		if (AllSet(out.Parts(), ESceneParts::Skeletons))
 			p3d::ExtractSkeletons<std::istream, ModelOut&>(src, model_out);
+
+		// Animations refer to skeletons by name, so they are read after the skeletons
+		if (AllSet(out.Parts(), ESceneParts::Skeletons | ESceneParts::Animation))
+			p3d::ExtractAnimations<std::istream, ModelOut&>(src, model_out);
 
 		// Load each mesh in the P3D stream and emit it as a model
 		p3d::ExtractMeshes<std::istream, ModelOut&>(src, model_out);
@@ -2181,10 +2281,14 @@ namespace pr::rdr12
 			virtual bool CreateAnimation(fbx::Animation const& fbxanim)
 			{
 				// Create an animation for 'fbxanim'
-				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(fbxanim.m_skel_id, fbxanim.m_duration, fbxanim.m_frame_rate), true);
+				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(fbxanim.m_skel_id, model_generator::KeyCount(fbxanim), fbxanim.m_duration, fbxanim.m_frame_rate), true);
+
+				// The renderer's bone map holds skeleton bone indices, but the FBX map holds scene-wide bone ids.
+				// FBX tracks are in the same hierarchy order as the skeleton's bones, so each track's bone index is its track index.
+				anim->m_bone_map.resize(fbxanim.m_bone_map.size());
+				std::iota(anim->m_bone_map.begin(), anim->m_bone_map.end(), uint16_t(0));
 
 				// Read the key frame data
-				anim->m_bone_map = fbxanim.m_bone_map;
 				anim->m_rotation = fbxanim.m_rotation;
 				anim->m_position = fbxanim.m_position;
 				anim->m_scale = fbxanim.m_scale;
@@ -2222,7 +2326,6 @@ namespace pr::rdr12
 		#endif
 		scene.Read(read_out, fbx::ReadOptions{
 			.m_parts = out.Parts(),
-			.m_frame_range = out.FrameRange(),
 			.m_mesh_filter = std::bind(&IModelOut::ModelFilter, &out, _1),
 			.m_skel_filter = std::bind(&IModelOut::SkeletonFilter, &out, _1),
 			.m_anim_filter = std::bind(&IModelOut::AnimationFilter, &out, _1),
@@ -2432,9 +2535,11 @@ namespace pr::rdr12
 			// Create an animation
 			virtual bool CreateAnimation(gltf::Animation const& gltfanim)
 			{
-				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(gltfanim.m_skel_id, gltfanim.m_duration, gltfanim.m_frame_rate), true);
+				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(gltfanim.m_skel_id, model_generator::KeyCount(gltfanim), gltfanim.m_duration, gltfanim.m_frame_rate), true);
 
-				anim->m_bone_map = gltfanim.m_bone_map;
+				// The renderer's bone map holds skeleton bone indices. glTF tracks are already in skeleton bone order, so each track's bone index is its track index.
+				anim->m_bone_map.resize(gltfanim.m_bone_map.size());
+				std::iota(anim->m_bone_map.begin(), anim->m_bone_map.end(), uint16_t(0));
 				anim->m_rotation = gltfanim.m_rotation;
 				anim->m_position = gltfanim.m_position;
 				anim->m_scale = gltfanim.m_scale;

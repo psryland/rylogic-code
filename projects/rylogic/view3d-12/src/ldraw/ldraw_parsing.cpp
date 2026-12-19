@@ -4951,11 +4951,6 @@ namespace pr::rdr12::ldraw
 			{
 				return m_parts;
 			}
-			rdr12::FrameRange FrameRange() const override
-			{
-				// The frame range of animation data to return
-				return m_self.m_anim_info ? m_self.m_anim_info.m_frame_range : ModelGenerator::IModelOut::FrameRange();
-			}
 			bool ModelFilter(std::string_view model_name) const override
 			{
 				return m_self.m_model_parts.empty() || m_self.m_model_parts.contains(model_name);
@@ -4985,6 +4980,16 @@ namespace pr::rdr12::ldraw
 				m_self.m_model_anim = std::move(anim);
 				return EResult::Stop;
 			}
+			EResult Animation(KinematicKeyFrameAnimationPtr&& anim) override
+			{
+				// If the script didn't ask for animation data, then ignore animation
+				if (!m_self.m_anim_info && !m_self.m_montage)
+					return EResult::Stop;
+
+				// Otherwise, record the animation
+				m_self.m_model_kanim = std::move(anim);
+				return EResult::Stop;
+			}
 		};
 		struct AnimSourceOut : ModelGenerator::IModelOut
 		{
@@ -5012,6 +5017,7 @@ namespace pr::rdr12::ldraw
 		creation::KeyFrameAnimInfo m_anim_info;
 		creation::MontageInfo m_montage;
 		KeyFrameAnimationPtr m_model_anim; // The model's own animation, stored for montage source index 0
+		KinematicKeyFrameAnimationPtr m_model_kanim; // The model's own animation when it is stored as kinematic keys
 		creation::GenNorms m_gen_norms;
 		creation::BakeTransform m_bake;
 		vector<SkeletonPtr, 1> m_skels;
@@ -5026,6 +5032,7 @@ namespace pr::rdr12::ldraw
 			, m_anim_info()
 			, m_montage()
 			, m_model_anim()
+			, m_model_kanim()
 			, m_gen_norms()
 			, m_bake()
 			, m_skels()
@@ -5146,11 +5153,12 @@ namespace pr::rdr12::ldraw
 		void CreateAnimation(LdrObject* obj, Location const& loc)
 		{
 			// Ignore missing animation data. This allows *Animation to mean "use it if present" for formats that may or may not contain animation.
-			if (!m_model_anim)
+			if (!m_model_anim && !m_model_kanim)
 				return;
 
 			// Find the associated skeleton
-			auto iter = std::ranges::find_if(m_skels, [&](SkeletonPtr skel) { return skel->Id() == m_model_anim->m_skel_id; });
+			auto skel_id = m_model_anim ? m_model_anim->m_skel_id : m_model_kanim->m_skel_id;
+			auto iter = std::ranges::find_if(m_skels, [&](SkeletonPtr skel) { return skel->Id() == skel_id; });
 			auto skeleton = iter != std::end(m_skels) ? *iter : SkeletonPtr{};
 			if (!skeleton)
 			{
@@ -5158,18 +5166,34 @@ namespace pr::rdr12::ldraw
 				return;
 			}
 
-			// Overrite the frame rate if given
-			if (m_anim_info.m_frame_rate)
+			// Create the animator for whichever form the animation was loaded in
+			AnimatorPtr animator;
+			if (m_model_anim)
 			{
-				m_model_anim->m_native_frame_rate = *m_anim_info.m_frame_rate;
-				m_model_anim->m_native_duration = (m_model_anim->key_count() - 1) / m_model_anim->m_native_frame_rate;
+				// Overrite the frame rate if given
+				if (m_anim_info.m_frame_rate)
+				{
+					m_model_anim->m_native_frame_rate = *m_anim_info.m_frame_rate;
+					m_model_anim->m_native_duration = (m_model_anim->key_count() - 1) / m_model_anim->m_native_frame_rate;
+				}
+				animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(m_model_anim), true };
+			}
+			else
+			{
+				// Kinematic keys carry per-second derivatives, so they cannot be retimed by a frame rate override
+				if (m_anim_info.m_frame_rate)
+					m_pp.ReportError(EParseError::InvalidValue, loc, "A frame rate override is not supported for kinematic key animations");
+
+				animator = AnimatorPtr{ ::pr::compute::New<Animator_InterpolatedAnimation>(m_model_kanim), true };
 			}
 
-			// The animator to run the animation
-			auto animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(m_model_anim), true };
-
-			// The time/frame range in the anim info is the portion of the animation to use during playback
+			// Restrict playback to the requested frame and time ranges. Loaders return whole clips, so frames are counted from the start of the clip.
+			// Kinematic clips with explicit key times may have no frame rate, in which case only a time range can select a portion of the clip.
 			auto time_range = TimeRange{ 0, animator->Duration() };
+			if (animator->FrameRate() > 0)
+				time_range = Intersect(time_range, ToTimeRange(m_anim_info.m_frame_range, animator->FrameRate()));
+
+			time_range = Intersect(time_range, m_anim_info.m_time_range);
 
 			// Create an animator that uses the animation and a pose for it to animate
 			PosePtr pose{ ::pr::compute::New<Pose>(m_pp.m_factory, skeleton, animator, m_anim_info.m_mods.m_style, m_anim_info.m_mods.m_flags, time_range, m_anim_info.m_mods.m_stretch, m_anim_info.m_mods.m_bias), true };
@@ -5177,6 +5201,10 @@ namespace pr::rdr12::ldraw
 			// Set the pose for each model in the hierarchy.
 			obj->Apply([&](LdrObject* ob)
 			{
+				// Meshes skinned to a different skeleton cannot use this pose's bone matrices, so they stay unposed
+				if (ob->m_model && ob->m_model->m_skin && ob->m_model->m_skin.m_skeleton->Id() != pose->m_skeleton->Id())
+					return true;
+
 				ob->m_pose = pose;
 				ob->Flags(ELdrFlags::Animated, m_anim_info.m_mods.m_style != EAnimStyle::NoAnimation);
 				ob->Flags(ELdrFlags::HideWhenNotAnimating, m_anim_info.m_mods.m_hide_when_not_animating);
@@ -6598,16 +6626,37 @@ namespace pr::rdr12::ldraw
 	}
 
 	// Create an ldr object from a p3d model stream.
+	// The object is posed with the first animation in the file. The caller drives that pose with 'AnimTime', so the object is not
+	// flagged 'Animated' and the window animation clock does not move it. Times outside the animation clamp to its first or last key.
 	static LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, std::istream& src, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
 	{
 		// The P3D loader emits one tree per root mesh, so collect them all before building the object hierarchy
 		struct ModelOut :ModelGenerator::IModelOut
 		{
 			ModelTree m_tree;
+			vector<SkeletonPtr> m_skels;
+			AnimatorPtr m_animator;
 			virtual EResult Model(ModelTree&& tree) override
 			{
 				m_tree.insert(m_tree.end(), tree.begin(), tree.end());
 				return EResult::Continue;
+			}
+			virtual EResult Skeleton(SkeletonPtr&& skel) override
+			{
+				m_skels.push_back(std::move(skel));
+				return EResult::Continue;
+			}
+			virtual EResult Animation(KeyFrameAnimationPtr&& anim) override
+			{
+				// Only the first animation is used, so stop reading after it
+				m_animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(anim), true };
+				return EResult::Stop;
+			}
+			virtual EResult Animation(KinematicKeyFrameAnimationPtr&& anim) override
+			{
+				// Only the first animation is used, so stop reading after it
+				m_animator = AnimatorPtr{ ::pr::compute::New<Animator_InterpolatedAnimation>(anim), true };
+				return EResult::Stop;
 			}
 		} model_out;
 
@@ -6616,6 +6665,25 @@ namespace pr::rdr12::ldraw
 		ModelGenerator::LoadP3DModel(factory, src, model_out, opts);
 		LdrObjectPtr obj(new LdrObject(type, nullptr, context_id), true);
 		ModelTreeToLdr(obj.get(), model_out.m_tree);
+
+		// Pose the skinned models with the animation
+		if (model_out.m_animator)
+		{
+			// The loader only emits animations whose skeleton was loaded
+			auto iter = std::ranges::find_if(model_out.m_skels, [&](SkeletonPtr const& skel) { return skel->Id() == model_out.m_animator->SkelId(); });
+			assert(iter != std::end(model_out.m_skels) && "Animation skeleton not loaded");
+			auto time_range = TimeRange{ 0, model_out.m_animator->Duration() };
+			PosePtr pose{ ::pr::compute::New<Pose>(factory, *iter, model_out.m_animator, EAnimStyle::Once, EAnimFlags::None, time_range, 1.0, 0.0), true };
+			obj->Apply([&](LdrObject* ob)
+			{
+				// Objects in the hierarchy share the pose, as for animated LDraw models. Meshes skinned to a different skeleton stay unposed.
+				if (ob->m_model && ob->m_model->m_skin && ob->m_model->m_skin.m_skeleton->Id() != pose->m_skeleton->Id())
+					return true;
+
+				ob->m_pose = pose;
+				return true;
+			}, "");
+		}
 		return obj;
 	}
 

@@ -1,4 +1,4 @@
-﻿//********************************
+//********************************
 // glTF Model loader
 //  Copyright (c) Rylogic Ltd 2025
 //********************************
@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <string_view>
 #include <functional>
 #include <atomic>
@@ -104,6 +105,22 @@ namespace pr
 		cgltf_node_transform_local(node, mat);
 		return ToM4x4(mat);
 	}
+
+	// Decompose an affine transform into position, rotation, and scale. Throws if 'm' contains shear or reflection,
+	// or non-uniform scale when 'uniform_scale' is true, because a rotation and per-axis scale cannot represent them.
+	inline xform DecomposeTransform(m4x4 const& m, bool uniform_scale, std::string_view what)
+	{
+		// Separate the scale from the rotation, then check the remainder is a pure rotation
+		constexpr float tol = 1e-4f;
+		auto [rot, scale] = Normalise(m.rot);
+		auto sheared = !IsOrthogonal(rot, tol) || Determinant(rot) <= 0;
+		auto nonuniform = Abs(scale.x - scale.y) > tol * scale.x || Abs(scale.x - scale.z) > tol * scale.x;
+		if (sheared || (uniform_scale && nonuniform))
+			throw std::runtime_error(std::string(what) + " has non-uniform scale or shear, which animation tracks cannot represent");
+
+		return xform{ m.pos, quat(rot), v4{ scale.x, scale.y, scale.z, 1 } };
+	}
+
 	inline geometry::ETopo ToETopo(cgltf_primitive_type type)
 	{
 		using namespace pr::geometry;
@@ -332,7 +349,7 @@ namespace pr::geometry::gltf
 		double m_duration = 0;
 		double m_frame_rate = 30.0;
 		std::string m_name;
-		vector<uint16_t, 0> m_bone_map;
+		vector<uint32_t, 0> m_bone_map;
 		vector<quat, 0> m_rotation;
 		vector<v3, 0> m_position;
 		vector<v3, 0> m_scale;
@@ -458,6 +475,58 @@ namespace pr::geometry::gltf
 	inline uint32_t NodeIndex(cgltf_data const& data, cgltf_node const* node)
 	{
 		return node ? s_cast<uint32_t>(node - data.nodes) : NoId;
+	}
+
+	// One joint of a skin in skeleton bone order
+	struct JointOrder
+	{
+		int m_joint; // Index into the skin's joint list
+		int m_level; // Hierarchy level. Root bones are level 0
+	};
+
+	// Return the joints of 'skin' in depth-first order, so that each bone's parent is the nearest earlier bone with a smaller level.
+	// glTF joint order is arbitrary, and skeleton bones and animation tracks both use this order.
+	inline vector<JointOrder> DepthFirstJoints(cgltf_skin const& skin)
+	{
+		// Find each joint's nearest ancestor that is also a joint of this skin
+		auto joint_count = s_cast<int>(skin.joints_count);
+		std::unordered_map<cgltf_node const*, int> joint_map;
+		joint_map.reserve(joint_count);
+		for (int ji = 0; ji != joint_count; ++ji)
+			joint_map[skin.joints[ji]] = ji;
+
+		vector<int> joint_parent(joint_count, -1);
+		for (int ji = 0; ji != joint_count; ++ji)
+		{
+			// Skip intermediate nodes that are not joints
+			for (auto* p = skin.joints[ji]->parent; p != nullptr; p = p->parent)
+			{
+				auto it = joint_map.find(p);
+				if (it == joint_map.end()) continue;
+				joint_parent[ji] = it->second;
+				break;
+			}
+		}
+
+		// Emit each root joint followed by its descendants
+		vector<JointOrder> order;
+		order.reserve(joint_count);
+		auto emit = [&](auto& self, int ji, int level) -> void
+		{
+			// Add this joint, then its descendants
+			order.push_back(JointOrder{ .m_joint = ji, .m_level = level });
+			for (int ci = 0; ci != joint_count; ++ci)
+			{
+				if (joint_parent[ci] != ji) continue;
+				self(self, ci, level + 1);
+			}
+		};
+		for (int ji = 0; ji != joint_count; ++ji)
+		{
+			if (joint_parent[ji] != -1) continue;
+			emit(emit, ji, 0);
+		}
+		return order;
 	}
 
 	// Walk the node hierarchy depth first
@@ -951,12 +1020,6 @@ namespace pr::geometry::gltf
 				skel.m_o2bp.reserve(bone_count);
 				skel.m_hierarchy.reserve(bone_count);
 
-				// Build a joint index map for hierarchy levels
-				std::unordered_map<cgltf_node const*, int> joint_map;
-				joint_map.reserve(bone_count);
-				for (cgltf_size ji = 0; ji != cgskin.joints_count; ++ji)
-					joint_map[cgskin.joints[ji]] = s_cast<int>(ji);
-
 				// Read inverse bind matrices
 				vector<m4x4> ibm(bone_count, m4x4::Identity());
 				if (cgskin.inverse_bind_matrices)
@@ -969,38 +1032,15 @@ namespace pr::geometry::gltf
 					}
 				}
 
-				// Build the skeleton data. Renderers require bones in depth-first order (each bone's parent is the nearest earlier
-				// bone with a smaller level), but glTF joint order is arbitrary. Skins refer to bones by node id, so reordering is safe.
-				vector<int> joint_parent(bone_count, -1);
-				for (int ji = 0; ji != bone_count; ++ji)
+				// Build the skeleton data. Renderers require bones in depth-first order, but glTF joint order is arbitrary.
+				// Skins refer to bones by node id, so reordering is safe.
+				for (auto const& [ji, level] : DepthFirstJoints(cgskin))
 				{
-					// The nearest ancestor that is also a joint of this skin
-					for (auto* p = cgskin.joints[ji]->parent; p != nullptr; p = p->parent)
-					{
-						auto it = joint_map.find(p);
-						if (it == joint_map.end()) continue;
-						joint_parent[ji] = it->second;
-						break;
-					}
-				}
-				auto emit = [&](auto& self, int ji, int level) -> void
-				{
-					// Add this joint, then its descendants
 					auto const* joint = cgskin.joints[ji];
 					skel.m_bone_ids.push_back(NodeIndex(m_data, joint));
 					skel.m_bone_names.push_back(std::string(joint->name ? joint->name : ""));
 					skel.m_o2bp.push_back(ibm[ji]);
 					skel.m_hierarchy.push_back(level);
-					for (int ci = 0; ci != bone_count; ++ci)
-					{
-						if (joint_parent[ci] != ji) continue;
-						self(self, ci, level + 1);
-					}
-				};
-				for (int ji = 0; ji != bone_count; ++ji)
-				{
-					if (joint_parent[ji] != -1) continue;
-					emit(emit, ji, 0);
 				}
 
 				m_out.CreateSkeleton(skel);
@@ -1031,10 +1071,11 @@ namespace pr::geometry::gltf
 					double time_min = std::numeric_limits<double>::max();
 					double time_max = std::numeric_limits<double>::lowest();
 
-					// Build a set of nodes in this skin
+					// Build a map from joint node to track index. Tracks are in skeleton bone order (see 'DepthFirstJoints').
+					auto joint_order = DepthFirstJoints(cgskin);
 					std::unordered_map<cgltf_node const*, int> joint_map;
-					for (cgltf_size ji = 0; ji != cgskin.joints_count; ++ji)
-						joint_map[cgskin.joints[ji]] = s_cast<int>(ji);
+					for (int ti = 0, tend = isize(joint_order); ti != tend; ++ti)
+						joint_map[cgskin.joints[joint_order[ti].m_joint]] = ti;
 
 					// Find the time range from channels targeting this skin's joints
 					bool has_channels = false;
@@ -1058,15 +1099,36 @@ namespace pr::geometry::gltf
 					auto num_keys = s_cast<int>(std::ceil(anim.m_duration * anim.m_frame_rate)) + 1;
 					auto bone_count = s_cast<int>(cgskin.joints_count);
 
-					// Build bone map
+					// Build bone map in track order
 					anim.m_bone_map.reserve(bone_count);
-					for (cgltf_size ji = 0; ji != cgskin.joints_count; ++ji)
-						anim.m_bone_map.push_back(s_cast<uint16_t>(NodeIndex(m_data, cgskin.joints[ji])));
+					for (auto const& joint : joint_order)
+						anim.m_bone_map.push_back(NodeIndex(m_data, cgskin.joints[joint.m_joint]));
 
-					// Allocate space for M bones x N frames (interleaved)
+					// Allocate space for M bones x N frames (interleaved). Channels that the animation does not drive hold the joint's rest transform.
 					anim.m_rotation.resize(bone_count * num_keys, quat::Identity());
 					anim.m_position.resize(bone_count * num_keys, v3::Zero());
 					anim.m_scale.resize(bone_count * num_keys, v3::One());
+					for (int ti = 0; ti != bone_count; ++ti)
+					{
+						// Matrix-authored nodes have no separate TRS fields, so decompose their matrix instead
+						auto const& node = *cgskin.joints[joint_order[ti].m_joint];
+						auto rot = node.has_rotation ? ToQuat(node.rotation) : quat::Identity();
+						auto pos = node.has_translation ? ToV3(node.translation) : v3::Zero();
+						auto scl = node.has_scale ? ToV3(node.scale) : v3::One();
+						if (node.has_matrix)
+						{
+							auto x = DecomposeTransform(NodeLocalTransform(&node), false, "Joint '" + std::string(node.name ? node.name : "") + "'");
+							rot = x.rot;
+							pos = x.pos.xyz;
+							scl = x.scl.xyz;
+						}
+						for (int f = 0; f != num_keys; ++f)
+						{
+							anim.m_rotation[f * bone_count + ti] = rot;
+							anim.m_position[f * bone_count + ti] = pos;
+							anim.m_scale[f * bone_count + ti] = scl;
+						}
+					}
 
 					// Sample each channel
 					for (cgltf_size ci = 0; ci != cganim.channels_count; ++ci)
@@ -1088,6 +1150,18 @@ namespace pr::geometry::gltf
 						for (int k = 0; k != key_count; ++k)
 							cgltf_accessor_read_float(input_acc, k, &times[k], 1);
 
+						// Only rotation, translation, and scale drive bones. Other paths (e.g. morph weights) are ignored.
+						int comps = 0;
+						switch (chan.target_path)
+						{
+							case cgltf_animation_path_type_rotation: comps = 4; break;
+							case cgltf_animation_path_type_translation: comps = 3; break;
+							case cgltf_animation_path_type_scale: comps = 3; break;
+							default: break;
+						}
+						if (comps == 0)
+							continue;
+
 						// Sample at each frame
 						for (int f = 0; f != num_keys; ++f)
 						{
@@ -1102,41 +1176,138 @@ namespace pr::geometry::gltf
 								k0 = k1 = key_count - 1;
 							}
 
-							// Interpolation parameter
+							// Interpolation parameter. Times outside a channel's keys hold its first or last key.
 							float t = 0;
 							if (k0 != k1 && times[k1] > times[k0])
-								t = (time - times[k0]) / (times[k1] - times[k0]);
+								t = Clamp((time - times[k0]) / (times[k1] - times[k0]), 0.f, 1.f);
 
+							// Evaluate the sampler using its interpolation mode
+							cgltf_float v[4] = {};
+							switch (sampler->interpolation)
+							{
+								case cgltf_interpolation_type_step:
+								{
+									// Hold each key's value until the next key's time is reached
+									auto k = (k0 != k1 && t >= 1.0f) ? k1 : k0;
+									cgltf_accessor_read_float(output_acc, k, v, comps);
+									break;
+								}
+								case cgltf_interpolation_type_linear:
+								{
+									// Rotations use spherical interpolation, as the glTF specification requires
+									cgltf_float v0[4], v1[4];
+									cgltf_accessor_read_float(output_acc, k0, v0, comps);
+									cgltf_accessor_read_float(output_acc, k1, v1, comps);
+									if (comps == 4)
+									{
+										auto q = Slerp(ToQuat(v0), ToQuat(v1), t);
+										v[0] = q.x; v[1] = q.y; v[2] = q.z; v[3] = q.w;
+									}
+									else
+									{
+										for (int i = 0; i != comps; ++i)
+											v[i] = Lerp(v0[i], v1[i], t);
+									}
+									break;
+								}
+								case cgltf_interpolation_type_cubic_spline:
+								{
+									// The output holds [in-tangent, value, out-tangent] for each key. Tangents are per unit time, so they scale by the key interval.
+									cgltf_float v0[4], b0[4], a1[4], v1[4];
+									cgltf_accessor_read_float(output_acc, 3 * k0 + 1, v0, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k0 + 2, b0, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k1 + 0, a1, comps);
+									cgltf_accessor_read_float(output_acc, 3 * k1 + 1, v1, comps);
+									auto dt = times[k1] - times[k0];
+									auto t2 = t * t, t3 = t2 * t;
+									auto h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+									for (int i = 0; i != comps; ++i)
+										v[i] = h00 * v0[i] + h10 * dt * b0[i] + h01 * v1[i] + h11 * dt * a1[i];
+
+									// A cubic blend of quaternions is not unit length
+									if (comps == 4)
+									{
+										auto q = Normalise(ToQuat(v));
+										v[0] = q.x; v[1] = q.y; v[2] = q.z; v[3] = q.w;
+									}
+									break;
+								}
+								default:
+								{
+									throw std::runtime_error("Animation '" + std::string(name) + "' uses an unsupported sampler interpolation mode");
+								}
+							}
+
+							// Store the sample in the channel it drives
 							switch (chan.target_path)
 							{
 								case cgltf_animation_path_type_rotation:
 								{
-									cgltf_float v0[4], v1[4];
-									cgltf_accessor_read_float(output_acc, k0, v0, 4);
-									cgltf_accessor_read_float(output_acc, k1, v1, 4);
-									auto q0 = ToQuat(v0);
-									auto q1 = ToQuat(v1);
-									anim.m_rotation[idx] = Slerp(q0, q1, t);
+									anim.m_rotation[idx] = ToQuat(v);
 									break;
 								}
 								case cgltf_animation_path_type_translation:
 								{
-									cgltf_float v0[3], v1[3];
-									cgltf_accessor_read_float(output_acc, k0, v0, 3);
-									cgltf_accessor_read_float(output_acc, k1, v1, 3);
-									anim.m_position[idx] = Lerp(ToV3(v0), ToV3(v1), t);
+									anim.m_position[idx] = ToV3(v);
 									break;
 								}
 								case cgltf_animation_path_type_scale:
 								{
-									cgltf_float v0[3], v1[3];
-									cgltf_accessor_read_float(output_acc, k0, v0, 3);
-									cgltf_accessor_read_float(output_acc, k1, v1, 3);
-									anim.m_scale[idx] = Lerp(ToV3(v0), ToV3(v1), t);
+									anim.m_scale[idx] = ToV3(v);
 									break;
 								}
-								default: break;
+								default:
+								{
+									throw std::runtime_error("Unexpected animation channel path");
+								}
 							}
+						}
+					}
+
+					// Nodes that this clip moves. Helpers between joints are composed from their rest transforms, so they must not be animated.
+					std::unordered_set<cgltf_node const*> animated_nodes;
+					for (cgltf_size ci = 0; ci != cganim.channels_count; ++ci)
+					{
+						auto const& chan = cganim.channels[ci];
+						auto is_trs = chan.target_path == cgltf_animation_path_type_rotation || chan.target_path == cgltf_animation_path_type_translation || chan.target_path == cgltf_animation_path_type_scale;
+						if (chan.target_node != nullptr && is_trs)
+							animated_nodes.insert(chan.target_node);
+					}
+
+					// Tracks are relative to the nearest joint ancestor, so non-joint nodes between a joint and that ancestor are folded into the
+					// joint's track. The helper product is constant, and it must have uniform scale so that composing it with the joint's rotation
+					// does not create shear. Joints without a joint ancestor are roots and keep their own local transform.
+					for (int ti = 0; ti != bone_count; ++ti)
+					{
+						// Collect the helpers' transforms, from the joint up to its nearest joint ancestor
+						auto const* joint = cgskin.joints[joint_order[ti].m_joint];
+						auto helpers = m4x4::Identity();
+						auto has_helpers = false;
+						cgltf_node const* animated_helper = nullptr;
+						auto const* p = joint->parent;
+						for (; p != nullptr && joint_map.count(p) == 0; p = p->parent)
+						{
+							helpers = NodeLocalTransform(p) * helpers;
+							has_helpers = true;
+							if (animated_nodes.count(p) != 0)
+								animated_helper = p;
+						}
+						if (p == nullptr || !has_helpers)
+							continue;
+
+						// An animated helper would change the joint's motion in every frame, which the constant helper product cannot represent
+						if (animated_helper != nullptr)
+							throw std::runtime_error("Animation '" + std::string(name) + "' animates non-joint node '" + std::string(animated_helper->name ? animated_helper->name : "") + "' between joints, which is not supported");
+
+						// Pre-multiply the helpers into every frame of the track
+						auto pre = DecomposeTransform(helpers, true, "The non-joint parents of joint '" + std::string(joint->name ? joint->name : "") + "'");
+						for (int f = 0; f != num_keys; ++f)
+						{
+							auto idx = f * bone_count + ti;
+							auto x = pre * xform{ anim.m_position[idx].w1(), anim.m_rotation[idx], anim.m_scale[idx].w1() };
+							anim.m_rotation[idx] = x.rot;
+							anim.m_position[idx] = x.pos.xyz;
+							anim.m_scale[idx] = x.scl.xyz;
 						}
 					}
 

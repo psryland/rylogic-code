@@ -37,6 +37,7 @@
 #include "pr/geometry/p3d.h"
 #include "pr/animation/rig_json.h"
 #include "pr/animation/locomotion.h"
+#include "pr/animation/kinematic_keys.h"
 
 using namespace pr;
 using namespace pr::math;
