@@ -4985,6 +4985,16 @@ namespace pr::rdr12::ldraw
 				m_self.m_model_anim = std::move(anim);
 				return EResult::Stop;
 			}
+			EResult Animation(KinematicKeyFrameAnimationPtr&& anim) override
+			{
+				// If the script didn't ask for animation data, then ignore animation
+				if (!m_self.m_anim_info && !m_self.m_montage)
+					return EResult::Stop;
+
+				// Otherwise, record the animation
+				m_self.m_model_kanim = std::move(anim);
+				return EResult::Stop;
+			}
 		};
 		struct AnimSourceOut : ModelGenerator::IModelOut
 		{
@@ -5012,6 +5022,7 @@ namespace pr::rdr12::ldraw
 		creation::KeyFrameAnimInfo m_anim_info;
 		creation::MontageInfo m_montage;
 		KeyFrameAnimationPtr m_model_anim; // The model's own animation, stored for montage source index 0
+		KinematicKeyFrameAnimationPtr m_model_kanim; // The model's own animation when it is stored as kinematic keys
 		creation::GenNorms m_gen_norms;
 		creation::BakeTransform m_bake;
 		vector<SkeletonPtr, 1> m_skels;
@@ -5026,6 +5037,7 @@ namespace pr::rdr12::ldraw
 			, m_anim_info()
 			, m_montage()
 			, m_model_anim()
+			, m_model_kanim()
 			, m_gen_norms()
 			, m_bake()
 			, m_skels()
@@ -5146,11 +5158,12 @@ namespace pr::rdr12::ldraw
 		void CreateAnimation(LdrObject* obj, Location const& loc)
 		{
 			// Ignore missing animation data. This allows *Animation to mean "use it if present" for formats that may or may not contain animation.
-			if (!m_model_anim)
+			if (!m_model_anim && !m_model_kanim)
 				return;
 
 			// Find the associated skeleton
-			auto iter = std::ranges::find_if(m_skels, [&](SkeletonPtr skel) { return skel->Id() == m_model_anim->m_skel_id; });
+			auto skel_id = m_model_anim ? m_model_anim->m_skel_id : m_model_kanim->m_skel_id;
+			auto iter = std::ranges::find_if(m_skels, [&](SkeletonPtr skel) { return skel->Id() == skel_id; });
 			auto skeleton = iter != std::end(m_skels) ? *iter : SkeletonPtr{};
 			if (!skeleton)
 			{
@@ -5158,15 +5171,26 @@ namespace pr::rdr12::ldraw
 				return;
 			}
 
-			// Overrite the frame rate if given
-			if (m_anim_info.m_frame_rate)
+			// Create the animator for whichever form the animation was loaded in
+			AnimatorPtr animator;
+			if (m_model_anim)
 			{
-				m_model_anim->m_native_frame_rate = *m_anim_info.m_frame_rate;
-				m_model_anim->m_native_duration = (m_model_anim->key_count() - 1) / m_model_anim->m_native_frame_rate;
+				// Overrite the frame rate if given
+				if (m_anim_info.m_frame_rate)
+				{
+					m_model_anim->m_native_frame_rate = *m_anim_info.m_frame_rate;
+					m_model_anim->m_native_duration = (m_model_anim->key_count() - 1) / m_model_anim->m_native_frame_rate;
+				}
+				animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(m_model_anim), true };
 			}
+			else
+			{
+				// Kinematic keys carry per-second derivatives, so they cannot be retimed by a frame rate override
+				if (m_anim_info.m_frame_rate)
+					m_pp.ReportError(EParseError::InvalidValue, loc, "A frame rate override is not supported for kinematic key animations");
 
-			// The animator to run the animation
-			auto animator = AnimatorPtr{ ::pr::compute::New<Animator_KeyFrameAnimation>(m_model_anim), true };
+				animator = AnimatorPtr{ ::pr::compute::New<Animator_InterpolatedAnimation>(m_model_kanim), true };
+			}
 
 			// The time/frame range in the anim info is the portion of the animation to use during playback
 			auto time_range = TimeRange{ 0, animator->Duration() };

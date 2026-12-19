@@ -93,8 +93,9 @@ namespace pr::animation
 					// Compare the interpolated transform with the source frame
 					auto x = curve.Eval((f - a) * dt);
 					auto const& src = frames[f * track_count + t];
-					auto cos_half = std::min(1.0f, Abs(Dot(x.rot.xyzw, src.rot.xyzw)));
-					if (2.0f * std::acos(cos_half) > tol.m_angle)
+					// Measure the angle of the relative rotation with atan2, because acos of a float near 1 cannot resolve small angles
+					auto rel = x.rot * ~src.rot;
+					if (2.0f * std::atan2(Length(rel.xyz), Abs(rel.w)) > tol.m_angle)
 						return false;
 					if (Length(x.pos - src.pos) > tol.m_distance)
 						return false;
@@ -175,6 +176,17 @@ namespace pr::animation::tests
 			PR_EXPECT(keys.key_count() == 1);
 			PR_EXPECT(ssize(keys.m_rotation) == 2);
 		}
+		PRUnitTestMethod(SmallAngleToleranceIsResolved, Quick)
+		{
+			// A 0.02 degree blip must keep its middle key under a 0.01 degree tolerance, although its half-angle cosine rounds to 1 in float
+			std::vector<xform> samples = {
+				xform{ v4::Origin(), quat::Identity() },
+				xform{ v4::Origin(), quat(v4::ZAxis(), DegreesToRadians(0.02f)) },
+				xform{ v4::Origin(), quat::Identity() },
+			};
+			auto keys = BuildKinematicKeys(samples, 1, 30.0, { .m_angle = DegreesToRadians(0.01f), .m_distance = 0.0005f });
+			PR_EXPECT(keys.key_count() == 3);
+		}
 		PRUnitTestMethod(ReducedKeysStayWithinTolerance, Quick)
 		{
 			// Two tracks with different smooth motions, one of which crosses the quaternion sign boundary
@@ -209,7 +221,8 @@ namespace pr::animation::tests
 					{
 						auto x = curve.Eval(static_cast<float>(f / frame_rate) - keys.m_times[k]);
 						auto const& src = samples[f * 2 + t];
-						auto angle = 2.0f * std::acos(std::min(1.0f, Abs(Dot(x.rot.xyzw, src.rot.xyzw))));
+						auto rel = x.rot * ~src.rot;
+						auto angle = 2.0f * std::atan2(Length(rel.xyz), Abs(rel.w));
 						PR_EXPECT(angle <= tol.m_angle + 1e-4f);
 						PR_EXPECT(Length(x.pos - src.pos) <= tol.m_distance + 1e-5f);
 					}
