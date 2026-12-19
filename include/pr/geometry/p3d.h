@@ -1442,6 +1442,22 @@ namespace pr::geometry::p3d
 		if (!tracks_valid || !keys_valid)
 			throw std::runtime_error(Fmt("Animation '%s' has inconsistent per-key data", anim.m_name.c_str()));
 
+		// Key times must be usable for interval searches: implicit times need a finite positive frame rate, explicit times must be finite and strictly increasing
+		if (anim.m_times.empty())
+		{
+			if (!std::isfinite(anim.m_frame_rate) || anim.m_frame_rate <= 0)
+				throw std::runtime_error(Fmt("Animation '%s' has an invalid frame rate", anim.m_name.c_str()));
+		}
+		else
+		{
+			for (size_t i = 0; i != anim.m_times.size(); ++i)
+			{
+				// Each time must be finite and later than the previous one
+				if (!std::isfinite(anim.m_times[i]) || (i != 0 && !(anim.m_times[i] > anim.m_times[i - 1])))
+					throw std::runtime_error(Fmt("Animation '%s' has non-finite or non-increasing key times", anim.m_name.c_str()));
+			}
+		}
+
 		// Key-frame animations only use the rotation, position, and scale channels
 		auto has_kinematic_data = !anim.m_ang_vel.empty() || !anim.m_ang_acc.empty() || !anim.m_lin_vel.empty() || !anim.m_lin_acc.empty() || !anim.m_times.empty() || !anim.m_fidxs.empty();
 		if (anim.m_kind == EAnimKind::KeyFrame && has_kinematic_data)
@@ -3618,6 +3634,19 @@ namespace pr::geometry
 
 				bad = file.m_scene.m_animations[0];
 				bad.m_key_count = 0;
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_times = { 1.5f, 0.0f };
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_times = { 0.0f, std::numeric_limits<float>::quiet_NaN() };
+				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+
+				bad = file.m_scene.m_animations[0];
+				bad.m_times.clear();
+				bad.m_frame_rate = 0.0;
 				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
 			}
 
