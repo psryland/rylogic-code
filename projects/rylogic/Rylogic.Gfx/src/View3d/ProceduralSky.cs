@@ -258,6 +258,21 @@ public sealed partial class View3d
 			return lights;
 		}
 
+		/// <summary>
+		/// True while any fork lightning strike is drawn at 'lightning_time', from the start of its leader to the end of its fade, whether or not it is
+		/// in view. This includes strikes that no longer dazzle or light the ground.
+		/// </summary>
+		public bool LightningVisible(double lightning_time)
+		{
+			if (m_skybox.Handle == IntPtr.Zero)
+				throw new ObjectDisposedException(nameof(ProceduralSky));
+
+			if (!View3D_ObjectProceduralSkyLightningVisible(m_skybox.Handle, lightning_time, out var visible))
+				throw new InvalidOperationException("Failed to read whether lightning is visible.");
+
+			return visible;
+		}
+
 		/// <summary>The most fork lightning strikes a sky shows at once.</summary>
 		public const int StrikesMax = 4;
 
@@ -383,6 +398,10 @@ public sealed partial class View3d
 
 	[DllImport(Dll)]
 	private static extern int View3D_ObjectProceduralSkyGroundLights(IntPtr obj, double lightning_time, ref v4 lights, int capacity);
+
+	[DllImport(Dll)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool View3D_ObjectProceduralSkyLightningVisible(IntPtr obj, double lightning_time, [MarshalAs(UnmanagedType.Bool)] out bool visible);
 
 	// Configure background blending without transferring managed ownership of the source.
 	[DllImport(Dll)]

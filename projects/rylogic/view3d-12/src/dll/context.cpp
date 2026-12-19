@@ -1005,6 +1005,15 @@ namespace pr::rdr12
 		return object->m_user_data.get<std::unique_ptr<game_systems::ProceduralSky>>()->GroundLights(lightning_time);
 	}
 
+	// Read whether any strike is drawn; a normal object cannot be reinterpreted as a procedural sky.
+	bool Context::ObjectProceduralSkyLightningVisible(ldraw::LdrObject const* object, double lightning_time) const
+	{
+		if (!object->m_user_data.has<std::unique_ptr<game_systems::ProceduralSky>>())
+			throw std::invalid_argument("The object is not a procedural sky");
+
+		return object->m_user_data.get<std::unique_ptr<game_systems::ProceduralSky>>()->LightningVisible(lightning_time);
+	}
+
 	// Change only the shared sky's blend parameters, retaining the source independently of caller ownership.
 	void Context::ObjectBlendProceduralSky(ldraw::LdrObject* object, TextureCubePtr background, float weight, m4x4 const& world_to_sky, m4x4 const& world_to_background)
 	{
