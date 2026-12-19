@@ -2641,17 +2641,35 @@ namespace pr::geometry::p3d
 	}
 
 	// Read an animation. 'src' is assumed to point to the start of EChunkId::Animation chunk data
-	template <typename TSrc> Animation ReadAnimation(TSrc& src, uint32_t)
+	template <typename TSrc> Animation ReadAnimation(TSrc& src, uint32_t len)
 	{
 		Animation anim;
 
 		// Offsets are measured from the start of the chunk header, matching the writer's padding
 		auto consumed = s_cast<uint32_t>(sizeof(ChunkHeader));
 
+		// Counts come from the file, so check they fit in the rest of the chunk payload before allocating
+		auto require = [&](uint32_t count, size_t elem_size)
+		{
+			auto used = consumed - s_cast<uint32_t>(sizeof(ChunkHeader));
+			if (used > len || count > (len - used) / elem_size)
+				throw std::runtime_error(Fmt("Animation chunk is truncated or has an invalid array count (%u)", count));
+		};
+
+		// Strings are a length followed by their characters
+		auto read_str = [&](std::string& str)
+		{
+			auto count = Read<uint32_t>(src);
+			consumed += s_cast<uint32_t>(sizeof(uint32_t));
+			require(count, 1);
+			str.resize(count);
+			Read(src, str.data(), str.size());
+			consumed += count;
+		};
+
 		// Names
-		anim.m_name = ReadStr(src, 0U);
-		anim.m_skeleton = ReadStr(src, 0U);
-		consumed += s_cast<uint32_t>(2 * sizeof(uint32_t) + anim.m_name.size() + anim.m_skeleton.size());
+		read_str(anim.m_name);
+		read_str(anim.m_skeleton);
 		consumed += SkipPad(src, consumed);
 
 		// Kind, timing, and key count
@@ -2667,9 +2685,11 @@ namespace pr::geometry::p3d
 		auto read_array = [&](auto& arr)
 		{
 			auto count = Read<uint32_t>(src);
+			consumed += s_cast<uint32_t>(sizeof(uint32_t));
+			require(count, sizeof(arr[0]));
 			arr.resize(count);
 			Read(src, arr.data(), arr.size());
-			consumed += s_cast<uint32_t>(sizeof(uint32_t) + count * sizeof(arr[0]));
+			consumed += s_cast<uint32_t>(count * sizeof(arr[0]));
 		};
 
 		// Bone map, padded to the 4-byte aligned channels
@@ -3599,6 +3619,22 @@ namespace pr::geometry
 				bad = file.m_scene.m_animations[0];
 				bad.m_key_count = 0;
 				PR_THROWS(ValidateAnimation(bad), std::runtime_error);
+			}
+
+			// Array counts larger than the chunk payload are rejected before allocating
+			{
+				std::stringstream chunk(std::ios_base::in | std::ios_base::out | std::ios_base::binary);
+				auto payload = 0U;
+				payload += Write(chunk, 0U); // Name
+				payload += Write(chunk, 0U); // Skeleton name
+				payload += Write(chunk, EAnimKind::KeyFrame);
+				payload += Write(chunk, "\0\0\0", 3);
+				payload += Write(chunk, 1.0);
+				payload += Write(chunk, 30.0);
+				payload += Write(chunk, 1U);
+				payload += Write(chunk, 0x40000000U); // Bone map count
+				chunk.seekg(0);
+				PR_THROWS(ReadAnimation(chunk, payload), std::runtime_error);
 			}
 			for (size_t i = 0; i != file.m_scene.m_meshes.size(); ++i)
 			{
