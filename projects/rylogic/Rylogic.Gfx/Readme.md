@@ -133,11 +133,14 @@ well outside it. The caller lowers `ProceduralSkySettings.Exposure` (which scale
 bolt or its glow) and its own scene lighting by it, so for a few frames only the bolt and the lit clouds are visible.
 The sky adds no lights either: `GroundLights(lightning_time)` gives the ground point and flash brightness of each
 strike whose return strokes are flashing, for callers that place a brief bright point light where the bolt hits.
+`LightningVisible(lightning_time)` is true while any strike shows, from the start of its leader to the end of its fade, for callers
+that avoid capturing lightning into slowly updated views such as reflection probes.
 
 The sky does **not** generate a reflection cube map. Set `window.EnvironmentMap = null` when switching from an
 authored environment to this sky unless a separate reflection source is intended. The C ABI exposes
 `View3D_ObjectCreateProceduralSky`, `View3D_ObjectUpdateProceduralSky`, `View3D_ObjectBlendProceduralSky`,
-`View3D_ObjectProceduralSkyStrike`, `View3D_ObjectProceduralSkyDazzle` and `View3D_ObjectProceduralSkyGroundLights`;
+`View3D_ObjectProceduralSkyStrike`, `View3D_ObjectProceduralSkyDazzle`, `View3D_ObjectProceduralSkyGroundLights` and
+`View3D_ObjectProceduralSkyLightningVisible`;
 destruction uses `View3D_ObjectDelete`.
 
 ### Rain

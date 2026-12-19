@@ -583,6 +583,19 @@ namespace pr::game_systems
 		return lights;
 	}
 
+	// Whether any strike is within its lifetime, which is when AddStrikesToScene draws it.
+	bool ProceduralSky::LightningVisible(double lightning_time) const
+	{
+		// Use the same lifetime test as AddStrikesToScene.
+		for (auto const& strike : m_strikes)
+		{
+			auto age = lightning_time - strike.m_start_time;
+			if (age >= 0 && age < strike.m_bolt.m_duration)
+				return true;
+		}
+		return false;
+	}
+
 	// Retain the weather map; the shader reads its area and texture each frame.
 	void ProceduralSky::Weather(WeatherMapPtr weather)
 	{

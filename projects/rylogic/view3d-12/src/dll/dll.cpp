@@ -3117,6 +3117,22 @@ VIEW3D_API int __stdcall View3D_ObjectProceduralSkyGroundLights(view3d::Object o
 	CatchAndReport(View3D_ObjectProceduralSkyGroundLights, , -1);
 }
 
+// Read whether any of the sky's strikes is drawn at a lightning time.
+VIEW3D_API BOOL __stdcall View3D_ObjectProceduralSkyLightningVisible(view3d::Object object, double lightning_time, BOOL* visible)
+{
+	try
+	{
+		Validate(object);
+		if (visible == nullptr)
+			throw std::invalid_argument("'visible' must not be null");
+
+		DllLockGuard;
+		*visible = Dll().ObjectProceduralSkyLightningVisible(object, lightning_time) ? TRUE : FALSE;
+		return TRUE;
+	}
+	CatchAndReport(View3D_ObjectProceduralSkyLightningVisible, , FALSE);
+}
+
 // Create a weather map. The caller owns the returned reference.
 VIEW3D_API view3d::WeatherMap __stdcall View3D_WeatherMapCreate(int width, int height, view3d::Vec2 area_min, view3d::Vec2 area_max)
 {
