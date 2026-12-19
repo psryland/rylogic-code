@@ -349,7 +349,7 @@ namespace pr::geometry::gltf
 		double m_duration = 0;
 		double m_frame_rate = 30.0;
 		std::string m_name;
-		vector<uint16_t, 0> m_bone_map;
+		vector<uint32_t, 0> m_bone_map;
 		vector<quat, 0> m_rotation;
 		vector<v3, 0> m_position;
 		vector<v3, 0> m_scale;
@@ -1102,7 +1102,7 @@ namespace pr::geometry::gltf
 					// Build bone map in track order
 					anim.m_bone_map.reserve(bone_count);
 					for (auto const& joint : joint_order)
-						anim.m_bone_map.push_back(s_cast<uint16_t>(NodeIndex(m_data, cgskin.joints[joint.m_joint])));
+						anim.m_bone_map.push_back(NodeIndex(m_data, cgskin.joints[joint.m_joint]));
 
 					// Allocate space for M bones x N frames (interleaved). Channels that the animation does not drive hold the joint's rest transform.
 					anim.m_rotation.resize(bone_count * num_keys, quat::Identity());

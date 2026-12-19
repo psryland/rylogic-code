@@ -2567,7 +2567,9 @@ namespace pr::rdr12
 			{
 				KeyFrameAnimationPtr anim(::pr::compute::New<KeyFrameAnimation>(gltfanim.m_skel_id, gltfanim.m_duration, gltfanim.m_frame_rate), true);
 
-				anim->m_bone_map = gltfanim.m_bone_map;
+				// The renderer's bone map holds skeleton bone indices. glTF tracks are already in skeleton bone order, so each track's bone index is its track index.
+				anim->m_bone_map.resize(gltfanim.m_bone_map.size());
+				std::iota(anim->m_bone_map.begin(), anim->m_bone_map.end(), uint16_t(0));
 				anim->m_rotation = gltfanim.m_rotation;
 				anim->m_position = gltfanim.m_position;
 				anim->m_scale = gltfanim.m_scale;
