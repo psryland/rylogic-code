@@ -163,13 +163,19 @@ def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: Mod
 		return []
 
 	chains = armature_obj.data.rylogic_rig.chains
+	bones = armature_obj.data.bones
 	wrists = {chain.bones[-1].name for chain in chains if chain.role == "ARM" and chain.bones}
 	digits = []
 	for chain in chains:
 		if chain.role != "DIGIT" or not chain.bones:
 			continue
 
-		parent = armature_obj.data.bones[chain.bones[0].name].parent
+		# Chains refer to bones by name, so a renamed or deleted bone leaves a stale reference that the artist must fix.
+		missing = next((ref.name for ref in chain.bones if ref.name not in bones), None)
+		if missing is not None:
+			raise ValueError(f"A digit chain refers to bone '{missing}', which is not in armature '{armature_obj.data.name}'")
+
+		parent = bones[chain.bones[0].name].parent
 		if parent and parent.name in wrists:
 			digits.extend(ref.name for ref in chain.bones)
 
@@ -177,21 +183,40 @@ def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: Mod
 		return []
 
 	# Evaluate through Blender so the bone's rotation mode and local location settings are honoured.
-	model = _SampleFrames(armature_obj, context, space, action, range(1, 2))[0]
+	samples, slot = _SampleFrames(armature_obj, context, space, action, range(1, 2))
+
+	# An action keyed for another rig's bones, or bound to another slot, keys none of these digits. Keep procedural curl for this rig.
+	# A keyed rest pose is still an authored fist, for example on a rig whose hands rest closed.
+	prefixes = tuple(f'pose.bones["{bpy.utils.escape_identifier(name)}"]' for name in digits)
+	if not any(fcurve.data_path.startswith(prefixes) for fcurve in _SlotFCurves(action, slot)):
+		return []
+
+	model = samples[0]
 	result = []
-	posed = False
 	for name in digits:
-		bone = armature_obj.data.bones[name]
+		bone = bones[name]
 		local = model[bone.parent.name].inverted() @ model[name]
 		rotation = local.to_quaternion()
 		result.append({"bone": name, "position": _List(local.to_translation()), "rotation": [rotation.x, rotation.y, rotation.z, rotation.w]})
 
-		# Detect whether the action moves this digit away from its rest pose.
-		rest = space.BoneRest(bone.parent).inverted() @ space.BoneRest(bone)
-		posed = posed or (local.to_translation() - rest.to_translation()).length > 1e-5 or 2.0 * math.acos(min(1.0, abs(rotation.dot(rest.to_quaternion())))) > 1e-3
+	return result
 
-	# An action keyed for another rig's bones, or bound to another slot, leaves every digit at rest. Keep procedural curl for this rig.
-	return result if posed else []
+
+def _SlotFCurves(action: bpy.types.Action, slot: Any):
+	"""Yield the F-curves that 'action' evaluates through 'slot', or its legacy F-curves when it has no layers."""
+	# Blender 4.4 and later store one channel bag per slot in each strip. An unbound slot evaluates nothing.
+	layers = getattr(action, "layers", None)
+	if layers:
+		if slot is None:
+			return
+
+		for layer in layers:
+			for strip in layer.strips:
+				channelbag = strip.channelbag(slot)
+				if channelbag is not None:
+					yield from channelbag.fcurves
+	elif hasattr(action, "fcurves"):
+		yield from action.fcurves
 
 
 def ActivityParams(activity: Any) -> dict[str, Any]:
@@ -318,42 +343,48 @@ def _SampleAction(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 		raise ValueError(f"Action '{action.name}' needs at least 4 frames in its frame range")
 
 	scene = context.scene
-	model = _SampleFrames(armature_obj, context, space, action, range(start, end + 1))
+	model, _ = _SampleFrames(armature_obj, context, space, action, range(start, end + 1))
 	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
 
 
-def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace, action: bpy.types.Action, frames: range) -> list[dict[str, Matrix]]:
-	"""Evaluate an action in isolation without changing the artist's current pose."""
+def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace, action: bpy.types.Action, frames: range) -> tuple[list[dict[str, Matrix]], Any]:
+	"""Evaluate an action in isolation without changing the artist's current pose. Returns the model-space bone poses at each frame, and the action slot
+	that Blender bound while sampling (None when the action has no slot for the armature, or uses legacy storage)."""
 	# Blender retains unkeyed channels when switching actions. A selected fist must not leak into walking cycles or tool grips.
 	scene = context.scene
 	animation_data = armature_obj.animation_data or armature_obj.animation_data_create()
 	saved_action, saved_frame = animation_data.action, scene.frame_current
 	saved_slot = getattr(animation_data, "action_slot", None)
 	saved_nla = animation_data.use_nla
+	saved_autokey = scene.tool_settings.use_keyframe_insert_auto
 	saved_pose = [(bone, bone.matrix_basis.copy()) for bone in armature_obj.pose.bones]
 	saved_subframe = scene.frame_subframe
 	try:
 		# Evaluate each frame, then read the posed bones. NLA strips would otherwise blend into the action or fill its unkeyed channels.
+		# Frame changes run Auto Key handlers, such as Live Pin's, which must not write keys into the sampled action.
+		scene.tool_settings.use_keyframe_insert_auto = False
 		animation_data.use_nla = False
 		animation_data.action = None
 		for bone, _ in saved_pose:
 			bone.matrix_basis = Matrix.Identity(4)
 		animation_data.action = action
+		slot = getattr(animation_data, "action_slot", None)
 		model: list[dict[str, Matrix]] = []
 		for frame in frames:
 			scene.frame_set(frame)
 			model.append({pose_bone.name: space.BonePose(pose_bone) for pose_bone in armature_obj.pose.bones})
-		return model
+		return model, slot
 	finally:
-		# Leave the authoring state as it was
+		# Leave the authoring state as it was. Assigning an action can auto-select a slot, so an unbound slot is restored explicitly.
 		animation_data.action = None
 		for bone, basis in saved_pose:
 			bone.matrix_basis = basis
 		animation_data.action = saved_action
-		if saved_slot is not None:
+		if hasattr(animation_data, "action_slot"):
 			animation_data.action_slot = saved_slot
 		animation_data.use_nla = saved_nla
 		scene.frame_set(saved_frame, subframe=saved_subframe)
+		scene.tool_settings.use_keyframe_insert_auto = saved_autokey
 
 
 def _MeasureCycle(armature: bpy.types.Armature, space: ModelSpace, root: str, limbs: list[_Limb], name: str, params: dict[str, float], swing_out: dict[str, float], samples: _Samples) -> tuple[dict[str, Any], Vector]:

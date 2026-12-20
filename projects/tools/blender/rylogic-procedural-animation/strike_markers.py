@@ -11,6 +11,8 @@ POSE_FIELDS = ("x", "y", "z", "rx", "ry", "rz")
 CONTROL_TAG = "_rylogic_strike_key"
 COLLECTION_TAG = "_rylogic_strike_keys"
 SAMPLE_COLLECTION_TAG = "_rylogic_strike_sample"
+# The armature's ID property naming the tool instance that the strike editor disabled, so only that change is undone
+_SUPPRESSED_TOOL = "_rylogic_suppressed_tool"
 _LAST_SELECTION = None
 
 
@@ -236,11 +238,18 @@ def SyncActivityControls(armature_obj):
 	rig = armature_obj.data.rylogic_rig
 	tool = rig.strike.tool_instance
 	active = strike_tool.ActiveStrike(armature_obj)
-	if tool is not None and tool.instance_type == "COLLECTION":
-		# Keep the linked instance for other strikes without displaying it beside bare fists.
-		disabled = active is None or strike_tool.BareHands(active)
-		if tool.hide_viewport != disabled:
-			tool.hide_viewport = disabled
+
+	# Keep the linked instance for other strikes without displaying it beside bare fists. Only a disabling made here is undone, so the artist's own
+	# disabling survives, and a replaced or released instance gets its visibility back.
+	suppress = tool is not None and tool.instance_type == "COLLECTION" and (active is None or strike_tool.BareHands(active))
+	suppressed = armature_obj.get(_SUPPRESSED_TOOL)
+	if suppressed is not None and (suppressed != tool or not suppress):
+		suppressed.hide_viewport = False
+		suppressed = None
+		del armature_obj[_SUPPRESSED_TOOL]
+	if suppress and suppressed is None and not tool.hide_viewport:
+		tool.hide_viewport = True
+		armature_obj[_SUPPRESSED_TOOL] = tool
 
 	# Only the edited sample exposes selectable controls.
 	for index, activity in enumerate(rig.activities):
