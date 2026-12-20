@@ -25,9 +25,9 @@ DEFAULT_DROP = 0.3
 # The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
 CONTACT_KEY_TOLERANCE = 1e-4
 
-# How far two-hand separation turns between keys in the same frame must stay from a half turn and from samples turning opposite ways. Matches
-# 'Strikes::TurnSenseMargin'.
-TURN_SENSE_MARGIN = 0.01
+# How far a two-hand sample's separation axes at consecutive keys in the same frame must stay from opposite directions; their dot product must exceed
+# -1 plus this margin (about 178.9 degrees). Matches 'Strikes::OppositeAxisMargin'.
+OPPOSITE_AXIS_MARGIN = 2e-4
 
 
 @dataclass
@@ -142,13 +142,13 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 
 def SampleAcross(keys: list[Key], body: Pose, strike: Pose, u: float) -> Vec:
 	"""Return the model-space separation axis of a two-hand strike at 'u' in [0,1) through the cycle. Matches 'Strikes::SamplePath'."""
-	# Each key's axis is its frame's rotation followed by the shortest turn from the frame's X axis to the key's axis; these turn evenly.
+	# Each key's axis is turned into model space by its frame, then the axis turns evenly along the great circle between the keys' axes
 	n = len(keys)
 	i, s = _Segment(keys, u)
-	def Separation(j: int) -> Quat:
+	def Separation(j: int) -> Vec:
 		key = keys[j % n]
-		return _Mul(_Frame(key.frame, body, strike)[1], _TurnFromX(key.across))
-	return Rotate(Slerp(Separation(i), Separation(i + 1), s), (1.0, 0.0, 0.0))
+		return Rotate(_Frame(key.frame, body, strike)[1], key.across)
+	return _TurnTowards(Separation(i), Separation(i + 1), s)
 
 
 def _Segment(keys: list[Key], u: float) -> tuple[int, float]:
@@ -193,34 +193,18 @@ def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	return errors
 
 
-def TurnSenseErrors(sample_keys: list[list[Key]]) -> list[str]:
-	"""Check that every sample of a two-hand strike turns its separation axis the same way between keys in the same frame, as 'Strikes' construction does.
-	'sample_keys' holds each sample's keys, all with the same times and frames. Returns a description of each problem."""
-	# A single sample is never blended, so its turn cannot change direction. Keys in different frames turn by the runtime rotation between the frames.
+def OppositeAxisErrors(keys: list[Key]) -> list[str]:
+	"""Check that a two-hand sample's separation axes at consecutive keys in the same frame are not nearly opposite, as 'Strikes' construction does.
+	Returns a description of each problem."""
+	# Opposite axes have no shorter turn between them. Keys in different frames turn by the runtime rotation between the frames, so they are not checked.
 	errors = []
-	if len(sample_keys) < 2:
-		return errors
-
-	n = len(sample_keys[0])
+	n = len(keys)
 	for i in range(n):
-		# Express each sample's turn relative to its start key, choosing the shortest of its two quaternion forms
 		j = (i + 1) % n
-		if sample_keys[0][i].frame != sample_keys[0][j].frame:
+		if keys[i].frame != keys[j].frame:
 			continue
-
-		turns = []
-		for s, keys in enumerate(sample_keys):
-			# A real part near zero is a turn of nearly half a circle, whose direction a small change can reverse
-			turn = _Mul(_Conjugate(_TurnFromX(keys[i].across)), _TurnFromX(keys[j].across))
-			if abs(turn[0]) <= TURN_SENSE_MARGIN:
-				errors.append(f"sample {s + 1} turns its separation axis by nearly half a circle between keys {i + 1} and {j + 1}")
-			turns.append(turn if turn[0] >= 0 else tuple(-c for c in turn))
-
-		# Samples turn the same way when their shortest turns lie in the same half of the rotation space
-		for a in range(len(turns)):
-			for b in range(a + 1, len(turns)):
-				if sum(p * q for p, q in zip(turns[a], turns[b])) <= TURN_SENSE_MARGIN:
-					errors.append(f"samples {a + 1} and {b + 1} turn their separation axes opposite ways between keys {i + 1} and {j + 1}")
+		if sum(p * q for p, q in zip(keys[i].across, keys[j].across)) <= OPPOSITE_AXIS_MARGIN - 1:
+			errors.append(f"has nearly opposite separation axes at keys {i + 1} and {j + 1}")
 
 	return errors
 
@@ -323,15 +307,22 @@ def _Conjugate(q: Quat) -> Quat:
 	return (q[0], -q[1], -q[2], -q[3])
 
 
-def _TurnFromX(b: Vec) -> Quat:
-	"""Return the shortest rotation turning the X axis to the unit vector 'b'. Exactly -X turns half way about Z. Matches 'Strikes::TurnFromX'."""
-	# The turn is about Cross(X, b), with real part 1 + x. Near -X the equal value (y^2 + z^2) / (1 - x) keeps its precision.
-	sin_sq = b[1] * b[1] + b[2] * b[2]
-	if sin_sq == 0 and b[0] < 0:
-		return (0.0, 0.0, 0.0, 1.0)
+def _TurnTowards(a: Vec, b: Vec, s: float) -> Vec:
+	"""Return the unit direction 's' of the way along the shorter great circle from the unit direction 'a' to the unit direction 'b', at an even rate.
+	Exactly opposite directions turn about a fixed perpendicular of 'a'. Matches 'Strikes::TurnTowards'."""
+	# Split 'b' into its parts along 'a' and perpendicular to it; these give the angle of the turn and the direction 'a' leaves in
+	cos_angle = sum(p * q for p, q in zip(a, b))
+	side = tuple(q - cos_angle * p for p, q in zip(a, b))
+	sin_angle = math.sqrt(sum(c * c for c in side))
+	if sin_angle != 0:
+		leave = _Scale(side, 1.0 / sin_angle)
+	else:
+		# The perpendicular 'Perpendicular' chooses in the native maths library: a crossed with Z when 'a' is mostly along X, otherwise with X
+		x_aligned = abs(a[0]) > abs(a[1]) and abs(a[0]) > abs(a[2])
+		leave = _Unit((a[1], -a[0], 0.0) if x_aligned else (0.0, a[2], -a[1]))
 
-	w = 1.0 + b[0] if b[0] >= 0 else sin_sq / (1.0 - b[0])
-	return _Normalise((w, 0.0, -b[2], b[1]))
+	angle = s * math.atan2(sin_angle, cos_angle)
+	return tuple(math.cos(angle) * p + math.sin(angle) * q for p, q in zip(a, leave))
 
 
 def _Unit(v: Vec) -> Vec:

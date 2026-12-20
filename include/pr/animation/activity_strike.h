@@ -260,9 +260,9 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
-		// How far blended two-hand separation turns between keys in the same frame must stay from a half turn (a margin of 0.01 is about 178.9 degrees)
-		// and from samples turning opposite ways around.
-		static constexpr float TurnSenseMargin = 0.01f;
+		// How far a sample's two-hand separation axes at consecutive keys in the same frame must stay from opposite directions. The dot product of
+		// the two axes must be greater than -1 plus this margin, so a margin of 2e-4 allows turns of up to about 178.9 degrees.
+		static constexpr float OppositeAxisMargin = 2e-4f;
 
 		// Construct from the blow's shape; contradictory sample rotations throw std::invalid_argument. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
@@ -846,41 +846,25 @@ namespace pr::animation
 				}
 			}
 
-			// The separation axis takes the shortest turn from one key to the next. If samples take that turn opposite ways around, a small change in the
-			// blend can switch the direction of the blended turn and nearly swap the fists, so every sample's turn must stay clear of a half turn and on
-			// the same side as every other sample's. Keys in different frames turn by the runtime rotation between the frames, which is not known here,
-			// so only same-frame segments are checked. A single sample is never blended, so its turn cannot change direction.
-			if (swing.hands == EStrikeHands::Both && swing.samples.size() > 1)
+			// The separation axis turns along the shorter great circle from one key's axis to the next. Opposite axes have no shorter way, and a small
+			// change near them reverses the turn, so a sample's consecutive axes must not be nearly opposite. Keys in different frames turn by the
+			// runtime rotation between the frames, which is not known here, so only same-frame segments are checked.
+			if (swing.hands == EStrikeHands::Both)
 			{
 				// Check each segment, including the one that wraps from the last key to the first
 				auto n = swing.keys.size();
-				auto turns = std::vector<v4>(swing.samples.size());
 				for (size_t i = 0; i != n; ++i)
 				{
-					// Express each sample's turn relative to its start key, choosing the shortest of its two quaternion forms
+					// Compare each sample's axes at the segment's ends
 					auto j = (i + 1) % n;
 					if (swing.keys[i].frame != swing.keys[j].frame)
 						continue;
 
 					for (size_t s = 0; s != swing.samples.size(); ++s)
 					{
-						// A real part near zero is a turn of nearly half a circle, whose direction a small change can reverse
 						auto const& poses = swing.samples[s].poses;
-						auto turn = ~TurnFromX(poses[i].across) * TurnFromX(poses[j].across);
-						if (std::abs(turn.w) <= TurnSenseMargin)
-							throw std::invalid_argument(std::format("Strike sample {} turns its separation axis by nearly half a circle between keys {} and {}", s + 1, i + 1, j + 1));
-
-						turns[s] = turn.w < 0 ? -turn.xyzw : turn.xyzw;
-					}
-
-					// Samples turn the same way when their shortest turns lie in the same half of the rotation space
-					for (size_t a = 0; a != turns.size(); ++a)
-					{
-						for (size_t b = a + 1; b != turns.size(); ++b)
-						{
-							if (Dot(turns[a], turns[b]) <= TurnSenseMargin)
-								throw std::invalid_argument(std::format("Strike samples {} and {} turn their separation axes opposite ways between keys {} and {}", a + 1, b + 1, i + 1, j + 1));
-						}
+						if (Dot(poses[i].across, poses[j].across) <= OppositeAxisMargin - 1)
+							throw std::invalid_argument(std::format("Strike sample {} has nearly opposite separation axes at keys {} and {}", s + 1, i + 1, j + 1));
 					}
 				}
 			}
@@ -1217,30 +1201,30 @@ namespace pr::animation
 			auto across = v4::Zero();
 			if (m_swing.hands == EStrikeHands::Both)
 			{
-				// Turn the separation axis with the reference frames, independently of wrist rotation. Each key's axis is its frame's
-				// rotation followed by the shortest turn from the frame's X axis to the key's authored axis, so an X-axis key follows its frame exactly.
+				// Turn the separation axis between the keys' model-space axes, independently of wrist rotation. Turning the directions themselves,
+				// rather than rotations that produce them, makes the axis depend continuously on the keys' axes.
 				auto separation = [&](int j)
 				{
-					// The key's separation axis as a rotation of model X
+					// The key's authored axis, turned into model space by its frame
 					auto const& frame = ReferenceFrame(keys[index(j)], body, strike);
-					return frame.rot * TurnFromX(source[index(j)].across);
+					return Rotate(frame.rot, source[index(j)].across);
 				};
-				across = Rotate(Normalise(Slerp(separation(i), separation(i + 1), s)), v4::XAxis());
+				across = TurnTowards(separation(i), separation(i + 1), s);
 			}
 			return {xform(pos.w1(), Normalise(rot)), across};
 		}
 
-		// The shortest rotation from the X axis to the unit direction 'axis'. Exactly -X has no shortest turn, so it turns half way about Z.
-		static quat TurnFromX(v4 axis)
+		// The unit direction 's' of the way along the shorter great circle from the unit direction 'a' to the unit direction 'b', turning at an even rate.
+		// Exactly opposite directions have no shorter way, so they turn about a fixed perpendicular of 'a'. Blender's 'strike_path._TurnTowards' matches.
+		static v4 TurnTowards(v4 a, v4 b, float s)
 		{
-			// The turn is about Cross(X, axis), with real part 1 + x before normalising. Near -X, '1 + x' loses precision, so the equal
-			// value (y^2 + z^2) / (1 - x) is used instead. Blender's 'strike_path._TurnFromX' uses the same rule.
-			auto sin_sq = axis.y * axis.y + axis.z * axis.z;
-			if (sin_sq == 0 && axis.x < 0)
-				return quat(0, 0, 1, 0);
-
-			auto w = axis.x >= 0 ? 1 + axis.x : sin_sq / (1 - axis.x);
-			return Normalise(quat(0, -axis.z, axis.y, w));
+			// Split 'b' into its parts along 'a' and perpendicular to it; these give the angle of the turn and the direction 'a' leaves in
+			auto cos_angle = Dot(a, b);
+			auto side = b - cos_angle * a;
+			auto sin_angle = Length(side);
+			auto leave = sin_angle != 0 ? side / sin_angle : Normalise(Perpendicular(a));
+			auto angle = s * std::atan2(sin_angle, cos_angle);
+			return std::cos(angle) * a + std::sin(angle) * leave;
 		}
 
 		// The authored torso drives at the top of the wind-up and at contact.

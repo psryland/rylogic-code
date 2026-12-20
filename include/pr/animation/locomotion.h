@@ -4950,17 +4950,12 @@ namespace pr::animation::tests
 			auto start = frames_at(0.0f);
 			PR_EXPECT(FEqlAbsolute(start.across, Rotate(start.strike.rot, v4::XAxis()), 1e-5f));
 
-			// An axis just off -X keeps its sideways part rather than snapping to the opposite of the frame's X axis.
+			// Consecutive axes in the same frame that are nearly opposite have no clear shorter turn between them, so they cannot be loaded.
 			{
 				auto near_opposite = swing;
 				auto off = DegreesToRadians(0.18f);
 				near_opposite.samples.front().poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
-				auto turned = Strikes{ near_opposite };
-				auto out = guide;
-				auto curl = std::vector<float>(rig.chains.size());
-				auto wrap = std::vector<float>(rig.chains.size());
-				auto turned_key = turned.EvaluateFrames(0.6f, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
-				PR_EXPECT(FEqlAbsolute(turned_key.across, Rotate(turned_key.strike.rot, near_opposite.samples.front().poses[1].across), 1e-5f));
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
 			}
 
 			// Opposing axes at one key cannot be blended between samples.
@@ -4969,17 +4964,26 @@ namespace pr::animation::tests
 			swing.samples[1].poses[1].across = -tilted;
 			PR_THROWS(Strikes{ swing }, std::invalid_argument);
 
-			// Samples whose axes lie either side of -X turn opposite ways from +X, so a blend between them could swap the fists mid-segment.
+			// Samples whose axes lie either side of -X after a shared +Z key give a separation axis that changes smoothly as the target moves
+			// across the even blend, rather than switching which way it turns.
 			{
-				auto off = DegreesToRadians(5.0f);
-				swing.samples[0].poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
-				swing.samples[1].poses[1].across = v4(-std::cos(off), 0, -std::sin(off), 0);
-				PR_THROWS(Strikes{ swing }, std::invalid_argument);
-
-				// The same axes turned the same way load
-				swing.samples[1].poses[1].across = v4(-std::cos(2 * off), 0, std::sin(2 * off), 0);
-				auto same_way = Strikes{ swing };
-				PR_EXPECT(same_way.swing().samples.size() == 2);
+				swing.samples[0].poses[0].across = v4::ZAxis();
+				swing.samples[1].poses[0].across = v4::ZAxis();
+				swing.samples[0].poses[1].across = Normalise(v4(-1, 0.02f, 0.1f, 0));
+				swing.samples[1].poses[1].across = Normalise(v4(-1, 0.02f, -0.1f, 0));
+				auto blended = Strikes{ swing };
+				auto across_at = [&](float z)
+				{
+					// Evaluate halfway through the first segment with the target at height 'z' between the samples
+					auto moved_targets = ActivityTargets{};
+					moved_targets.strike = Strike{ .point = v4(0, -0.5f, z, 1), .normal = v4::YAxis() };
+					auto moved = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = -1, .world_to_model = xform::Identity(), .targets = moved_targets };
+					auto out = guide;
+					auto curl = std::vector<float>(rig.chains.size());
+					auto wrap = std::vector<float>(rig.chains.size());
+					return blended.EvaluateFrames(0.3f, moved, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap }).across;
+				};
+				PR_EXPECT(Length(across_at(1.01f) - across_at(0.99f)) < 0.05f);
 			}
 		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
