@@ -244,7 +244,6 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 			"windup": ("Wind-up Ends", "Cycle fraction where backward lean, crouch and counter-swing reach their wind-up pose", "FACTOR"),
 			"contact": ("Contact Phase", "Cycle fraction of impact; keep a Strike-frame key at exactly this phase", "FACTOR"),
 			"follow": ("Follow-through Ends", "Cycle fraction where the torso reaches its follow-through pose and begins returning to ready", "FACTOR"),
-			"spacing": ("Hand Spacing", "Distance between fists for a two-handed strike, as a fraction of arm reach", "FACTOR"),
 			"lean": ("Forward/Backward Lean - Contact", "Chest angle at impact: positive leans forward, negative leans backward", "ANGLE"),
 			"windup_lean": ("Forward/Backward Lean - Windup", "Chest angle at the end of wind-up: positive leans forward, negative leans backward", "ANGLE"),
 			"follow_lean": ("Forward/Backward Lean - Follow-through", "Chest angle at the end of follow-through: positive leans forward, negative leans backward", "ANGLE"),
@@ -262,7 +261,11 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 			"counter_swing": ("Free hand Counter Swing", "Balance-hand travel as a fraction of arm reach; forward at wind-up and backward at impact", "FACTOR"),
 		}
 		for f in fields:
-			if f.name in labels:
+			if f.name in ("windup_spacing", "spacing", "follow_spacing"):
+				# Three arm lengths covers a wide spread; a typed goal may extend beyond the slider.
+				phase = {"windup_spacing": "Wind-up", "spacing": "Contact", "follow_spacing": "Follow-through"}[f.name]
+				annotations[f.name] = FloatProperty(**{**f.options, "name": f"Hand Spacing - {phase}", "description": "Full gap between fist goals in arm lengths. 1 separates each fist from the midpoint by half an arm", "soft_max": 3.0})
+			elif f.name in labels:
 				name, description, subtype = labels[f.name]
 				annotations[f.name] = FloatProperty(**{**f.options, "name": name, "description": description, "subtype": subtype})
 	if class_name == "RYLOGIC_PG_ActivityParams_strike_samples_poses":
@@ -270,6 +273,7 @@ def _ParamGroups(class_name: str, fields: list[activity_types.EditorField]) -> l
 		annotations["control_version"] = IntProperty(default=0, options={"HIDDEN"})
 		annotations["control_to_head"] = FloatVectorProperty(size=16, default=tuple(float(row == column) for row in range(4) for column in range(4)), options={"HIDDEN"})
 	if class_name == "RYLOGIC_PG_ActivityParams_strike":
+		annotations["bare_hands"] = BoolProperty(name="Bare Hands", description="Preview this strike without the rig's linked tool")
 		annotations["blend_version"] = IntProperty(default=0, options={"HIDDEN"})
 		annotations["body_motion_version"] = IntProperty(default=0, options={"HIDDEN"})
 		annotations["active_samples"] = IntProperty(name="Active Sample", default=0, update=_OnActiveStrikeSampleChanged)

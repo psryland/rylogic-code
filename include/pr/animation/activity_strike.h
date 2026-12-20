@@ -47,7 +47,9 @@
 //    "samples": [{         // >= 1 distinct model-space contact points. Key layout and timing are shared across the whole blend space.
 //    "x": 0, "y": -0.5, "z": 1.2,
 //    "poses": [{ "x": 0.05, "y": -0.25, "z": 0.02, "rx": 0.5, "ry": 0, "rz": 0 }, ...], // one local head transform per shared key
-//    "spacing": 0.3,        // the distance between the fists of a two-hand strike, as a fraction of the arm's reach
+//    "spacing": 0.3,        // contact gap between fists in units of mean arm reach
+//    "windup_spacing": 0.3, // ready and wind-up gap
+//    "follow_spacing": 0.3, // gap at the end of follow-through
 //    "lean": 0.25,          // signed torso lean at contact: positive forward, negative backward
 //    "windup_lean": -0.15,  // signed torso lean at the top of the wind-up: positive forward, negative backward
 //    "follow_lean": 0.25,   // signed torso lean at the end of follow-through, before recovery to ready
@@ -168,6 +170,8 @@ namespace pr::animation
 	struct StrikeMotion
 	{
 		float spacing = 0.3f;
+		float windup_spacing = 0.3f;
+		float follow_spacing = 0.3f;
 		float lean = 0.25f;
 		float windup_lean = -0.15f;
 		float follow_lean = 0.25f;
@@ -194,7 +198,9 @@ namespace pr::animation
 		float StrikeMotion::* member;
 	};
 	inline constexpr std::array StrikeMotionFields{
-		StrikeMotionField{"spacing", 0, 1, &StrikeMotion::spacing},
+		StrikeMotionField{"spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::spacing},
+		StrikeMotionField{"windup_spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::windup_spacing},
+		StrikeMotionField{"follow_spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::follow_spacing},
 		StrikeMotionField{"lean", -1, 1, &StrikeMotion::lean},
 		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
 		StrikeMotionField{"follow_lean", -1, 1, &StrikeMotion::follow_lean},
@@ -627,6 +633,7 @@ namespace pr::animation
 		{
 			xform body;
 			xform strike;
+			xform path; // Before fist separation, with the authored left rotation for two hands.
 		};
 
 		// Evaluate the strike and return its key frames, so an authoring tool can capture poses in the same spaces as playback.
@@ -659,11 +666,26 @@ namespace pr::animation
 			auto carry = input.spine >= 0 ? chest * Invert(input.guide[input.spine].frame) : xform::Identity();
 			auto body = BodyFrame(input, plan, chest, carry.rot);
 
-			// Each striking hand reaches for its tool head's pose on the path
+			// A posture with no participating striking limb has torso drives but no hand trajectory.
+			auto [path, across] = plan.hands.empty() ? std::pair{xform::Identity(), v4::Zero()} : SamplePath(body, plan.strike, plan.poses, u);
+
+			// Keep the wind-up gap at rest, so the fists do not converge during recovery.
+			auto const& motion = plan.motion;
+			auto spacing = (1 - phase.contact_weight) * motion.windup_spacing + (phase.contact_weight - phase.follow_weight) * motion.spacing + phase.follow_weight * motion.follow_spacing;
 			for (auto const& hand : plan.hands)
 			{
+				// Separate the goals after interpolation so changing key frames cannot shrink the gap.
+				auto head = path;
+				if (m_swing.hands == EStrikeHands::Both)
+				{
+					// The left hold frame has +Y along the fingers, the right has -Y. Reflect the palm (+X) and thumb (+Z)
+					// across the midpoint plane and reverse local Y to keep a proper rotation. The two reflections equal two half turns.
+					head.pos += across * (hand.side * 0.5f * spacing * plan.reach);
+					if (hand.side < 0)
+						head.rot = quat(across.x, across.y, across.z, 0) * path.rot * quat(0, 1, 0, 0);
+				}
+
 				// The wrist is placed so that the held tool's head (or the fist) has the path's pose
-				auto head = SamplePath(hand, body, plan.strike, plan.reach, plan.motion.spacing, plan.poses, u);
 				auto& target = output.targets[hand.limb->chain];
 				target.frame = head * Invert(ToolHead(*hand.limb, hand.tool));
 				target.frame.rot = Normalise(target.frame.rot);
@@ -671,9 +693,11 @@ namespace pr::animation
 				// The elbow points down and out to the hand's side, turning with the chest
 				target.pole = Normalise(Rotate(carry.rot, v4(hand.side * 0.5f, 0, -1, 0)));
 
-				// A hand holding a tool with a handle radius closes onto its handle. A bare hand, or a tool without a radius, makes a fist.
+				// Only bare hands use the authored pose. Tool grips depend on the handle radius.
 				if (hand.tool && hand.tool->wrap > 0)
 					output.wrap[hand.limb->chain] = hand.tool->wrap;
+				else if (!hand.tool && !output.fist.empty())
+					output.fist[hand.limb->chain] = 1.0f;
 				else
 					output.curl[hand.limb->chain] = GripCurl;
 			}
@@ -690,12 +714,11 @@ namespace pr::animation
 				target.frame.pos += back * travel;
 				target.pole = Rotate(free_carry.rot, target.pole);
 			}
-			return KeyFrames{ .body = body, .strike = plan.strike };
+			return KeyFrames{ .body = body, .strike = plan.strike, .path = path };
 		}
 
-		// The model-space pose of the tool head of the hand on 'side' for 'key', given the body and strike frames, and the arm's reach (which sets
-		// the spacing of two fists). Keys of a right-hand strike are mirrored.
-		xform KeyPose(StrikeKey const& key, StrikePose const& pose, ESide side, xform const& body, xform const& strike, float reach, float spacing) const
+		// The model-space tool head or shared fist midpoint. Right-only strikes mirror the authored key.
+		xform KeyPose(StrikeKey const& key, StrikePose const& pose, xform const& body, xform const& strike) const
 		{
 			// Mirror the key for a right-hand strike: negate X, and the rotation's components about the other axes
 			auto pos = pose.pos;
@@ -707,21 +730,23 @@ namespace pr::animation
 				rot.z = -rot.z;
 			}
 
-			// Spread two fists across the frame
-			if (m_swing.hands == EStrikeHands::Both)
-				pos.x += SideSign(side) * 0.5f * spacing * reach;
-
 			// Measure the pose in its frame
-			auto local = xform(pos, RotationVector(rot));
-			switch (key.frame)
-			{
-				case EStrikeFrame::Body: { return body * local; }
-				case EStrikeFrame::Strike: { return strike * local; }
-				default: throw std::runtime_error("Unknown strike frame");
-			}
+			return ReferenceFrame(key, body, strike) * xform(pos, RotationVector(rot));
 		}
 
 	private:
+
+		// The source frame defines both the key's axes and the direction separating two fists.
+		static xform const& ReferenceFrame(StrikeKey const& key, xform const& body, xform const& strike)
+		{
+			// Frame selection belongs to the shared key layout.
+			switch (key.frame)
+			{
+				case EStrikeFrame::Body: { return body; }
+				case EStrikeFrame::Strike: { return strike; }
+				default: throw std::runtime_error("Unknown strike frame");
+			}
+		}
 
 		// The torso's blend at one moment of the cycle
 		struct Phase
@@ -735,7 +760,6 @@ namespace pr::animation
 		struct HandPlan
 		{
 			ActivityLimb const* limb;   // The striking arm
-			ESide side_id;              // The arm's side
 			float side;                 // The arm's side sign (see 'SideSign')
 			std::optional<Tool> tool;   // The tool that the hand holds, if any
 		};
@@ -1032,9 +1056,9 @@ namespace pr::animation
 			return xform(origin, carry);
 		}
 
-		// The tool head's pose for 'hand' at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
+		// The shared pose and separation axis at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
 		// them on a looping curve. Smooth keys share a neighbour-derived tangent; corners use separate segment directions. Rotation turns at an even rate.
-		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float spacing, std::span<StrikePose const> source, float u) const
+		std::pair<xform, v4> SamplePath(xform const& body, xform const& strike, std::span<StrikePose const> source, float u) const
 		{
 			// The key poses in model space
 			auto const& keys = m_swing.keys;
@@ -1042,7 +1066,7 @@ namespace pr::animation
 			std::vector<xform> poses;
 			poses.reserve(n);
 			for (int i = 0; i != n; ++i)
-				poses.push_back(KeyPose(keys[i], source[i], hand.side_id, body, strike, reach, spacing));
+				poses.push_back(KeyPose(keys[i], source[i], body, strike));
 
 			// Unroll the loop so that key 'j' of any cycle has a time and pose. Cycles before and after this one are a whole cycle earlier or later.
 			auto index = [n](int j)
@@ -1105,7 +1129,15 @@ namespace pr::animation
 
 			// Turn evenly between the segment's ends
 			auto rot = Slerp(poses[index(i)].rot, poses[index(i + 1)].rot, s);
-			return xform(pos.w1(), Normalise(rot));
+			auto across = v4::Zero();
+			if (m_swing.hands == EStrikeHands::Both)
+			{
+				// Turn the separation axis with the reference frames, independently of wrist rotation.
+				auto const& a = ReferenceFrame(keys[index(i)], body, strike);
+				auto const& b = ReferenceFrame(keys[index(i + 1)], body, strike);
+				across = Rotate(Normalise(Slerp(a.rot, b.rot, s)), v4::XAxis());
+			}
+			return {xform(pos.w1(), Normalise(rot)), across};
 		}
 
 		// The authored torso drives at the top of the wind-up and at contact.
@@ -1209,7 +1241,6 @@ namespace pr::animation
 			{
 				plan.hands.push_back(HandPlan{
 					.limb = arm.limb,
-					.side_id = arm.side,
 					.side = SideSign(arm.side),
 					.tool = tool,
 				});

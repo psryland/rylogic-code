@@ -18,6 +18,7 @@ Append --playback-only to check reused stationary poses against fresh workers ac
 Append --undo-granularity-only to check separate completed key transforms and body-motion edits while paused or looping.
 Append --corners-only to compare Smooth/Corner native head goals with the Blender path across the production rig's full loop.
 Append --tool-switch-only to change linked tools at the current phase without stopping paused or looping native preview.
+Append --bare-hands-only to check Tear and switching a one-hand strike between fist and tool.
 """
 
 import argparse
@@ -1463,8 +1464,8 @@ def CheckActualPath(addon, preview, strike_tool, rig_obj, executable):
 	independent = json.loads(session.signature)
 	independent.update(times=[i / strike_tool.PATH_SAMPLES for i in range(strike_tool.PATH_SAMPLES)], goal_times=[], diagnostics_only=True)
 	samples = client.Request(independent)["samples"]
-	assert max((point - Vector(sample["hands"][0]["head"]["position"])).length for point, sample in zip(session.actual_path, samples)) < 1e-6
-	assert any((point - Vector(sample["hands"][0]["goal"]["position"])).length > 0.001 for point, sample in zip(session.actual_path, samples))
+	assert max((point - Vector(sample["hands"][0]["head"]["position"])).length for (point,), sample in zip(session.actual_path, samples)) < 1e-6
+	assert any((point - Vector(sample["hands"][0]["goal"]["position"])).length > 0.001 for (point,), sample in zip(session.actual_path, samples))
 	lines = {}
 	strike_tool.DrawLines(rig_obj, lambda colour, width, points: lines.update({colour: points}))
 	assert len(lines["ACTUAL_PATH"]) == 2 * strike_tool.PATH_SAMPLES and "PATH" in lines
@@ -1473,21 +1474,22 @@ def CheckActualPath(addon, preview, strike_tool, rig_obj, executable):
 	preview.Update()
 	assert session.actual_path is cached, "Time scrubbing invalidated an authored-input cache"
 
-	# Marker, parameter and target changes must immediately hide the obsolete achieved trajectory.
+	# Inspect invalidation before the timer can start another batch on a slow solve.
 	params.samples[params.active_samples].poses[0].control.location.x += 0.01
-	preview.Update()
+	session.Update()
 	assert not session.actual_path
 	session.path_changed_at -= 1
 	session.RefreshActualPath()
 	assert session.actual_path
 	addon.strike_blend.Selected(params).lean += 0.01
-	preview.Update()
+	session.Update()
 	assert not session.actual_path
 	session.path_changed_at -= 1
 	session.RefreshActualPath()
 	surface = addon.strike_surface.Settings(rig_obj)
 	surface.target.location.x += 0.01
-	preview.Update()
+	bpy.context.view_layer.update()
+	session.Update()
 	assert not session.actual_path
 	return {"success": True, "actual_path_samples": len(samples), "modal_deferral": True, "incremental_refresh": True, "partial_path_hidden": True, "scrub_cache_reused": True, "key_parameter_target_invalidation": True}
 
@@ -1744,6 +1746,99 @@ def CheckBlend(addon, preview, strike_tool, rig_obj, executable):
 	return {"success": True, "extrema": len(sites), "independent_pose_endpoints": True, "interior_linear_precision": True, "outside_keeps_actual_contact": True, "sample_edit_isolation": True, "automatic_sample_restore": True, "reverse_sampling": True, "per_sample_native_insertion": True, "shared_key_removal": True}
 
 
+def CheckBareHands(preview, strike_tool, rig_obj, executable):
+	"""Exercise the real two-fist activity with a different strike's tool still linked."""
+	# Capture the artist's keyed channels, then start with open hands to rule out stale pose data.
+	animation = rig_obj.animation_data or rig_obj.animation_data_create()
+	animation.action = bpy.data.actions["Fist"]
+	bpy.context.scene.frame_set(1)
+	fist = {bone.name: bone.matrix_basis.copy() for bone in rig_obj.pose.bones if bone.name.startswith(("thumb.", "f_index.", "f_middle.", "f_ring."))}
+	assert len(fist) == 24 and any(frame.translation.length > 0.001 for frame in fist.values())
+	animation.action = None
+	for name in fist:
+		rig_obj.pose.bones[name].matrix_basis = Matrix.Identity(4)
+
+	# A bare-handed activity must not depend on any grip metadata.
+	rig = rig_obj.data.rylogic_rig
+	chop = rig.active_activity
+	tool = rig.strike.tool_instance
+	frames = rig.strike.tool_frames
+	rig.strike.tool_frames = None
+	try:
+		# Use separate fist goals so taking either hand as the shared key fails.
+		rig.active_activity = next(i for i, item in enumerate(rig.activities) if item.name == "tear")
+		params = strike_tool.ActiveStrike(rig_obj)
+		params.blend_mode = "EDIT"
+		sample = params.samples[params.active_samples]
+		sample.windup_spacing, sample.spacing, sample.follow_spacing = 1.5, 0.4, 2.25
+		rig.strike.time = 0.321
+		preview.Start(bpy.context, rig_obj, executable)
+		session = preview.SESSION
+		assert "tool" not in session.Request()[0] and tool.hide_viewport
+		# The solved wrist may miss a goal, but every digit must still match its parent-local key.
+		for name, frame in fist.items():
+			actual = rig_obj.pose.bones[name].matrix_basis
+			assert (actual.translation - frame.translation).length < 1e-5, name
+			assert abs(actual.to_quaternion().dot(frame.to_quaternion())) > 0.99999, name
+		left, right = [Vector(hand["goal"]["position"]) for hand in session.sample["hands"]]
+		assert (left - right).length > 0.01
+
+		# Measure goals rather than solved wrists: the widest poses intentionally exceed the rig's reach.
+		request, _ = session.Request()
+		request.update(times=[0, params.windup, params.contact, params.follow, 0.99999], goal_times=[], diagnostics_only=True)
+		poses = session.client.Request(request)["samples"]
+		gaps = []
+		for pose in poses:
+			# Palm and thumb directions reflect across the midplane; opposite local finger axes preserve the hands' handedness.
+			a, b = [preview.Frame(hand["goal"]) for hand in pose["hands"]]
+			gap = a.translation - b.translation
+			gaps.append(gap.length)
+			normal = gap.normalized()
+			for axis, sign in enumerate((1, -1, 1)):
+				direction = a.to_3x3().col[axis]
+				reflected = direction - 2 * direction.dot(normal) * normal
+				assert (reflected - sign * b.to_3x3().col[axis]).length < 1e-4
+		reach = gaps[2] / sample.spacing
+		for gap, factor in zip(gaps, (1.5, 1.5, 0.4, 2.25, 1.5), strict=True):
+			assert abs(gap - factor * reach) < 1e-5, gaps
+
+		# Both complete trajectories and both residuals must be visible.
+		session.path_changed_at -= 1
+		for _ in range((strike_tool.PATH_SAMPLES + 7) // 8):
+			session.RefreshActualPath()
+		lines = {}
+		strike_tool.DrawLines(rig_obj, lambda colour, width, points: lines.setdefault(colour, []).append(points))
+		for colour in ("PATH", "ACTUAL_PATH", "RESIDUAL"):
+			assert len(lines[colour]) == 2 and lines[colour][0] != lines[colour][1]
+
+		# Spacing is applied once, even after inserting a shared key.
+		count = len(params.keys)
+		strike_tool.AddKey(bpy.context, rig_obj)
+		assert len(params.keys) == count + 1
+		for hand, expected in zip(session.sample["hands"], (left, right), strict=True):
+			assert (Vector(hand["goal"]["position"]) - expected).length < 3e-5
+	finally:
+		# Restore the tool-bearing activity before checking its independent mode.
+		preview.Stop()
+		rig.active_activity = chop
+		rig.strike.tool_frames = frames
+		bpy.context.view_layer.objects.active = rig_obj
+
+	# The same linked instance must work again without relinking or restarting playback.
+	params = strike_tool.ActiveStrike(rig_obj)
+	preview.Start(bpy.context, rig_obj, executable)
+	for bare in (False, True, False):
+		params.bare_hands = bare
+		preview.SESSION.Update()
+		assert ("tool" not in preview.SESSION.Request()[0]) == bare
+		assert tool.hide_viewport == bare and rig.strike.tool_instance == tool
+		# The wrapped tool must not inherit the bare fist's knuckle shift.
+		name = "f_index.01.R"
+		offset = rig_obj.pose.bones[name].matrix_basis.translation
+		assert (offset - (fist[name].translation if bare else Vector())).length < 1e-5, (bare, offset)
+	return {"success": True, "tear_paths": 2, "shared_key": True, "linked_tool_reused": True, "mirrored_goals": True, "gaps_metres": gaps}
+
+
 def Main(args):
 	"""Prove native preview behavior with the supplied Mind and pickaxe source assets."""
 	# Test an explicit package when supplied; otherwise use this checkout rather than a potentially stale installed copy.
@@ -1778,6 +1873,8 @@ def Main(args):
 	slot = rig_obj.animation_data.action_slot if rig_obj.animation_data else None
 	target = addon.strike_surface.Settings(rig_obj).target.matrix_world.copy()
 	try:
+		if args.bare_hands_only:
+			return CheckBareHands(preview, strike_tool, rig_obj, args.p3d)
 		if args.tool_switch_only:
 			return CheckToolSwitch(addon, preview, rig_obj, args.p3d)
 		if args.undo_granularity_only:
@@ -1959,14 +2056,12 @@ def Main(args):
 			assert rig_obj.animation_data.action.name == action_name
 			params.hands = "both"
 			try:
-				# Native tool-path authoring is restricted to one striking hand.
+				# Changing hands must not pass a linked tool to the two-fist solver.
 				preview.Start(bpy.context, rig_obj, args.p3d)
-				raise AssertionError("Native head authoring accepted two striking hands")
-			except ValueError as error:
-				# The unsupported editor input is explicit and leaves no temporary state.
-				assert "one-handed" in str(error)
+				assert len(preview.SESSION.sample["hands"]) == 2 and "tool" not in preview.SESSION.Request()[0]
 			finally:
 				# Restore this example's right-handed overhead activity.
+				preview.Stop()
 				params.hands = "right"
 			assert preview.SESSION is None and preview.RESTORE_KEY not in rig_obj
 
@@ -2023,6 +2118,7 @@ if __name__ == "__main__":
 	parser.add_argument("--undo-granularity-only", action="store_true")
 	parser.add_argument("--corners-only", action="store_true")
 	parser.add_argument("--tool-switch-only", action="store_true")
+	parser.add_argument("--bare-hands-only", action="store_true")
 	arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 	try:
 		# Atomically publish success only after every assertion and cleanup has completed.

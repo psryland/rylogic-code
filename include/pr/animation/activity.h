@@ -103,6 +103,7 @@ namespace pr::animation
 		std::span<Target> targets;  // One target per chain. On entry, the goals from the gait. The activity overwrites the goals of its own chains only.
 		std::span<float> curl;      // One angle (radians) per chain, zero on entry. For an arm, how far each of its digits' bones curls towards the palm.
 		std::span<float> wrap;      // One radius (metres) per chain, zero on entry. For an arm with a hold frame, the radius of a bar lying against the palm at the hold frame, along its +Z, that the digits close around. A non-zero wrap takes precedence over 'curl'.
+		std::span<float> fist = {}; // Authored closed-hand weight per chain, zero on entry. Empty if no fist pose is available.
 	};
 
 	// The interface that each activity type implements. See the top of this file.

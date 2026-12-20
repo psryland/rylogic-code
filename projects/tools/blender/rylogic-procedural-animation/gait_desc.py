@@ -27,7 +27,7 @@ from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 
 # The number of harmonics in each bone motion
 HARMONICS = 2
@@ -152,7 +152,39 @@ def BuildGaitDesc(armature_obj: bpy.types.Object, context: bpy.types.Context) ->
 		"params": ActivityParams(activity),
 	} for activity in rig.activities]
 
-	return {"schema_version": SCHEMA_VERSION, "families": out, "activities": activities}
+	return {"schema_version": SCHEMA_VERSION, "families": out, "activities": activities, "fist": _Fist(armature_obj, context, space)}
+
+
+def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace) -> list[dict[str, Any]]:
+	"""Read frame 1 of the optional Fist action in each hand digit's parent space."""
+	# Only digit chains directly attached to arm ends belong to this pose. Feet and wrists stay under solver control.
+	action = bpy.data.actions.get("Fist")
+	if action is None:
+		return []
+
+	chains = armature_obj.data.rylogic_rig.chains
+	wrists = {chain.bones[-1].name for chain in chains if chain.role == "ARM" and chain.bones}
+	digits = []
+	for chain in chains:
+		if chain.role != "DIGIT" or not chain.bones:
+			continue
+
+		parent = armature_obj.data.bones[chain.bones[0].name].parent
+		if parent and parent.name in wrists:
+			digits.extend(ref.name for ref in chain.bones)
+
+	if not digits:
+		return []
+
+	# Evaluate through Blender so the bone's rotation mode and local location settings are honoured.
+	model = _SampleFrames(armature_obj, context, space, action, range(1, 2))[0]
+	result = []
+	for name in digits:
+		parent = armature_obj.data.bones[name].parent
+		local = model[parent.name].inverted() @ model[name]
+		rotation = local.to_quaternion()
+		result.append({"bone": name, "position": _List(local.to_translation()), "rotation": [rotation.x, rotation.y, rotation.z, rotation.w]})
+	return result
 
 
 def ActivityParams(activity: Any) -> dict[str, Any]:
@@ -279,21 +311,39 @@ def _SampleAction(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 		raise ValueError(f"Action '{action.name}' needs at least 4 frames in its frame range")
 
 	scene = context.scene
+	model = _SampleFrames(armature_obj, context, space, action, range(start, end + 1))
+	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
+
+
+def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace, action: bpy.types.Action, frames: range) -> list[dict[str, Matrix]]:
+	"""Evaluate an action in isolation without changing the artist's current pose."""
+	# Blender retains unkeyed channels when switching actions. A selected fist must not leak into walking cycles or tool grips.
+	scene = context.scene
 	animation_data = armature_obj.animation_data or armature_obj.animation_data_create()
 	saved_action, saved_frame = animation_data.action, scene.frame_current
+	saved_slot = getattr(animation_data, "action_slot", None)
+	saved_pose = [(bone, bone.matrix_basis.copy()) for bone in armature_obj.pose.bones]
+	saved_subframe = scene.frame_subframe
 	try:
 		# Evaluate each frame, then read the posed bones
+		animation_data.action = None
+		for bone, _ in saved_pose:
+			bone.matrix_basis = Matrix.Identity(4)
 		animation_data.action = action
 		model: list[dict[str, Matrix]] = []
-		for frame in range(start, end + 1):
+		for frame in frames:
 			scene.frame_set(frame)
 			model.append({pose_bone.name: space.BonePose(pose_bone) for pose_bone in armature_obj.pose.bones})
+		return model
 	finally:
 		# Leave the authoring state as it was
+		animation_data.action = None
+		for bone, basis in saved_pose:
+			bone.matrix_basis = basis
 		animation_data.action = saved_action
-		scene.frame_set(saved_frame)
-
-	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
+		if saved_slot is not None:
+			animation_data.action_slot = saved_slot
+		scene.frame_set(saved_frame, subframe=saved_subframe)
 
 
 def _MeasureCycle(armature: bpy.types.Armature, space: ModelSpace, root: str, limbs: list[_Limb], name: str, params: dict[str, float], swing_out: dict[str, float], samples: _Samples) -> tuple[dict[str, Any], Vector]:

@@ -37,6 +37,7 @@ def Ensure(activity):
 		# Convert the retired flat stance before moving the complete body controls into their first sample.
 		_MigrateFootOffsets(params)
 		params["follow_lean"] = params.get("lean", 0.25)
+		params["windup_spacing"] = params["follow_spacing"] = params.get("spacing", 0.3)
 		params["windup_twist"] = params["follow_twist"] = params.get("twist", 0.4)
 		params["follow_side_bend"] = params.get("side_bend", 0.0)
 		params["follow_crouch"] = params.get("crouch", 0.08)
@@ -60,6 +61,10 @@ def Ensure(activity):
 	for sample in params.samples:
 		_MigrateFootOffsets(sample)
 		# Seed each missing phase from this sample's contact value without overwriting later edits, including zero.
+		if "windup_spacing" not in sample:
+			sample.windup_spacing = sample.spacing
+		if "follow_spacing" not in sample:
+			sample.follow_spacing = sample.spacing
 		if "windup_twist" not in sample:
 			sample.windup_twist = sample.twist
 		if "follow_twist" not in sample:

@@ -16,7 +16,8 @@
 // A '.gait' file is a JSON gait description:
 //
 //  {
-//    "schema_version": 20,
+//    "schema_version": 22,
+//    "fist": [],                           // Parent-local hand digit frames (bone, position, rotation), or empty for procedural curl.
 //    "families": [{
 //      "name": "quadruped",
 //      "travel": [x, y, z],                // the model-space direction that the body moves in this family's cycles (unit, z = 0). Forward is [0, -1, 0].
@@ -121,7 +122,7 @@
 namespace pr::animation
 {
 	// The '.gait' schema version that this code reads and writes
-	inline constexpr int GaitSchemaVersion = 20;
+	inline constexpr int GaitSchemaVersion = 22;
 
 	// The number of harmonics in each bone motion
 	inline constexpr int GaitHarmonics = 2;
@@ -233,11 +234,19 @@ namespace pr::animation
 		std::shared_ptr<IActivity const> activity;  // The activity's type and parameters. Never null.
 	};
 
+	// A digit's absolute parent-local frame in the closed hand, including any shift of the knuckle.
+	struct FistBone
+	{
+		std::string bone;
+		xform local;
+	};
+
 	// How a character moves. See the top of this file.
 	struct GaitDesc
 	{
 		std::vector<GaitFamily> families;
 		std::vector<GaitActivity> activities;
+		std::vector<FistBone> fist;
 	};
 
 	// The names of 'EMotionChannel' values in the file, in enum order
@@ -422,6 +431,34 @@ namespace pr::animation
 			}
 		}
 
+		// A supplied fist covers exactly the digit chains rooted at wrists. Never let a pose take over the wrist itself.
+		if (!gait.fist.empty())
+		{
+			// Match by name so the file need not follow the rig's bone order.
+			auto remaining = gait.fist.size();
+			for (auto const& digit : rig.chains)
+			{
+				// Feet can have digit chains too.
+				if (digit.role != EChainRole::Digit)
+					continue;
+
+				auto parent = rig.bones[digit.bones.front()].parent;
+				if (!std::ranges::any_of(rig.chains, [parent](Chain const& chain) { return chain.role == EChainRole::Arm && chain.bones.back() == parent; }))
+					continue;
+
+				for (auto b : digit.bones)
+				{
+					// Duplicate entries or unrelated bones are left over after matching.
+					if (std::ranges::find(gait.fist, rig.bones[b].name, &FistBone::bone) == gait.fist.end())
+						errors.push_back(std::format("Fist is missing hand digit '{}'", rig.bones[b].name));
+					else
+						--remaining;
+				}
+			}
+			if (remaining)
+				errors.push_back("Fist contains duplicate or non-hand digit bones");
+		}
+
 		for (size_t a = 0; a != gait.activities.size(); ++a)
 		{
 			// Activity names must be unique, the posture must be a family, and the type checks its own parameters against the rig
@@ -449,6 +486,19 @@ namespace pr::animation
 		auto version = static_cast<int>(ReadFloat(Member(root, "schema_version", "gait"), "gait.schema_version"));
 		if (version != GaitSchemaVersion)
 			throw std::runtime_error(std::format("gait.schema_version: unsupported version {} (expected {})", version, GaitSchemaVersion));
+
+		// The fist is shared by all bare-handed strikes.
+		auto const& fist = ReadArray(Member(root, "fist", "gait"), "gait.fist");
+		for (size_t i = 0; i != fist.size(); ++i)
+		{
+			// Positions are in metres relative to the parent, not offsets from the rest pose.
+			auto ctx = std::format("gait.fist[{}]", i);
+			auto const& obj = ReadObject(fist[i], ctx);
+			gait.fist.push_back(FistBone{
+				.bone = ReadString(Member(obj, "bone", ctx), ctx + ".bone"),
+				.local = xform(ReadVec(Member(obj, "position", ctx), 1, ctx + ".position"), ReadQuat(Member(obj, "rotation", ctx), ctx + ".rotation")),
+			});
+		}
 
 		auto const& families = ReadArray(Member(root, "families", "gait"), "gait.families");
 		for (size_t f = 0; f != families.size(); ++f)
@@ -564,6 +614,13 @@ namespace pr::animation
 		json::Document doc;
 		auto& root = doc.root();
 		root["schema_version"] = GaitSchemaVersion;
+
+		// Preserve both the rotation and the authored knuckle position.
+		json::Array fist;
+		for (auto const& bone : gait.fist)
+			fist.push_back(json::Object{ { "bone", bone.bone }, { "position", WriteVec(bone.local.pos) }, { "rotation", WriteQuat(bone.local.rot) } });
+
+		root["fist"] = std::move(fist);
 
 		json::Array families;
 		for (auto const& family : gait.families)

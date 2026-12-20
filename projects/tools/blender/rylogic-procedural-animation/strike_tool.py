@@ -49,6 +49,12 @@ def ActiveStrike(armature_obj: bpy.types.Object) -> Any | None:
 	return activity.params_strike if activity.type == "strike" else None
 
 
+def BareHands(params: Any) -> bool:
+	"""Return whether this activity ignores the rig's linked tool."""
+	# Two fists share a path and cannot carry a single striking tool.
+	return params.hands == "both" or params.bare_hands
+
+
 def ReadKeys(params: Any, sample=None) -> list[strike_path.Key]:
 	"""Combine the shared key layout with one sample's authoritative object transforms."""
 	# No source channels are swapped when selecting another sample.
@@ -207,7 +213,8 @@ def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
 				if normal is not None:
 					request["target"] = {"position": [sample.x, sample.y, sample.z], "normal": list(normal)}
 				result = strike_preview.SESSION.client.Request(request)["samples"][0]
-				matrix = strike_preview.Frame(result["hands"][0]["goal"])
+				# Capture the shared pose before separation and mirroring, regardless of arm chain order.
+				matrix = strike_preview.Frame(result["path"])
 				pose = (tuple(matrix.translation), tuple(matrix.to_quaternion()))
 				body_matrix, strike_matrix = strike_preview.Frame(result["body"]), strike_preview.Frame(result["strike"])
 				body, strike_frame = (tuple(body_matrix.translation), tuple(body_matrix.to_quaternion())), (tuple(strike_matrix.translation), tuple(strike_matrix.to_quaternion()))
@@ -268,22 +275,29 @@ def DrawLines(armature_obj: bpy.types.Object, add: Any) -> None:
 	if strike_path.KeyOrderErrors(keys):
 		return
 
+	def DrawPath(colour, path):
+		"""Close one trajectory without joining separate hands."""
+		# Each line segment needs both endpoints.
+		add(colour, "NORMAL", [p for i in range(PATH_SAMPLES) for p in (path[i], path[(i + 1) % PATH_SAMPLES])])
+
 	# Use production torso-adjusted goals during native playback; otherwise this is a rest-pose guide only.
 	from . import strike_preview
 	preview = strike_preview.SESSION
 	if preview is not None and preview.armature == armature_obj and preview.sample:
-		# The red residual connects the requested striking point to the point achieved by the solved hand.
-		path = preview.path
-		hand = preview.sample["hands"][0]
-		add("RESIDUAL", "ACTIVE", [Vector(hand["head"]["position"]), Vector(hand["goal"]["position"])])
+		# Join consecutive phases of each hand separately, never across the gap between fists.
+		for hand in preview.sample["hands"]:
+			add("RESIDUAL", "ACTIVE", [Vector(hand["head"]["position"]), Vector(hand["goal"]["position"])])
+		for path in zip(*preview.path, strict=True):
+			DrawPath("PATH", path)
 		if len(preview.actual_path) == PATH_SAMPLES:
 			# Only a complete trajectory for these authored inputs can be compared with the requested curve.
-			add("ACTUAL_PATH", "NORMAL", [point for i in range(PATH_SAMPLES) for point in (preview.actual_path[i], preview.actual_path[(i + 1) % PATH_SAMPLES])])
+			for path in zip(*preview.actual_path, strict=True):
+				DrawPath("ACTUAL_PATH", path)
 	else:
 		# This lightweight guide remains usable without the native tool installed.
 		poses = KeyPoses(frames, keys)
 		path = [Vector(strike_path.SamplePath(keys, poses, i / PATH_SAMPLES)[0]) for i in range(PATH_SAMPLES)]
-	add("PATH", "NORMAL", [p for i in range(PATH_SAMPLES) for p in (path[i], path[(i + 1) % PATH_SAMPLES])])
+		DrawPath("PATH", path)
 
 	# Small selectable empties supply key axes; only reference frames need additional overlay marks.
 	add("FRAME", "NORMAL", _Cross(frames.shoulder, 0.03))

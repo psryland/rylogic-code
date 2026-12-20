@@ -247,7 +247,7 @@ namespace
 					{ "error", Length(actual.pos - goal.pos) },
 				});
 			}
-			samples.push_back(json::Object{ { "bones", std::move(bones) }, { "hands", std::move(solved_hands) }, { "body", WriteFrame(frames.body) }, { "strike", WriteFrame(frames.strike) } });
+			samples.push_back(json::Object{ { "bones", std::move(bones) }, { "hands", std::move(solved_hands) }, { "body", WriteFrame(frames.body) }, { "strike", WriteFrame(frames.strike) }, { "path", WriteFrame(frames.path) } });
 		}
 		// Coverage and resolved controls come from the same evaluator as the pose; Blender never approximates the blend.
 		auto blend = json::Object{};

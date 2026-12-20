@@ -46,10 +46,10 @@ def BindControls(armature_obj, params):
 	"""Place Body editing origins at the configured grip while preserving the existing tool-head keys."""
 	# Tool metadata determines the editing origin only; changing tools must not rewrite the authored head path.
 	global _LAST_SELECTION
-	from . import strike_preview
+	from . import strike_preview, strike_tool
 	settings = armature_obj.data.rylogic_rig.strike
 	head = Matrix.Identity(4)
-	if params.hands != "both" and (settings.tool_instance is not None or settings.tool_frames is not None):
+	if not strike_tool.BareHands(params) and (settings.tool_instance is not None or settings.tool_frames is not None):
 		# A partially linked tool reports its metadata error rather than silently becoming a bare hand.
 		grip, tool_head = strike_preview.ToolFrames(armature_obj, params.hands)
 		head = grip.inverted() @ tool_head
@@ -232,7 +232,17 @@ def SyncFrames(armature_obj, params, frames):
 def SyncActivityControls(armature_obj):
 	"""Keep authoring groups, generated names and active-control visibility aligned with their owning activities."""
 	# Reserve viewport disabling for activity filtering, leaving ordinary H/Alt-H state and its undo history intact.
+	from . import strike_tool
 	rig = armature_obj.data.rylogic_rig
+	tool = rig.strike.tool_instance
+	active = strike_tool.ActiveStrike(armature_obj)
+	if tool is not None and tool.instance_type == "COLLECTION":
+		# Keep the linked instance for other strikes without displaying it beside bare fists.
+		disabled = active is None or strike_tool.BareHands(active)
+		if tool.hide_viewport != disabled:
+			tool.hide_viewport = disabled
+
+	# Only the edited sample exposes selectable controls.
 	for index, activity in enumerate(rig.activities):
 		if activity.key_collection is not None or activity.surface.collection is not None or activity.surface.target is not None:
 			_OrganiseTargets(armature_obj, activity)
