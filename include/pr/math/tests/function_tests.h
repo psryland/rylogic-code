@@ -1910,12 +1910,14 @@ namespace pr::math::tests
 				PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
 			}
 
-			// Small scale combined with strong skew. The product of the inverse scale and the inverse determinant overflows float, but the inverse does not.
+			// Scale combined with strong skew. Rows (h,0,0), (h,l,0), (h,0,l) have the exact inverse rows (1/h,0,0), (-1/l,1/l,0), (-1/l,0,1/l).
+			// With h = l = 2^-43, '1/(s*det)' overflows float. With h = 2^33, l = 2^-33, the normalised determinant is 2^-132, so '1/det' overflows float.
+			// In both cases the inverse is finite.
+			for (auto [h, l] : { std::pair{ std::ldexp(S(1), -43), std::ldexp(S(1), -86) }, std::pair{ std::ldexp(S(1), 33), std::ldexp(S(1), -33) } })
 			{
-				auto s = std::ldexp(S(1), -43);
-				auto m = make(Mat3x3<S>{ Vec3<S>(s, S(0), S(0)), Vec3<S>(s, s * s, S(0)), Vec3<S>(s, S(0), s * s) });
+				auto m = make(Mat3x3<S>{ Vec3<S>(h, S(0), S(0)), Vec3<S>(h, l, S(0)), Vec3<S>(h, S(0), l) });
 				auto m_inv = InvertAffine(m);
-				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>{ Vec3<S>(S(1) / s, S(0), S(0)), Vec3<S>(S(-1) / (s * s), S(1) / (s * s), S(0)), Vec3<S>(S(-1) / (s * s), S(0), S(1) / (s * s)) })));
+				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>{ Vec3<S>(S(1) / h, S(0), S(0)), Vec3<S>(S(-1) / l, S(1) / l, S(0)), Vec3<S>(S(-1) / l, S(0), S(1) / l) })));
 				if constexpr (vt::dimension == 4)
 					PR_EXPECT(IsAffine(m_inv));
 			}

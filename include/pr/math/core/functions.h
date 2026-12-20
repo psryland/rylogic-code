@@ -3266,12 +3266,11 @@ namespace pr::math
 				det = _mm_shuffle_ps(det, det, _MM_SHUFFLE(0, 0, 0, 0));
 				pr_assert(_mm_cvtss_f32(det) != 0.0f && "Cannot invert a degenerate matrix");
 
-				// Scale the cofactors by the inverse determinant and then by the inverse axis lengths. See the scalar version for why these are separate.
-				auto det_inv = _mm_div_ps(one, det);
+				// Divide the cofactors by the determinant and then scale by the inverse axis lengths. See the scalar version for why this is range safe.
 				auto len_inv = _mm_div_ps(one, len);
-				auto inv_x = _mm_mul_ps(_mm_mul_ps(cof_x, det_inv), len_inv);
-				auto inv_y = _mm_mul_ps(_mm_mul_ps(cof_y, det_inv), len_inv);
-				auto inv_z = _mm_mul_ps(_mm_mul_ps(cof_z, det_inv), len_inv);
+				auto inv_x = _mm_mul_ps(_mm_div_ps(cof_x, det), len_inv);
+				auto inv_y = _mm_mul_ps(_mm_div_ps(cof_y, det), len_inv);
+				auto inv_z = _mm_mul_ps(_mm_div_ps(cof_z, det), len_inv);
 
 				// Invert translation: t' = -inv_rot_scale * t. Lane 3 of the rows is zero, so lane 3 of 't'' is replaced with 1.
 				auto t = _mm_add_ps(_mm_add_ps(
@@ -3303,13 +3302,14 @@ namespace pr::math
 		pr_assert(det != S(0) && "Cannot invert a degenerate matrix");
 
 		// Invert the 3x3 part from its cofactors: column 'j' of 'A^-1' is the cross product of the other two unit axes divided by the determinant.
-		// Dividing that column by axis length 'j' applies 'S^-1'. The two reciprocals are applied separately because their product can be outside
-		// the floating point range even when the inverse is not. The cross products have w = 0, so the inverse keeps an exact affine w row.
-		auto det_inv = S(1) / det;
+		// Multiplying that column by the inverse of axis length 'j' applies 'S^-1'. The cofactors are divided by the determinant directly because
+		// '1/det' can overflow when the axes are nearly parallel, even though the inverse is finite. '1/s' is safe: the rows of 'A' have unit length,
+		// so each column of 'A^-1' has length of at least 1, and an overflowing '1/s' means the inverse itself is not representable.
+		// The cross products have w = 0, so the inverse keeps an exact affine w row.
 		Mat m = mat;
-		vec(m).x = Cross(ay, az) * det_inv * (S(1) / sx);
-		vec(m).y = Cross(az, ax) * det_inv * (S(1) / sy);
-		vec(m).z = Cross(ax, ay) * det_inv * (S(1) / sz);
+		vec(m).x = Cross(ay, az) / det * (S(1) / sx);
+		vec(m).y = Cross(az, ax) / det * (S(1) / sy);
+		vec(m).z = Cross(ax, ay) / det * (S(1) / sz);
 		m = Transpose3x3(m);
 
 		// Invert translation: t' = -inv_rot_scale * t
