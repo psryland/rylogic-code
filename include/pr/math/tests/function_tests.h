@@ -1911,9 +1911,9 @@ namespace pr::math::tests
 			}
 
 			// Scale combined with strong skew. Rows (h,0,0), (h,l,0), (h,0,l) have the exact inverse rows (1/h,0,0), (-1/l,1/l,0), (-1/l,0,1/l).
-			// With h = l = 2^-43, '1/(s*det)' overflows float. With h = 2^33, l = 2^-33, the normalised determinant is 2^-132, so '1/det' overflows float.
-			// In both cases the inverse is finite.
-			for (auto [h, l] : { std::pair{ std::ldexp(S(1), -43), std::ldexp(S(1), -86) }, std::pair{ std::ldexp(S(1), 33), std::ldexp(S(1), -33) } })
+			// With h = l = 2^-43, '1/(s*det)' overflows float. With h = 2^60, l = 2^-3, the normalised determinant is 2^-126, the smallest normal float,
+			// which is the edge of the supported domain. In both cases the inverse is finite.
+			for (auto [h, l] : { std::pair{ std::ldexp(S(1), -43), std::ldexp(S(1), -86) }, std::pair{ std::ldexp(S(1), 60), std::ldexp(S(1), -3) } })
 			{
 				auto m = make(Mat3x3<S>{ Vec3<S>(h, S(0), S(0)), Vec3<S>(h, l, S(0)), Vec3<S>(h, S(0), l) });
 				auto m_inv = InvertAffine(m);
