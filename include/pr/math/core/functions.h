@@ -3218,8 +3218,9 @@ namespace pr::math
 	}
 
 	// Invert the affine matrix 'mat'. Any rotation/scale/skew part is supported, and the result is exactly affine.
-	// Domain: each axis has a nonzero length, and the determinant of the axes after scaling each to unit length is at least the smallest normal
-	// value of 'S' in magnitude. This limits how close to parallel the axes can be, and keeps every intermediate value finite.
+	// Domain: the squared length of each axis is a finite, normal value of 'S', and the determinant of the axes after scaling each to unit length
+	// is at least the smallest normal value of 'S' in magnitude. This limits the axis scales and how close to parallel the axes can be, and keeps
+	// every intermediate value finite.
 	template <VectorTypeFP Mat> requires (IsRank2<Mat> && vector_traits<Mat>::dimension >= 3)
 	constexpr Mat pr_vectorcall InvertAffine(Mat const& mat) noexcept
 	{
