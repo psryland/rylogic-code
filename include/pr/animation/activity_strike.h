@@ -202,9 +202,9 @@ namespace pr::animation
 		float StrikeMotion::* member;
 	};
 	inline constexpr std::array StrikeMotionFields{
-		StrikeMotionField{"spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::spacing},
-		StrikeMotionField{"windup_spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::windup_spacing},
-		StrikeMotionField{"follow_spacing", 0, std::numeric_limits<float>::max(), &StrikeMotion::follow_spacing},
+		StrikeMotionField{"spacing", 0, 100, &StrikeMotion::spacing},
+		StrikeMotionField{"windup_spacing", 0, 100, &StrikeMotion::windup_spacing},
+		StrikeMotionField{"follow_spacing", 0, 100, &StrikeMotion::follow_spacing},
 		StrikeMotionField{"lean", -1, 1, &StrikeMotion::lean},
 		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
 		StrikeMotionField{"follow_lean", -1, 1, &StrikeMotion::follow_lean},

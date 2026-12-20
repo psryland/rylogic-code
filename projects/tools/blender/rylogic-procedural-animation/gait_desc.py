@@ -186,9 +186,26 @@ def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: Mod
 	samples, slot = _SampleFrames(armature_obj, context, space, action, range(1, 2))
 
 	# An action keyed for another rig's bones, or bound to another slot, keys none of these digits. Keep procedural curl for this rig.
+	# Only enabled location curves, or curves for the bone's active rotation mode, pose a digit; custom properties and other rotation modes do not.
 	# A keyed rest pose is still an authored fist, for example on a rig whose hands rest closed.
-	prefixes = tuple(f'pose.bones["{bpy.utils.escape_identifier(name)}"]' for name in digits)
-	if not any(fcurve.data_path.startswith(prefixes) for fcurve in _SlotFCurves(action, slot)):
+	def RotationPath(mode: str) -> str:
+		"""Return the pose bone property that 'mode' evaluates."""
+		match mode:
+			case "QUATERNION":
+				return "rotation_quaternion"
+			case "AXIS_ANGLE":
+				return "rotation_axis_angle"
+			case _:
+				return "rotation_euler"
+
+	# Collect the exact channel paths that move each digit.
+	posing = set()
+	for name in digits:
+		prefix = f'pose.bones["{bpy.utils.escape_identifier(name)}"].'
+		posing.update((prefix + "location", prefix + RotationPath(armature_obj.pose.bones[name].rotation_mode)))
+
+	# Without an enabled posing curve, the action does not author a fist for this rig.
+	if not any(not fcurve.mute and fcurve.data_path in posing for fcurve in _SlotFCurves(action, slot)):
 		return []
 
 	model = samples[0]

@@ -170,21 +170,21 @@
 						"name": "spacing",
 						"kind": "float",
 						"min": 0,
-						"max": 3.4028234663852886e+38,
+						"max": 100,
 						"default": 0.30000001192092896
 					},
 					{
 						"name": "windup_spacing",
 						"kind": "float",
 						"min": 0,
-						"max": 3.4028234663852886e+38,
+						"max": 100,
 						"default": 0.30000001192092896
 					},
 					{
 						"name": "follow_spacing",
 						"kind": "float",
 						"min": 0,
-						"max": 3.4028234663852886e+38,
+						"max": 100,
 						"default": 0.30000001192092896
 					},
 					{
