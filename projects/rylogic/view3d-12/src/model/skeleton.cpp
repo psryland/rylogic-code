@@ -14,12 +14,22 @@ namespace pr::rdr12
 		, m_hierarchy(hierarchy)
 		, m_rest_b2p(m_o2bp.size())
 	{
+		// Bind matrices are affine. Remove the rounding error that a general matrix inverse leaves in the w column (e.g. w.w = 0.99999994),
+		// so that the exact affine inverse below, and the parent transforms built from 'm_o2bp', see a true affine matrix.
+		for (auto& bone_o2bp : m_o2bp)
+		{
+			bone_o2bp.x.w = 0;
+			bone_o2bp.y.w = 0;
+			bone_o2bp.z.w = 0;
+			bone_o2bp.w.w = 1;
+		}
+
 		// Derive the rest pose bone-to-parent transforms from the inverse bind pose: b2p = o2bp(parent) * bp2o.
 		WalkHierarchy<m4x4>([this](int idx, m4x4 const* parent_o2bp) -> m4x4
 		{
 			// Return this bone's inverse bind pose for its children.
-			// Use the general inverse because bind matrices can have non-orthogonal axes (e.g. rotated non-uniform scale).
-			auto b2o = Invert(m_o2bp[idx]);
+			// Bind matrices can have non-orthogonal axes (e.g. rotated non-uniform scale); InvertAffine handles these and keeps an exact affine w row.
+			auto b2o = InvertAffine(m_o2bp[idx]);
 			m_rest_b2p[idx] = parent_o2bp ? *parent_o2bp * b2o : b2o;
 			return m_o2bp[idx];
 		});

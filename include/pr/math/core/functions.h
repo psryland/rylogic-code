@@ -3217,7 +3217,10 @@ namespace pr::math
 		return m;
 	}
 
-	// Invert the orthonormal matrix 'mat'
+	// Invert the affine matrix 'mat'. Any rotation/scale/skew part is supported, and the result is exactly affine.
+	// Domain: the squared length of each axis is a finite, normal value of 'S', and the determinant of the axes after scaling each to unit length
+	// is at least the smallest normal value of 'S' in magnitude. This limits the axis scales and how close to parallel the axes can be, and keeps
+	// every intermediate value finite.
 	template <VectorTypeFP Mat> requires (IsRank2<Mat> && vector_traits<Mat>::dimension >= 3)
 	constexpr Mat pr_vectorcall InvertAffine(Mat const& mat) noexcept
 	{
@@ -3226,41 +3229,94 @@ namespace pr::math
 		using Vec = typename vt::component_t;
 		pr_assert(IsAffine(mat) && "Matrix is not affine");
 
+		// SSE version for 'Mat4x4<float>'. It follows the same steps and arithmetic order as the scalar version below, but holds the three axes in
+		// structure-of-arrays form: lane 'i' of 'xs', 'ys', 'zs' is the x, y, z component of axis 'i'. In that form, lane 'i' of the cofactor vectors
+		// 'cof_x', 'cof_y', 'cof_z' holds column 'i' of the inverse, so the inverse rows come out directly without a transpose.
+		if !consteval
+		{
+			if constexpr (PR_MATHS_USE_INTRINSICS && std::is_same_v<Mat, Mat4x4<float>>)
+			{
+				// Transpose the axes into structure-of-arrays form. The w components of the axes are zero, so lane 3 is zero.
+				auto xs = _mm_load_ps(mat.x.arr);
+				auto ys = _mm_load_ps(mat.y.arr);
+				auto zs = _mm_load_ps(mat.z.arr);
+				auto ws = _mm_setzero_ps();
+				_MM_TRANSPOSE4_PS(xs, ys, zs, ws);
+
+				// Find the axis lengths and normalise the axes. Lane 3 of the lengths is set to 1 so that lane 3 stays zero (not NaN) in later steps.
+				auto const one = _mm_set_ps1(1.0f);
+				auto const lane3_one = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+				auto len = _mm_sqrt_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(xs, xs), _mm_mul_ps(ys, ys)), _mm_mul_ps(zs, zs)));
+				pr_assert((_mm_movemask_ps(_mm_cmpeq_ps(len, _mm_setzero_ps())) & 0b0111) == 0 && "Cannot invert a degenerate matrix");
+				len = _mm_or_ps(len, lane3_one);
+				xs = _mm_div_ps(xs, len);
+				ys = _mm_div_ps(ys, len);
+				zs = _mm_div_ps(zs, len);
+
+				// Cross product of axes 'i+1' and 'i+2' in lane 'i'. 'Rot1' and 'Rot2' move lanes (0,1,2) to (1,2,0) and (2,0,1), keeping lane 3.
+				auto xs1 = _mm_shuffle_ps(xs, xs, _MM_SHUFFLE(3, 0, 2, 1));
+				auto ys1 = _mm_shuffle_ps(ys, ys, _MM_SHUFFLE(3, 0, 2, 1));
+				auto zs1 = _mm_shuffle_ps(zs, zs, _MM_SHUFFLE(3, 0, 2, 1));
+				auto xs2 = _mm_shuffle_ps(xs, xs, _MM_SHUFFLE(3, 1, 0, 2));
+				auto ys2 = _mm_shuffle_ps(ys, ys, _MM_SHUFFLE(3, 1, 0, 2));
+				auto zs2 = _mm_shuffle_ps(zs, zs, _MM_SHUFFLE(3, 1, 0, 2));
+				auto cof_x = _mm_sub_ps(_mm_mul_ps(ys1, zs2), _mm_mul_ps(zs1, ys2));
+				auto cof_y = _mm_sub_ps(_mm_mul_ps(zs1, xs2), _mm_mul_ps(xs1, zs2));
+				auto cof_z = _mm_sub_ps(_mm_mul_ps(xs1, ys2), _mm_mul_ps(ys1, xs2));
+
+				// The determinant is the dot product of axis 0 with its cofactor vector (lane 0), broadcast to all lanes.
+				auto det = _mm_add_ps(_mm_add_ps(_mm_mul_ps(xs, cof_x), _mm_mul_ps(ys, cof_y)), _mm_mul_ps(zs, cof_z));
+				det = _mm_shuffle_ps(det, det, _MM_SHUFFLE(0, 0, 0, 0));
+				pr_assert(std::abs(_mm_cvtss_f32(det)) >= std::numeric_limits<float>::min() && "Matrix is degenerate or outside the supported domain");
+
+				// Scale the cofactors by the inverse determinant and then by the inverse axis lengths. See the scalar version for why this is range safe.
+				auto det_inv = _mm_div_ps(one, det);
+				auto len_inv = _mm_div_ps(one, len);
+				auto inv_x = _mm_mul_ps(_mm_mul_ps(cof_x, det_inv), len_inv);
+				auto inv_y = _mm_mul_ps(_mm_mul_ps(cof_y, det_inv), len_inv);
+				auto inv_z = _mm_mul_ps(_mm_mul_ps(cof_z, det_inv), len_inv);
+
+				// Invert translation: t' = -inv_rot_scale * t. Lane 3 of the rows is zero, so lane 3 of 't'' is replaced with 1.
+				auto t = _mm_add_ps(_mm_add_ps(
+					_mm_mul_ps(_mm_set_ps1(mat.w.x), inv_x),
+					_mm_mul_ps(_mm_set_ps1(mat.w.y), inv_y)),
+					_mm_mul_ps(_mm_set_ps1(mat.w.z), inv_z)
+				);
+				t = _mm_or_ps(_mm_sub_ps(_mm_setzero_ps(), t), lane3_one);
+
+				Mat m;
+				_mm_store_ps(m.x.arr, inv_x);
+				_mm_store_ps(m.y.arr, inv_y);
+				_mm_store_ps(m.z.arr, inv_z);
+				_mm_store_ps(m.w.arr, t);
+				return m;
+			}
+		}
+
+		// Normalise the axes first, so the cofactors and the determinant stay within floating point range for very large or very small scales.
+		// The matrix is then 'S * A', where 'S' holds the axis lengths and 'A' has unit length rows, so its inverse is 'A^-1 * S^-1'.
+		auto sx = Length(vec(mat).x);
+		auto sy = Length(vec(mat).y);
+		auto sz = Length(vec(mat).z);
+		pr_assert(sx != S(0) && sy != S(0) && sz != S(0) && "Cannot invert a degenerate matrix");
+		auto ax = vec(mat).x / sx;
+		auto ay = vec(mat).y / sy;
+		auto az = vec(mat).z / sz;
+		auto det = Dot(ax, Cross(ay, az));
+		pr_assert((det < S(0) ? -det : det) >= std::numeric_limits<S>::min() && "Matrix is degenerate or outside the supported domain");
+
+		// Invert the 3x3 part from its cofactors: column 'j' of 'A^-1' is the cross product of the other two unit axes divided by the determinant.
+		// Multiplying that column by the inverse of axis length 'j' applies 'S^-1'. The two reciprocals are applied separately because their product
+		// can be outside the floating point range even when the inverse is not. Within the domain, '1/det' is at most '1/min', which is finite, and the
+		// cross products of unit axes are no longer than 1. '1/s' is safe: the rows of 'A' have unit length, so each column of 'A^-1' has length of
+		// at least 1, and an overflowing '1/s' means the inverse itself is not representable. The cross products have w = 0, so the inverse keeps an
+		// exact affine w row.
+		auto det_inv = S(1) / det;
 		Mat m = mat;
-
-		// Extract per-axis scale from row lengths.
-		// This assumes 'mat' was constructed as R with each row scaled independently.
-		auto scale = Vec{
-			Length(vec(mat).x),
-			Length(vec(mat).y),
-			Length(vec(mat).z)
-		};
-		pr_assert(vec(scale).x != 0 && vec(scale).y != 0 && vec(scale).z != 0 && "Cannot invert a degenerate matrix");
-
-		// Remove scale from rows
-		vec(m).x /= vec(scale).x;
-		vec(m).y /= vec(scale).y;
-		vec(m).z /= vec(scale).z;
-
-		// Invert rotation: R^T
+		vec(m).x = Cross(ay, az) * det_inv * (S(1) / sx);
+		vec(m).y = Cross(az, ax) * det_inv * (S(1) / sy);
+		vec(m).z = Cross(ax, ay) * det_inv * (S(1) / sz);
 		m = Transpose3x3(m);
-
-		// Apply inverse scale: R^T * S^-1 (divide columns by scale)
-		// After transpose, column j corresponds to original row j which had scale s_j.
-		// Dividing each element [i][j] by scale[j] is equivalent to dividing each row by the scale vector component-wise.
-		auto scale_inv = S(1) / scale;
-
-		vec(vec(m).x).x *= vec(scale_inv).x;
-		vec(vec(m).x).y *= vec(scale_inv).y;
-		vec(vec(m).x).z *= vec(scale_inv).z;
-
-		vec(vec(m).y).x *= vec(scale_inv).x;
-		vec(vec(m).y).y *= vec(scale_inv).y;
-		vec(vec(m).y).z *= vec(scale_inv).z;
-
-		vec(vec(m).z).x *= vec(scale_inv).x;
-		vec(vec(m).z).y *= vec(scale_inv).y;
-		vec(vec(m).z).z *= vec(scale_inv).z;
 
 		// Invert translation: t' = -inv_rot_scale * t
 		if constexpr (vt::dimension == 4)

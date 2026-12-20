@@ -1873,6 +1873,54 @@ namespace pr::math::tests
 					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
 				}
 			}
+
+			// Skewed axes (e.g. a rotated non-uniform scale) + translation. The inverse keeps an exact affine w row.
+			{
+				auto skew = Mat3x3<S>{ Vec3<S>(S(1), S(0), S(0)), Vec3<S>(S(1), S(1), S(0)), Vec3<S>(S(0.3), S(0.2), S(1.7)) };
+				if constexpr (vt::dimension == 4)
+				{
+					auto m = mat_t(skew, vec4_t(S(0.5), S(-3), S(2), S(1)));
+					auto m_inv = InvertAffine(m);
+					PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
+					PR_EXPECT(IsAffine(m_inv));
+				}
+				else
+				{
+					auto m = mat_t(skew);
+					auto m_inv = InvertAffine(m);
+					PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+					PR_EXPECT(FEql(m_inv * m, Identity<mat_t>()));
+				}
+			}
+
+			// Very large and very small uniform scales, where the cube of the scale is outside the floating point range.
+			auto make = [](Mat3x3<S> const& rot)
+			{
+				if constexpr (vt::dimension == 4)
+					return mat_t(rot, vec4_t(S(0), S(0), S(0), S(1)));
+				else
+					return mat_t(rot);
+			};
+			for (auto scale : { S(1e13), S(1e-13) })
+			{
+				auto m = make(Mat3x3<S>::Scale(scale));
+				auto m_inv = InvertAffine(m);
+				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>::Scale(S(1) / scale))));
+				PR_EXPECT(FEql(m * m_inv, Identity<mat_t>()));
+			}
+
+			// Scale combined with strong skew. Rows (h,0,0), (h,l,0), (h,0,l) have the exact inverse rows (1/h,0,0), (-1/l,1/l,0), (-1/l,0,1/l).
+			// With h = l = 2^-43, '1/(s*det)' overflows float. With h = 2^60, l = 2^-3, the normalised determinant is 2^-126, the smallest normal float,
+			// which is the edge of the supported domain. In both cases the inverse is finite.
+			for (auto [h, l] : { std::pair{ std::ldexp(S(1), -43), std::ldexp(S(1), -86) }, std::pair{ std::ldexp(S(1), 60), std::ldexp(S(1), -3) } })
+			{
+				auto m = make(Mat3x3<S>{ Vec3<S>(h, S(0), S(0)), Vec3<S>(h, l, S(0)), Vec3<S>(h, S(0), l) });
+				auto m_inv = InvertAffine(m);
+				PR_EXPECT(FEql(m_inv, make(Mat3x3<S>{ Vec3<S>(S(1) / h, S(0), S(0)), Vec3<S>(S(-1) / l, S(1) / l, S(0)), Vec3<S>(S(-1) / l, S(0), S(1) / l) })));
+				if constexpr (vt::dimension == 4)
+					PR_EXPECT(IsAffine(m_inv));
+			}
 		}
 
 		// ---- Invert (functions.h line ~2016) ----
