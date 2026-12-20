@@ -390,6 +390,7 @@ float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2
 		return float4(0, 0, 0, 0);
 
 	float4 texel = g_reflection_plane_tex.Load(int3(image_pix, 0));
+	sky = texel.a >= ReflectionPlaneSkyDistance;
 	if (texel.a <= 0.0f)
 		return float4(0, 0, 0, 0);
 
