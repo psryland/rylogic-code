@@ -305,6 +305,30 @@ namespace pr::animation
 		return -1;
 	}
 
+	// Return the increasing indices of the limb chains of 'rig' that appear in a footfall of any cycle of any family in 'gait'
+	inline std::vector<int> WalkingChains(GaitDesc const& gait, Rig const& rig)
+	{
+		// Unknown contacts are reported by 'Validate', so skip them here
+		std::vector<int> chains;
+		for (auto const& family : gait.families)
+		{
+			for (auto const& cycle : family.cycles)
+			{
+				for (auto const& foot : cycle.footfalls)
+				{
+					auto chain = LimbChain(rig, foot.contact);
+					if (chain >= 0)
+						chains.push_back(chain);
+				}
+			}
+		}
+
+		// Sort for binary searches
+		std::ranges::sort(chains);
+		chains.erase(std::ranges::unique(chains).begin(), chains.end());
+		return chains;
+	}
+
 	// Return the index of the family called 'name', or -1 if there is none
 	inline int FamilyIndex(GaitDesc const& gait, std::string_view name)
 	{
@@ -466,6 +490,7 @@ namespace pr::animation
 			}
 		}
 
+		auto walking = WalkingChains(gait, rig);
 		for (size_t a = 0; a != gait.activities.size(); ++a)
 		{
 			// Activity names must be unique, the posture must be a family, and the type checks its own parameters against the rig
@@ -476,7 +501,7 @@ namespace pr::animation
 			if (FamilyIndex(gait, activity.posture) < 0)
 				errors.push_back(std::format("{} needs a posture that names a family, not '{}'", ctx, activity.posture));
 
-			activity.activity->Validate(rig, ctx, errors);
+			activity.activity->Validate(rig, walking, ctx, errors);
 		}
 		return errors;
 	}
@@ -855,6 +880,13 @@ namespace pr::animation::tests
 			auto shuffled = gait;
 			shuffled.activities[1].activity = std::make_shared<Strikes const>(StrikeSwing{ .hands = EStrikeHands::Left, .windup = 0.65f });
 			PR_EXPECT(Validate(shuffled, rig).size() == 1);
+
+			// A striking arm must walk, or activities would leave it unposed
+			std::vector<std::string> errors;
+			strikes->Validate(rig, WalkingChains(gait, rig), "chop", errors);
+			PR_EXPECT(errors.empty());
+			strikes->Validate(rig, {}, "chop", errors);
+			PR_EXPECT(errors.size() == 1 && errors[0].find("footfall") != std::string::npos);
 
 			// A right hand has no arm in the test rig, the posture must be a family, and names must be unique
 			auto bad = gait;

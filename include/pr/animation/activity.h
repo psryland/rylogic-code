@@ -128,7 +128,8 @@ namespace pr::animation
 		virtual v4 StanceShift(Rig const& rig, int chain, float leg_reach, std::optional<v4> contact) const = 0;
 
 		// Add to 'errors' a description of each way in which the activity does not fit 'rig'. Each description starts with 'context'.
-		virtual void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const = 0;
+		// 'walking' is the increasing chain indices of 'rig' that appear in a footfall of any gait family. Only these limbs are posed by activities.
+		virtual void Validate(Rig const& rig, std::span<int const> walking, std::string_view context, std::vector<std::string>& errors) const = 0;
 
 		// The activity's parameters, in the form that the registry reads (see activities.h)
 		virtual json::Object WriteParams() const = 0;

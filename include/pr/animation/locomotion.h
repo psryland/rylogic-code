@@ -485,7 +485,7 @@ namespace pr::animation
 
 			// The new parameters must fit the rig, and the chains are fixed because running plays and the caller rely on them
 			std::vector<std::string> errors;
-			desc->Validate(m_rig, context, errors);
+			desc->Validate(m_rig, WalkingChains(m_gait, m_rig), context, errors);
 			if (!errors.empty())
 			{
 				std::string msg = "Invalid activity parameters:";

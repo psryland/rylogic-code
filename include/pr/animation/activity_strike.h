@@ -546,8 +546,8 @@ namespace pr::animation
 			return v4(0, -offset * leg_reach, 0, 0);
 		}
 
-		// The phases and keys must be in order and the striking arms must exist
-		void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const override
+		// The phases and keys must be in order and the striking arms must exist and walk
+		void Validate(Rig const& rig, std::span<int const> walking, std::string_view context, std::vector<std::string>& errors) const override
 		{
 			// Check the timing and the torso
 			auto const& s = m_swing;
@@ -582,7 +582,8 @@ namespace pr::animation
 			if (contact_key == s.keys.end())
 				errors.push_back(std::format("{} needs a key in the strike frame at the contact time ({})", context, s.contact));
 
-			// Each striking side needs an arm, whose hand has a hold frame: an attachment on the arm's end bone
+			// Each striking side needs an arm, whose hand has a hold frame: an attachment on the arm's end bone. Only walking limbs are posed by
+			// activities, so an arm missing from every footfall would leave its side of the strike unanimated.
 			for (auto side : HandSides())
 			{
 				auto arm = ArmChain(rig, side);
@@ -590,6 +591,8 @@ namespace pr::animation
 					errors.push_back(std::format("{} strikes with the {} hand, so it needs an arm chain on that side", context, rig_json::EnumName(side, rig_json::SideNames)));
 				else if (std::ranges::find(rig.attachments, rig.chains[arm].bones.back(), &Attachment::bone) == rig.attachments.end())
 					errors.push_back(std::format("{} strikes with the {} hand, so the hand needs an attachment on its end bone to hold tools by", context, rig_json::EnumName(side, rig_json::SideNames)));
+				else if (!std::ranges::binary_search(walking, arm))
+					errors.push_back(std::format("{} strikes with the {} hand, so its arm's palm must appear in a gait footfall", context, rig_json::EnumName(side, rig_json::SideNames)));
 			}
 		}
 
