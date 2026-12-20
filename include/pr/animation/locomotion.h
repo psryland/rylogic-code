@@ -156,6 +156,7 @@ namespace pr::animation
 		std::optional<xform> hold;            // The hand's hold frame in the end bone's space (see 'ActivityLimb::hold'), or none. See 'Locomotion::FindSole'.
 		float skin = 0.0f;                    // The depth (metres, >= 0) of the skin under the digits' bones on the palm side, see 'Locomotion::FindSole'
 		std::vector<int> digits;              // The digit chains attached to the limb's end bone
+		std::vector<std::pair<int, xform>> fist; // Closed-hand local frames indexed by rig bone, resolved once at construction
 		int thumb = -1;                       // The digit chain in 'digits' that opposes the others, or -1. See 'Locomotion::FindSole'.
 	};
 
@@ -200,6 +201,8 @@ namespace pr::animation
 			, m_activity_out(rig.chains.size())
 			, m_activity_curl(rig.chains.size())
 			, m_activity_wrap(rig.chains.size())
+			, m_activity_fist(m_gait.fist.empty() ? 0 : rig.chains.size())
+			, m_fist_weight(m_activity_fist.size())
 			, m_curl(rig.chains.size())
 			, m_wrap(rig.chains.size())
 			, m_wrap_weight(rig.chains.size())
@@ -482,7 +485,7 @@ namespace pr::animation
 
 			// The new parameters must fit the rig, and the chains are fixed because running plays and the caller rely on them
 			std::vector<std::string> errors;
-			desc->Validate(m_rig, context, errors);
+			desc->Validate(m_rig, WalkingChains(m_gait, m_rig), context, errors);
 			if (!errors.empty())
 			{
 				std::string msg = "Invalid activity parameters:";
@@ -1008,6 +1011,8 @@ namespace pr::animation
 		std::vector<Target> m_activity_out;     // Per chain, an activity's goals (scratch)
 		std::vector<float> m_activity_curl;     // Per chain, an activity's digit curl (scratch)
 		std::vector<float> m_activity_wrap;     // Per chain, an activity's wrap radius (scratch)
+		std::vector<float> m_activity_fist;     // Empty for rigs without an authored fist
+		std::vector<float> m_fist_weight;       // Blended closed-hand weight per chain
 		std::vector<float> m_curl;              // Per chain, the blended digit curl of the running activities this step, see 'CurlActivityDigits'
 		std::vector<float> m_wrap;              // Per chain, the radius of the bar that the running activities' hands close around this step, see 'CurlActivityDigits'
 		std::vector<float> m_wrap_weight;       // Per chain, how strongly the running activities close the hand around 'm_wrap' this step, in [0, 1]
@@ -1581,6 +1586,13 @@ namespace pr::animation
 					continue;
 
 				limb.digits.push_back(c);
+				if (!m_gait.fist.empty() && m_rig.chains[limb.chain].role == EChainRole::Arm)
+				{
+					// Gait validation ensures each finger and thumb bone has exactly one frame.
+					for (auto b : chain.bones)
+						limb.fist.emplace_back(b, std::ranges::find(m_gait.fist, m_rig.bones[b].name, &FistBone::bone)->local);
+				}
+
 				if (auto tip = DigitContact(c); tip >= 0)
 					points.push_back(to_end * m_rig.rest_model[chain.bones.back()] * m_rig.contacts[tip].offset);
 			}
@@ -2387,6 +2399,7 @@ namespace pr::animation
 			std::fill(m_curl.begin(), m_curl.end(), 0.0f);
 			std::fill(m_wrap.begin(), m_wrap.end(), 0.0f);
 			std::fill(m_wrap_weight.begin(), m_wrap_weight.end(), 0.0f);
+			std::ranges::fill(m_fist_weight, 0.0f);
 			for (auto const& run : m_running)
 			{
 				// An activity that does not show yet, or any more, changes nothing
@@ -2399,6 +2412,7 @@ namespace pr::animation
 				std::copy(m_targets.begin(), m_targets.end(), m_activity_out.begin());
 				std::fill(m_activity_curl.begin(), m_activity_curl.end(), 0.0f);
 				std::fill(m_activity_wrap.begin(), m_activity_wrap.end(), 0.0f);
+				std::ranges::fill(m_activity_fist, 0.0f);
 				auto input = ActivityInput{
 					.rig = m_rig,
 					.limbs = m_activity_limbs,
@@ -2408,7 +2422,7 @@ namespace pr::animation
 					.world_to_model = world_to_model,
 					.targets = run.targets,
 				};
-				activity.Evaluate(ActivityTime(activity, run.start, time), input, ActivityOutput{ .targets = m_activity_out, .curl = m_activity_curl, .wrap = m_activity_wrap });
+				activity.Evaluate(ActivityTime(activity, run.start, time), input, ActivityOutput{ .targets = m_activity_out, .curl = m_activity_curl, .wrap = m_activity_wrap, .fist = m_activity_fist });
 
 				// Blend the activity's own chains in by its weight
 				for (auto c : m_activities[run.activity].chains)
@@ -2419,6 +2433,8 @@ namespace pr::animation
 
 					m_targets[c] = Blend(m_targets[c], m_activity_out[c], weight);
 					m_curl[c] += (m_activity_curl[c] - m_curl[c]) * weight;
+					if (!m_fist_weight.empty())
+						m_fist_weight[c] += (m_activity_fist[c] - m_fist_weight[c]) * weight;
 
 					// A radius does not blend, so the latest activity that wraps sets the bar, and the wrap's strength blends like the curl
 					auto wraps = m_activity_wrap[c] > 0;
@@ -2443,10 +2459,19 @@ namespace pr::animation
 				auto const& limb = m_limbs[i];
 				auto curl = m_curl[limb.chain];
 				auto wrap_weight = limb.hold ? m_wrap_weight[limb.chain] : 0.0f;
-				if ((curl == 0 && wrap_weight == 0) || m_rig.chains[limb.chain].role != EChainRole::Arm || limb.digits.empty())
+				auto fist = limb.fist.empty() ? 0.0f : m_fist_weight[limb.chain];
+				if ((curl == 0 && wrap_weight == 0 && fist == 0) || m_rig.chains[limb.chain].role != EChainRole::Arm || limb.digits.empty())
 					continue;
 				if (std::ranges::any_of(m_reaches, [&](auto const& reach) { return reach.limb == i && reach.weight.Value() != 0; }))
 					continue;
+
+				// Blend the digit frames, not the wrist. The final refresh carries the fingers with the solved hand.
+				if (fist != 0)
+				{
+					// A fading strike returns to the current guide rather than a fixed open hand.
+					for (auto const& [bone, local] : limb.fist)
+						m_pose.local[bone] = BlendFrame(m_pose.local[bone], local, fist);
+				}
 
 				// A hand holding a tool closes onto its handle rather than through it
 				if (wrap_weight != 0)
@@ -2454,8 +2479,10 @@ namespace pr::animation
 					WrapHand(limb, m_wrap[limb.chain], wrap_weight);
 					continue;
 				}
+				if (curl == 0)
+					continue;
 
-				// A bare hand makes a fist
+				// Procedural curl remains available for activities that specify an angle.
 				auto const& end = m_pose.model[m_rig.chains[limb.chain].bones.back()];
 				auto palm = Rotate(end.rot, -limb.sole_up);
 				auto const* thumb = limb.thumb >= 0 ? &m_rig.chains[limb.thumb].bones : nullptr;
@@ -3020,8 +3047,8 @@ namespace pr::animation::tests
 				// Turn evenly halfway between two consecutive keys measured in identity frames.
 				auto poses = strike.Poses(v4(0, 0, z, 1));
 				auto next = (key + 1) % poses.size();
-				auto a = strike.KeyPose(swing.keys[key], poses[key], ESide::Left, xform::Identity(), xform::Identity(), 1, 0).rot;
-				auto b = strike.KeyPose(swing.keys[next], poses[next], ESide::Left, xform::Identity(), xform::Identity(), 1, 0).rot;
+				auto a = strike.KeyPose(swing.keys[key], poses[key], xform::Identity(), xform::Identity()).rot;
+				auto b = strike.KeyPose(swing.keys[next], poses[next], xform::Identity(), xform::Identity()).rot;
 				return Normalise(Slerp(a, b, 0.5f));
 			};
 			for (size_t key = 0; key != swing.keys.size(); ++key)
@@ -4888,6 +4915,95 @@ namespace pr::animation::tests
 			PR_EXPECT(std::abs(before.z / epsilon - 1 / 0.6f) < 0.005f);
 			PR_EXPECT(std::abs(after.z / epsilon - 0.1f / 0.2f) < 0.005f);
 		}
+		PRUnitTestMethod(StrikeKeySeparationAxis, Quick)
+		{
+			// A two-hand key's authored separation axis survives serialization and sets the fists' axis at that key; default keys keep the frame's X axis.
+			auto rig = TestRig();
+			auto loco = Locomotion(rig, TestActivityGait());
+			auto limbs = std::vector<ActivityLimb>{};
+			for (auto const& limb : loco.limbs())
+				limbs.push_back(ActivityLimb{ .chain = limb.chain, .reach = limb.reach, .stance_rot = limb.stance_rot, .sole_up = limb.sole_up, .hold = limb.hold });
+
+			auto guide = PoseTargets(rig, rig.rest_model);
+			auto targets = ActivityTargets{};
+			targets.strike = Strike{ .point = v4(0, -0.5f, 1, 1), .normal = v4::YAxis() };
+			auto input = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = -1, .world_to_model = xform::Identity(), .targets = targets };
+			auto swing = StrikeSwing{ .hands = EStrikeHands::Both, .duration = 1.0f };
+			swing.keys = {{ .time = 0, .frame = EStrikeFrame::Strike }, { .time = 0.6f, .frame = EStrikeFrame::Strike }, { .time = 0.8f, .frame = EStrikeFrame::Strike }};
+			auto tilted = Normalise(v4(1, 0, 1, 0));
+			swing.samples.front().poses = {{ .pos = v4(0, 0, 1, 1), .rot = v4::Zero() }, { .pos = v4::Origin(), .rot = v4::Zero(), .across = tilted }, { .pos = v4(0, 0, 0.1f, 1), .rot = v4::Zero() }};
+
+			// Round-trip the axis, then compare the evaluated model-space axis at each key.
+			auto restored = Strikes::Read(Strikes(swing).WriteParams(), "strike");
+			auto const& strike = dynamic_cast<Strikes const&>(*restored);
+			PR_EXPECT(FEqlAbsolute(strike.swing().samples.front().poses[1].across, tilted, 1e-6f));
+			auto frames_at = [&](float phase)
+			{
+				// Evaluate into scratch outputs
+				auto out = guide;
+				auto curl = std::vector<float>(rig.chains.size());
+				auto wrap = std::vector<float>(rig.chains.size());
+				return strike.EvaluateFrames(phase, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
+			};
+			auto key = frames_at(0.6f);
+			PR_EXPECT(FEqlAbsolute(key.across, Rotate(key.strike.rot, tilted), 1e-5f));
+			auto start = frames_at(0.0f);
+			PR_EXPECT(FEqlAbsolute(start.across, Rotate(start.strike.rot, v4::XAxis()), 1e-5f));
+
+			// Consecutive axes in the same frame that are nearly opposite have no clear shorter turn between them, so they cannot be loaded.
+			{
+				auto near_opposite = swing;
+				auto off = DegreesToRadians(0.18f);
+				near_opposite.samples.front().poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
+
+				// Accepted axes slightly short of unit length are normalised before the check, so exactly opposite directions are still rejected
+				near_opposite.samples.front().poses[0].across = v4(0.9995f, 0, 0, 0);
+				near_opposite.samples.front().poses[1].across = v4(-0.9995f, 0, 0, 0);
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
+
+				// Samples that each turn from +X to 5 degrees either side of -X load alone, but their even blend ends at exactly -X, so together they cannot be loaded
+				auto off5 = DegreesToRadians(5.0f);
+				near_opposite.samples.front().poses[0].across = v4::XAxis();
+				near_opposite.samples.front().poses[1].across = v4(-std::cos(off5), std::sin(off5), 0, 0);
+				PR_EXPECT(Strikes{ near_opposite }.swing().samples.size() == 1);
+				near_opposite.samples.push_back(near_opposite.samples.front());
+				near_opposite.samples[1].position.z = 2;
+				near_opposite.samples[1].poses[1].across = v4(-std::cos(off5), -std::sin(off5), 0, 0);
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
+			}
+
+			// Opposing axes at one key cannot be blended between samples.
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position.z = 2;
+			swing.samples[1].poses[1].across = -tilted;
+			PR_THROWS(Strikes{ swing }, std::invalid_argument);
+
+			// Samples whose axes lie either side of -X after a shared +Z key give a separation axis that changes smoothly as the target moves
+			// across the even blend, rather than switching which way it turns.
+			{
+				// The last key also uses +Z, so the turn back from near -X is a quarter turn rather than an ambiguous half turn.
+				swing.samples[0].poses[0].across = v4::ZAxis();
+				swing.samples[1].poses[0].across = v4::ZAxis();
+				swing.samples[0].poses[2].across = v4::ZAxis();
+				swing.samples[1].poses[2].across = v4::ZAxis();
+				swing.samples[0].poses[1].across = Normalise(v4(-1, 0.02f, 0.1f, 0));
+				swing.samples[1].poses[1].across = Normalise(v4(-1, 0.02f, -0.1f, 0));
+				auto blended = Strikes{ swing };
+				auto across_at = [&](float z)
+				{
+					// Evaluate halfway through the first segment with the target at height 'z' between the samples
+					auto moved_targets = ActivityTargets{};
+					moved_targets.strike = Strike{ .point = v4(0, -0.5f, z, 1), .normal = v4::YAxis() };
+					auto moved = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = -1, .world_to_model = xform::Identity(), .targets = moved_targets };
+					auto out = guide;
+					auto curl = std::vector<float>(rig.chains.size());
+					auto wrap = std::vector<float>(rig.chains.size());
+					return blended.EvaluateFrames(0.3f, moved, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap }).across;
+				};
+				PR_EXPECT(Length(across_at(1.01f) - across_at(0.99f)) < 0.05f);
+			}
+		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
 		{
 			// The free hand of a one-hand strike stays with the chest, swinging forward at the top of the wind-up and back at contact. The test rig's
@@ -5114,8 +5230,8 @@ namespace pr::animation::tests
 			right.hands = EStrikeHands::Right;
 			auto key = StrikeKey{ .time = 0, .frame = EStrikeFrame::Body };
 			auto pose = StrikePose{ .pos = v4(0.1f, -0.2f, 0.3f, 1), .rot = v4(0.4f, 0.5f, 0.6f, 0) };
-			auto left_pose = Strikes(swing).KeyPose(key, pose, ESide::Left, xform::Identity(), xform::Identity(), 0.3f, swing.samples.front().motion.spacing);
-			auto right_pose = Strikes(right).KeyPose(key, pose, ESide::Right, xform::Identity(), xform::Identity(), 0.3f, right.samples.front().motion.spacing);
+			auto left_pose = Strikes(swing).KeyPose(key, pose, xform::Identity(), xform::Identity());
+			auto right_pose = Strikes(right).KeyPose(key, pose, xform::Identity(), xform::Identity());
 			PR_EXPECT(FEqlAbsolute(right_pose.pos, v4(-0.1f, -0.2f, 0.3f, 1), 1e-6f));
 			auto mirror_x = [](v4 v)
 			{

@@ -16,7 +16,8 @@
 // A '.gait' file is a JSON gait description:
 //
 //  {
-//    "schema_version": 20,
+//    "schema_version": 22,
+//    "fist": [],                           // Parent-local hand digit frames (bone, position, rotation), or empty for procedural curl.
 //    "families": [{
 //      "name": "quadruped",
 //      "travel": [x, y, z],                // the model-space direction that the body moves in this family's cycles (unit, z = 0). Forward is [0, -1, 0].
@@ -121,7 +122,7 @@
 namespace pr::animation
 {
 	// The '.gait' schema version that this code reads and writes
-	inline constexpr int GaitSchemaVersion = 20;
+	inline constexpr int GaitSchemaVersion = 22;
 
 	// The number of harmonics in each bone motion
 	inline constexpr int GaitHarmonics = 2;
@@ -233,11 +234,19 @@ namespace pr::animation
 		std::shared_ptr<IActivity const> activity;  // The activity's type and parameters. Never null.
 	};
 
+	// A digit's absolute parent-local frame in the closed hand, including any shift of the knuckle.
+	struct FistBone
+	{
+		std::string bone;
+		xform local;
+	};
+
 	// How a character moves. See the top of this file.
 	struct GaitDesc
 	{
 		std::vector<GaitFamily> families;
 		std::vector<GaitActivity> activities;
+		std::vector<FistBone> fist;
 	};
 
 	// The names of 'EMotionChannel' values in the file, in enum order
@@ -294,6 +303,30 @@ namespace pr::animation
 				return c;
 		}
 		return -1;
+	}
+
+	// Return the increasing indices of the limb chains of 'rig' that appear in a footfall of any cycle of any family in 'gait'
+	inline std::vector<int> WalkingChains(GaitDesc const& gait, Rig const& rig)
+	{
+		// Unknown contacts are reported by 'Validate', so skip them here
+		std::vector<int> chains;
+		for (auto const& family : gait.families)
+		{
+			for (auto const& cycle : family.cycles)
+			{
+				for (auto const& foot : cycle.footfalls)
+				{
+					auto chain = LimbChain(rig, foot.contact);
+					if (chain >= 0)
+						chains.push_back(chain);
+				}
+			}
+		}
+
+		// Sort for binary searches
+		std::ranges::sort(chains);
+		chains.erase(std::ranges::unique(chains).begin(), chains.end());
+		return chains;
 	}
 
 	// Return the index of the family called 'name', or -1 if there is none
@@ -422,6 +455,42 @@ namespace pr::animation
 			}
 		}
 
+		// A supplied fist covers exactly the digit chains rooted at wrists. Never let a pose take over the wrist itself.
+		if (!gait.fist.empty())
+		{
+			// Match by name so the file need not follow the rig's bone order.
+			auto remaining = gait.fist.size();
+			for (auto const& digit : rig.chains)
+			{
+				// Feet can have digit chains too.
+				if (digit.role != EChainRole::Digit)
+					continue;
+
+				auto parent = rig.bones[digit.bones.front()].parent;
+				if (!std::ranges::any_of(rig.chains, [parent](Chain const& chain) { return chain.role == EChainRole::Arm && chain.bones.back() == parent; }))
+					continue;
+
+				for (auto b : digit.bones)
+				{
+					// Duplicate entries or unrelated bones are left over after matching.
+					if (std::ranges::find(gait.fist, rig.bones[b].name, &FistBone::bone) == gait.fist.end())
+						errors.push_back(std::format("Fist is missing hand digit '{}'", rig.bones[b].name));
+					else
+						--remaining;
+				}
+			}
+			if (remaining)
+				errors.push_back("Fist contains duplicate or non-hand digit bones");
+
+			for (auto const& digit : gait.fist)
+			{
+				// The pose blend needs finite positions and unit rotations. A non-finite rotation also fails the length test.
+				if (!IsFinite(digit.local.pos) || !FEqlAbsolute(Length(digit.local.rot), 1.0f, 1e-4f))
+					errors.push_back(std::format("Fist digit '{}' needs a finite position and a unit rotation", digit.bone));
+			}
+		}
+
+		auto walking = WalkingChains(gait, rig);
 		for (size_t a = 0; a != gait.activities.size(); ++a)
 		{
 			// Activity names must be unique, the posture must be a family, and the type checks its own parameters against the rig
@@ -432,7 +501,7 @@ namespace pr::animation
 			if (FamilyIndex(gait, activity.posture) < 0)
 				errors.push_back(std::format("{} needs a posture that names a family, not '{}'", ctx, activity.posture));
 
-			activity.activity->Validate(rig, ctx, errors);
+			activity.activity->Validate(rig, walking, ctx, errors);
 		}
 		return errors;
 	}
@@ -449,6 +518,19 @@ namespace pr::animation
 		auto version = static_cast<int>(ReadFloat(Member(root, "schema_version", "gait"), "gait.schema_version"));
 		if (version != GaitSchemaVersion)
 			throw std::runtime_error(std::format("gait.schema_version: unsupported version {} (expected {})", version, GaitSchemaVersion));
+
+		// The fist is shared by all bare-handed strikes.
+		auto const& fist = ReadArray(Member(root, "fist", "gait"), "gait.fist");
+		for (size_t i = 0; i != fist.size(); ++i)
+		{
+			// Positions are in metres relative to the parent, not offsets from the rest pose.
+			auto ctx = std::format("gait.fist[{}]", i);
+			auto const& obj = ReadObject(fist[i], ctx);
+			gait.fist.push_back(FistBone{
+				.bone = ReadString(Member(obj, "bone", ctx), ctx + ".bone"),
+				.local = xform(ReadVec(Member(obj, "position", ctx), 1, ctx + ".position"), ReadQuat(Member(obj, "rotation", ctx), ctx + ".rotation")),
+			});
+		}
 
 		auto const& families = ReadArray(Member(root, "families", "gait"), "gait.families");
 		for (size_t f = 0; f != families.size(); ++f)
@@ -564,6 +646,13 @@ namespace pr::animation
 		json::Document doc;
 		auto& root = doc.root();
 		root["schema_version"] = GaitSchemaVersion;
+
+		// Preserve both the rotation and the authored knuckle position.
+		json::Array fist;
+		for (auto const& bone : gait.fist)
+			fist.push_back(json::Object{ { "bone", bone.bone }, { "position", WriteVec(bone.local.pos) }, { "rotation", WriteQuat(bone.local.rot) } });
+
+		root["fist"] = std::move(fist);
 
 		json::Array families;
 		for (auto const& family : gait.families)
@@ -792,6 +881,13 @@ namespace pr::animation::tests
 			shuffled.activities[1].activity = std::make_shared<Strikes const>(StrikeSwing{ .hands = EStrikeHands::Left, .windup = 0.65f });
 			PR_EXPECT(Validate(shuffled, rig).size() == 1);
 
+			// A striking arm must walk, or activities would leave it unposed
+			std::vector<std::string> errors;
+			strikes->Validate(rig, WalkingChains(gait, rig), "chop", errors);
+			PR_EXPECT(errors.empty());
+			strikes->Validate(rig, {}, "chop", errors);
+			PR_EXPECT(errors.size() == 1 && errors[0].find("footfall") != std::string::npos);
+
 			// A right hand has no arm in the test rig, the posture must be a family, and names must be unique
 			auto bad = gait;
 			bad.activities[0].activity = std::make_shared<Punches const>(std::vector<Punch>{ Punch{ .hand = ESide::Right } });
@@ -884,6 +980,15 @@ namespace pr::animation::tests
 			gait.families[2].travel = v4::ZAxis();
 
 			PR_EXPECT(Validate(gait, rig).size() == 9);
+
+			// A fist digit with a zero rotation or a non-finite position is reported as well as being a non-hand digit of the test rig
+			auto fist = TestGait();
+			fist.fist.push_back(FistBone{ .bone = "spine", .local = xform(v4::Origin(), quat::Identity()) });
+			PR_EXPECT(Validate(fist, rig).size() == 1);
+			fist.fist[0].local.rot = quat(0, 0, 0, 0);
+			PR_EXPECT(Validate(fist, rig).size() == 2);
+			fist.fist[0].local = xform(v4(std::numeric_limits<float>::quiet_NaN(), 0, 0, 1), quat::Identity());
+			PR_EXPECT(Validate(fist, rig).size() == 2);
 		}
 	};
 }

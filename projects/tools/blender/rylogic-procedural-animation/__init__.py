@@ -125,7 +125,7 @@ Path section, under Activities when the active activity is a strike, authors the
 	   the real IK over that domain and a phase grid, including every authored key phase and exact contact. Set an acceptable Allowed Head Error in
 	   metres; Show Worst Sample inspects the worst head-position residual. Edits invalidate results, or cancel a running check. Finite sampling does not
 	   guarantee reachability between samples, collision clearance or a valid gameplay stance.
-Body Motion has columns for Wind-up, Contact and Follow-through. Each has independent forward/backward lean, sideways lean, torso twist and crouch.
+Body Motion has columns for Wind-up, Contact and Follow-through. Both hands use forward/backward lean, crouch and spacing; a single hand uses lean, sideways bend, torso twist and crouch.
 Angles display angle units. Positive forward/backward lean bends forward, negative bends backward.
 Only authored controls drive the torso; unreachable targets do not add extra stooping. Spacing is only for both hands; counter-swing is for one hand.
 Positive sideways lean bends towards the striking side and lowers that shoulder; negative bends away and raises it.
@@ -160,7 +160,15 @@ not ordinary swing playback. Picking has one home under Target Blend Space; ther
 The viewport sidebar, N > Rylogic Rig > Strike Path, keeps the same ordered sections available while a key, target or linked tool is selected.
 Advanced Setup also holds the linked-instance reference. Tool length and orientation come from the linked tool's source markers.
 The Strike Path visibility toggle lives in Overlay, not in the authoring panel.
-Native head-path authoring supports one-handed strikes. It prepares the planted stance with production locomotion footfalls before evaluating a fully weighted
+For one hand, select Bare Hands in Edit Swing to ignore the linked tool for this activity. Both hands always strike with fists. Each key controls
+their midpoint and the left fist's rotation. The fists lie along the key's separation axis (Ax, Ay, Az in the key frame, the frame's X axis by default),
+and the right fist mirrors the left across the midpoint plane normal to that axis. Add Key stores the sampled axis, so an inserted key keeps both fists in place.
+Spacing is the full goal gap in mean arm lengths;
+the slider runs from 0 to 3 and larger values can be typed. Native Preview draws both requested and solved paths and reports the larger error.
+For a custom fist, key both hands' finger and thumb locations and rotations at frame 1 of an Action named Fist. Enable Fake User so the
+Action survives unlinking. Refresh Preview after editing it. Bare strikes use that pose; without it they curl procedurally. Tool grips
+still wrap around the handle. Wrist motion comes from the strike, not the Action.
+Native Preview prepares the planted stance with production locomotion footfalls before evaluating a fully weighted
 activity on a level Z=0 floor. The two foot offsets set the prepared stance independently; repeated blows keep those feet planted, as in the game.
 It does not simulate world physics or choose a stance against an actual obstacle. Refresh Preview after changing the rig or movement-cycle actions. Without native preview, the path overlay uses
 rest-pose shoulders and does not predict torso motion or IK. Save, export, undo/redo, load, Stop and add-on unload restore the original pose, action

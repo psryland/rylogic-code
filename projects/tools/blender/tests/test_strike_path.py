@@ -155,3 +155,52 @@ def test_validate_keys_needs_a_strike_key_at_contact():
 	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.6, "body")), 0.6)
 	assert strike_path.ValidateKeys(_Keys((0.0, "body"), (0.61, "strike")), 0.6)
 	assert strike_path.KeyOrderErrors(_Keys((0.0, "body"), (0.61, "strike"))) == []
+
+
+@pytest.mark.parametrize("across, valid", [((0.0, 0.0, 0.0), False), ((0.99, 0.0, 0.0), False), ((math.nan, 0.0, 0.0), False), ((0.9995, 0.0, 0.0), True)])
+def test_validate_keys_needs_unit_separation_axes(across, valid):
+	"""Separation axes are checked against the native loader's unit-length tolerance, so a zero axis is reported rather than divided by."""
+	keys = _Keys((0.0, "body"), (0.6, "strike"))
+	keys[1].across = across
+	assert (strike_path.ValidateKeys(keys, 0.6) == []) == valid
+
+
+def _Unit(v):
+	"""Return 'v' scaled to unit length."""
+	length = sum(c * c for c in v) ** 0.5
+	return tuple(c / length for c in v)
+
+
+def test_separation_turn_errors_reject_nearly_opposite_same_frame_keys():
+	"""Consecutive separation axes in the same frame that are nearly opposite are reported; keys in different frames are not checked."""
+	keys = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+	assert strike_path.SeparationTurnErrors([keys]) == []
+	keys[1].across = (-1.0, 0.0, 0.0)
+	assert strike_path.SeparationTurnErrors([keys])
+	keys[0].across, keys[1].across = (0.9995, 0.0, 0.0), (-0.9995, 0.0, 0.0)
+	assert strike_path.SeparationTurnErrors([keys])
+	keys[1].frame = "body"
+	assert strike_path.SeparationTurnErrors([keys]) == []
+
+
+def test_separation_turn_errors_reject_a_blend_that_ends_opposite():
+	"""Samples that each turn from +X to 5 degrees either side of -X pass alone, but their even blend ends at exactly -X, so they are reported together."""
+	off = math.radians(5)
+	a = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+	b = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+	a[1].across = (-math.cos(off), math.sin(off), 0.0)
+	b[1].across = (-math.cos(off), -math.sin(off), 0.0)
+	assert strike_path.SeparationTurnErrors([a]) == []
+	assert strike_path.SeparationTurnErrors([b]) == []
+	assert strike_path.SeparationTurnErrors([a, b])
+
+
+def test_sample_across_is_continuous_across_the_blend():
+	"""Axes either side of -X after a shared +Z key give a halfway axis that changes smoothly through an even blend of the two samples."""
+	a, b = _Unit((-1.0, 0.02, 0.1)), _Unit((-1.0, 0.02, -0.1))
+	def AcrossAt(weight):
+		keys = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+		keys[0].across = (0.0, 0.0, 1.0)
+		keys[1].across = _Unit(tuple(weight * p + (1 - weight) * q for p, q in zip(a, b)))
+		return strike_path.SampleAcross(keys, _BODY, _STRIKE, 0.3)
+	assert _Close(AcrossAt(0.49), AcrossAt(0.51), 0.05)

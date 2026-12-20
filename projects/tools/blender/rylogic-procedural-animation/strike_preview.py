@@ -286,11 +286,9 @@ class Preview:
 
 	def __init__(self, armature_obj):
 		"""Capture the original authoring state without changing the document."""
-		# Key empties represent one held tool or fist, not the two separately spaced fists of a two-hand strike.
-		params = strike_tool.ActiveStrike(armature_obj)
-		if params is None or params.hands not in ("left", "right"):
-			# Do not capture a left/right fist offset as though it were the common two-hand path.
-			raise ValueError("Native head-path authoring requires a one-handed strike")
+		# The preview owns only the active strike.
+		if strike_tool.ActiveStrike(armature_obj) is None:
+			raise ValueError("Select a strike activity first")
 
 		# Retain the exact pre-preview transforms, action slot, constraints, NLA and drivers for restoration.
 		self.armature = armature_obj
@@ -401,7 +399,7 @@ class Preview:
 			point, normal = contact
 			request["target"] = {"position": list(point), "normal": list(normal)}
 		grip = None
-		if settings.tool_instance:
+		if not strike_tool.BareHands(activity.params_strike) and settings.tool_instance:
 			# The actual tool length and orientation come from its authored grip/head markers.
 			grip, head = ToolFrames(armature_obj, activity.params_strike.hands)
 			request["tool"] = {**DescribeFrame(grip.inverted() @ head), "wrap": settings.tool_wrap}
@@ -415,6 +413,10 @@ class Preview:
 		settings = rig.strike
 		activity = rig.activities[rig.active_activity]
 		strike_surface.Visibility(armature_obj)
+
+		# Tool Instance can change in Advanced Setup during preview. Rebind first so the pose moves the current tool and Stop can restore it.
+		if settings.tool_instance != self.tool:
+			self.BindTool(settings.tool_instance)
 		request, grip = self.Request()
 		signature = json.dumps(request, separators=(",", ":"), sort_keys=True)
 		changed = signature != self.signature
@@ -444,7 +446,7 @@ class Preview:
 		if changed:
 			# Retain only the overlay frames; bone matrices are needed for the current time alone.
 			goals = response["goals"]
-			self.path = [Frame(goal["heads"][0]).translation for goal in goals[:strike_tool.PATH_SAMPLES]]
+			self.path = [tuple(Vector(head["position"]) for head in goal["heads"]) for goal in goals[:strike_tool.PATH_SAMPLES]]
 			strike_markers.SyncFrames(armature_obj, activity.params_strike, [(Frame(goal["body"]), Frame(goal["strike"])) for goal in goals[strike_tool.PATH_SAMPLES:]])
 		self.signature, self.last_time = signature, settings.time
 		world_inverse = armature_obj.matrix_world.inverted()
@@ -459,7 +461,7 @@ class Preview:
 			bone = armature_obj.pose.bones[name]
 			parent = {"parent_matrix": matrices[bone.parent.name], "parent_matrix_local": bone.parent.bone.matrix_local} if bone.parent else {}
 			bone.matrix_basis = bone.bone.convert_local_to_pose(matrix, bone.bone.matrix_local, invert=True, **parent)
-		if self.tool:
+		if grip is not None:
 			# The model follows the solved hand, not the desired head path, exposing unreachable poses honestly.
 			self.tool.matrix_world = Frame(self.sample["hands"][0]["hold"]) @ grip.inverted()
 		armature_obj.update_tag()
@@ -478,7 +480,7 @@ class Preview:
 		request["goal_times"] = []
 		request["diagnostics_only"] = True
 		response = self.client.Request(request)
-		self.actual_path.extend(Vector(sample["hands"][0]["head"]["position"]) for sample in response["samples"])
+		self.actual_path.extend(tuple(Vector(hand["head"]["position"]) for hand in sample["hands"]) for sample in response["samples"])
 		for window in bpy.context.window_manager.windows:
 			for area in window.screen.areas:
 				if area.type in ("VIEW_3D", "PROPERTIES"):

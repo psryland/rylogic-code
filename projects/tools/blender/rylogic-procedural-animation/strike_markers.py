@@ -11,6 +11,8 @@ POSE_FIELDS = ("x", "y", "z", "rx", "ry", "rz")
 CONTROL_TAG = "_rylogic_strike_key"
 COLLECTION_TAG = "_rylogic_strike_keys"
 SAMPLE_COLLECTION_TAG = "_rylogic_strike_sample"
+# The Armature datablock's ID property naming the tool instance that the strike editor disabled, so only that change is undone
+_SUPPRESSED_TOOL = "_rylogic_suppressed_tool"
 _LAST_SELECTION = None
 
 
@@ -39,17 +41,17 @@ def ReadKey(item, pose):
 	# Body controls move the grip; the saved rigid binding derives the head synchronously without a second pose store.
 	matrix = _ControlPose(pose) @ _ControlHead(pose)
 	position, rotation, _ = matrix.decompose()
-	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
+	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation, across=(pose.ax, pose.ay, pose.az))
 
 
 def BindControls(armature_obj, params):
 	"""Place Body editing origins at the configured grip while preserving the existing tool-head keys."""
 	# Tool metadata determines the editing origin only; changing tools must not rewrite the authored head path.
 	global _LAST_SELECTION
-	from . import strike_preview
+	from . import strike_preview, strike_tool
 	settings = armature_obj.data.rylogic_rig.strike
 	head = Matrix.Identity(4)
-	if params.hands != "both" and (settings.tool_instance is not None or settings.tool_frames is not None):
+	if not strike_tool.BareHands(params) and (settings.tool_instance is not None or settings.tool_frames is not None):
 		# A partially linked tool reports its metadata error rather than silently becoming a bare hand.
 		grip, tool_head = strike_preview.ToolFrames(armature_obj, params.hands)
 		head = grip.inverted() @ tool_head
@@ -164,6 +166,7 @@ def WriteKey(armature_obj, activity, sample, item, pose, key):
 	control = pose.control
 	_LinkControl(collection, control, armature_obj.data.rylogic_rig.strike.key_collection)
 	item.time, item.frame, item.interpolation = key.time, key.frame, key.interpolation
+	pose.ax, pose.ay, pose.az = key.across
 	pose.control_version = 1
 	matrix = Matrix.LocRotScale(Vector(key.pos), Quaternion(strike_path.FromRotationVector(key.rot)), None) @ _ControlHead(pose).inverted()
 	control.location = matrix.translation
@@ -232,7 +235,25 @@ def SyncFrames(armature_obj, params, frames):
 def SyncActivityControls(armature_obj):
 	"""Keep authoring groups, generated names and active-control visibility aligned with their owning activities."""
 	# Reserve viewport disabling for activity filtering, leaving ordinary H/Alt-H state and its undo history intact.
+	from . import strike_tool
 	rig = armature_obj.data.rylogic_rig
+	tool = rig.strike.tool_instance
+	active = strike_tool.ActiveStrike(armature_obj)
+
+	# Keep the linked instance for other strikes without displaying it beside bare fists. Only a disabling made here is undone, so the artist's own
+	# disabling survives, and a replaced or released instance gets its visibility back. The marker lives on the Armature datablock beside 'tool_instance',
+	# so any object sharing that datablock can restore it.
+	suppress = tool is not None and tool.instance_type == "COLLECTION" and (active is None or strike_tool.BareHands(active))
+	suppressed = armature_obj.data.get(_SUPPRESSED_TOOL)
+	if suppressed is not None and (suppressed != tool or not suppress):
+		suppressed.hide_viewport = False
+		suppressed = None
+		del armature_obj.data[_SUPPRESSED_TOOL]
+	if suppress and suppressed is None and not tool.hide_viewport:
+		tool.hide_viewport = True
+		armature_obj.data[_SUPPRESSED_TOOL] = tool
+
+	# Only the edited sample exposes selectable controls.
 	for index, activity in enumerate(rig.activities):
 		if activity.key_collection is not None or activity.surface.collection is not None or activity.surface.target is not None:
 			_OrganiseTargets(armature_obj, activity)

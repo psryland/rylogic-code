@@ -25,16 +25,25 @@ DEFAULT_DROP = 0.3
 # The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
 CONTACT_KEY_TOLERANCE = 1e-4
 
+# The largest difference between 1 and the length of a key's two-hand separation axis. Matches 'Strikes::SeparationAxisTolerance'.
+SEPARATION_AXIS_TOLERANCE = 1e-3
+
+# How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie; each axis's dot product with the
+# normalised sum of those axes must exceed this margin (turns of up to about 178.9 degrees for a single sample). Matches 'Strikes::SeparationTurnMargin'.
+SEPARATION_TURN_MARGIN = 0.01
+
 
 @dataclass
 class Key:
-	"""One path key: time in [0,1), coordinate frame, position, rotation vector and Smooth/Corner positional interpolation."""
+	"""One path key: time in [0,1), coordinate frame, position, rotation vector, Smooth/Corner positional interpolation, and the unit direction in
+	the frame from the midpoint towards the left fist of a two-hand strike."""
 
 	time: float
 	frame: str
 	pos: Vec
 	rot: Vec
 	interpolation: str = "smooth"
+	across: Vec = (1.0, 0.0, 0.0)
 
 
 def Mirror(pos: Vec, rot: Vec) -> tuple[Vec, Vec]:
@@ -53,15 +62,23 @@ def KeyPose(key: Key, hands: str, body: Pose, strike: Pose) -> Pose:
 	return Compose(_Frame(key.frame, body, strike), (pos, FromRotationVector(rot)))
 
 
-def KeyFromPose(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose) -> Key:
-	"""Return the key at 'time', measured in 'frame', that puts the tool head at the model-space 'pose'. This inverts 'KeyPose'."""
+def KeyFromPose(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose, across: Vec | None = None) -> Key:
+	"""Return the key at 'time', measured in 'frame', that puts the tool head at the model-space 'pose'. This inverts 'KeyPose'.
+
+	'across' is the model-space separation axis of a two-hand strike at 'time'; when omitted, the key uses its frame's X axis.
+	"""
 	# Measure the pose in the frame, then mirror a right-hand pose back to the authored left hand
-	local = Compose(Invert(_Frame(frame, body, strike)), pose)
+	reference = _Frame(frame, body, strike)
+	local = Compose(Invert(reference), pose)
 	pos, rot = local[0], ToRotationVector(local[1])
 	if hands == "right":
 		pos, rot = Mirror(pos, rot)
 
-	return Key(time=time, frame=frame, pos=pos, rot=rot)
+	# Measure the separation axis in the key's frame so it keeps its model-space direction at this phase.
+	key = Key(time=time, frame=frame, pos=pos, rot=rot)
+	if across is not None:
+		key.across = _Unit(Rotate(_Conjugate(reference[1]), across))
+	return key
 
 
 def BodyFrame(shoulder: Vec) -> Pose:
@@ -112,17 +129,11 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 			case _:
 				raise ValueError(f"Unknown strike key interpolation '{keys[j % n].interpolation}'")
 
-	# Find the segment that 'u' is in. Before the first key, 'u' is in the last segment, which wraps into the next cycle.
-	i = n - 1
-	if u < keys[0].time:
-		u += 1.0
-	else:
-		while i != 0 and u < keys[i].time:
-			i -= 1
+	# Find the segment that 'u' is in
+	i, s = _Segment(keys, u)
 
 	# Blend the segment's ends and tangents with cubic Hermite weights
 	h = TimeOf(i + 1) - TimeOf(i)
-	s = min(max((u - TimeOf(i)) / h, 0.0), 1.0)
 	s2, s3 = s * s, s * s * s
 	weights = (2 * s3 - 3 * s2 + 1, (s3 - 2 * s2 + s) * h, -2 * s3 + 3 * s2, (s3 - s2) * h)
 	terms = (PosOf(i), Tangent(i, i + 1), PosOf(i + 1), Tangent(i + 1, i))
@@ -130,6 +141,35 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 
 	# Turn evenly between the segment's ends
 	return (pos, Slerp(poses[i % n][1], poses[(i + 1) % n][1], s))
+
+
+def SampleAcross(keys: list[Key], body: Pose, strike: Pose, u: float) -> Vec:
+	"""Return the model-space separation axis of a two-hand strike at 'u' in [0,1) through the cycle. Matches 'Strikes::SamplePath'."""
+	# Each key's unit axis is turned into model space by its frame, then the axis turns evenly along the great circle between the keys' axes.
+	# Authored axes are only near unit length, so they are normalised as 'Strikes' construction does.
+	n = len(keys)
+	i, s = _Segment(keys, u)
+	def Separation(j: int) -> Vec:
+		key = keys[j % n]
+		return Rotate(_Frame(key.frame, body, strike)[1], _Unit(key.across))
+	return _TurnTowards(Separation(i), Separation(i + 1), s)
+
+
+def _Segment(keys: list[Key], u: float) -> tuple[int, float]:
+	"""Return the index of the key starting the segment containing 'u', and the fraction through that segment."""
+	# Before the first key, 'u' is in the last segment, which wraps into the next cycle.
+	n = len(keys)
+	i = n - 1
+	if u < keys[0].time:
+		u += 1.0
+	else:
+		while i != 0 and u < keys[i].time:
+			i -= 1
+
+	# The next key is in the following cycle when this segment wraps
+	start = keys[i].time
+	end = keys[(i + 1) % n].time + (1.0 if i + 1 >= n else 0.0)
+	return i, min(max((u - start) / (end - start), 0.0), 1.0)
 
 
 def KeyOrderErrors(keys: list[Key]) -> list[str]:
@@ -149,10 +189,49 @@ def KeyOrderErrors(keys: list[Key]) -> list[str]:
 
 def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	"""Check the keys against the rules of 'Strikes::Validate', for a strike whose blow lands at 'contact'. Returns a description of each problem."""
-	# The order rules, and a key in the strike frame at the contact time
+	# The order rules, unit separation axes, and a key in the strike frame at the contact time
 	errors = KeyOrderErrors(keys)
+	errors.extend(SeparationAxisErrors(keys))
 	if not any(key.frame == "strike" and abs(key.time - contact) < CONTACT_KEY_TOLERANCE for key in keys):
 		errors.append(f"needs a key in the strike frame at the contact time ({contact:g})")
+
+	return errors
+
+
+def SeparationAxisErrors(keys: list[Key]) -> list[str]:
+	"""Check that every key's separation axis is a finite unit direction, as 'Strikes' construction does. Returns a description of each problem."""
+	# The native loader accepts lengths within a tolerance of 1 and normalises them, so only those lengths have a direction to compare or interpolate
+	errors = []
+	for k, key in enumerate(keys):
+		length = math.sqrt(sum(c * c for c in key.across))
+		if not math.isfinite(length) or abs(length - 1) > SEPARATION_AXIS_TOLERANCE:
+			errors.append(f"key {k + 1} needs a unit separation axis, not one of length {length:g}")
+
+	return errors
+
+
+def SeparationTurnErrors(samples: list[list[Key]]) -> list[str]:
+	"""Check that every blend of a two-hand strike's samples turns its separation axis by less than a half turn between consecutive keys in the same
+	frame, as 'Strikes' construction does. 'samples' holds each sample's keys, which share their times and frames and pass 'SeparationAxisErrors'.
+	Returns a description of each problem."""
+	# The blended axes at a segment's ends are positive combinations of the samples' axes, so they can only be opposite when those axes do not all lie in
+	# one open hemisphere. The normalised sum of the axes is the hemisphere's centre. Keys in different frames turn by the runtime rotation between the
+	# frames, so they are not checked.
+	errors = []
+	keys = samples[0]
+	n = len(keys)
+	for i in range(n):
+		j = (i + 1) % n
+		if keys[i].frame != keys[j].frame:
+			continue
+
+		# Every axis must lie well inside the hemisphere around the sum; the margin is scaled by the sum's length to avoid dividing by a tiny length
+		axes = [(_Unit(sample[i].across), _Unit(sample[j].across)) for sample in samples]
+		centre = tuple(sum(a[k] + b[k] for a, b in axes) for k in range(3))
+		length = math.sqrt(sum(c * c for c in centre))
+		for s, (a, b) in enumerate(axes):
+			if min(sum(p * q for p, q in zip(centre, a)), sum(p * q for p, q in zip(centre, b))) <= SEPARATION_TURN_MARGIN * length:
+				errors.append(f"sample {s + 1} turns its separation axis to nearly opposite between keys {i + 1} and {j + 1}, so the blended turn has no clear direction")
 
 	return errors
 
@@ -253,6 +332,29 @@ def _Mul(a: Quat, b: Quat) -> Quat:
 def _Conjugate(q: Quat) -> Quat:
 	"""Return the inverse of the unit quaternion 'q'."""
 	return (q[0], -q[1], -q[2], -q[3])
+
+
+def _TurnTowards(a: Vec, b: Vec, s: float) -> Vec:
+	"""Return the unit direction 's' of the way along the shorter great circle from the unit direction 'a' to the unit direction 'b', at an even rate.
+	Exactly opposite directions turn about a fixed perpendicular of 'a'. Matches 'Strikes::TurnTowards'."""
+	# Split 'b' into its parts along 'a' and perpendicular to it; these give the angle of the turn and the direction 'a' leaves in
+	cos_angle = sum(p * q for p, q in zip(a, b))
+	side = tuple(q - cos_angle * p for p, q in zip(a, b))
+	sin_angle = math.sqrt(sum(c * c for c in side))
+	if sin_angle != 0:
+		leave = _Scale(side, 1.0 / sin_angle)
+	else:
+		# The perpendicular 'Perpendicular' chooses in the native maths library: a crossed with Z when 'a' is mostly along X, otherwise with X
+		x_aligned = abs(a[0]) > abs(a[1]) and abs(a[0]) > abs(a[2])
+		leave = _Unit((a[1], -a[0], 0.0) if x_aligned else (0.0, a[2], -a[1]))
+
+	angle = s * math.atan2(sin_angle, cos_angle)
+	return tuple(math.cos(angle) * p + math.sin(angle) * q for p, q in zip(a, leave))
+
+
+def _Unit(v: Vec) -> Vec:
+	"""Return 'v' scaled to unit length."""
+	return _Scale(v, 1.0 / math.sqrt(sum(c * c for c in v)))
 
 
 def _Normalise(q: tuple[float, ...]) -> Quat:

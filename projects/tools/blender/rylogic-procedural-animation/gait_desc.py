@@ -27,7 +27,7 @@ from .limits import MirrorPartners
 from .props import ACTIVITY_FIELDS
 from .rig_desc import BonesParentFirst, ModelSpace
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 
 # The number of harmonics in each bone motion
 HARMONICS = 2
@@ -152,7 +152,88 @@ def BuildGaitDesc(armature_obj: bpy.types.Object, context: bpy.types.Context) ->
 		"params": ActivityParams(activity),
 	} for activity in rig.activities]
 
-	return {"schema_version": SCHEMA_VERSION, "families": out, "activities": activities}
+	return {"schema_version": SCHEMA_VERSION, "families": out, "activities": activities, "fist": _Fist(armature_obj, context, space)}
+
+
+def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace) -> list[dict[str, Any]]:
+	"""Read frame 1 of the optional Fist action in each hand digit's parent space."""
+	# Only digit chains directly attached to arm ends belong to this pose. Feet and wrists stay under solver control.
+	action = bpy.data.actions.get("Fist")
+	if action is None:
+		return []
+
+	chains = armature_obj.data.rylogic_rig.chains
+	bones = armature_obj.data.bones
+	wrists = {chain.bones[-1].name for chain in chains if chain.role == "ARM" and chain.bones}
+	digits = []
+	for chain in chains:
+		if chain.role != "DIGIT" or not chain.bones:
+			continue
+
+		# Chains refer to bones by name, so a renamed or deleted bone leaves a stale reference that the artist must fix.
+		missing = next((ref.name for ref in chain.bones if ref.name not in bones), None)
+		if missing is not None:
+			raise ValueError(f"A digit chain refers to bone '{missing}', which is not in armature '{armature_obj.data.name}'")
+
+		parent = bones[chain.bones[0].name].parent
+		if parent and parent.name in wrists:
+			digits.extend(ref.name for ref in chain.bones)
+
+	if not digits:
+		return []
+
+	# Evaluate through Blender so the bone's rotation mode and local location settings are honoured.
+	samples, slot = _SampleFrames(armature_obj, context, space, action, range(1, 2))
+
+	# An action keyed for another rig's bones, or bound to another slot, keys none of these digits. Keep procedural curl for this rig.
+	# Only enabled location curves, or curves for the bone's active rotation mode, pose a digit; custom properties and other rotation modes do not.
+	# A keyed rest pose is still an authored fist, for example on a rig whose hands rest closed.
+	def RotationPath(mode: str) -> str:
+		"""Return the pose bone property that 'mode' evaluates."""
+		match mode:
+			case "QUATERNION":
+				return "rotation_quaternion"
+			case "AXIS_ANGLE":
+				return "rotation_axis_angle"
+			case _:
+				return "rotation_euler"
+
+	# Collect the exact channel paths that move each digit.
+	posing = set()
+	for name in digits:
+		prefix = f'pose.bones["{bpy.utils.escape_identifier(name)}"].'
+		posing.update((prefix + "location", prefix + RotationPath(armature_obj.pose.bones[name].rotation_mode)))
+
+	# Without an enabled posing curve, the action does not author a fist for this rig.
+	if not any(not fcurve.mute and fcurve.data_path in posing for fcurve in _SlotFCurves(action, slot)):
+		return []
+
+	model = samples[0]
+	result = []
+	for name in digits:
+		bone = bones[name]
+		local = model[bone.parent.name].inverted() @ model[name]
+		rotation = local.to_quaternion()
+		result.append({"bone": name, "position": _List(local.to_translation()), "rotation": [rotation.x, rotation.y, rotation.z, rotation.w]})
+
+	return result
+
+
+def _SlotFCurves(action: bpy.types.Action, slot: Any):
+	"""Yield the F-curves that 'action' evaluates through 'slot', or its legacy F-curves when it has no layers."""
+	# Blender 4.4 and later store one channel bag per slot in each strip. An unbound slot evaluates nothing.
+	layers = getattr(action, "layers", None)
+	if layers:
+		if slot is None:
+			return
+
+		for layer in layers:
+			for strip in layer.strips:
+				channelbag = strip.channelbag(slot)
+				if channelbag is not None:
+					yield from channelbag.fcurves
+	elif hasattr(action, "fcurves"):
+		yield from action.fcurves
 
 
 def ActivityParams(activity: Any) -> dict[str, Any]:
@@ -170,7 +251,7 @@ def ActivityParams(activity: Any) -> dict[str, Any]:
 	for sample in group.samples:
 		# Object transforms are authoritative; export every sample directly rather than temporarily selecting it.
 		value = activity_types.ReadParams(strike_blend.Fields(), sample)
-		value["poses"] = [dict(zip(("x", "y", "z", "rx", "ry", "rz"), (*key.pos, *key.rot))) for key in strike_tool.ReadKeys(group, sample)]
+		value["poses"] = [dict(zip(("x", "y", "z", "rx", "ry", "rz", "ax", "ay", "az"), (*key.pos, *key.rot, *key.across))) for key in strike_tool.ReadKeys(group, sample)]
 		params["samples"].append(value)
 	return params
 
@@ -198,12 +279,20 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 		# A strike's keys must be in time order, with a contact key, which the parameter ranges do not check
 		if activity["type"] == "strike":
 			params = activity["params"]
+			sample_keys = []
 			for index, sample in enumerate(params["samples"]):
 				if len(sample["poses"]) != len(params["keys"]):
 					errors.append(f"{ctx} sample {index + 1} needs one pose per shared key")
 					continue
-				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"]) for k, p in zip(params["keys"], sample["poses"], strict=True)]
+				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"], across=(p["ax"], p["ay"], p["az"])) for k, p in zip(params["keys"], sample["poses"], strict=True)]
 				errors.extend(f"{ctx} sample {index + 1} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
+				if not strike_path.SeparationAxisErrors(keys):
+					sample_keys.append(keys)
+
+			# Every blend of the samples must turn the two-hand separation axis by less than a half turn between keys in the same frame. The turn has
+			# no direction to check until every sample is well formed with unit axes.
+			if params["hands"] == "both" and sample_keys and len(sample_keys) == len(params["samples"]):
+				errors.extend(f"{ctx} {error}" for error in strike_path.SeparationTurnErrors(sample_keys))
 
 	for family in desc["families"]:
 		# Families are chosen by name, so names must be unique and not empty
@@ -279,21 +368,62 @@ def _SampleAction(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 		raise ValueError(f"Action '{action.name}' needs at least 4 frames in its frame range")
 
 	scene = context.scene
+	model, _ = _SampleFrames(armature_obj, context, space, action, range(start, end + 1))
+	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
+
+
+_POSE_CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
+
+
+def _PoseChannels(bone: bpy.types.PoseBone) -> tuple:
+	"""Copy a pose bone's raw transform channels. Unlike 'matrix_basis', these keep values such as full turns in an Euler rotation."""
+	return tuple(tuple(getattr(bone, name)) for name in _POSE_CHANNELS)
+
+
+def _SetPoseChannels(bone: bpy.types.PoseBone, channels: tuple) -> None:
+	"""Restore the raw transform channels copied by '_PoseChannels'."""
+	for name, value in zip(_POSE_CHANNELS, channels):
+		setattr(bone, name, value)
+
+
+def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace, action: bpy.types.Action, frames: range) -> tuple[list[dict[str, Matrix]], Any]:
+	"""Evaluate an action in isolation without changing the artist's current pose. Returns the model-space bone poses at each frame, and the action slot
+	that Blender bound while sampling (None when the action has no slot for the armature, or uses legacy storage)."""
+	# Blender retains unkeyed channels when switching actions. A selected fist must not leak into walking cycles or tool grips.
+	scene = context.scene
 	animation_data = armature_obj.animation_data or armature_obj.animation_data_create()
 	saved_action, saved_frame = animation_data.action, scene.frame_current
+	saved_slot = getattr(animation_data, "action_slot", None)
+	saved_nla = animation_data.use_nla
+	saved_autokey = scene.tool_settings.use_keyframe_insert_auto
+	saved_pose = [(bone, _PoseChannels(bone)) for bone in armature_obj.pose.bones]
+	saved_subframe = scene.frame_subframe
 	try:
-		# Evaluate each frame, then read the posed bones
+		# Evaluate each frame, then read the posed bones. NLA strips would otherwise blend into the action or fill its unkeyed channels.
+		# Frame changes run Auto Key handlers, such as Live Pin's, which must not write keys into the sampled action.
+		scene.tool_settings.use_keyframe_insert_auto = False
+		animation_data.use_nla = False
+		animation_data.action = None
+		for bone, _ in saved_pose:
+			bone.matrix_basis = Matrix.Identity(4)
 		animation_data.action = action
+		slot = getattr(animation_data, "action_slot", None)
 		model: list[dict[str, Matrix]] = []
-		for frame in range(start, end + 1):
+		for frame in frames:
 			scene.frame_set(frame)
 			model.append({pose_bone.name: space.BonePose(pose_bone) for pose_bone in armature_obj.pose.bones})
+		return model, slot
 	finally:
-		# Leave the authoring state as it was
+		# Leave the authoring state as it was. Assigning an action can auto-select a slot, so an unbound slot is restored explicitly.
+		animation_data.action = None
+		for bone, channels in saved_pose:
+			_SetPoseChannels(bone, channels)
 		animation_data.action = saved_action
-		scene.frame_set(saved_frame)
-
-	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
+		if hasattr(animation_data, "action_slot"):
+			animation_data.action_slot = saved_slot
+		animation_data.use_nla = saved_nla
+		scene.frame_set(saved_frame, subframe=saved_subframe)
+		scene.tool_settings.use_keyframe_insert_auto = saved_autokey
 
 
 def _MeasureCycle(armature: bpy.types.Armature, space: ModelSpace, root: str, limbs: list[_Limb], name: str, params: dict[str, float], swing_out: dict[str, float], samples: _Samples) -> tuple[dict[str, Any], Vector]:

@@ -416,7 +416,12 @@ def _DrawStrikeParams(layout, params, armature_obj=None, preview=None):
 	"""Keep key editing next to hand selection and all motion parameters together below it."""
 	# Key layout is shared, but the listed objects and body sliders belong to the selected sample.
 	fields = {field.name: field for field in props.ACTIVITY_FIELDS["strike"]}
-	_DrawParams(layout, params, [fields["hands"], fields["keys"]])
+	_DrawParams(layout, params, [fields["hands"]])
+	if params.hands == "both":
+		layout.label(text="Move the midpoint. Rotate left; right mirrors.")
+	else:
+		layout.prop(params, "bare_hands")
+	_DrawParams(layout, params, [fields["keys"]])
 	layout.operator("rylogic_rig.strike_add_key", text="Add Key at Current Time", icon="ADD")
 	layout.label(text="Timing")
 	_DrawParams(layout.column(align=True), params, [fields[name] for name in ("duration", "windup", "contact", "follow")])
@@ -445,17 +450,28 @@ def _DrawStrikeParams(layout, params, armature_obj=None, preview=None):
 	grid = column.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
 	for heading in ("", "Wind-up", "Contact", "Follow-through"):
 		grid.label(text=heading)
-	for label, name in (("Fwd/Back", "lean"), ("Sideways", "side_bend"), ("Torso Twist", "twist"), ("Crouch", "crouch")):
+	# With no striking side, the solver uses neither lateral bend nor twist.
+	rows = [("Fwd/Back", "lean")]
+	if params.hands != "both":
+		rows.extend([("Sideways", "side_bend"), ("Torso Twist", "twist")])
+	rows.append(("Crouch", "crouch"))
+	if params.hands == "both":
+		rows.append(("Spacing", "spacing"))
+	for label, name in rows:
 		# Contact uses the unprefixed property shared with the native strike description.
 		grid.label(text=label)
 		for prefix in ("windup_", "", "follow_"):
 			grid.prop(sample, prefix + name, text="", slider=True)
 
-	# Foot placements and hand spacing or balance apply throughout the swing.
+	# Spacing measures both halves of the gap, not each fist's offset.
 	column.separator()
-	column.prop(sample, "striking_foot_offset")
-	column.prop(sample, "opposite_foot_offset")
-	column.prop(sample, "spacing" if params.hands == "both" else "counter_swing")
+	if params.hands == "both":
+		column.label(text="Spacing: 1 = one arm length between fists.")
+	else:
+		# One-hand strikes can step and counterbalance throughout the swing.
+		column.prop(sample, "striking_foot_offset")
+		column.prop(sample, "opposite_foot_offset")
+		column.prop(sample, "counter_swing")
 	layout.label(text="Sliders update this sample immediately." if params.blend_mode == "EDIT" else "Test Blend: sample sliders locked; move the target.")
 
 	# Coverage and workflow guidance share a permanent row in both modes.
@@ -506,12 +522,9 @@ class RYLOGIC_PT_rig_strike(_RigSubPanel, Panel):
 		DrawStrike(self.layout, context.active_object)
 
 
-def DrawStrike(layout, armature_obj):
-	"""Draw strike authoring controls for a resolved rig, independent of the selected object type."""
+def _DrawToolSetup(layout, strike):
+	"""Offer a linked tool for a single striking hand."""
 	# Keep one-time tool setup separate from the controls used while posing the swing.
-	strike = armature_obj.data.rylogic_rig.strike
-	preview = strike_preview.SESSION if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj else None
-	params = strike_tool.ActiveStrike(armature_obj)
 	header, body = layout.panel("rylogic_strike_tool_setup", default_closed=strike.tool_instance is not None and strike.tool_frames is not None)
 	header.label(text="Tool Setup")
 	if body is not None:
@@ -539,6 +552,17 @@ def DrawStrike(layout, armature_obj):
 			# The linked object itself is an implementation detail editable under Advanced Setup.
 			body.label(text=f"Linked: {strike.tool_instance.name}", icon="CHECKMARK")
 
+
+def DrawStrike(layout, armature_obj):
+	"""Draw strike authoring controls for a resolved rig, independent of the selected object type."""
+	# Bare hands need neither a tool library nor handle markers.
+	strike = armature_obj.data.rylogic_rig.strike
+	preview = strike_preview.SESSION if strike_preview.SESSION is not None and strike_preview.SESSION.armature == armature_obj else None
+	params = strike_tool.ActiveStrike(armature_obj)
+	bare = params is not None and strike_tool.BareHands(params)
+	if not bare:
+		_DrawToolSetup(layout, strike)
+
 	# Both editors keep playback, keys and motion parameters inside the same working section.
 	header, body = layout.panel("rylogic_strike_edit_swing", default_closed=False)
 	header.label(text="Edit Swing")
@@ -549,14 +573,15 @@ def DrawStrike(layout, armature_obj):
 		if preview:
 			# Stopping restores the exact authored pose and evaluator settings.
 			row.operator("rylogic_rig.strike_preview", text="Stop", icon="PAUSE").stop = True
-			residual = "Head residual: waiting for pose"
+			label = "Worst fist" if params is not None and params.hands == "both" else "Fist" if bare or strike.tool_instance is None else "Head"
+			residual = f"{label} residual: waiting for pose"
 			if preview.sample:
 				# The numerical residual complements the red goal-to-actual line in the viewport.
 				error = max(hand["error"] for hand in preview.sample["hands"])
-				residual = f"Head residual: {error * 1000:.1f} mm"
+				residual = f"{label} residual: {error * 1000:.1f} mm"
 			body.label(text=residual)
 			body.operator("rylogic_rig.strike_play", text="Pause Swing" if preview.playing else "Loop Swing", icon="PAUSE" if preview.playing else "PLAY")
-			body.label(text="Grey: requested path. Orange: actual tool path.")
+			body.label(text="Grey: requested path. Orange: actual path.")
 
 		# Progress and errors share a permanent row; completing a refresh must not move Time or the keys.
 		status = f"Actual path: {len(preview.actual_path)}/{strike_tool.PATH_SAMPLES}; refreshes after editing." if preview else "Native preview stopped."
@@ -614,8 +639,9 @@ def DrawStrike(layout, armature_obj):
 	if body is not None:
 		# Native preview shares its executable preference with rig validation.
 		body.prop(bpy.context.preferences.addons[__package__].preferences, "p3d_path")
-		body.prop(strike, "tool_wrap")
-		body.prop(strike, "tool_instance")
+		if not bare:
+			body.prop(strike, "tool_wrap")
+			body.prop(strike, "tool_instance")
 
 
 class RYLOGIC_PT_strike_viewport(Panel):

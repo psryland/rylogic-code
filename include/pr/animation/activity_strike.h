@@ -28,7 +28,8 @@
 //  - The strike frame's origin is the point where the tool head meets the target's surface. It does not move during the blow.
 // The tool head's frame has its handle direction (from the hand to the head) along +Z and its striking face along -Y. A key's rotation turns
 // the head's frame from the key frame's axes. For example, a rotation of pi/2 about X lays the handle forward along -Y with the face down.
-// The fists of a two-hand strike are either side of the keyed position, along the key frame's X axis, and share its orientation.
+// The fists of a two-hand strike are either side of the keyed position, along the key's separation axis ('ax','ay','az', measured in the key
+// frame, the key frame's X axis by default), and share its orientation. Between keys the separation axis turns with the key frames.
 //
 // Parameters ('.gait' file, see activities.h). Positions are in metres and angles are in radians. Every parameter is required.
 //  "params": {
@@ -46,8 +47,12 @@
 //    ],
 //    "samples": [{         // >= 1 distinct model-space contact points. Key layout and timing are shared across the whole blend space.
 //    "x": 0, "y": -0.5, "z": 1.2,
-//    "poses": [{ "x": 0.05, "y": -0.25, "z": 0.02, "rx": 0.5, "ry": 0, "rz": 0 }, ...], // one local head transform per shared key
-//    "spacing": 0.3,        // the distance between the fists of a two-hand strike, as a fraction of the arm's reach
+//    "poses": [{ "x": 0.05, "y": -0.25, "z": 0.02, "rx": 0.5, "ry": 0, "rz": 0, "ax": 1, "ay": 0, "az": 0 }, ...], // one local head transform per shared key.
+//                           // 'ax','ay','az' is the optional unit separation axis of a two-hand strike, (1,0,0) when omitted. Each sample's
+//                           // axes at one key must be within 90 degrees of each other.
+//    "spacing": 0.3,        // contact gap between fists in units of mean arm reach
+//    "windup_spacing": 0.3, // ready and wind-up gap
+//    "follow_spacing": 0.3, // gap at the end of follow-through
 //    "lean": 0.25,          // signed torso lean at contact: positive forward, negative backward
 //    "windup_lean": -0.15,  // signed torso lean at the top of the wind-up: positive forward, negative backward
 //    "follow_lean": 0.25,   // signed torso lean at the end of follow-through, before recovery to ready
@@ -136,6 +141,7 @@ namespace pr::animation
 	{
 		v4 pos;              // The head's position in the frame (metres, w = 1)
 		v4 rot;              // The head's orientation in the frame: a rotation axis scaled by its angle in radians (w = 0)
+		v4 across = v4::XAxis(); // Two-hand strikes: the unit direction in the frame from the midpoint towards the left fist (w = 0)
 	};
 
 	// The default keys: an overhead chop sized for a small biped, with the wind-up ending at 0.45, contact at 0.6, and the follow-through ending at 0.75
@@ -168,6 +174,8 @@ namespace pr::animation
 	struct StrikeMotion
 	{
 		float spacing = 0.3f;
+		float windup_spacing = 0.3f;
+		float follow_spacing = 0.3f;
 		float lean = 0.25f;
 		float windup_lean = -0.15f;
 		float follow_lean = 0.25f;
@@ -194,7 +202,9 @@ namespace pr::animation
 		float StrikeMotion::* member;
 	};
 	inline constexpr std::array StrikeMotionFields{
-		StrikeMotionField{"spacing", 0, 1, &StrikeMotion::spacing},
+		StrikeMotionField{"spacing", 0, 100, &StrikeMotion::spacing},
+		StrikeMotionField{"windup_spacing", 0, 100, &StrikeMotion::windup_spacing},
+		StrikeMotionField{"follow_spacing", 0, 100, &StrikeMotion::follow_spacing},
 		StrikeMotionField{"lean", -1, 1, &StrikeMotion::lean},
 		StrikeMotionField{"windup_lean", -1, 1, &StrikeMotion::windup_lean},
 		StrikeMotionField{"follow_lean", -1, 1, &StrikeMotion::follow_lean},
@@ -250,6 +260,14 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
+		// The largest difference between 1 and the length of a key's two-hand separation axis
+		static constexpr float SeparationAxisTolerance = 1e-3f;
+
+		// How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie. Each axis's dot product
+		// with the normalised sum of those axes must be greater than this margin. For a single sample the sum is the bisector of the turn, so a
+		// margin of 0.01 allows turns of up to about 178.9 degrees.
+		static constexpr float SeparationTurnMargin = 0.01f;
+
 		// Construct from the blow's shape; contradictory sample rotations throw std::invalid_argument. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
 			: m_swing(std::move(swing))
@@ -303,15 +321,19 @@ namespace pr::animation
 				// Fixed signs prevent orientation jumps when sample weights exchange their order.
 				auto position = v4::Zero();
 				auto rotation = v4::Zero();
+				auto across = v4::Zero();
 				for (int k = 0; k != 4; ++k)
 				{
-					// The same convex weights drive position and orientation at every corresponding key.
+					// The same convex weights drive position, orientation and separation axis at every corresponding key.
 					auto const& pose = m_swing.samples[weights.indices[k]].poses[i];
 					position += weights.values[k] * pose.pos;
 					rotation += weights.values[k] * m_sample_rotations[i][weights.indices[k]];
+					across += weights.values[k] * pose.across;
 				}
+
+				// The samples' axes at one key are within 90 degrees of each other, so their convex blend is never zero.
 				auto axis_angle = AxisAngle(Normalise(quat(rotation)));
-				poses.push_back(StrikePose{ .pos = position.w1(), .rot = axis_angle.axis * axis_angle.angle });
+				poses.push_back(StrikePose{ .pos = position.w1(), .rot = axis_angle.axis * axis_angle.angle, .across = Normalise(across.w0()) });
 			}
 			return poses;
 		}
@@ -374,7 +396,13 @@ namespace pr::animation
 						// Pose coordinates use the same metre/radian convention as authored controls.
 						return ReadFloat(Member(pose, name, context), context);
 					};
-					sample.poses.push_back(StrikePose{ .pos = v4(field("x"), field("y"), field("z"), 1), .rot = v4(field("rx"), field("ry"), field("rz"), 0) });
+					auto optional = [&](char const* name, float value)
+					{
+						// The separation axis is optional; a missing component takes the key frame's X axis component.
+						auto member = pose.find(name);
+						return member != nullptr ? ReadFloat(*member, context) : value;
+					};
+					sample.poses.push_back(StrikePose{ .pos = v4(field("x"), field("y"), field("z"), 1), .rot = v4(field("rx"), field("ry"), field("rz"), 0), .across = v4(optional("ax", 1), optional("ay", 0), optional("az", 0), 0) });
 				}
 				for (auto const& field : StrikeMotionFields)
 				{
@@ -425,6 +453,7 @@ namespace pr::animation
 				list.push_back(json::Object{
 					{"x", pose.pos.x}, {"y", pose.pos.y}, {"z", pose.pos.z},
 					{"rx", pose.rot.x}, {"ry", pose.rot.y}, {"rz", pose.rot.z},
+					{"ax", pose.across.x}, {"ay", pose.across.y}, {"az", pose.across.z},
 				});
 			}
 			return list;
@@ -478,6 +507,11 @@ namespace pr::animation
 			{
 				// Key transforms are edited as objects, with no guessed application-specific coordinate limits.
 				pose_fields.push_back(json::Object{ {"name", name}, {"kind", "float"}, {"min", -std::numeric_limits<float>::max()}, {"max", std::numeric_limits<float>::max()}, {"default", 0.0f} });
+			}
+			for (auto [name, value] : {std::pair{"ax", 1.0f}, std::pair{"ay", 0.0f}, std::pair{"az", 0.0f}})
+			{
+				// The separation axis is a unit direction, defaulting to the key frame's X axis.
+				pose_fields.push_back(json::Object{ {"name", name}, {"kind", "float"}, {"min", -1.0f}, {"max", 1.0f}, {"default", value} });
 			}
 			sample_fields.push_back(json::Object{ {"name", "poses"}, {"kind", "list"}, {"min_items", 2}, {"fields", std::move(pose_fields)}, {"default", WritePoses(defaults.samples.front().poses)} });
 			auto sample_default = json::Object{ {"x", 0.0f}, {"y", 0.0f}, {"z", 0.0f} };
@@ -540,8 +574,8 @@ namespace pr::animation
 			return v4(0, -offset * leg_reach, 0, 0);
 		}
 
-		// The phases and keys must be in order and the striking arms must exist
-		void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const override
+		// The phases and keys must be in order and the striking arms must exist and walk
+		void Validate(Rig const& rig, std::span<int const> walking, std::string_view context, std::vector<std::string>& errors) const override
 		{
 			// Check the timing and the torso
 			auto const& s = m_swing;
@@ -576,7 +610,8 @@ namespace pr::animation
 			if (contact_key == s.keys.end())
 				errors.push_back(std::format("{} needs a key in the strike frame at the contact time ({})", context, s.contact));
 
-			// Each striking side needs an arm, whose hand has a hold frame: an attachment on the arm's end bone
+			// Each striking side needs an arm, whose hand has a hold frame: an attachment on the arm's end bone. Only walking limbs are posed by
+			// activities, so an arm missing from every footfall would leave its side of the strike unanimated.
 			for (auto side : HandSides())
 			{
 				auto arm = ArmChain(rig, side);
@@ -584,6 +619,8 @@ namespace pr::animation
 					errors.push_back(std::format("{} strikes with the {} hand, so it needs an arm chain on that side", context, rig_json::EnumName(side, rig_json::SideNames)));
 				else if (std::ranges::find(rig.attachments, rig.chains[arm].bones.back(), &Attachment::bone) == rig.attachments.end())
 					errors.push_back(std::format("{} strikes with the {} hand, so the hand needs an attachment on its end bone to hold tools by", context, rig_json::EnumName(side, rig_json::SideNames)));
+				else if (!std::ranges::binary_search(walking, arm))
+					errors.push_back(std::format("{} strikes with the {} hand, so its arm's palm must appear in a gait footfall", context, rig_json::EnumName(side, rig_json::SideNames)));
 			}
 		}
 
@@ -627,6 +664,8 @@ namespace pr::animation
 		{
 			xform body;
 			xform strike;
+			xform path; // Before fist separation, with the authored left rotation for two hands.
+			v4 across;  // Two-hand strikes: the model-space unit direction from the path towards the left fist. Zero otherwise.
 		};
 
 		// Evaluate the strike and return its key frames, so an authoring tool can capture poses in the same spaces as playback.
@@ -659,11 +698,26 @@ namespace pr::animation
 			auto carry = input.spine >= 0 ? chest * Invert(input.guide[input.spine].frame) : xform::Identity();
 			auto body = BodyFrame(input, plan, chest, carry.rot);
 
-			// Each striking hand reaches for its tool head's pose on the path
+			// A posture with no participating striking limb has torso drives but no hand trajectory.
+			auto [path, across] = plan.hands.empty() ? std::pair{xform::Identity(), v4::Zero()} : SamplePath(body, plan.strike, plan.poses, u);
+
+			// Keep the wind-up gap at rest, so the fists do not converge during recovery.
+			auto const& motion = plan.motion;
+			auto spacing = (1 - phase.contact_weight) * motion.windup_spacing + (phase.contact_weight - phase.follow_weight) * motion.spacing + phase.follow_weight * motion.follow_spacing;
 			for (auto const& hand : plan.hands)
 			{
+				// Separate the goals after interpolation so changing key frames cannot shrink the gap.
+				auto head = path;
+				if (m_swing.hands == EStrikeHands::Both)
+				{
+					// The left hold frame has +Y along the fingers, the right has -Y. Reflect the palm (+X) and thumb (+Z)
+					// across the midpoint plane and reverse local Y to keep a proper rotation. The two reflections equal two half turns.
+					head.pos += across * (hand.side * 0.5f * spacing * plan.reach);
+					if (hand.side < 0)
+						head.rot = quat(across.x, across.y, across.z, 0) * path.rot * quat(0, 1, 0, 0);
+				}
+
 				// The wrist is placed so that the held tool's head (or the fist) has the path's pose
-				auto head = SamplePath(hand, body, plan.strike, plan.reach, plan.motion.spacing, plan.poses, u);
 				auto& target = output.targets[hand.limb->chain];
 				target.frame = head * Invert(ToolHead(*hand.limb, hand.tool));
 				target.frame.rot = Normalise(target.frame.rot);
@@ -671,9 +725,11 @@ namespace pr::animation
 				// The elbow points down and out to the hand's side, turning with the chest
 				target.pole = Normalise(Rotate(carry.rot, v4(hand.side * 0.5f, 0, -1, 0)));
 
-				// A hand holding a tool with a handle radius closes onto its handle. A bare hand, or a tool without a radius, makes a fist.
+				// Only bare hands use the authored pose. Tool grips depend on the handle radius.
 				if (hand.tool && hand.tool->wrap > 0)
 					output.wrap[hand.limb->chain] = hand.tool->wrap;
+				else if (!hand.tool && !output.fist.empty())
+					output.fist[hand.limb->chain] = 1.0f;
 				else
 					output.curl[hand.limb->chain] = GripCurl;
 			}
@@ -690,12 +746,11 @@ namespace pr::animation
 				target.frame.pos += back * travel;
 				target.pole = Rotate(free_carry.rot, target.pole);
 			}
-			return KeyFrames{ .body = body, .strike = plan.strike };
+			return KeyFrames{ .body = body, .strike = plan.strike, .path = path, .across = across };
 		}
 
-		// The model-space pose of the tool head of the hand on 'side' for 'key', given the body and strike frames, and the arm's reach (which sets
-		// the spacing of two fists). Keys of a right-hand strike are mirrored.
-		xform KeyPose(StrikeKey const& key, StrikePose const& pose, ESide side, xform const& body, xform const& strike, float reach, float spacing) const
+		// The model-space tool head or shared fist midpoint. Right-only strikes mirror the authored key.
+		xform KeyPose(StrikeKey const& key, StrikePose const& pose, xform const& body, xform const& strike) const
 		{
 			// Mirror the key for a right-hand strike: negate X, and the rotation's components about the other axes
 			auto pos = pose.pos;
@@ -707,21 +762,23 @@ namespace pr::animation
 				rot.z = -rot.z;
 			}
 
-			// Spread two fists across the frame
-			if (m_swing.hands == EStrikeHands::Both)
-				pos.x += SideSign(side) * 0.5f * spacing * reach;
-
 			// Measure the pose in its frame
-			auto local = xform(pos, RotationVector(rot));
-			switch (key.frame)
-			{
-				case EStrikeFrame::Body: { return body * local; }
-				case EStrikeFrame::Strike: { return strike * local; }
-				default: throw std::runtime_error("Unknown strike frame");
-			}
+			return ReferenceFrame(key, body, strike) * xform(pos, RotationVector(rot));
 		}
 
 	private:
+
+		// The source frame defines both the key's axes and the direction separating two fists.
+		static xform const& ReferenceFrame(StrikeKey const& key, xform const& body, xform const& strike)
+		{
+			// Frame selection belongs to the shared key layout.
+			switch (key.frame)
+			{
+				case EStrikeFrame::Body: { return body; }
+				case EStrikeFrame::Strike: { return strike; }
+				default: throw std::runtime_error("Unknown strike frame");
+			}
+		}
 
 		// The torso's blend at one moment of the cycle
 		struct Phase
@@ -735,7 +792,6 @@ namespace pr::animation
 		struct HandPlan
 		{
 			ActivityLimb const* limb;   // The striking arm
-			ESide side_id;              // The arm's side
 			float side;                 // The arm's side sign (see 'SideSign')
 			std::optional<Tool> tool;   // The tool that the hand holds, if any
 		};
@@ -757,23 +813,76 @@ namespace pr::animation
 		std::vector<std::vector<v4>> m_sample_rotations;
 		ActivityTimeline m_timeline;
 
-		// Extract the interpolation sites once, when an activity is constructed.
-		static std::vector<v4> SamplePositions(StrikeSwing const& swing)
+		// Extract the interpolation sites once, when an activity is constructed. Accepted separation axes are normalised in place, so the checks below
+		// and the samplers see exact unit directions.
+		static std::vector<v4> SamplePositions(StrikeSwing& swing)
 		{
 			// Geometry validation belongs to BlendSpace's construction boundary.
 			auto positions = std::vector<v4>{};
-			for (auto const& sample : swing.samples)
+			for (auto& sample : swing.samples)
 			{
 				// Reject malformed trajectories at the construction boundary, before evaluation indexes corresponding keys.
 				if (sample.poses.size() != swing.keys.size())
 					throw std::invalid_argument("Each strike sample needs one pose per shared key");
-				for (auto const& pose : sample.poses)
+				for (auto& pose : sample.poses)
 				{
-					// Non-finite source transforms cannot define a valid path or rotation.
+					// Non-finite source transforms cannot define a valid path or rotation. The separation axis must be a direction.
 					if (!IsFinite(pose.pos) || !IsFinite(pose.rot))
 						throw std::invalid_argument("Strike sample poses must be finite");
+					if (!IsFinite(pose.across) || pose.across.w != 0 || !FEqlAbsolute(Length(pose.across), 1.0f, SeparationAxisTolerance))
+						throw std::invalid_argument("Strike sample separation axes must be unit directions");
+
+					pose.across = Normalise(pose.across);
 				}
 				positions.push_back(sample.position);
+			}
+
+			// Any convex blend of one key's separation axes must have a direction, so the axes cannot be 90 degrees or more apart.
+			for (size_t i = 0; i != swing.keys.size(); ++i)
+			{
+				// Compare each pair of samples at this key
+				for (size_t a = 0; a != swing.samples.size(); ++a)
+				{
+					// Pairs are symmetric, so only later samples are compared
+					for (size_t b = a + 1; b < swing.samples.size(); ++b)
+					{
+						// A non-positive dot product lets the weighted sum cancel
+						if (Dot(swing.samples[a].poses[i].across, swing.samples[b].poses[i].across) <= 0)
+							throw std::invalid_argument("Strike sample separation axes at one key must be within 90 degrees of each other");
+					}
+				}
+			}
+
+			// The separation axis turns along the shorter great circle from the blended axis at one key to the blended axis at the next. Opposite axes
+			// have no shorter way, and a small change near them reverses the turn. The blended start and end axes are positive combinations of the
+			// samples' axes at the segment's ends, so they can only be opposite when those axes do not all lie in one open hemisphere. The normalised
+			// sum of the axes is used as the hemisphere's centre; this is conservative but exact for a single sample, where it bisects the turn.
+			// Keys in different frames turn by the runtime rotation between the frames, which is not known here, so only same-frame segments are checked.
+			if (swing.hands == EStrikeHands::Both)
+			{
+				// Check each segment, including the one that wraps from the last key to the first
+				auto n = swing.keys.size();
+				for (size_t i = 0; i != n; ++i)
+				{
+					// Sum every sample's axes at the segment's ends
+					auto j = (i + 1) % n;
+					if (swing.keys[i].frame != swing.keys[j].frame)
+						continue;
+
+					auto centre = v4::Zero();
+					for (auto const& sample : swing.samples)
+						centre += sample.poses[i].across + sample.poses[j].across;
+
+					// Every axis must lie well inside the hemisphere around the sum. A sum near zero means the axes cancel, so no hemisphere is found.
+					auto length = Length(centre);
+					for (size_t s = 0; s != swing.samples.size(); ++s)
+					{
+						// Compare both of this sample's axes against the scaled margin, which avoids dividing by a tiny length
+						auto const& poses = swing.samples[s].poses;
+						if (Dot(centre, poses[i].across) <= SeparationTurnMargin * length || Dot(centre, poses[j].across) <= SeparationTurnMargin * length)
+							throw std::invalid_argument(std::format("Strike sample {} turns its separation axis to nearly opposite between keys {} and {}, so the blended turn has no clear direction", s + 1, i + 1, j + 1));
+					}
+				}
 			}
 			return positions;
 		}
@@ -1032,9 +1141,9 @@ namespace pr::animation
 			return xform(origin, carry);
 		}
 
-		// The tool head's pose for 'hand' at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
+		// The shared pose and separation axis at 'u' in [0,1] through the cycle. The keys are converted to model space, then the head moves through
 		// them on a looping curve. Smooth keys share a neighbour-derived tangent; corners use separate segment directions. Rotation turns at an even rate.
-		xform SamplePath(HandPlan const& hand, xform const& body, xform const& strike, float reach, float spacing, std::span<StrikePose const> source, float u) const
+		std::pair<xform, v4> SamplePath(xform const& body, xform const& strike, std::span<StrikePose const> source, float u) const
 		{
 			// The key poses in model space
 			auto const& keys = m_swing.keys;
@@ -1042,7 +1151,7 @@ namespace pr::animation
 			std::vector<xform> poses;
 			poses.reserve(n);
 			for (int i = 0; i != n; ++i)
-				poses.push_back(KeyPose(keys[i], source[i], hand.side_id, body, strike, reach, spacing));
+				poses.push_back(KeyPose(keys[i], source[i], body, strike));
 
 			// Unroll the loop so that key 'j' of any cycle has a time and pose. Cycles before and after this one are a whole cycle earlier or later.
 			auto index = [n](int j)
@@ -1105,7 +1214,33 @@ namespace pr::animation
 
 			// Turn evenly between the segment's ends
 			auto rot = Slerp(poses[index(i)].rot, poses[index(i + 1)].rot, s);
-			return xform(pos.w1(), Normalise(rot));
+			auto across = v4::Zero();
+			if (m_swing.hands == EStrikeHands::Both)
+			{
+				// Turn the separation axis between the keys' model-space axes, independently of wrist rotation. Turning the directions themselves,
+				// rather than rotations that produce them, makes the axis depend continuously on the keys' axes.
+				auto separation = [&](int j)
+				{
+					// The key's authored axis, turned into model space by its frame
+					auto const& frame = ReferenceFrame(keys[index(j)], body, strike);
+					return Rotate(frame.rot, source[index(j)].across);
+				};
+				across = TurnTowards(separation(i), separation(i + 1), s);
+			}
+			return {xform(pos.w1(), Normalise(rot)), across};
+		}
+
+		// The unit direction 's' of the way along the shorter great circle from the unit direction 'a' to the unit direction 'b', turning at an even rate.
+		// Exactly opposite directions have no shorter way, so they turn about a fixed perpendicular of 'a'. Blender's 'strike_path._TurnTowards' matches.
+		static v4 TurnTowards(v4 a, v4 b, float s)
+		{
+			// Split 'b' into its parts along 'a' and perpendicular to it; these give the angle of the turn and the direction 'a' leaves in
+			auto cos_angle = Dot(a, b);
+			auto side = b - cos_angle * a;
+			auto sin_angle = Length(side);
+			auto leave = sin_angle != 0 ? side / sin_angle : Normalise(Perpendicular(a));
+			auto angle = s * std::atan2(sin_angle, cos_angle);
+			return std::cos(angle) * a + std::sin(angle) * leave;
 		}
 
 		// The authored torso drives at the top of the wind-up and at contact.
@@ -1209,7 +1344,6 @@ namespace pr::animation
 			{
 				plan.hands.push_back(HandPlan{
 					.limb = arm.limb,
-					.side_id = arm.side,
 					.side = SideSign(arm.side),
 					.tool = tool,
 				});

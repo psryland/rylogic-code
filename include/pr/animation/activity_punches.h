@@ -216,7 +216,7 @@ namespace pr::animation
 		}
 
 		// Each punch needs a positive duration and an arm on its side
-		void Validate(Rig const& rig, std::string_view context, std::vector<std::string>& errors) const override
+		void Validate(Rig const& rig, std::span<int const>, std::string_view context, std::vector<std::string>& errors) const override
 		{
 			// A sequence needs at least one punch
 			if (m_punches.empty())

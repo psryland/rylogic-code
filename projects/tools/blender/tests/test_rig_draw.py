@@ -1150,7 +1150,7 @@ class RigDrawTests(unittest.TestCase):
 		layout.row.return_value = layout.column.return_value = layout
 		addon.ui._DrawStrikeParams(layout, params)
 		calls = [call.args[1] for call in layout.prop.call_args_list]
-		self.assertEqual(calls[:2], ["hands", "duration"])
+		self.assertEqual(calls[:3], ["hands", "bare_hands", "duration"])
 		self.assertNotIn("spacing", calls)
 		self.assertIn("counter_swing", calls)
 		self.assertIn("striking_foot_offset", calls)
@@ -1174,8 +1174,17 @@ class RigDrawTests(unittest.TestCase):
 		layout.reset_mock()
 		addon.ui._DrawStrikeParams(layout, params)
 		calls = [call.args[1] for call in layout.prop.call_args_list]
-		self.assertIn("spacing", calls)
+		two_hand_grid = [call.args[1] for call in layout.grid_flow.return_value.prop.call_args_list]
+		self.assertEqual(two_hand_grid[-3:], ["windup_spacing", "spacing", "follow_spacing"])
+		self.assertFalse({"twist", "side_bend"} & set(two_hand_grid))
 		self.assertNotIn("counter_swing", calls)
+		self.assertFalse({"bare_hands", "striking_foot_offset", "opposite_foot_offset"} & set(calls))
+
+		# Two fists need no tool library, even when the rig also has one-hand strikes.
+		layout, sections = self._StrikeLayout()
+		with patch.object(addon.strike_preview, "ToolCollections", side_effect=AssertionError("Unexpected tool lookup")):
+			addon.ui.DrawStrike(layout, self.obj)
+		self.assertNotIn("rylogic_strike_tool_setup", sections)
 
 	def test_strike_blend_migrates_flat_controls_once(self):
 		"""Existing tuned controls move into one sample without modifying keys or retaining a parallel editable representation."""
@@ -1219,18 +1228,26 @@ class RigDrawTests(unittest.TestCase):
 		params.blend_version = 2
 		params.samples.add()["windup_lean"] = 0.37
 		params.samples[0]["max_stoop"] = 0.9
+		params.samples[0].spacing = 0.75
 		params.samples.add()
 		addon.strike_blend.Ensure(activity)
+		self.assertEqual(params.samples[0].windup_spacing, 0.75)
+		self.assertEqual(params.samples[0].follow_spacing, 0.75)
+		self.assertEqual(params.samples[1].windup_spacing, params.samples[1].spacing)
 		self.assertAlmostEqual(params.samples[0].windup_lean, -0.37)
 		self.assertAlmostEqual(params.samples[1].windup_lean, -0.15)
 		self.assertNotIn("max_stoop", params.samples[0])
 
 		# Repeated preview/export preparation must retain edits made using the new forward-positive convention.
 		params.samples[0].windup_lean = 0.62
+		params.samples[0].windup_spacing = 0
+		params.samples[0].follow_spacing = 3.25
 		params.samples[0].windup_side_bend = -0.41
 		addon.strike_blend.Ensure(activity)
 		exported = addon.gait_desc.ActivityParams(activity)
 		self.assertAlmostEqual(exported["samples"][0]["windup_lean"], 0.62)
+		self.assertEqual(exported["samples"][0]["windup_spacing"], 0)
+		self.assertEqual(exported["samples"][0]["follow_spacing"], 3.25)
 		self.assertAlmostEqual(exported["samples"][0]["windup_side_bend"], -0.41)
 		self.assertAlmostEqual(exported["samples"][1]["windup_side_bend"], 0)
 		self.assertNotIn("max_stoop", exported["samples"][0])

@@ -158,24 +158,24 @@ namespace
 		};
 
 		// Resolve the striking chains once; goals and solved hands must use the same attachments and tool offsets.
-		auto hands = std::vector<PreviewHand>{};
-		for (auto const& limb : initial.limbs())
+		auto sides = std::vector<anim::ESide>{};
+		switch (strike->swing().hands)
 		{
-			// Only striking arms contribute tool heads; the balancing arm is not part of the authored path.
-			auto const& chain = rig.chains[limb.chain];
-			if (chain.role != anim::EChainRole::Arm || !limb.hold)
+			case anim::EStrikeHands::Left: { sides = { anim::ESide::Left }; break; }
+			case anim::EStrikeHands::Right: { sides = { anim::ESide::Right }; break; }
+			case anim::EStrikeHands::Both: { sides = { anim::ESide::Left, anim::ESide::Right }; break; }
+			default: { throw std::invalid_argument("Unknown strike hands"); }
+		}
+		auto hands = std::vector<PreviewHand>{};
+		for (auto side : sides)
+		{
+			// Use the solver's arm selection, so extra arms on a side are not drawn or counted; the balancing arm is not part of the authored path.
+			auto arm = anim::ArmChain(rig, side);
+			auto limb = std::ranges::find(initial.limbs(), arm, &anim::LimbState::chain);
+			if (limb == initial.limbs().end() || !limb->hold)
 				continue;
 
-			auto selected = false;
-			switch (strike->swing().hands)
-			{
-				case anim::EStrikeHands::Left: { selected = chain.side == anim::ESide::Left; break; }
-				case anim::EStrikeHands::Right: { selected = chain.side == anim::ESide::Right; break; }
-				case anim::EStrikeHands::Both: { selected = true; break; }
-				default: { throw std::invalid_argument("Unknown strike hands"); }
-			}
-			if (selected)
-				hands.push_back(PreviewHand{ .chain = limb.chain, .hold = *limb.hold, .head_offset = *limb.hold * (targets.tool && strike->swing().hands != anim::EStrikeHands::Both ? targets.tool->head : xform::Identity()) });
+			hands.push_back(PreviewHand{ .chain = arm, .hold = *limb->hold, .head_offset = *limb->hold * (targets.tool && strike->swing().hands != anim::EStrikeHands::Both ? targets.tool->head : xform::Identity()) });
 		}
 		if (hands.empty())
 			throw std::invalid_argument("The striking arm needs a hold attachment and must take part in a gait footfall");
@@ -247,7 +247,7 @@ namespace
 					{ "error", Length(actual.pos - goal.pos) },
 				});
 			}
-			samples.push_back(json::Object{ { "bones", std::move(bones) }, { "hands", std::move(solved_hands) }, { "body", WriteFrame(frames.body) }, { "strike", WriteFrame(frames.strike) } });
+			samples.push_back(json::Object{ { "bones", std::move(bones) }, { "hands", std::move(solved_hands) }, { "body", WriteFrame(frames.body) }, { "strike", WriteFrame(frames.strike) }, { "path", WriteFrame(frames.path) }, { "across", WriteVec(frames.across) } });
 		}
 		// Coverage and resolved controls come from the same evaluator as the pose; Blender never approximates the blend.
 		auto blend = json::Object{};
