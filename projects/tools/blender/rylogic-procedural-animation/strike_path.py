@@ -187,6 +187,9 @@ def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	"""Check the keys against the rules of 'Strikes::Validate', for a strike whose blow lands at 'contact'. Returns a description of each problem."""
 	# The order rules, and a key in the strike frame at the contact time
 	errors = KeyOrderErrors(keys)
+	if not any(key.frame == "strike" and abs(key.time - contact) < CONTACT_KEY_TOLERANCE for key in keys):
+		errors.append(f"needs a key in the strike frame at the contact time ({contact:g})")
+
 	return errors
 
 
