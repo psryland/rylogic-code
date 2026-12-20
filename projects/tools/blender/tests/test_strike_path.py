@@ -163,16 +163,28 @@ def _Unit(v):
 	return tuple(c / length for c in v)
 
 
-def test_opposite_axis_errors_reject_nearly_opposite_same_frame_keys():
+def test_separation_turn_errors_reject_nearly_opposite_same_frame_keys():
 	"""Consecutive separation axes in the same frame that are nearly opposite are reported; keys in different frames are not checked."""
 	keys = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
-	assert strike_path.OppositeAxisErrors(keys) == []
+	assert strike_path.SeparationTurnErrors([keys]) == []
 	keys[1].across = (-1.0, 0.0, 0.0)
-	assert strike_path.OppositeAxisErrors(keys)
+	assert strike_path.SeparationTurnErrors([keys])
 	keys[0].across, keys[1].across = (0.9995, 0.0, 0.0), (-0.9995, 0.0, 0.0)
-	assert strike_path.OppositeAxisErrors(keys)
+	assert strike_path.SeparationTurnErrors([keys])
 	keys[1].frame = "body"
-	assert strike_path.OppositeAxisErrors(keys) == []
+	assert strike_path.SeparationTurnErrors([keys]) == []
+
+
+def test_separation_turn_errors_reject_a_blend_that_ends_opposite():
+	"""Samples that each turn from +X to 5 degrees either side of -X pass alone, but their even blend ends at exactly -X, so they are reported together."""
+	off = math.radians(5)
+	a = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+	b = _Keys((0.0, "strike"), (0.6, "strike"), (0.8, "strike"))
+	a[1].across = (-math.cos(off), math.sin(off), 0.0)
+	b[1].across = (-math.cos(off), -math.sin(off), 0.0)
+	assert strike_path.SeparationTurnErrors([a]) == []
+	assert strike_path.SeparationTurnErrors([b]) == []
+	assert strike_path.SeparationTurnErrors([a, b])
 
 
 def test_sample_across_is_continuous_across_the_blend():

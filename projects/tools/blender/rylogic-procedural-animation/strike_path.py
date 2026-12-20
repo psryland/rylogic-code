@@ -25,9 +25,9 @@ DEFAULT_DROP = 0.3
 # The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
 CONTACT_KEY_TOLERANCE = 1e-4
 
-# How far a two-hand sample's separation axes at consecutive keys in the same frame must stay from opposite directions; their dot product must exceed
-# -1 plus this margin (about 178.9 degrees). Matches 'Strikes::OppositeAxisMargin'.
-OPPOSITE_AXIS_MARGIN = 2e-4
+# How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie; each axis's dot product with the
+# normalised sum of those axes must exceed this margin (turns of up to about 178.9 degrees for a single sample). Matches 'Strikes::SeparationTurnMargin'.
+SEPARATION_TURN_MARGIN = 0.01
 
 
 @dataclass
@@ -194,18 +194,27 @@ def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	return errors
 
 
-def OppositeAxisErrors(keys: list[Key]) -> list[str]:
-	"""Check that a two-hand sample's separation axes at consecutive keys in the same frame are not nearly opposite, as 'Strikes' construction does.
-	Returns a description of each problem."""
-	# Opposite axes have no shorter turn between them. Keys in different frames turn by the runtime rotation between the frames, so they are not checked.
+def SeparationTurnErrors(samples: list[list[Key]]) -> list[str]:
+	"""Check that every blend of a two-hand strike's samples turns its separation axis by less than a half turn between consecutive keys in the same
+	frame, as 'Strikes' construction does. 'samples' holds each sample's keys, which share their times and frames. Returns a description of each problem."""
+	# The blended axes at a segment's ends are positive combinations of the samples' axes, so they can only be opposite when those axes do not all lie in
+	# one open hemisphere. The normalised sum of the axes is the hemisphere's centre. Keys in different frames turn by the runtime rotation between the
+	# frames, so they are not checked.
 	errors = []
+	keys = samples[0]
 	n = len(keys)
 	for i in range(n):
 		j = (i + 1) % n
 		if keys[i].frame != keys[j].frame:
 			continue
-		if sum(p * q for p, q in zip(_Unit(keys[i].across), _Unit(keys[j].across))) <= OPPOSITE_AXIS_MARGIN - 1:
-			errors.append(f"has nearly opposite separation axes at keys {i + 1} and {j + 1}")
+
+		# Every axis must lie well inside the hemisphere around the sum; the margin is scaled by the sum's length to avoid dividing by a tiny length
+		axes = [(_Unit(sample[i].across), _Unit(sample[j].across)) for sample in samples]
+		centre = tuple(sum(a[k] + b[k] for a, b in axes) for k in range(3))
+		length = math.sqrt(sum(c * c for c in centre))
+		for s, (a, b) in enumerate(axes):
+			if min(sum(p * q for p, q in zip(centre, a)), sum(p * q for p, q in zip(centre, b))) <= SEPARATION_TURN_MARGIN * length:
+				errors.append(f"sample {s + 1} turns its separation axis to nearly opposite between keys {i + 1} and {j + 1}, so the blended turn has no clear direction")
 
 	return errors
 

@@ -260,9 +260,10 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
-		// How far a sample's two-hand separation axes at consecutive keys in the same frame must stay from opposite directions. The dot product of
-		// the two axes must be greater than -1 plus this margin, so a margin of 2e-4 allows turns of up to about 178.9 degrees.
-		static constexpr float OppositeAxisMargin = 2e-4f;
+		// How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie. Each axis's dot product
+		// with the normalised sum of those axes must be greater than this margin. For a single sample the sum is the bisector of the turn, so a
+		// margin of 0.01 allows turns of up to about 178.9 degrees.
+		static constexpr float SeparationTurnMargin = 0.01f;
 
 		// Construct from the blow's shape; contradictory sample rotations throw std::invalid_argument. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
@@ -849,25 +850,34 @@ namespace pr::animation
 				}
 			}
 
-			// The separation axis turns along the shorter great circle from one key's axis to the next. Opposite axes have no shorter way, and a small
-			// change near them reverses the turn, so a sample's consecutive axes must not be nearly opposite. Keys in different frames turn by the
-			// runtime rotation between the frames, which is not known here, so only same-frame segments are checked.
+			// The separation axis turns along the shorter great circle from the blended axis at one key to the blended axis at the next. Opposite axes
+			// have no shorter way, and a small change near them reverses the turn. The blended start and end axes are positive combinations of the
+			// samples' axes at the segment's ends, so they can only be opposite when those axes do not all lie in one open hemisphere. The normalised
+			// sum of the axes is used as the hemisphere's centre; this is conservative but exact for a single sample, where it bisects the turn.
+			// Keys in different frames turn by the runtime rotation between the frames, which is not known here, so only same-frame segments are checked.
 			if (swing.hands == EStrikeHands::Both)
 			{
 				// Check each segment, including the one that wraps from the last key to the first
 				auto n = swing.keys.size();
 				for (size_t i = 0; i != n; ++i)
 				{
-					// Compare each sample's axes at the segment's ends
+					// Sum every sample's axes at the segment's ends
 					auto j = (i + 1) % n;
 					if (swing.keys[i].frame != swing.keys[j].frame)
 						continue;
 
+					auto centre = v4::Zero();
+					for (auto const& sample : swing.samples)
+						centre += sample.poses[i].across + sample.poses[j].across;
+
+					// Every axis must lie well inside the hemisphere around the sum. A sum near zero means the axes cancel, so no hemisphere is found.
+					auto length = Length(centre);
 					for (size_t s = 0; s != swing.samples.size(); ++s)
 					{
+						// Compare both of this sample's axes against the scaled margin, which avoids dividing by a tiny length
 						auto const& poses = swing.samples[s].poses;
-						if (Dot(poses[i].across, poses[j].across) <= OppositeAxisMargin - 1)
-							throw std::invalid_argument(std::format("Strike sample {} has nearly opposite separation axes at keys {} and {}", s + 1, i + 1, j + 1));
+						if (Dot(centre, poses[i].across) <= SeparationTurnMargin * length || Dot(centre, poses[j].across) <= SeparationTurnMargin * length)
+							throw std::invalid_argument(std::format("Strike sample {} turns its separation axis to nearly opposite between keys {} and {}, so the blended turn has no clear direction", s + 1, i + 1, j + 1));
 					}
 				}
 			}

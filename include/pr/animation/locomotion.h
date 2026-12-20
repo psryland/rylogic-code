@@ -4961,6 +4961,16 @@ namespace pr::animation::tests
 				near_opposite.samples.front().poses[0].across = v4(0.9995f, 0, 0, 0);
 				near_opposite.samples.front().poses[1].across = v4(-0.9995f, 0, 0, 0);
 				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
+
+				// Samples that each turn from +X to 5 degrees either side of -X load alone, but their even blend ends at exactly -X, so together they cannot be loaded
+				auto off5 = DegreesToRadians(5.0f);
+				near_opposite.samples.front().poses[0].across = v4::XAxis();
+				near_opposite.samples.front().poses[1].across = v4(-std::cos(off5), std::sin(off5), 0, 0);
+				PR_EXPECT(Strikes{ near_opposite }.swing().samples.size() == 1);
+				near_opposite.samples.push_back(near_opposite.samples.front());
+				near_opposite.samples[1].position.z = 2;
+				near_opposite.samples[1].poses[1].across = v4(-std::cos(off5), -std::sin(off5), 0, 0);
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
 			}
 
 			// Opposing axes at one key cannot be blended between samples.
@@ -4972,8 +4982,11 @@ namespace pr::animation::tests
 			// Samples whose axes lie either side of -X after a shared +Z key give a separation axis that changes smoothly as the target moves
 			// across the even blend, rather than switching which way it turns.
 			{
+				// The last key also uses +Z, so the turn back from near -X is a quarter turn rather than an ambiguous half turn.
 				swing.samples[0].poses[0].across = v4::ZAxis();
 				swing.samples[1].poses[0].across = v4::ZAxis();
+				swing.samples[0].poses[2].across = v4::ZAxis();
+				swing.samples[1].poses[2].across = v4::ZAxis();
 				swing.samples[0].poses[1].across = Normalise(v4(-1, 0.02f, 0.1f, 0));
 				swing.samples[1].poses[1].across = Normalise(v4(-1, 0.02f, -0.1f, 0));
 				auto blended = Strikes{ swing };
