@@ -346,14 +346,16 @@ bool ReflectionPlaneToPixel(float4 ws, out float2 pix)
 
 // Return the reflection seen from the plane surface point 'ws_pos' at pixel 'ss_pos', along the reflected ray 'ws_dir', from the reflection
 // projected from the rendered scene. 'rgb' is the linear colour and 'a' is how much of it to use, in [0,1]; the rest comes from the environment map.
+// 'sky' is true when the reflection shows the sky rather than an object in the scene.
 // The projected reflection holds what a flat mirror shows. Waves tilt the reflected ray away from the flat mirror's ray, so the point the tilted ray
 // reaches is estimated by going the same distance along it as the flat mirror's ray goes, and the reflection is read where that point's mirror
 // image is on screen.
-float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2 ss_pos)
+float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2 ss_pos, out bool sky)
 {
 	// Pixels with no projected reflection have no distance estimate
 	float4 vp = g_frame.reflection_plane.viewport;
 	float4 flat = g_reflection_plane_tex.Load(int3(ss_pos, 0));
+	sky = flat.a >= ReflectionPlaneSkyDistance;
 	if (flat.a <= 0.0f)
 		return float4(0, 0, 0, 0);
 
@@ -362,7 +364,7 @@ float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2
 	float3 n = g_frame.reflection_plane.plane.xyz;
 	float3 dir = normalize(ws_dir);
 	float4 source;
-	if (flat.a >= ReflectionPlaneSkyDistance)
+	if (sky)
 	{
 		// The sky is infinitely distant, so only the direction matters
 		source = float4(dir, 0.0f);
@@ -459,11 +461,15 @@ EnvReflection EnvironmentMap(float4 ws_pos, float4 ws_norm, float4 ws_cam, float
 
 	float4 col = SampleEnvMap(dir, dir_prev, mirror_dx, mirror_dy);
 
-	// The projected reflection holds only sharp mirror images, so it fades out as the surface becomes rough.
+	// The projected reflection holds only sharp mirror images. Reflected sky fades to the environment map as the surface becomes rough, because
+	// the coarser mip shows the blurred sky that a rough surface reflects. Reflected objects keep their full weight at any roughness: they hide the
+	// sky behind them, and the environment map has only sky, so fading them would show sky, such as a sunset glow, where the objects should be.
 	if (projected && g_reflection_plane_weight > 0.0f)
 	{
-		float4 ppr = ReflectionPlaneSample(ws_pos.xyz, ws_cam.xyz, ws_mirror, ss_pos);
-		col.rgb = lerp(col.rgb, ppr.rgb, ppr.a * saturate(g_reflection_plane_weight) * saturate(1.0f - 2.0f * roughness));
+		bool sky;
+		float4 ppr = ReflectionPlaneSample(ws_pos.xyz, ws_cam.xyz, ws_mirror, ss_pos, sky);
+		float sharpness = sky ? saturate(1.0f - 2.0f * roughness) : 1.0f;
+		col.rgb = lerp(col.rgb, ppr.rgb, ppr.a * saturate(g_reflection_plane_weight) * sharpness);
 	}
 
 	// Return the reflection with its Fresnel weight, so the caller can light only the surface's own colour.
