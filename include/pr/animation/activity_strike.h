@@ -809,23 +809,26 @@ namespace pr::animation
 		std::vector<std::vector<v4>> m_sample_rotations;
 		ActivityTimeline m_timeline;
 
-		// Extract the interpolation sites once, when an activity is constructed.
-		static std::vector<v4> SamplePositions(StrikeSwing const& swing)
+		// Extract the interpolation sites once, when an activity is constructed. Accepted separation axes are normalised in place, so the checks below
+		// and the samplers see exact unit directions.
+		static std::vector<v4> SamplePositions(StrikeSwing& swing)
 		{
 			// Geometry validation belongs to BlendSpace's construction boundary.
 			auto positions = std::vector<v4>{};
-			for (auto const& sample : swing.samples)
+			for (auto& sample : swing.samples)
 			{
 				// Reject malformed trajectories at the construction boundary, before evaluation indexes corresponding keys.
 				if (sample.poses.size() != swing.keys.size())
 					throw std::invalid_argument("Each strike sample needs one pose per shared key");
-				for (auto const& pose : sample.poses)
+				for (auto& pose : sample.poses)
 				{
 					// Non-finite source transforms cannot define a valid path or rotation. The separation axis must be a direction.
 					if (!IsFinite(pose.pos) || !IsFinite(pose.rot))
 						throw std::invalid_argument("Strike sample poses must be finite");
 					if (!IsFinite(pose.across) || pose.across.w != 0 || !FEqlAbsolute(Length(pose.across), 1.0f, 1e-3f))
 						throw std::invalid_argument("Strike sample separation axes must be unit directions");
+
+					pose.across = Normalise(pose.across);
 				}
 				positions.push_back(sample.position);
 			}

@@ -4956,6 +4956,11 @@ namespace pr::animation::tests
 				auto off = DegreesToRadians(0.18f);
 				near_opposite.samples.front().poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
 				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
+
+				// Accepted axes slightly short of unit length are normalised before the check, so exactly opposite directions are still rejected
+				near_opposite.samples.front().poses[0].across = v4(0.9995f, 0, 0, 0);
+				near_opposite.samples.front().poses[1].across = v4(-0.9995f, 0, 0, 0);
+				PR_THROWS(Strikes{ near_opposite }, std::invalid_argument);
 			}
 
 			// Opposing axes at one key cannot be blended between samples.

@@ -142,12 +142,13 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 
 def SampleAcross(keys: list[Key], body: Pose, strike: Pose, u: float) -> Vec:
 	"""Return the model-space separation axis of a two-hand strike at 'u' in [0,1) through the cycle. Matches 'Strikes::SamplePath'."""
-	# Each key's axis is turned into model space by its frame, then the axis turns evenly along the great circle between the keys' axes
+	# Each key's unit axis is turned into model space by its frame, then the axis turns evenly along the great circle between the keys' axes.
+	# Authored axes are only near unit length, so they are normalised as 'Strikes' construction does.
 	n = len(keys)
 	i, s = _Segment(keys, u)
 	def Separation(j: int) -> Vec:
 		key = keys[j % n]
-		return Rotate(_Frame(key.frame, body, strike)[1], key.across)
+		return Rotate(_Frame(key.frame, body, strike)[1], _Unit(key.across))
 	return _TurnTowards(Separation(i), Separation(i + 1), s)
 
 
@@ -203,7 +204,7 @@ def OppositeAxisErrors(keys: list[Key]) -> list[str]:
 		j = (i + 1) % n
 		if keys[i].frame != keys[j].frame:
 			continue
-		if sum(p * q for p, q in zip(keys[i].across, keys[j].across)) <= OPPOSITE_AXIS_MARGIN - 1:
+		if sum(p * q for p, q in zip(_Unit(keys[i].across), _Unit(keys[j].across))) <= OPPOSITE_AXIS_MARGIN - 1:
 			errors.append(f"has nearly opposite separation axes at keys {i + 1} and {j + 1}")
 
 	return errors

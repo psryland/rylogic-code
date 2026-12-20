@@ -169,6 +169,8 @@ def test_opposite_axis_errors_reject_nearly_opposite_same_frame_keys():
 	assert strike_path.OppositeAxisErrors(keys) == []
 	keys[1].across = (-1.0, 0.0, 0.0)
 	assert strike_path.OppositeAxisErrors(keys)
+	keys[0].across, keys[1].across = (0.9995, 0.0, 0.0), (-0.9995, 0.0, 0.0)
+	assert strike_path.OppositeAxisErrors(keys)
 	keys[1].frame = "body"
 	assert strike_path.OppositeAxisErrors(keys) == []
 
