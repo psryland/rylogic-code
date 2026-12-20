@@ -364,6 +364,20 @@ def _SampleAction(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 	return _Samples(frames=end - start, fps=scene.render.fps / scene.render.fps_base, model=model)
 
 
+_POSE_CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
+
+
+def _PoseChannels(bone: bpy.types.PoseBone) -> tuple:
+	"""Copy a pose bone's raw transform channels. Unlike 'matrix_basis', these keep values such as full turns in an Euler rotation."""
+	return tuple(tuple(getattr(bone, name)) for name in _POSE_CHANNELS)
+
+
+def _SetPoseChannels(bone: bpy.types.PoseBone, channels: tuple) -> None:
+	"""Restore the raw transform channels copied by '_PoseChannels'."""
+	for name, value in zip(_POSE_CHANNELS, channels):
+		setattr(bone, name, value)
+
+
 def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, space: ModelSpace, action: bpy.types.Action, frames: range) -> tuple[list[dict[str, Matrix]], Any]:
 	"""Evaluate an action in isolation without changing the artist's current pose. Returns the model-space bone poses at each frame, and the action slot
 	that Blender bound while sampling (None when the action has no slot for the armature, or uses legacy storage)."""
@@ -374,7 +388,7 @@ def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 	saved_slot = getattr(animation_data, "action_slot", None)
 	saved_nla = animation_data.use_nla
 	saved_autokey = scene.tool_settings.use_keyframe_insert_auto
-	saved_pose = [(bone, bone.matrix_basis.copy()) for bone in armature_obj.pose.bones]
+	saved_pose = [(bone, _PoseChannels(bone)) for bone in armature_obj.pose.bones]
 	saved_subframe = scene.frame_subframe
 	try:
 		# Evaluate each frame, then read the posed bones. NLA strips would otherwise blend into the action or fill its unkeyed channels.
@@ -394,8 +408,8 @@ def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 	finally:
 		# Leave the authoring state as it was. Assigning an action can auto-select a slot, so an unbound slot is restored explicitly.
 		animation_data.action = None
-		for bone, basis in saved_pose:
-			bone.matrix_basis = basis
+		for bone, channels in saved_pose:
+			_SetPoseChannels(bone, channels)
 		animation_data.action = saved_action
 		if hasattr(animation_data, "action_slot"):
 			animation_data.action_slot = saved_slot
