@@ -157,6 +157,14 @@ def test_validate_keys_needs_a_strike_key_at_contact():
 	assert strike_path.KeyOrderErrors(_Keys((0.0, "body"), (0.61, "strike"))) == []
 
 
+@pytest.mark.parametrize("across, valid", [((0.0, 0.0, 0.0), False), ((0.99, 0.0, 0.0), False), ((math.nan, 0.0, 0.0), False), ((0.9995, 0.0, 0.0), True)])
+def test_validate_keys_needs_unit_separation_axes(across, valid):
+	"""Separation axes are checked against the native loader's unit-length tolerance, so a zero axis is reported rather than divided by."""
+	keys = _Keys((0.0, "body"), (0.6, "strike"))
+	keys[1].across = across
+	assert (strike_path.ValidateKeys(keys, 0.6) == []) == valid
+
+
 def _Unit(v):
 	"""Return 'v' scaled to unit length."""
 	length = sum(c * c for c in v) ** 0.5

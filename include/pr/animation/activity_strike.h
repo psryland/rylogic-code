@@ -260,6 +260,9 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
+		// The largest difference between 1 and the length of a key's two-hand separation axis
+		static constexpr float SeparationAxisTolerance = 1e-3f;
+
 		// How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie. Each axis's dot product
 		// with the normalised sum of those axes must be greater than this margin. For a single sample the sum is the bisector of the turn, so a
 		// margin of 0.01 allows turns of up to about 178.9 degrees.
@@ -826,7 +829,7 @@ namespace pr::animation
 					// Non-finite source transforms cannot define a valid path or rotation. The separation axis must be a direction.
 					if (!IsFinite(pose.pos) || !IsFinite(pose.rot))
 						throw std::invalid_argument("Strike sample poses must be finite");
-					if (!IsFinite(pose.across) || pose.across.w != 0 || !FEqlAbsolute(Length(pose.across), 1.0f, 1e-3f))
+					if (!IsFinite(pose.across) || pose.across.w != 0 || !FEqlAbsolute(Length(pose.across), 1.0f, SeparationAxisTolerance))
 						throw std::invalid_argument("Strike sample separation axes must be unit directions");
 
 					pose.across = Normalise(pose.across);

@@ -286,9 +286,11 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 					continue
 				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"], across=(p["ax"], p["ay"], p["az"])) for k, p in zip(params["keys"], sample["poses"], strict=True)]
 				errors.extend(f"{ctx} sample {index + 1} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
-				sample_keys.append(keys)
+				if not strike_path.SeparationAxisErrors(keys):
+					sample_keys.append(keys)
 
-			# Every blend of the samples must turn the two-hand separation axis by less than a half turn between keys in the same frame
+			# Every blend of the samples must turn the two-hand separation axis by less than a half turn between keys in the same frame. The turn has
+			# no direction to check until every sample is well formed with unit axes.
 			if params["hands"] == "both" and sample_keys and len(sample_keys) == len(params["samples"]):
 				errors.extend(f"{ctx} {error}" for error in strike_path.SeparationTurnErrors(sample_keys))
 

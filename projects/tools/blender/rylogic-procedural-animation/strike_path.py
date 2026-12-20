@@ -25,6 +25,9 @@ DEFAULT_DROP = 0.3
 # The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
 CONTACT_KEY_TOLERANCE = 1e-4
 
+# The largest difference between 1 and the length of a key's two-hand separation axis. Matches 'Strikes::SeparationAxisTolerance'.
+SEPARATION_AXIS_TOLERANCE = 1e-3
+
 # How far inside one hemisphere all samples' two-hand separation axes at the ends of a same-frame segment must lie; each axis's dot product with the
 # normalised sum of those axes must exceed this margin (turns of up to about 178.9 degrees for a single sample). Matches 'Strikes::SeparationTurnMargin'.
 SEPARATION_TURN_MARGIN = 0.01
@@ -186,17 +189,31 @@ def KeyOrderErrors(keys: list[Key]) -> list[str]:
 
 def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	"""Check the keys against the rules of 'Strikes::Validate', for a strike whose blow lands at 'contact'. Returns a description of each problem."""
-	# The order rules, and a key in the strike frame at the contact time
+	# The order rules, unit separation axes, and a key in the strike frame at the contact time
 	errors = KeyOrderErrors(keys)
+	errors.extend(SeparationAxisErrors(keys))
 	if not any(key.frame == "strike" and abs(key.time - contact) < CONTACT_KEY_TOLERANCE for key in keys):
 		errors.append(f"needs a key in the strike frame at the contact time ({contact:g})")
 
 	return errors
 
 
+def SeparationAxisErrors(keys: list[Key]) -> list[str]:
+	"""Check that every key's separation axis is a finite unit direction, as 'Strikes' construction does. Returns a description of each problem."""
+	# The native loader accepts lengths within a tolerance of 1 and normalises them, so only those lengths have a direction to compare or interpolate
+	errors = []
+	for k, key in enumerate(keys):
+		length = math.sqrt(sum(c * c for c in key.across))
+		if not math.isfinite(length) or abs(length - 1) > SEPARATION_AXIS_TOLERANCE:
+			errors.append(f"key {k + 1} needs a unit separation axis, not one of length {length:g}")
+
+	return errors
+
+
 def SeparationTurnErrors(samples: list[list[Key]]) -> list[str]:
 	"""Check that every blend of a two-hand strike's samples turns its separation axis by less than a half turn between consecutive keys in the same
-	frame, as 'Strikes' construction does. 'samples' holds each sample's keys, which share their times and frames. Returns a description of each problem."""
+	frame, as 'Strikes' construction does. 'samples' holds each sample's keys, which share their times and frames and pass 'SeparationAxisErrors'.
+	Returns a description of each problem."""
 	# The blended axes at a segment's ends are positive combinations of the samples' axes, so they can only be opposite when those axes do not all lie in
 	# one open hemisphere. The normalised sum of the axes is the hemisphere's centre. Keys in different frames turn by the runtime rotation between the
 	# frames, so they are not checked.
