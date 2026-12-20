@@ -234,7 +234,7 @@ def ActivityParams(activity: Any) -> dict[str, Any]:
 	for sample in group.samples:
 		# Object transforms are authoritative; export every sample directly rather than temporarily selecting it.
 		value = activity_types.ReadParams(strike_blend.Fields(), sample)
-		value["poses"] = [dict(zip(("x", "y", "z", "rx", "ry", "rz"), (*key.pos, *key.rot))) for key in strike_tool.ReadKeys(group, sample)]
+		value["poses"] = [dict(zip(("x", "y", "z", "rx", "ry", "rz", "ax", "ay", "az"), (*key.pos, *key.rot, *key.across))) for key in strike_tool.ReadKeys(group, sample)]
 		params["samples"].append(value)
 	return params
 

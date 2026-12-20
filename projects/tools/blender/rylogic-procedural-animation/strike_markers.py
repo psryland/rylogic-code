@@ -41,7 +41,7 @@ def ReadKey(item, pose):
 	# Body controls move the grip; the saved rigid binding derives the head synchronously without a second pose store.
 	matrix = _ControlPose(pose) @ _ControlHead(pose)
 	position, rotation, _ = matrix.decompose()
-	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation)
+	return strike_path.Key(time=item.time, frame=item.frame, pos=tuple(position), rot=strike_path.ToRotationVector(tuple(rotation)), interpolation=item.interpolation, across=(pose.ax, pose.ay, pose.az))
 
 
 def BindControls(armature_obj, params):
@@ -166,6 +166,7 @@ def WriteKey(armature_obj, activity, sample, item, pose, key):
 	control = pose.control
 	_LinkControl(collection, control, armature_obj.data.rylogic_rig.strike.key_collection)
 	item.time, item.frame, item.interpolation = key.time, key.frame, key.interpolation
+	pose.ax, pose.ay, pose.az = key.across
 	pose.control_version = 1
 	matrix = Matrix.LocRotScale(Vector(key.pos), Quaternion(strike_path.FromRotationVector(key.rot)), None) @ _ControlHead(pose).inverted()
 	control.location = matrix.translation

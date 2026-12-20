@@ -825,7 +825,7 @@ def CheckHandControls(addon, preview, strike_tool, rig_obj, executable):
 		actual = preview.SESSION.client.Request(request)["goals"]
 		activity = next(item for item in request["gait"]["activities"] if item["name"] == request["activity"])
 		samples = activity["params"]["samples"]
-		samples[0 if len(samples) == 1 else params.active_samples]["poses"] = [dict(zip(markers.POSE_FIELDS, (*key.pos, *key.rot))) for key in before]
+		samples[0 if len(samples) == 1 else params.active_samples]["poses"] = [dict(zip((*markers.POSE_FIELDS, "ax", "ay", "az"), (*key.pos, *key.rot, *key.across))) for key in before]
 		expected = preview.SESSION.client.Request(request)["goals"]
 		for original, rebound in zip(expected, actual, strict=True):
 			assert (preview.Frame(original["heads"][0]).translation - preview.Frame(rebound["heads"][0]).translation).length < 3e-5
@@ -903,7 +903,7 @@ def CheckHandControls(addon, preview, strike_tool, rig_obj, executable):
 		assert strike_tool.ReadKeys(params) == before
 		activity = rig_obj.data.rylogic_rig.activities[rig_obj.data.rylogic_rig.active_activity]
 		exported = addon.gait_desc.ActivityParams(activity)["samples"][params.active_samples]["poses"]
-		assert all(set(key) == set(markers.POSE_FIELDS) for key in exported)
+		assert all(set(key) == {*markers.POSE_FIELDS, "ax", "ay", "az"} for key in exported)
 		assert [tuple(key[name] for name in markers.POSE_FIELDS[:3]) for key in exported] == [key.pos for key in before]
 	return {"success": True, "grip_controls": ["right", "left"], "native_head_curve_unchanged": 96, "rotation_about_grip": True, "automatic_rotation_undo_redo": True, "strike_head_control": True, "tool_rebinding_preserves_head": True, "saved_bindings": True, "head_key_export_unchanged": True}, rig_obj
 

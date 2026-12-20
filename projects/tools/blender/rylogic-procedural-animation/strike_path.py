@@ -28,13 +28,15 @@ CONTACT_KEY_TOLERANCE = 1e-4
 
 @dataclass
 class Key:
-	"""One path key: time in [0,1), coordinate frame, position, rotation vector and Smooth/Corner positional interpolation."""
+	"""One path key: time in [0,1), coordinate frame, position, rotation vector, Smooth/Corner positional interpolation, and the unit direction in
+	the frame from the midpoint towards the left fist of a two-hand strike."""
 
 	time: float
 	frame: str
 	pos: Vec
 	rot: Vec
 	interpolation: str = "smooth"
+	across: Vec = (1.0, 0.0, 0.0)
 
 
 def Mirror(pos: Vec, rot: Vec) -> tuple[Vec, Vec]:
@@ -53,15 +55,23 @@ def KeyPose(key: Key, hands: str, body: Pose, strike: Pose) -> Pose:
 	return Compose(_Frame(key.frame, body, strike), (pos, FromRotationVector(rot)))
 
 
-def KeyFromPose(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose) -> Key:
-	"""Return the key at 'time', measured in 'frame', that puts the tool head at the model-space 'pose'. This inverts 'KeyPose'."""
+def KeyFromPose(time: float, frame: str, pose: Pose, hands: str, body: Pose, strike: Pose, across: Vec | None = None) -> Key:
+	"""Return the key at 'time', measured in 'frame', that puts the tool head at the model-space 'pose'. This inverts 'KeyPose'.
+
+	'across' is the model-space separation axis of a two-hand strike at 'time'; when omitted, the key uses its frame's X axis.
+	"""
 	# Measure the pose in the frame, then mirror a right-hand pose back to the authored left hand
-	local = Compose(Invert(_Frame(frame, body, strike)), pose)
+	reference = _Frame(frame, body, strike)
+	local = Compose(Invert(reference), pose)
 	pos, rot = local[0], ToRotationVector(local[1])
 	if hands == "right":
 		pos, rot = Mirror(pos, rot)
 
-	return Key(time=time, frame=frame, pos=pos, rot=rot)
+	# Measure the separation axis in the key's frame so it keeps its model-space direction at this phase.
+	key = Key(time=time, frame=frame, pos=pos, rot=rot)
+	if across is not None:
+		key.across = _Unit(Rotate(_Conjugate(reference[1]), across))
+	return key
 
 
 def BodyFrame(shoulder: Vec) -> Pose:
@@ -112,17 +122,11 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 			case _:
 				raise ValueError(f"Unknown strike key interpolation '{keys[j % n].interpolation}'")
 
-	# Find the segment that 'u' is in. Before the first key, 'u' is in the last segment, which wraps into the next cycle.
-	i = n - 1
-	if u < keys[0].time:
-		u += 1.0
-	else:
-		while i != 0 and u < keys[i].time:
-			i -= 1
+	# Find the segment that 'u' is in
+	i, s = _Segment(keys, u)
 
 	# Blend the segment's ends and tangents with cubic Hermite weights
 	h = TimeOf(i + 1) - TimeOf(i)
-	s = min(max((u - TimeOf(i)) / h, 0.0), 1.0)
 	s2, s3 = s * s, s * s * s
 	weights = (2 * s3 - 3 * s2 + 1, (s3 - 2 * s2 + s) * h, -2 * s3 + 3 * s2, (s3 - s2) * h)
 	terms = (PosOf(i), Tangent(i, i + 1), PosOf(i + 1), Tangent(i + 1, i))
@@ -130,6 +134,34 @@ def SamplePath(keys: list[Key], poses: list[Pose], u: float) -> Pose:
 
 	# Turn evenly between the segment's ends
 	return (pos, Slerp(poses[i % n][1], poses[(i + 1) % n][1], s))
+
+
+def SampleAcross(keys: list[Key], body: Pose, strike: Pose, u: float) -> Vec:
+	"""Return the model-space separation axis of a two-hand strike at 'u' in [0,1) through the cycle. Matches 'Strikes::SamplePath'."""
+	# Each key's axis is its frame's rotation followed by the shortest turn from the frame's X axis to the key's axis; these turn evenly.
+	n = len(keys)
+	i, s = _Segment(keys, u)
+	def Separation(j: int) -> Quat:
+		key = keys[j % n]
+		return _Mul(_Frame(key.frame, body, strike)[1], _FromTo((1.0, 0.0, 0.0), key.across))
+	return Rotate(Slerp(Separation(i), Separation(i + 1), s), (1.0, 0.0, 0.0))
+
+
+def _Segment(keys: list[Key], u: float) -> tuple[int, float]:
+	"""Return the index of the key starting the segment containing 'u', and the fraction through that segment."""
+	# Before the first key, 'u' is in the last segment, which wraps into the next cycle.
+	n = len(keys)
+	i = n - 1
+	if u < keys[0].time:
+		u += 1.0
+	else:
+		while i != 0 and u < keys[i].time:
+			i -= 1
+
+	# The next key is in the following cycle when this segment wraps
+	start = keys[i].time
+	end = keys[(i + 1) % n].time + (1.0 if i + 1 >= n else 0.0)
+	return i, min(max((u - start) / (end - start), 0.0), 1.0)
 
 
 def KeyOrderErrors(keys: list[Key]) -> list[str]:
@@ -253,6 +285,22 @@ def _Mul(a: Quat, b: Quat) -> Quat:
 def _Conjugate(q: Quat) -> Quat:
 	"""Return the inverse of the unit quaternion 'q'."""
 	return (q[0], -q[1], -q[2], -q[3])
+
+
+def _FromTo(a: Vec, b: Vec) -> Quat:
+	"""Return the shortest rotation turning the unit vector 'a' to the unit vector 'b'."""
+	# Opposite vectors turn half way around any axis perpendicular to 'a'
+	axis = _Cross(a, b)
+	w = 1.0 + sum(p * q for p, q in zip(a, b))
+	if w <= 1e-9:
+		axis = _Cross(a, (0.0, 0.0, 1.0) if abs(a[2]) < 0.9 else (1.0, 0.0, 0.0))
+		w = 0.0
+	return _Normalise((w, *axis))
+
+
+def _Unit(v: Vec) -> Vec:
+	"""Return 'v' scaled to unit length."""
+	return _Scale(v, 1.0 / math.sqrt(sum(c * c for c in v)))
 
 
 def _Normalise(q: tuple[float, ...]) -> Quat:

@@ -4915,6 +4915,47 @@ namespace pr::animation::tests
 			PR_EXPECT(std::abs(before.z / epsilon - 1 / 0.6f) < 0.005f);
 			PR_EXPECT(std::abs(after.z / epsilon - 0.1f / 0.2f) < 0.005f);
 		}
+		PRUnitTestMethod(StrikeKeySeparationAxis, Quick)
+		{
+			// A two-hand key's authored separation axis survives serialization and sets the fists' axis at that key; default keys keep the frame's X axis.
+			auto rig = TestRig();
+			auto loco = Locomotion(rig, TestActivityGait());
+			auto limbs = std::vector<ActivityLimb>{};
+			for (auto const& limb : loco.limbs())
+				limbs.push_back(ActivityLimb{ .chain = limb.chain, .reach = limb.reach, .stance_rot = limb.stance_rot, .sole_up = limb.sole_up, .hold = limb.hold });
+
+			auto guide = PoseTargets(rig, rig.rest_model);
+			auto targets = ActivityTargets{};
+			targets.strike = Strike{ .point = v4(0, -0.5f, 1, 1), .normal = v4::YAxis() };
+			auto input = ActivityInput{ .rig = rig, .limbs = limbs, .guide = guide, .guide_model = rig.rest_model, .spine = -1, .world_to_model = xform::Identity(), .targets = targets };
+			auto swing = StrikeSwing{ .hands = EStrikeHands::Both, .duration = 1.0f };
+			swing.keys = {{ .time = 0, .frame = EStrikeFrame::Strike }, { .time = 0.6f, .frame = EStrikeFrame::Strike }, { .time = 0.8f, .frame = EStrikeFrame::Strike }};
+			auto tilted = Normalise(v4(1, 0, 1, 0));
+			swing.samples.front().poses = {{ .pos = v4(0, 0, 1, 1), .rot = v4::Zero() }, { .pos = v4::Origin(), .rot = v4::Zero(), .across = tilted }, { .pos = v4(0, 0, 0.1f, 1), .rot = v4::Zero() }};
+
+			// Round-trip the axis, then compare the evaluated model-space axis at each key.
+			auto restored = Strikes::Read(Strikes(swing).WriteParams(), "strike");
+			auto const& strike = dynamic_cast<Strikes const&>(*restored);
+			PR_EXPECT(FEqlAbsolute(strike.swing().samples.front().poses[1].across, tilted, 1e-6f));
+			auto frames_at = [&](float phase)
+			{
+				// Evaluate into scratch outputs
+				auto out = guide;
+				auto curl = std::vector<float>(rig.chains.size());
+				auto wrap = std::vector<float>(rig.chains.size());
+				return strike.EvaluateFrames(phase, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
+			};
+			auto key = frames_at(0.6f);
+			PR_EXPECT(FEqlAbsolute(key.across, Rotate(key.strike.rot, tilted), 1e-5f));
+			auto start = frames_at(0.0f);
+			PR_EXPECT(FEqlAbsolute(start.across, Rotate(start.strike.rot, v4::XAxis()), 1e-5f));
+
+			// Opposing axes at one key cannot be blended between samples.
+			swing.samples.push_back(swing.samples.front());
+			swing.samples[1].position.z = 2;
+			swing.samples[1].poses[1].across = -tilted;
+			PR_THROWS(Strikes{ swing }, std::invalid_argument);
+		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
 		{
 			// The free hand of a one-hand strike stays with the chest, swinging forward at the top of the wind-up and back at contact. The test rig's

@@ -213,9 +213,10 @@ def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
 				if normal is not None:
 					request["target"] = {"position": [sample.x, sample.y, sample.z], "normal": list(normal)}
 				result = strike_preview.SESSION.client.Request(request)["samples"][0]
-				# Capture the shared pose before separation and mirroring, regardless of arm chain order.
+				# Capture the shared pose and separation axis before separation and mirroring, regardless of arm chain order.
 				matrix = strike_preview.Frame(result["path"])
 				pose = (tuple(matrix.translation), tuple(matrix.to_quaternion()))
+				across = tuple(result["across"]) if frames.hands == "both" else None
 				body_matrix, strike_matrix = strike_preview.Frame(result["body"]), strike_preview.Frame(result["strike"])
 				body, strike_frame = (tuple(body_matrix.translation), tuple(body_matrix.to_quaternion())), (tuple(strike_matrix.translation), tuple(strike_matrix.to_quaternion()))
 			else:
@@ -225,7 +226,8 @@ def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
 				sample_keys = ReadKeys(params, sample)
 				poses = [strike_path.KeyPose(item, frames.hands, body, strike_frame) for item in sample_keys]
 				pose = strike_path.SamplePath(sample_keys, poses, strike.time)
-			new_keys.append(strike_path.KeyFromPose(strike.time, "body", pose, frames.hands, body, strike_frame))
+				across = strike_path.SampleAcross(sample_keys, body, strike_frame, strike.time) if frames.hands == "both" else None
+			new_keys.append(strike_path.KeyFromPose(strike.time, "body", pose, frames.hands, body, strike_frame, across))
 		key = new_keys[params.active_samples]
 
 		# Create only the new source object and sort its row; neighbouring keys keep their objects and input channels.

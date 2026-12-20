@@ -161,7 +161,9 @@ The viewport sidebar, N > Rylogic Rig > Strike Path, keeps the same ordered sect
 Advanced Setup also holds the linked-instance reference. Tool length and orientation come from the linked tool's source markers.
 The Strike Path visibility toggle lives in Overlay, not in the authoring panel.
 For one hand, select Bare Hands in Edit Swing to ignore the linked tool for this activity. Both hands always strike with fists. Each key controls
-their midpoint and the left fist's rotation. The right fist mirrors it across the midpoint plane normal to the key frame's X axis. Spacing is the full goal gap in mean arm lengths;
+their midpoint and the left fist's rotation. The fists lie along the key's separation axis (Ax, Ay, Az in the key frame, the frame's X axis by default),
+and the right fist mirrors the left across the midpoint plane normal to that axis. Add Key stores the sampled axis, so an inserted key keeps both fists in place.
+Spacing is the full goal gap in mean arm lengths;
 the slider runs from 0 to 3 and larger values can be typed. Native Preview draws both requested and solved paths and reports the larger error.
 For a custom fist, key both hands' finger and thumb locations and rotations at frame 1 of an Action named Fist. Enable Fake User so the
 Action survives unlinking. Refresh Preview after editing it. Bare strikes use that pose; without it they curl procedurally. Tool grips
