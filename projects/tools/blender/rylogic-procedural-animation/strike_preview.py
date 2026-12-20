@@ -413,6 +413,10 @@ class Preview:
 		settings = rig.strike
 		activity = rig.activities[rig.active_activity]
 		strike_surface.Visibility(armature_obj)
+
+		# Tool Instance can change in Advanced Setup during preview. Rebind first so the pose moves the current tool and Stop can restore it.
+		if settings.tool_instance != self.tool:
+			self.BindTool(settings.tool_instance)
 		request, grip = self.Request()
 		signature = json.dumps(request, separators=(",", ":"), sort_keys=True)
 		changed = signature != self.signature

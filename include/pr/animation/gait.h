@@ -457,6 +457,13 @@ namespace pr::animation
 			}
 			if (remaining)
 				errors.push_back("Fist contains duplicate or non-hand digit bones");
+
+			for (auto const& digit : gait.fist)
+			{
+				// The pose blend needs finite positions and unit rotations. A non-finite rotation also fails the length test.
+				if (!IsFinite(digit.local.pos) || !FEqlAbsolute(Length(digit.local.rot), 1.0f, 1e-4f))
+					errors.push_back(std::format("Fist digit '{}' needs a finite position and a unit rotation", digit.bone));
+			}
 		}
 
 		for (size_t a = 0; a != gait.activities.size(); ++a)
@@ -941,6 +948,15 @@ namespace pr::animation::tests
 			gait.families[2].travel = v4::ZAxis();
 
 			PR_EXPECT(Validate(gait, rig).size() == 9);
+
+			// A fist digit with a zero rotation or a non-finite position is reported as well as being a non-hand digit of the test rig
+			auto fist = TestGait();
+			fist.fist.push_back(FistBone{ .bone = "spine", .local = xform(v4::Origin(), quat::Identity()) });
+			PR_EXPECT(Validate(fist, rig).size() == 1);
+			fist.fist[0].local.rot = quat(0, 0, 0, 0);
+			PR_EXPECT(Validate(fist, rig).size() == 2);
+			fist.fist[0].local = xform(v4(std::numeric_limits<float>::quiet_NaN(), 0, 0, 1), quat::Identity());
+			PR_EXPECT(Validate(fist, rig).size() == 2);
 		}
 	};
 }

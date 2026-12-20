@@ -179,12 +179,19 @@ def _Fist(armature_obj: bpy.types.Object, context: bpy.types.Context, space: Mod
 	# Evaluate through Blender so the bone's rotation mode and local location settings are honoured.
 	model = _SampleFrames(armature_obj, context, space, action, range(1, 2))[0]
 	result = []
+	posed = False
 	for name in digits:
-		parent = armature_obj.data.bones[name].parent
-		local = model[parent.name].inverted() @ model[name]
+		bone = armature_obj.data.bones[name]
+		local = model[bone.parent.name].inverted() @ model[name]
 		rotation = local.to_quaternion()
 		result.append({"bone": name, "position": _List(local.to_translation()), "rotation": [rotation.x, rotation.y, rotation.z, rotation.w]})
-	return result
+
+		# Detect whether the action moves this digit away from its rest pose.
+		rest = space.BoneRest(bone.parent).inverted() @ space.BoneRest(bone)
+		posed = posed or (local.to_translation() - rest.to_translation()).length > 1e-5 or 2.0 * math.acos(min(1.0, abs(rotation.dot(rest.to_quaternion())))) > 1e-3
+
+	# An action keyed for another rig's bones, or bound to another slot, leaves every digit at rest. Keep procedural curl for this rig.
+	return result if posed else []
 
 
 def ActivityParams(activity: Any) -> dict[str, Any]:
@@ -322,10 +329,12 @@ def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 	animation_data = armature_obj.animation_data or armature_obj.animation_data_create()
 	saved_action, saved_frame = animation_data.action, scene.frame_current
 	saved_slot = getattr(animation_data, "action_slot", None)
+	saved_nla = animation_data.use_nla
 	saved_pose = [(bone, bone.matrix_basis.copy()) for bone in armature_obj.pose.bones]
 	saved_subframe = scene.frame_subframe
 	try:
-		# Evaluate each frame, then read the posed bones
+		# Evaluate each frame, then read the posed bones. NLA strips would otherwise blend into the action or fill its unkeyed channels.
+		animation_data.use_nla = False
 		animation_data.action = None
 		for bone, _ in saved_pose:
 			bone.matrix_basis = Matrix.Identity(4)
@@ -343,6 +352,7 @@ def _SampleFrames(armature_obj: bpy.types.Object, context: bpy.types.Context, sp
 		animation_data.action = saved_action
 		if saved_slot is not None:
 			animation_data.action_slot = saved_slot
+		animation_data.use_nla = saved_nla
 		scene.frame_set(saved_frame, subframe=saved_subframe)
 
 
