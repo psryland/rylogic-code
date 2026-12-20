@@ -279,12 +279,18 @@ def ValidateGaitDesc(desc: dict[str, Any]) -> list[str]:
 		# A strike's keys must be in time order, with a contact key, which the parameter ranges do not check
 		if activity["type"] == "strike":
 			params = activity["params"]
+			sample_keys = []
 			for index, sample in enumerate(params["samples"]):
 				if len(sample["poses"]) != len(params["keys"]):
 					errors.append(f"{ctx} sample {index + 1} needs one pose per shared key")
 					continue
-				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"]) for k, p in zip(params["keys"], sample["poses"], strict=True)]
+				keys = [strike_path.Key(time=k["time"], frame=k["frame"], pos=(p["x"], p["y"], p["z"]), rot=(p["rx"], p["ry"], p["rz"]), interpolation=k["interpolation"], across=(p["ax"], p["ay"], p["az"])) for k, p in zip(params["keys"], sample["poses"], strict=True)]
 				errors.extend(f"{ctx} sample {index + 1} {error}" for error in strike_path.ValidateKeys(keys, params["contact"]))
+				sample_keys.append(keys)
+
+			# Blended two-hand separation axes must turn the same way between keys
+			if params["hands"] == "both" and len(sample_keys) == len(params["samples"]):
+				errors.extend(f"{ctx} {error}" for error in strike_path.TurnSenseErrors(sample_keys))
 
 	for family in desc["families"]:
 		# Families are chosen by name, so names must be unique and not empty

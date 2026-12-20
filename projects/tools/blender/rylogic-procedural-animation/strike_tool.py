@@ -236,6 +236,15 @@ def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
 				for b in range(a + 1, len(new_keys)):
 					if sum(p * q for p, q in zip(new_keys[a].across, new_keys[b].across)) <= 0:
 						raise ValueError(f"Cannot add a strike key: the separation axes of samples {a + 1} and {b + 1} would be 90 degrees or more apart in the Body frame")
+
+			# The new key splits a segment, so every sample must still turn its separation axis the same way into and out of it
+			index = sum(item.time < strike.time for item in params.keys)
+			sample_keys = [ReadKeys(params, sample) for sample in params.samples]
+			for keys, new_key in zip(sample_keys, new_keys, strict=True):
+				keys.insert(index, new_key)
+			errors = strike_path.TurnSenseErrors(sample_keys)
+			if errors:
+				raise ValueError(f"Cannot add a strike key: {errors[0]}")
 		key = new_keys[params.active_samples]
 
 		# Create only the new source object and sort its row; neighbouring keys keep their objects and input channels.

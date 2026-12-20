@@ -260,6 +260,10 @@ namespace pr::animation
 		// The largest difference between the contact key's time and 'contact'
 		static constexpr float ContactKeyTolerance = 1e-4f;
 
+		// How far blended two-hand separation turns between keys in the same frame must stay from a half turn (a margin of 0.01 is about 178.9 degrees)
+		// and from samples turning opposite ways around.
+		static constexpr float TurnSenseMargin = 0.01f;
+
 		// Construct from the blow's shape; contradictory sample rotations throw std::invalid_argument. 'Validate' checks it against a rig.
 		explicit Strikes(StrikeSwing swing)
 			: m_swing(std::move(swing))
@@ -838,6 +842,45 @@ namespace pr::animation
 						// A non-positive dot product lets the weighted sum cancel
 						if (Dot(swing.samples[a].poses[i].across, swing.samples[b].poses[i].across) <= 0)
 							throw std::invalid_argument("Strike sample separation axes at one key must be within 90 degrees of each other");
+					}
+				}
+			}
+
+			// The separation axis takes the shortest turn from one key to the next. If samples take that turn opposite ways around, a small change in the
+			// blend can switch the direction of the blended turn and nearly swap the fists, so every sample's turn must stay clear of a half turn and on
+			// the same side as every other sample's. Keys in different frames turn by the runtime rotation between the frames, which is not known here,
+			// so only same-frame segments are checked. A single sample is never blended, so its turn cannot change direction.
+			if (swing.hands == EStrikeHands::Both && swing.samples.size() > 1)
+			{
+				// Check each segment, including the one that wraps from the last key to the first
+				auto n = swing.keys.size();
+				auto turns = std::vector<v4>(swing.samples.size());
+				for (size_t i = 0; i != n; ++i)
+				{
+					// Express each sample's turn relative to its start key, choosing the shortest of its two quaternion forms
+					auto j = (i + 1) % n;
+					if (swing.keys[i].frame != swing.keys[j].frame)
+						continue;
+
+					for (size_t s = 0; s != swing.samples.size(); ++s)
+					{
+						// A real part near zero is a turn of nearly half a circle, whose direction a small change can reverse
+						auto const& poses = swing.samples[s].poses;
+						auto turn = ~TurnFromX(poses[i].across) * TurnFromX(poses[j].across);
+						if (std::abs(turn.w) <= TurnSenseMargin)
+							throw std::invalid_argument(std::format("Strike sample {} turns its separation axis by nearly half a circle between keys {} and {}", s + 1, i + 1, j + 1));
+
+						turns[s] = turn.w < 0 ? -turn.xyzw : turn.xyzw;
+					}
+
+					// Samples turn the same way when their shortest turns lie in the same half of the rotation space
+					for (size_t a = 0; a != turns.size(); ++a)
+					{
+						for (size_t b = a + 1; b != turns.size(); ++b)
+						{
+							if (Dot(turns[a], turns[b]) <= TurnSenseMargin)
+								throw std::invalid_argument(std::format("Strike samples {} and {} turn their separation axes opposite ways between keys {} and {}", a + 1, b + 1, i + 1, j + 1));
+						}
 					}
 				}
 			}

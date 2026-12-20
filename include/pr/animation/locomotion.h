@@ -4968,6 +4968,19 @@ namespace pr::animation::tests
 			swing.samples[1].position.z = 2;
 			swing.samples[1].poses[1].across = -tilted;
 			PR_THROWS(Strikes{ swing }, std::invalid_argument);
+
+			// Samples whose axes lie either side of -X turn opposite ways from +X, so a blend between them could swap the fists mid-segment.
+			{
+				auto off = DegreesToRadians(5.0f);
+				swing.samples[0].poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
+				swing.samples[1].poses[1].across = v4(-std::cos(off), 0, -std::sin(off), 0);
+				PR_THROWS(Strikes{ swing }, std::invalid_argument);
+
+				// The same axes turned the same way load
+				swing.samples[1].poses[1].across = v4(-std::cos(2 * off), 0, std::sin(2 * off), 0);
+				auto same_way = Strikes{ swing };
+				PR_EXPECT(same_way.swing().samples.size() == 2);
+			}
 		}
 		PRUnitTestMethod(StrikeFreeHandCounterSwings, Quick)
 		{

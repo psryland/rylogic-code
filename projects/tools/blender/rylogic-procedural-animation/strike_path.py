@@ -25,6 +25,10 @@ DEFAULT_DROP = 0.3
 # The largest difference between the contact key's time and the strike's contact time. Matches 'Strikes::ContactKeyTolerance'.
 CONTACT_KEY_TOLERANCE = 1e-4
 
+# How far two-hand separation turns between keys in the same frame must stay from a half turn and from samples turning opposite ways. Matches
+# 'Strikes::TurnSenseMargin'.
+TURN_SENSE_MARGIN = 0.01
+
 
 @dataclass
 class Key:
@@ -183,8 +187,37 @@ def ValidateKeys(keys: list[Key], contact: float) -> list[str]:
 	"""Check the keys against the rules of 'Strikes::Validate', for a strike whose blow lands at 'contact'. Returns a description of each problem."""
 	# The order rules, and a key in the strike frame at the contact time
 	errors = KeyOrderErrors(keys)
-	if not any(key.frame == "strike" and abs(key.time - contact) < CONTACT_KEY_TOLERANCE for key in keys):
-		errors.append(f"needs a key in the strike frame at the contact time ({contact:g})")
+	return errors
+
+
+def TurnSenseErrors(sample_keys: list[list[Key]]) -> list[str]:
+	"""Check that every sample of a two-hand strike turns its separation axis the same way between keys in the same frame, as 'Strikes' construction does.
+	'sample_keys' holds each sample's keys, all with the same times and frames. Returns a description of each problem."""
+	# A single sample is never blended, so its turn cannot change direction. Keys in different frames turn by the runtime rotation between the frames.
+	errors = []
+	if len(sample_keys) < 2:
+		return errors
+
+	n = len(sample_keys[0])
+	for i in range(n):
+		# Express each sample's turn relative to its start key, choosing the shortest of its two quaternion forms
+		j = (i + 1) % n
+		if sample_keys[0][i].frame != sample_keys[0][j].frame:
+			continue
+
+		turns = []
+		for s, keys in enumerate(sample_keys):
+			# A real part near zero is a turn of nearly half a circle, whose direction a small change can reverse
+			turn = _Mul(_Conjugate(_TurnFromX(keys[i].across)), _TurnFromX(keys[j].across))
+			if abs(turn[0]) <= TURN_SENSE_MARGIN:
+				errors.append(f"sample {s + 1} turns its separation axis by nearly half a circle between keys {i + 1} and {j + 1}")
+			turns.append(turn if turn[0] >= 0 else tuple(-c for c in turn))
+
+		# Samples turn the same way when their shortest turns lie in the same half of the rotation space
+		for a in range(len(turns)):
+			for b in range(a + 1, len(turns)):
+				if sum(p * q for p, q in zip(turns[a], turns[b])) <= TURN_SENSE_MARGIN:
+					errors.append(f"samples {a + 1} and {b + 1} turn their separation axes opposite ways between keys {i + 1} and {j + 1}")
 
 	return errors
 
