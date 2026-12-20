@@ -1180,11 +1180,24 @@ namespace pr::animation
 				{
 					// The key's separation axis as a rotation of model X
 					auto const& frame = ReferenceFrame(keys[index(j)], body, strike);
-					return frame.rot * quat(v4::XAxis(), source[index(j)].across);
+					return frame.rot * TurnFromX(source[index(j)].across);
 				};
 				across = Rotate(Normalise(Slerp(separation(i), separation(i + 1), s)), v4::XAxis());
 			}
 			return {xform(pos.w1(), Normalise(rot)), across};
+		}
+
+		// The shortest rotation from the X axis to the unit direction 'axis'. Exactly -X has no shortest turn, so it turns half way about Z.
+		static quat TurnFromX(v4 axis)
+		{
+			// The turn is about Cross(X, axis), with real part 1 + x before normalising. Near -X, '1 + x' loses precision, so the equal
+			// value (y^2 + z^2) / (1 - x) is used instead. Blender's 'strike_path._TurnFromX' uses the same rule.
+			auto sin_sq = axis.y * axis.y + axis.z * axis.z;
+			if (sin_sq == 0 && axis.x < 0)
+				return quat(0, 0, 1, 0);
+
+			auto w = axis.x >= 0 ? 1 + axis.x : sin_sq / (1 - axis.x);
+			return Normalise(quat(0, -axis.z, axis.y, w));
 		}
 
 		// The authored torso drives at the top of the wind-up and at contact.

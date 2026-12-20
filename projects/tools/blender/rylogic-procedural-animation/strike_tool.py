@@ -228,6 +228,14 @@ def AddKey(context: bpy.types.Context, armature_obj: bpy.types.Object) -> int:
 				pose = strike_path.SamplePath(sample_keys, poses, strike.time)
 				across = strike_path.SampleAcross(sample_keys, body, strike_frame, strike.time) if frames.hands == "both" else None
 			new_keys.append(strike_path.KeyFromPose(strike.time, "body", pose, frames.hands, body, strike_frame, across))
+
+		# Each sample's axis is re-expressed in its own Body frame, so axes that agreed in their Strike frames can disagree here. Check them as
+		# 'Strikes' construction does, before any row or object is created.
+		if frames.hands == "both":
+			for a in range(len(new_keys)):
+				for b in range(a + 1, len(new_keys)):
+					if sum(p * q for p, q in zip(new_keys[a].across, new_keys[b].across)) <= 0:
+						raise ValueError(f"Cannot add a strike key: the separation axes of samples {a + 1} and {b + 1} would be 90 degrees or more apart in the Body frame")
 		key = new_keys[params.active_samples]
 
 		# Create only the new source object and sort its row; neighbouring keys keep their objects and input channels.

@@ -143,7 +143,7 @@ def SampleAcross(keys: list[Key], body: Pose, strike: Pose, u: float) -> Vec:
 	i, s = _Segment(keys, u)
 	def Separation(j: int) -> Quat:
 		key = keys[j % n]
-		return _Mul(_Frame(key.frame, body, strike)[1], _FromTo((1.0, 0.0, 0.0), key.across))
+		return _Mul(_Frame(key.frame, body, strike)[1], _TurnFromX(key.across))
 	return Rotate(Slerp(Separation(i), Separation(i + 1), s), (1.0, 0.0, 0.0))
 
 
@@ -287,15 +287,15 @@ def _Conjugate(q: Quat) -> Quat:
 	return (q[0], -q[1], -q[2], -q[3])
 
 
-def _FromTo(a: Vec, b: Vec) -> Quat:
-	"""Return the shortest rotation turning the unit vector 'a' to the unit vector 'b'."""
-	# Opposite vectors turn half way around any axis perpendicular to 'a'
-	axis = _Cross(a, b)
-	w = 1.0 + sum(p * q for p, q in zip(a, b))
-	if w <= 1e-9:
-		axis = _Cross(a, (0.0, 0.0, 1.0) if abs(a[2]) < 0.9 else (1.0, 0.0, 0.0))
-		w = 0.0
-	return _Normalise((w, *axis))
+def _TurnFromX(b: Vec) -> Quat:
+	"""Return the shortest rotation turning the X axis to the unit vector 'b'. Exactly -X turns half way about Z. Matches 'Strikes::TurnFromX'."""
+	# The turn is about Cross(X, b), with real part 1 + x. Near -X the equal value (y^2 + z^2) / (1 - x) keeps its precision.
+	sin_sq = b[1] * b[1] + b[2] * b[2]
+	if sin_sq == 0 and b[0] < 0:
+		return (0.0, 0.0, 0.0, 1.0)
+
+	w = 1.0 + b[0] if b[0] >= 0 else sin_sq / (1.0 - b[0])
+	return _Normalise((w, 0.0, -b[2], b[1]))
 
 
 def _Unit(v: Vec) -> Vec:

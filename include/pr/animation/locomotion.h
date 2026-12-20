@@ -4950,6 +4950,19 @@ namespace pr::animation::tests
 			auto start = frames_at(0.0f);
 			PR_EXPECT(FEqlAbsolute(start.across, Rotate(start.strike.rot, v4::XAxis()), 1e-5f));
 
+			// An axis just off -X keeps its sideways part rather than snapping to the opposite of the frame's X axis.
+			{
+				auto near_opposite = swing;
+				auto off = DegreesToRadians(0.18f);
+				near_opposite.samples.front().poses[1].across = v4(-std::cos(off), 0, std::sin(off), 0);
+				auto turned = Strikes{ near_opposite };
+				auto out = guide;
+				auto curl = std::vector<float>(rig.chains.size());
+				auto wrap = std::vector<float>(rig.chains.size());
+				auto turned_key = turned.EvaluateFrames(0.6f, input, ActivityOutput{ .targets = out, .curl = curl, .wrap = wrap });
+				PR_EXPECT(FEqlAbsolute(turned_key.across, Rotate(turned_key.strike.rot, near_opposite.samples.front().poses[1].across), 1e-5f));
+			}
+
 			// Opposing axes at one key cannot be blended between samples.
 			swing.samples.push_back(swing.samples.front());
 			swing.samples[1].position.z = 2;
