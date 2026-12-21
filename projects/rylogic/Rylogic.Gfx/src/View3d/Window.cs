@@ -383,7 +383,8 @@ namespace Rylogic.Gfx
 			public BackBuffer BackBuffer => View3D_WindowRenderTargetGet(Handle);
 
 			/// <summary>
-			/// Borrow the last submitted final colour target, including transparency and overlays, in PRESENT state. DepthStencil is null.
+			/// Borrow the last submitted final colour target, including transparency and overlays. DepthStencil is null.
+			/// It is in PRESENT state for window-owned buffers, or in the creation state (TextureOptions.State) of a CustomSwapChain texture.
 			/// Call GSyncWait before reading, and do not render, resize, replace the swap chain, or dispose this window while using the resource.
 			/// </summary>
 			public BackBuffer FrameOutput

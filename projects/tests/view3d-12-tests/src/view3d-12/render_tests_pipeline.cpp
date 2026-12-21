@@ -641,6 +641,73 @@ namespace render_tests
 		std::cout << "PASS side-by-side stereo: sizing, convergence, disparity, transparency, SSAO, odd width, and mono toggle: MSAA " << samples << '\n';
 	}
 
+	// Render mono and stereo frames into custom output textures declared in states other than PRESENT. Each frame must leave the output in its declared
+	// state, so that a shader-resource output can be sampled by another window without a transition.
+	void CustomOutputStateTests(int samples)
+	{
+		// The debug layer does not compare a barrier's before-state with the state the previous command list left, so this test checks the pixels
+		// a reader samples and the absence of debug-layer errors rather than the state itself.
+		Fixture fixture(samples);
+
+		constexpr float Separation = 10.0f;
+		constexpr float SeparationMm = 65.0f;
+		constexpr float SceneUnitMm = SeparationMm / Separation;
+		constexpr float Convergence = 50.0f;
+
+		// PRESENT is covered by 'StereoRenderTests'. ALL_SHADER_RESOURCE checks that a reader sees each new frame without a caller transition,
+		// and RENDER_TARGET covers a state that cannot be reached by implicit promotion from COMMON.
+		for (auto state : { D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET })
+		{
+			// A window without a swap chain, rendering into a caller-owned output texture created in 'state'
+			auto window = View3D_WindowCreate(nullptr, api::WindowOptions().error_cb({&fixture.m_errors, ReportError}).back_colour(0xFF000000).multisamp(samples).name("CustomOutputState"));
+			Require(window != nullptr, "View3D_WindowCreate without a HWND failed");
+			auto destroy = pr::Scope<void>([&] { View3D_WindowGSyncWait(window); View3D_WindowDestroy(window); });
+			auto options = api::TextureOptions{};
+			options.m_format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+			options.m_usage = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+			options.m_resource_state = state;
+			options.m_clear_value.Format = options.m_format;
+			options.m_mips = 1;
+			options.m_multisamp = {1, 0};
+			options.m_t2s = {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {0,0,0,1}};
+			auto output = api::TexturePtr(View3D_TextureCreate(ImageSize, ImageSize, nullptr, 0, options));
+			fixture.CheckErrors();
+			auto output_tex = output.get();
+			View3D_WindowCustomSwapChain(window, 1, &output_tex);
+
+			// A shader-resource output is shown on a textured quad in the fixture window, which samples it without any transition by the caller.
+			auto const sampled = state == D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+			fixture.Clear();
+			if (sampled)
+			{
+				auto quad = fixture.Quad(Convergence, 0xFFFFFFFF, 10, nullptr, 0, 0xFFFFFFFF, true);
+				View3D_ObjectSetTexture(quad, output_tex, nullptr);
+			}
+
+			// Render stereo, mono, then stereo again, so every frame after the first starts from the state the previous frame left.
+			// A different background for each frame proves the reader sees the latest one.
+			for (auto enabled : { TRUE, FALSE, TRUE })
+			{
+				View3D_StereoSet(window, api::StereoProps{ .m_enabled = enabled, .m_eye_separation_mm = SeparationMm, .m_scene_unit_mm = SceneUnitMm, .m_convergence = Convergence });
+				View3D_WindowBackgroundColourSet(window, enabled ? 0xFF00FF00 : 0xFF0000FF);
+				View3D_WindowRender(window);
+				View3D_WindowGSyncWait(window);
+				fixture.CheckErrors();
+				if (sampled)
+					Expect(fixture.Image(), 0, enabled ? 1.0f : 0.0f, enabled ? 0.0f : 1.0f, 64, 64);
+
+				fixture.CheckDebugLayer();
+			}
+
+			// Release the reader's reference before the output texture is released
+			fixture.Clear();
+			View3D_WindowCustomSwapChain(window, 0, nullptr);
+			fixture.CheckErrors();
+			fixture.CheckDebugLayer();
+		}
+		std::cout << "PASS custom output textures keep their declared resource state: MSAA " << samples << '\n';
+	}
+
 	// Replace a custom-pixel scene with stock world geometry and a real sky without an intervening render.
 	void SceneHandoffTests(int samples)
 	{
@@ -733,6 +800,12 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::SceneHandoffTests(1);
 		render_tests::SceneHandoffTests(4);
+	}
+	PRUnitTest(View3d12_CustomOutputState, Extended | Serial)
+	{
+		// Custom outputs in non-PRESENT states, mono and stereo, at 1x and 4x MSAA
+		render_tests::CustomOutputStateTests(1);
+		render_tests::CustomOutputStateTests(4);
 	}
 	PRUnitTest(View3d12_RayCastLifetime, Extended | Serial)
 	{

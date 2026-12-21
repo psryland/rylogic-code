@@ -172,7 +172,8 @@ namespace pr::rdr12
 		// Wait for the GPU to finish rendering the current frame. Use before shutdown
 		void WaitForGpu();
 
-		// Borrow the last submitted final colour target in PRESENT state. WaitForGpu must precede CPU readback.
+		// Borrow the last submitted final colour target. It is in its default resource state: PRESENT for window-owned buffers, or the creation state of
+		// a custom swap-chain texture (see CustomSwapChain). WaitForGpu must precede CPU readback.
 		// Invalidated by NewFrame, resizing, or replacing the swap chain. Throws before a frame has been submitted.
 		BackBuffer& FrameOutput();
 
