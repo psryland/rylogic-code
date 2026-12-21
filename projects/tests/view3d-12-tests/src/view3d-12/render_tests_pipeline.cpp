@@ -716,7 +716,7 @@ namespace render_tests
 
 			// Render stereo, mono, stereo, then mono with a final-overlay provider, so every frame after the first starts from the state the previous
 			// frame left, and the last frame ends with the restore after the final overlay. A different colour for each frame proves the output holds
-			// the latest one. Each frame is read back using 'state' as the starting state, and a shader-resource output is also sampled by the fixture.
+			// the latest one. A shader-resource output is sampled by the fixture, then each frame is read back using 'state' as the starting state.
 			struct Frame { BOOL stereo; bool overlay; };
 			for (auto frame : { Frame{TRUE, false}, Frame{FALSE, false}, Frame{TRUE, false}, Frame{FALSE, true} })
 			{
@@ -731,18 +731,23 @@ namespace render_tests
 				if (frame.overlay)
 					Require(detach(window, &marker) == ui::EHostStatus::Success, "Custom output overlay detach failed");
 
-				// The overlay marker covers the whole output
+				// The overlay marker covers the whole output. A frame must have been submitted into the output for the checks below to mean anything.
 				auto const r = frame.overlay ? 1.0f : 0.0f;
 				auto const g = !frame.overlay && frame.stereo ? 1.0f : 0.0f;
 				auto const b = !frame.overlay && !frame.stereo ? 1.0f : 0.0f;
-				auto pixels = fixture.ReadTexture(View3D_WindowFrameOutputGet(window).m_render_target, 0, state);
+				auto const frame_output = View3D_WindowFrameOutputGet(window);
+				Require(frame_output.m_render_target != nullptr, "No frame was submitted into the custom output");
+
+				// Sample before reading back, because the readback restores the output to 'state' and would hide a missing restore by the producer
+				if (sampled)
+					Expect(fixture.Image(), r, g, b, 64, 64);
+
+				// Read back the output using 'state' as the starting state, so a producer that left it in another state is caught by the debug layer
+				auto pixels = fixture.ReadTexture(frame_output.m_render_target, 0, state);
 				for (auto i = size_t{}; i != pixels.size(); i += 4)
 					std::swap(pixels[i], pixels[i+2]);
 
 				Expect(pixels, r, g, b, 64, 64);
-				if (sampled)
-					Expect(fixture.Image(), r, g, b, 64, 64);
-
 				fixture.CheckDebugLayer();
 			}
 
