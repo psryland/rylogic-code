@@ -641,6 +641,125 @@ namespace render_tests
 		std::cout << "PASS side-by-side stereo: sizing, convergence, disparity, transparency, SSAO, odd width, and mono toggle: MSAA " << samples << '\n';
 	}
 
+	// Render mono and stereo frames into custom output textures declared in states other than PRESENT. Each frame must leave the output in its declared
+	// state, so that a shader-resource output can be sampled by another window without a transition.
+	void CustomOutputStateTests(int samples)
+	{
+		// The debug layer does not compare a barrier's before-state with the state the previous command list left, so this test reads back each
+		// frame from its declared state, checks the pixels a reader samples, and checks for debug-layer errors.
+		Fixture fixture(samples);
+
+		constexpr float Separation = 10.0f;
+		constexpr float SeparationMm = 65.0f;
+		constexpr float SceneUnitMm = SeparationMm / Separation;
+		constexpr float Convergence = 50.0f;
+
+		// A final-overlay provider that paints the producing window's whole output red. It must cover every texel because the fixture's quad has zero
+		// texture coordinates, so bilinear sampling blends the four corner texels of the output.
+		auto module = GetModuleHandleW(L"view3d-12.dll");
+		auto attach = reinterpret_cast<ui::AttachFn>(GetProcAddress(module, ui::AttachExport));
+		auto detach = reinterpret_cast<ui::DetachFn>(GetProcAddress(module, ui::DetachExport));
+		Require(attach != nullptr && detach != nullptr, "UI bridge missing");
+		auto marker = D3D12_RECT{0, 0, ImageSize, ImageSize};
+		auto paint_marker = [](void* context, ui::Pass const* pass) -> ui::EHostStatus
+		{
+			// Only the final overlay draws, so the marker covers everything the window rendered before it
+			switch (pass->m_pass)
+			{
+				case ui::EPass::FinalOverlay:
+				{
+					float red[] = {1, 0, 0, 1};
+					pass->m_command_list->ClearRenderTargetView(pass->m_rtv, red, 1, static_cast<D3D12_RECT const*>(context));
+					return ui::EHostStatus::Success;
+				}
+				case ui::EPass::Prepare:
+				case ui::EPass::DepthTested:
+				case ui::EPass::OcclusionFaded:
+				case ui::EPass::Overlay:
+				{
+					return ui::EHostStatus::Success;
+				}
+				default: { throw std::runtime_error("Unknown UI pass"); }
+			}
+		};
+		auto marker_provider = ui::Provider{{sizeof(ui::Provider), ui::HostStructVersion}, &marker, paint_marker, nullptr};
+
+		// PRESENT is covered by 'StereoRenderTests'. ALL_SHADER_RESOURCE checks that a reader sees each new frame without a caller transition,
+		// and RENDER_TARGET covers a state that cannot be reached by implicit promotion from COMMON.
+		for (auto state : { D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET })
+		{
+			// A window without a swap chain, rendering into a caller-owned output texture created in 'state'
+			auto window = View3D_WindowCreate(nullptr, api::WindowOptions().error_cb({&fixture.m_errors, ReportError}).back_colour(0xFF000000).multisamp(samples).name("CustomOutputState"));
+			Require(window != nullptr, "View3D_WindowCreate without a HWND failed");
+			auto destroy = pr::Scope<void>([&] { View3D_WindowGSyncWait(window); View3D_WindowDestroy(window); });
+			auto options = api::TextureOptions{};
+			options.m_format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+			options.m_usage = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+			options.m_resource_state = state;
+			options.m_clear_value.Format = options.m_format;
+			options.m_mips = 1;
+			options.m_multisamp = {1, 0};
+			options.m_t2s = {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {0,0,0,1}};
+			auto output = api::TexturePtr(View3D_TextureCreate(ImageSize, ImageSize, nullptr, 0, options));
+			fixture.CheckErrors();
+			auto output_tex = output.get();
+			View3D_WindowCustomSwapChain(window, 1, &output_tex);
+
+			// A shader-resource output is shown on a textured quad in the fixture window, which samples it without any transition by the caller.
+			auto const sampled = state == D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+			fixture.Clear();
+			if (sampled)
+			{
+				auto quad = fixture.Quad(Convergence, 0xFFFFFFFF, 10, nullptr, 0, 0xFFFFFFFF, true);
+				View3D_ObjectSetTexture(quad, output_tex, nullptr);
+			}
+
+			// Render stereo, mono, stereo, then mono with a final-overlay provider, so every frame after the first starts from the state the previous
+			// frame left, and the last frame ends with the restore after the final overlay. A different colour for each frame proves the output holds
+			// the latest one. A shader-resource output is sampled by the fixture, then each frame is read back using 'state' as the starting state.
+			struct Frame { BOOL stereo; bool overlay; };
+			for (auto frame : { Frame{TRUE, false}, Frame{FALSE, false}, Frame{TRUE, false}, Frame{FALSE, true} })
+			{
+				View3D_StereoSet(window, api::StereoProps{ .m_enabled = frame.stereo, .m_eye_separation_mm = SeparationMm, .m_scene_unit_mm = SceneUnitMm, .m_convergence = Convergence });
+				View3D_WindowBackgroundColourSet(window, frame.stereo ? 0xFF00FF00 : 0xFF0000FF);
+				if (frame.overlay)
+					Require(attach(window, &marker_provider) == ui::EHostStatus::Success, "Custom output overlay attach failed");
+
+				View3D_WindowRender(window);
+				View3D_WindowGSyncWait(window);
+				fixture.CheckErrors();
+				if (frame.overlay)
+					Require(detach(window, &marker) == ui::EHostStatus::Success, "Custom output overlay detach failed");
+
+				// The overlay marker covers the whole output. A frame must have been submitted into the output for the checks below to mean anything.
+				auto const r = frame.overlay ? 1.0f : 0.0f;
+				auto const g = !frame.overlay && frame.stereo ? 1.0f : 0.0f;
+				auto const b = !frame.overlay && !frame.stereo ? 1.0f : 0.0f;
+				auto const frame_output = View3D_WindowFrameOutputGet(window);
+				Require(frame_output.m_render_target != nullptr, "No frame was submitted into the custom output");
+
+				// Sample before reading back, because the readback restores the output to 'state' and would hide a missing restore by the producer
+				if (sampled)
+					Expect(fixture.Image(), r, g, b, 64, 64);
+
+				// Read back the output using 'state' as the starting state, so a producer that left it in another state is caught by the debug layer
+				auto pixels = fixture.ReadTexture(frame_output.m_render_target, 0, state);
+				for (auto i = size_t{}; i != pixels.size(); i += 4)
+					std::swap(pixels[i], pixels[i+2]);
+
+				Expect(pixels, r, g, b, 64, 64);
+				fixture.CheckDebugLayer();
+			}
+
+			// Release the reader's reference before the output texture is released
+			fixture.Clear();
+			View3D_WindowCustomSwapChain(window, 0, nullptr);
+			fixture.CheckErrors();
+			fixture.CheckDebugLayer();
+		}
+		std::cout << "PASS custom output textures keep their declared resource state: MSAA " << samples << '\n';
+	}
+
 	// Replace a custom-pixel scene with stock world geometry and a real sky without an intervening render.
 	void SceneHandoffTests(int samples)
 	{
@@ -733,6 +852,12 @@ namespace pr::unittests::view3d12
 	{
 		render_tests::SceneHandoffTests(1);
 		render_tests::SceneHandoffTests(4);
+	}
+	PRUnitTest(View3d12_CustomOutputState, Extended | Serial)
+	{
+		// Custom outputs in non-PRESENT states, mono and stereo, at 1x and 4x MSAA
+		render_tests::CustomOutputStateTests(1);
+		render_tests::CustomOutputStateTests(4);
 	}
 	PRUnitTest(View3d12_RayCastLifetime, Extended | Serial)
 	{

@@ -151,7 +151,9 @@ namespace pr::rdr12
 		MultiSamp MultiSampling() const;
 		void MultiSampling(MultiSamp ms);
 		
-		// Replace the swap chain buffers with new ones
+		// Replace the swap chain buffers with new ones.
+		// Between frames, each buffer is in its default resource state (the state its texture was created with), so a texture
+		// created with a shader-resource state can be sampled by another window after this window renders into it.
 		void CustomSwapChain(std::span<BackBuffer> back_buffers);
 		void CustomSwapChain(std::span<Texture2D*> back_buffers);
 
@@ -170,7 +172,8 @@ namespace pr::rdr12
 		// Wait for the GPU to finish rendering the current frame. Use before shutdown
 		void WaitForGpu();
 
-		// Borrow the last submitted final colour target in PRESENT state. WaitForGpu must precede CPU readback.
+		// Borrow the last submitted final colour target. It is in its default resource state: PRESENT for window-owned buffers, or the creation state of
+		// a custom swap-chain texture (see CustomSwapChain). WaitForGpu must precede CPU readback.
 		// Invalidated by NewFrame, resizing, or replacing the swap chain. Throws before a frame has been submitted.
 		BackBuffer& FrameOutput();
 

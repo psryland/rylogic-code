@@ -1997,13 +1997,14 @@ extern "C"
 	// Wait for any previous frames to complete rendering within the GPU
 	VIEW3D_API void __stdcall View3D_WindowGSyncWait(pr::view3d::Window window);
 
-	// Replace the swap chain buffers
+	// Replace the swap chain buffers. Between frames, each target is in the resource state it was created with ('TextureOptions::m_resource_state').
 	VIEW3D_API void __stdcall View3D_WindowCustomSwapChain(pr::view3d::Window window, int count, pr::view3d::Texture* targets);
 
 	// Get the MSAA back buffer (render target + depth stencil)
 	VIEW3D_API pr::view3d::BackBuffer __stdcall View3D_WindowRenderTargetGet(pr::view3d::Window window);
 
-	// Borrow the last submitted final colour target (depth is null), including transparency and overlays, in PRESENT state.
+	// Borrow the last submitted final colour target (depth is null), including transparency and overlays. It is in PRESENT state for window-owned
+	// buffers, or in the creation state ('TextureOptions::m_resource_state') of a 'View3D_WindowCustomSwapChain' target.
 	// Call WindowGSyncWait before reading; do not render, resize, replace the swap chain, or destroy the window while using it.
 	VIEW3D_API pr::view3d::BackBuffer __stdcall View3D_WindowFrameOutputGet(pr::view3d::Window window);
 

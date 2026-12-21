@@ -1226,7 +1226,7 @@ namespace pr::rdr12
 			if (frm.bb_post().m_render_target != nullptr)
 			{
 				BarrierBatch bb(frm.m_composite);
-				bb.Transition(frm.bb_post().m_render_target.get(), D3D12_RESOURCE_STATE_PRESENT);
+				bb.Transition(frm.bb_post().m_render_target.get(), DefaultResState(frm.bb_post().m_render_target.get()));
 				bb.Commit();
 			}
 
@@ -1543,7 +1543,7 @@ namespace pr::rdr12
 		if (brackets_swap_target)
 		{
 			BarrierBatch bb(cmd_list);
-			bb.Transition(bb_post.m_render_target.get(), D3D12_RESOURCE_STATE_PRESENT);
+			bb.Transition(bb_post.m_render_target.get(), DefaultResState(bb_post.m_render_target.get()));
 			bb.Commit();
 		}
 
