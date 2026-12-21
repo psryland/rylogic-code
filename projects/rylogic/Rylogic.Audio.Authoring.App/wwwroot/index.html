@@ -1362,7 +1362,7 @@ function render_pool_row(origin)
 
 	// Give the recording a possible use; it then leaves the pool
 	const td_assign = document.createElement("td");
-	td_assign.appendChild(id_select([], id => post({ action: "assign", id, origin }), "Assign to..."));
+	td_assign.appendChild(id_select(() => [], id => post({ action: "assign", id, origin }), "Assign to..."));
 	tr.appendChild(td_assign);
 	return tr;
 }
@@ -1483,11 +1483,24 @@ function icon_button(text, title, onclick, ghost = false)
 	return b;
 }
 
-// A sound ID picker that calls 'pick' with the chosen ID, leaving out 'exclude'. 'prompt' is the text shown before a choice is made.
+// A sound ID picker that calls 'pick' with the chosen ID, leaving out the IDs that 'exclude' returns. 'prompt' is the text shown before a choice is made.
 function id_select(exclude, pick, prompt = "...")
 {
+	// The choices are added only when the picker is about to open, because a list holds one picker per row and
+	// filling them all makes every redraw slow. A redraw replaces the picker, so filling once per picker stays current.
 	const sel = document.createElement("select");
-	sel.innerHTML = `<option value=''>${esc(prompt)}</option>` + state.ids.map(x => x.id).filter(x => !exclude.includes(x)).sort().map(x => `<option>${esc(x)}</option>`).join("");
+	sel.innerHTML = `<option value=''>${esc(prompt)}</option>`;
+	const fill = () =>
+	{
+		// Add the choices on the first pointer press or keyboard focus, before the list opens
+		if (sel.options.length > 1)
+			return;
+
+		const skip = new Set(exclude());
+		sel.insertAdjacentHTML("beforeend", state.ids.map(x => x.id).filter(x => !skip.has(x)).sort().map(x => `<option>${esc(x)}</option>`).join(""));
+	};
+	sel.addEventListener("pointerdown", fill);
+	sel.addEventListener("focus", fill);
 	sel.onchange = () => { if (sel.value) pick(sel.value); };
 	return sel;
 }
@@ -1583,7 +1596,7 @@ function render_row(v, index, count)
 	box.appendChild(note);
 
 	// Assign the same recording to another ID. IDs it is already live for are left out.
-	const taken = Object.entries(state.preps).filter(([, vs]) => vs.some(x => x.origin === v.origin && x.status !== "rejected")).map(([id]) => id);
+	const taken = () => Object.entries(state.preps).filter(([, vs]) => vs.some(x => x.origin === v.origin && x.status !== "rejected")).map(([id]) => id);
 	box.appendChild(id_select(taken, id => post({ action: "assign", id, origin: v.origin }), "Also try for..."));
 	tr.appendChild(td_status);
 	return tr;
