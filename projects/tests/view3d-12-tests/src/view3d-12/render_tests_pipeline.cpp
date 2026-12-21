@@ -645,14 +645,44 @@ namespace render_tests
 	// state, so that a shader-resource output can be sampled by another window without a transition.
 	void CustomOutputStateTests(int samples)
 	{
-		// The debug layer does not compare a barrier's before-state with the state the previous command list left, so this test checks the pixels
-		// a reader samples and the absence of debug-layer errors rather than the state itself.
+		// The debug layer does not compare a barrier's before-state with the state the previous command list left, so this test reads back each
+		// frame from its declared state, checks the pixels a reader samples, and checks for debug-layer errors.
 		Fixture fixture(samples);
 
 		constexpr float Separation = 10.0f;
 		constexpr float SeparationMm = 65.0f;
 		constexpr float SceneUnitMm = SeparationMm / Separation;
 		constexpr float Convergence = 50.0f;
+
+		// A final-overlay provider that paints the producing window's whole output red. It must cover every texel because the fixture's quad has zero
+		// texture coordinates, so bilinear sampling blends the four corner texels of the output.
+		auto module = GetModuleHandleW(L"view3d-12.dll");
+		auto attach = reinterpret_cast<ui::AttachFn>(GetProcAddress(module, ui::AttachExport));
+		auto detach = reinterpret_cast<ui::DetachFn>(GetProcAddress(module, ui::DetachExport));
+		Require(attach != nullptr && detach != nullptr, "UI bridge missing");
+		auto marker = D3D12_RECT{0, 0, ImageSize, ImageSize};
+		auto paint_marker = [](void* context, ui::Pass const* pass) -> ui::EHostStatus
+		{
+			// Only the final overlay draws, so the marker covers everything the window rendered before it
+			switch (pass->m_pass)
+			{
+				case ui::EPass::FinalOverlay:
+				{
+					float red[] = {1, 0, 0, 1};
+					pass->m_command_list->ClearRenderTargetView(pass->m_rtv, red, 1, static_cast<D3D12_RECT const*>(context));
+					return ui::EHostStatus::Success;
+				}
+				case ui::EPass::Prepare:
+				case ui::EPass::DepthTested:
+				case ui::EPass::OcclusionFaded:
+				case ui::EPass::Overlay:
+				{
+					return ui::EHostStatus::Success;
+				}
+				default: { throw std::runtime_error("Unknown UI pass"); }
+			}
+		};
+		auto marker_provider = ui::Provider{{sizeof(ui::Provider), ui::HostStructVersion}, &marker, paint_marker, nullptr};
 
 		// PRESENT is covered by 'StereoRenderTests'. ALL_SHADER_RESOURCE checks that a reader sees each new frame without a caller transition,
 		// and RENDER_TARGET covers a state that cannot be reached by implicit promotion from COMMON.
@@ -684,17 +714,34 @@ namespace render_tests
 				View3D_ObjectSetTexture(quad, output_tex, nullptr);
 			}
 
-			// Render stereo, mono, then stereo again, so every frame after the first starts from the state the previous frame left.
-			// A different background for each frame proves the reader sees the latest one.
-			for (auto enabled : { TRUE, FALSE, TRUE })
+			// Render stereo, mono, stereo, then mono with a final-overlay provider, so every frame after the first starts from the state the previous
+			// frame left, and the last frame ends with the restore after the final overlay. A different colour for each frame proves the output holds
+			// the latest one. Each frame is read back using 'state' as the starting state, and a shader-resource output is also sampled by the fixture.
+			struct Frame { BOOL stereo; bool overlay; };
+			for (auto frame : { Frame{TRUE, false}, Frame{FALSE, false}, Frame{TRUE, false}, Frame{FALSE, true} })
 			{
-				View3D_StereoSet(window, api::StereoProps{ .m_enabled = enabled, .m_eye_separation_mm = SeparationMm, .m_scene_unit_mm = SceneUnitMm, .m_convergence = Convergence });
-				View3D_WindowBackgroundColourSet(window, enabled ? 0xFF00FF00 : 0xFF0000FF);
+				View3D_StereoSet(window, api::StereoProps{ .m_enabled = frame.stereo, .m_eye_separation_mm = SeparationMm, .m_scene_unit_mm = SceneUnitMm, .m_convergence = Convergence });
+				View3D_WindowBackgroundColourSet(window, frame.stereo ? 0xFF00FF00 : 0xFF0000FF);
+				if (frame.overlay)
+					Require(attach(window, &marker_provider) == ui::EHostStatus::Success, "Custom output overlay attach failed");
+
 				View3D_WindowRender(window);
 				View3D_WindowGSyncWait(window);
 				fixture.CheckErrors();
+				if (frame.overlay)
+					Require(detach(window, &marker) == ui::EHostStatus::Success, "Custom output overlay detach failed");
+
+				// The overlay marker covers the whole output
+				auto const r = frame.overlay ? 1.0f : 0.0f;
+				auto const g = !frame.overlay && frame.stereo ? 1.0f : 0.0f;
+				auto const b = !frame.overlay && !frame.stereo ? 1.0f : 0.0f;
+				auto pixels = fixture.ReadTexture(View3D_WindowFrameOutputGet(window).m_render_target, 0, state);
+				for (auto i = size_t{}; i != pixels.size(); i += 4)
+					std::swap(pixels[i], pixels[i+2]);
+
+				Expect(pixels, r, g, b, 64, 64);
 				if (sampled)
-					Expect(fixture.Image(), 0, enabled ? 1.0f : 0.0f, enabled ? 0.0f : 1.0f, 64, 64);
+					Expect(fixture.Image(), r, g, b, 64, 64);
 
 				fixture.CheckDebugLayer();
 			}
