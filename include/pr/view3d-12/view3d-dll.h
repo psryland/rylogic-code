@@ -1997,7 +1997,7 @@ extern "C"
 	// Wait for any previous frames to complete rendering within the GPU
 	VIEW3D_API void __stdcall View3D_WindowGSyncWait(pr::view3d::Window window);
 
-	// Replace the swap chain buffers
+	// Replace the swap chain buffers. Between frames, each target is in the resource state it was created with ('TextureOptions::m_resource_state').
 	VIEW3D_API void __stdcall View3D_WindowCustomSwapChain(pr::view3d::Window window, int count, pr::view3d::Texture* targets);
 
 	// Get the MSAA back buffer (render target + depth stencil)

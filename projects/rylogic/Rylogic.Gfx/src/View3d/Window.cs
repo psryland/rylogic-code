@@ -1038,7 +1038,7 @@ namespace Rylogic.Gfx
 				View3D_WindowBackBufferSizeSet(Handle, size, true);
 			}
 
-			/// <summary>Replace the swap chain with 'swap_chain'</summary>
+			/// <summary>Replace the swap chain with 'swap_chain'. Between frames, each texture is in the resource state it was created with (TextureOptions.State).</summary>
 			public void CustomSwapChain(Texture[] swap_chain)
 			{
 				var handles = swap_chain.Select(x => x.Handle).ToArray();

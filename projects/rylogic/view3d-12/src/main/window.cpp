@@ -748,8 +748,8 @@ namespace pr::rdr12
 				m_frame.m_resolve.ResolveSubresource(bb_post.m_render_target.get(), bb_main.m_render_target.get(), m_rt_props.Format);
 				m_alpha_kbuffer.CopyOpaqueBuffer(m_frame.m_resolve, bb_main.m_render_target.get(), m_rt_props.Format, true);
 
-				// Each phase restores the swap target's declared boundary state.
-				bb.Transition(bb_post.m_render_target.get(), D3D12_RESOURCE_STATE_PRESENT);
+				// Each phase restores the swap target's declared boundary state, which is its default resource state.
+				bb.Transition(bb_post.m_render_target.get(), DefaultResState(bb_post.m_render_target.get()));
 				bb.Transition(bb_main.m_render_target.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 				bb.Commit();
 			}
@@ -764,8 +764,8 @@ namespace pr::rdr12
 				m_frame.m_resolve.CopyResource(bb_post.m_render_target.get(), bb_main.m_render_target.get());
 				m_alpha_kbuffer.CopyOpaqueBuffer(m_frame.m_resolve, bb_main.m_render_target.get(), m_rt_props.Format, false);
 
-				// Each phase restores the swap target's declared boundary state.
-				bb.Transition(bb_post.m_render_target.get(), D3D12_RESOURCE_STATE_PRESENT);
+				// Each phase restores the swap target's declared boundary state, which is its default resource state.
+				bb.Transition(bb_post.m_render_target.get(), DefaultResState(bb_post.m_render_target.get()));
 				bb.Transition(bb_main.m_render_target.get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 				bb.Commit();
 			}
@@ -780,7 +780,7 @@ namespace pr::rdr12
 	void Window::SubmitView(Frame& frame)
 	{
 		// Copy a view that was rendered into the view target into its part of the swap chain buffer. Both resources return to
-		// their PRESENT boundary state, so the next view, and the frame's presentation, see them as before.
+		// their boundary state (their default resource state), so the next view, and the frame's presentation, see them as before.
 		auto& bb_swap = BBCount() != 0 ? m_swap_bb[BBIndex()] : BackBuffer::Null();
 		if (ViewCount() > 1 && bb_swap.m_render_target != nullptr && m_view_bb.m_render_target != nullptr)
 		{
@@ -810,8 +810,8 @@ namespace pr::rdr12
 			auto box = D3D12_BOX{ .left = 0, .top = 0, .front = 0, .right = s_cast<UINT>(view_size.x), .bottom = s_cast<UINT>(view_size.y), .back = 1 };
 			frame.m_present.CopyTextureRegion(&dst, s_cast<UINT>(offset.x), s_cast<UINT>(offset.y), 0, &src, &box);
 
-			bb.Transition(view_rt, D3D12_RESOURCE_STATE_PRESENT);
-			bb.Transition(swap_rt, D3D12_RESOURCE_STATE_PRESENT);
+			bb.Transition(view_rt, DefaultResState(view_rt));
+			bb.Transition(swap_rt, DefaultResState(swap_rt));
 			bb.Commit();
 		}
 
