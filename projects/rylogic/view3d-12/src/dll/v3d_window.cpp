@@ -1190,6 +1190,11 @@ namespace pr::rdr12
 			// Restore the mono state even if rendering throws
 			m_scene.m_cam = logical_cam;
 			m_scene.m_screen_space_shift = 0;
+
+			// Picking needs the last view's instances, but an edit can replace their nuggets before the next render.
+			// Drop the borrowed draw entries on every exit, independently of the GPU lifetime of submitted resources.
+			for (auto& step : m_scene.m_render_steps)
+				step->ClearDrawlist();
 		});
 		Frame* frame = nullptr;
 		auto recording = Scope<void>([&] { m_recording_view = false; });
