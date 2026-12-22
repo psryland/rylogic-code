@@ -44,7 +44,7 @@ symbol_cache/
 script/UserVars.py
 script/UserVars.json
 Directory.Build.user.props
-build/certs/
+tooling/certs/
 tools/code_sync/
 tools/VSRedirector/
 

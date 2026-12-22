@@ -81,7 +81,7 @@ The existing patterns are:
 - `include/pr/geometry/fbx.h` and `gltf.h`: dependency-light client facades that load `fbx.dll`/`gltf.dll`, resolve a closed function table, and hide third-party types;
 - `include/pr/view3d-12/imgui/imgui.h`: a client facade that loads `imgui.dll`, exposes an opaque context, forwards Win32 input, and lets the satellite record into an application-provided D3D12 command list;
 - `projects/rylogic/{fbx,gltf,imgui}`: standalone dynamic-library projects;
-- `build/targets/{fbx,gltf,imgui}.targets`: native dependency copy rules.
+- `tooling/targets/{fbx,gltf,imgui}.targets`: native dependency copy rules.
 
 View3DUI follows the dynamic loading and opaque C ABI pattern, but not ImGui's immediate-mode API or unrestricted application-supplied command-list integration. View3DUI is attached through a narrow, versioned View3D host bridge that View3D invokes at defined render stages.
 
@@ -847,7 +847,7 @@ The existing public `View3D_WindowRenderingCB` remains unchanged but is not used
 
 | Path | Change |
 | --- | --- |
-| `build/targets/view3d-ui.targets` | Copy the configuration-appropriate satellite beside native/managed consumers |
+| `tooling/targets/view3d-ui.targets` | Copy the configuration-appropriate satellite beside native/managed consumers |
 | `script/Build.csx` | Add the `View3dUI` native project; the existing `RylogicGfx` package entry carries the managed wrapper |
 | `Directory.Packages.props` | Add only packages required by later managed JSON support, if any |
 | `projects/rylogic/Rylogic.Gfx/src/View3d/UI/...` | Add `Rylogic.Gfx.UI` typed descriptors, builders, ownership, P/Invoke, JSON conversion, and tests |

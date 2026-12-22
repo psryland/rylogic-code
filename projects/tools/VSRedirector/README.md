@@ -54,7 +54,7 @@ dotnet .\tools\VSRedirector\VSRedirector.dll --inspect 'E:\src with spaces\file.
 dotnet .\projects\tools\VSRedirector\bin\Debug\net10.0-windows\VSRedirector.dll --self-test
 
 # Isolated missing-only bootstrap checks for both tools (retains logs and test payloads in a unique temporary directory)
-pwsh -NoProfile -File build\TestRepositoryToolBootstrap.ps1
+pwsh -NoProfile -File tooling\TestRepositoryToolBootstrap.ps1
 ```
 
 `/Edit` is optional input syntax only: it **does not** enable devenv's instance-selection behavior. `/Command` accepts only `Edit.Goto` and a positive

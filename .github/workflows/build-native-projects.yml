@@ -29,7 +29,7 @@ on:
       - 'include/**'
       - 'sdk/**'
       - 'Directory.Build.props'
-      - 'build/**'
+      - 'tooling/**'
       - 'nuget.config'
       - '.github/workflows/build-native-projects.yml'
       - 'script/Select-CIProjects.ps1'
@@ -54,7 +54,7 @@ on:
       - 'include/**'
       - 'sdk/**'
       - 'Directory.Build.props'
-      - 'build/**'
+      - 'tooling/**'
       - 'nuget.config'
       - '.github/workflows/build-native-projects.yml'
       - 'script/Select-CIProjects.ps1'
@@ -193,11 +193,11 @@ jobs:
       # The packaging aggregate must not expand an affected build to every library, but its reference check still runs.
       - name: Validate native package references
         if: steps.selection.outputs.selection == 'Affected' && steps.selection.outputs.should-build == 'true'
-        run: msbuild build\nuget\Rylogic.Native.Dev.vcxproj /t:ValidateRylogicNativeDevReferences /p:Configuration=Release /p:Platform=x64 /nologo /verbosity:minimal
+        run: msbuild tooling\nuget\Rylogic.Native.Dev.vcxproj /t:ValidateRylogicNativeDevReferences /p:Configuration=Release /p:Platform=x64 /nologo /verbosity:minimal
 
       # Restore NuGet packages for native projects.
       # All native vcxproj's use packages.config (PackageReference is broken for C++
-      # projects - see build/targets/WinPixEventRuntime.targets). Running
+      # projects - see tooling/targets/WinPixEventRuntime.targets). Running
       # `msbuild /t:restore` here triggers the legacy Microsoft.NuGet.targets which
       # writes a project.assets.json that then causes "Sequence contains no elements"
       # when MSBuild tries to consume it during the build. `nuget restore` alone is

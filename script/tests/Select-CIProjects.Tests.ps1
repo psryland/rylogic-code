@@ -22,7 +22,7 @@ function New-CIFixture([string]$Root)
 		$paths[$name] = "projects\$name\$name.vcxproj"
 		if ($name -eq 'aggregate')
 		{
-			$paths[$name] = 'build\nuget\Rylogic.Native.Dev.vcxproj'
+			$paths[$name] = 'tooling\nuget\Rylogic.Native.Dev.vcxproj'
 		}
 		if ($name -eq 'p3d')
 		{
@@ -84,7 +84,7 @@ function Test-CodeSyncSelection([string]$Solution)
 		# Full selection must include unrelated projects and the packaging validation root.
 		$selection = Get-CISelection $Solution @($change)
 		Assert-CI ($selection.Mode -eq 'Full' -and $selection.Reason -like 'Shared or build input: projects\tools\code_sync\*') 'CodeSync changes must be classified as shared build inputs.'
-		Assert-CI ($selection.Projects.Count -eq 9 -and $selection.Projects -contains 'build\nuget\Rylogic.Native.Dev.vcxproj') 'CodeSync changes must retain every original build root.'
+		Assert-CI ($selection.Projects.Count -eq 9 -and $selection.Projects -contains 'tooling\nuget\Rylogic.Native.Dev.vcxproj') 'CodeSync changes must retain every original build root.'
 	}
 
 	# Documentation under the shared tool keeps the existing no-build behavior.
@@ -130,7 +130,7 @@ try
 	Assert-CI ($selection.Projects -contains 'projects\linked\linked.vcxproj') 'Deleted-file owner was omitted.'
 
 	# Broad or unknown inputs must retain every original root, including the packaging validation aggregate.
-	foreach ($file in @('include/pr/maths/v4.h', 'projects/core/local.h', 'projects/core/compute.hlsl', 'build/props/root.props', 'unknown/file.cpp', 'projects/core/shared.xaml'))
+	foreach ($file in @('include/pr/maths/v4.h', 'projects/core/local.h', 'projects/core/compute.hlsl', 'tooling/props/root.props', 'unknown/file.cpp', 'projects/core/shared.xaml'))
 	{
 		$selection = Get-CISelection $solution @(@{ filename = $file })
 		Assert-CI ($selection.Mode -eq 'Full') "Expected full selection for $file."

@@ -126,7 +126,7 @@ public static class NativeRuntimePackage
 		foreach (var shader_source in ShaderSources(workspace))
 			inputs[$"shaders/{shader_source.Key}"] = shader_source.Value;
 
-		inputs["props/Rylogic.Native.props"] = IOPath.Combine(workspace, "build", "Rylogic.Native.props");
+		inputs["props/Rylogic.Native.props"] = IOPath.Combine(workspace, "tooling", "Rylogic.Native.props");
 		foreach (var extra_input in extra_inputs)
 			inputs[$"extra/{IOPath.GetFileName(extra_input)}"] = extra_input;
 
@@ -441,7 +441,7 @@ public static class NativeRuntimePackage
 	// Copies the package-root props file that exposes include/lib/runtime locations without auto-linking.
 	private static void StageProps(string workspace, string staging_dir)
 	{
-		var source_path = IOPath.Combine(workspace, "build", "Rylogic.Native.props");
+		var source_path = IOPath.Combine(workspace, "tooling", "Rylogic.Native.props");
 		var target_path = IOPath.Combine(staging_dir, "build", "Rylogic.Native.props");
 		Directory.CreateDirectory(IOPath.GetDirectoryName(target_path) ?? throw new InvalidOperationException("Unable to determine the props staging directory."));
 		File.Copy(source_path, target_path, overwrite: true);

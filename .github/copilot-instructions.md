@@ -206,7 +206,7 @@ The public method wraps the private `_`-suffixed extern.
 Debug|x64 builds publish a local `Rylogic.Native` development package that managed Debug builds restore. See `docs/local-dev-packages.md` for how it
 works. When changing MSBuild targets, props, or build scripts:
 - Never publish or delete shared outputs (packages, NuGet cache entries, version pointers, files under `lib\`) from per-project targets; parallel
-  builds race. `build\nuget\Rylogic.Native.Dev.vcxproj` is the single publish point for `Rylogic.Native` and must reference every packaged project.
+  builds race. `tooling\nuget\Rylogic.Native.Dev.vcxproj` is the single publish point for `Rylogic.Native` and must reference every packaged project.
 - Never delete an artifact that a restore earlier in the same build may have resolved; keep at least the previous version.
 - Make publish steps idempotent (skip when a content hash of the inputs is unchanged) and keep version pointers monotonic.
 - Give custom file-producing targets `Inputs`/`Outputs` so no-change builds do not rewrite files.
