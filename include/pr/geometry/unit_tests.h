@@ -42,6 +42,14 @@ namespace pr::geometry
 			PR_EXPECT(set.Contains({0.5,0,0.3},1) && !set.Contains({0.6,0,0.3},1));
 			PR_THROWS(VesselLoft(sections,0.6),std::invalid_argument);
 			PR_THROWS(VesselLoft(sections,0.1,false).Cavity(),std::logic_error);
+
+			// Far from the origin, half the stock rounds onto the outer floor in single precision while the full stock does not.
+			for (auto& section : sections)
+				for (auto& p : section)
+					p.z += 1e6;
+
+			PR_THROWS(VesselLoft(sections,0.04),std::invalid_argument);
+			PR_THROWS(VesselLoft(sections,0.04,false),std::invalid_argument);
 		}
 
 		// The centre of the cargo bay must not have a longitudinal contact seam.
@@ -97,22 +105,25 @@ namespace pr::geometry
 			for (auto sign : {-1,+1})
 				PR_EXPECT(!set.Contains({0,sign*0.99,0.2},1));
 
-			// Sweep both ends through the solid-to-hollow transition. The outer volume is the area of two trapezoids times height.
+			// Sweep both ends through the solid-to-hollow transition, including widths authored in single precision.
+			// The outer volume is the area of two trapezoids times height.
 			for (int mm = 1; mm != 101; ++mm)
 			{
-				// No intermediate width may lose material or count a hidden transverse face.
-				auto width = mm / 1000.0;
-				auto blunt = sections;
-				for (auto i : {0,2})
-					blunt[i][1].x = blunt[i][2].x = width;
+				for (auto width : {mm / 1000.0, double(mm / 1000.0f)})
+				{
+					// No intermediate width may lose material or count a hidden transverse face.
+					auto blunt = sections;
+					for (auto i : {0,2})
+						blunt[i][1].x = blunt[i][2].x = width;
 
-				auto loft = VesselLoft(blunt,0.04);
-				auto skin = 0.0;
-				for (auto const& face : loft.Faces())
-					skin += Dot(face[0],Cross(face[1],face[2])) / 6;
+					auto loft = VesselLoft(blunt,0.04);
+					auto skin = 0.0;
+					for (auto const& face : loft.Faces())
+						skin += Dot(face[0],Cross(face[1],face[2])) / 6;
 
-				PR_EXPECT(std::abs(skin-loft.MaterialVolume()) < 1e-12);
-				PR_EXPECT(std::abs(skin+loft.Cavity().Full().m_volume-(1+2*width)*0.4) < 1e-12);
+					PR_EXPECT(std::abs(skin-loft.MaterialVolume()) < 1e-12);
+					PR_EXPECT(std::abs(skin+loft.Cavity().Full().m_volume-(1+2*width)*0.4) < 1e-12);
+				}
 			}
 
 			// A rising stem still reaches the authored height, even next to a curved rib.

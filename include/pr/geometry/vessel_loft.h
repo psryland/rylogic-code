@@ -42,7 +42,7 @@ namespace pr::geometry
 			{
 				// Start the end wall where there is room for both sides and a central opening.
 				auto const& next = outer[i == 0 ? 1 : i-1];
-				if (outer[i].back().x < 2 * thickness && next.back().x > 2 * thickness)
+				if (outer[i].back().x < 2 * thickness && next.back().x > 2 * thickness && !Coincident(outer[i],next,thickness))
 					Stem(outer[i],next,thickness,i == 0 ? -1 : +1);
 				else if (outer[i].back().x == 0)
 					throw std::invalid_argument("Widen the section beside the tip");
@@ -270,6 +270,23 @@ namespace pr::geometry
 		Reservoir m_cavity;
 		double m_volume = 0;
 
+		// Return the fraction of the span from the end to the joint where the hollow shell has room for both sides.
+		static double JointFraction(Section const& end, Section const& next, double thickness)
+		{
+			// As the end widens the solid portion shrinks to zero.
+			auto width = end.back().x;
+			return (2 * thickness - width) / (next.back().x - width);
+		}
+
+		// True when the stem joint exports to the same single-precision station as the end.
+		static bool Coincident(Section const& end, Section const& next, double thickness)
+		{
+			// Such a stem has no exported length, so the hollow shell starts at the end instead. This happens when the end
+			// width is only rounding error below twice the thickness, for example a width authored in single precision.
+			auto y = end[0].y + (next[0].y-end[0].y)*JointFraction(end,next,thickness);
+			return float(y) == float(end[0].y);
+		}
+
 		// Fill the taper between the authored end and the transverse joint where the hollow shell begins.
 		void Stem(Section& ring, Section const& next, double thickness, int sign)
 		{
@@ -291,8 +308,8 @@ namespace pr::geometry
 				}
 			}
 
-			// As the end widens the solid portion shrinks to zero. Do not move the authored lip or keel.
-			auto t = (2 * thickness - width) / (next.back().x - width);
+			// Do not move the authored lip or keel.
+			auto t = JointFraction(end,next,thickness);
 			for (size_t j = 0; j != ring.size(); ++j)
 				ring[j] = end[j] + (next[j]-end[j])*t;
 
@@ -581,12 +598,20 @@ namespace pr::geometry
 				m_volume += 2 * Volume(cell);
 				panel.push_back(cell);
 			}
+			// Clip each of Split's three tetrahedra at half thickness. Assign 0 to outer and 1 to inner vertices.
+			// Intersections are edge midpoints, including diagonal edges. A new loft through just the corresponding
+			// landmark midpoints could cut across the outside of a twisted wall.
+			auto mid = [&](int i, int j){ return (a[i]+b[j])*0.5; };
+			for (auto p : {mid(0,0),mid(0,1),mid(0,2),mid(1,1),mid(1,2),mid(2,2)})
+			{
+				// A mask that reaches the outer skin after export would exclude water outside the hull.
+				// Previews check this too so that they accept the same designs as a full compilation.
+				auto cell = Cell{a[0],a[1],a[2],p};
+				Orient(cell,sign);
+			}
 			if (include_water)
 			{
-				// Clip each of Split's three tetrahedra at half thickness. Assign 0 to outer and 1 to inner vertices.
-				// Intersections are edge midpoints, including diagonal edges. A new loft through just the corresponding
-				// landmark midpoints could cut across the outside of a twisted wall.
-				auto mid = [&](int i, int j){ return (a[i]+b[j])*0.5; };
+				// Masks are only needed for water.
 				Mask({b[2],mid(0,2),mid(1,2),mid(2,2)});
 				Mask({b[1],b[2],mid(0,1),mid(0,2),mid(1,1),mid(1,2)});
 				Mask({b[0],b[1],b[2],mid(0,0),mid(0,1),mid(0,2)});
