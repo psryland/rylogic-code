@@ -165,6 +165,17 @@ namespace pr::physics
 		// Upload addresses of the frame's static and dynamic water exclusion blobs.
 		GpuAddress m_exclusions_static_addr;
 		GpuAddress m_exclusions_dynamic_addr;
+		ResidentArray<uint32_t> m_body_masks;
+
+		// Packed mask ownership and the sampling lattice that determines each body's dry sample bits.
+		struct MaskKey
+		{
+			int m_index;
+			uint64_t m_revision;
+			PlanKey m_plan;
+			friend bool operator ==(MaskKey const&, MaskKey const&) = default;
+		};
+		std::vector<MaskKey> m_mask_keys;
 
 		// Grow-only outputs of the sample and reduce passes.
 		D3DPtr<ID3D12Resource> m_r_partials;
@@ -200,9 +211,17 @@ namespace pr::physics
 		// valid; entries after the removed geometry are uploaded again at the next sync. Call only between steps.
 		void ForgetShape(collision::Shape const& shape);
 
+		// One body-local spatial index and the packed rigid body that supplies its pose.
+		struct BodyMask
+		{
+			int m_index;
+			std::span<std::byte const> m_blob;
+			uint64_t m_revision;
+		};
+
 		// Select the hulls that may be wet during a frame of 'elapsed_s' seconds and stage their inputs for each of its 'substeps' substeps.
 		// 'exclusions_static' and 'exclusions_dynamic' are the water exclusion blobs around the world origin (see geometry::ExclusionSet::Local).
-		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic);
+		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic, std::span<BodyMask const> masks);
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,
 		// because the implicit response treats them as part of the body's load. Records nothing when the frame has no wet hulls.

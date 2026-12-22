@@ -156,6 +156,64 @@ StructuredBuffer<int> resource(g_group_hulls, t12);
 // Static and dynamic water exclusion blobs around the world origin (see pr/geometry/exclusion_volumes.hlsli). Water inside either is absent.
 ByteAddressBuffer resource(g_water_exclusions_static, t2);
 ByteAddressBuffer resource(g_water_exclusions_dynamic, t4);
+ByteAddressBuffer resource(g_body_masks, t5);
+
+groupshared uint s_dry_bits;
+groupshared uint s_other_masks;
+
+// The owner never moves relative to its own samples. Only overlapping neighbours need point tests.
+bool BodyExcludesWater(int body_index, uint ordinal, float3 sample_ws)
+{
+	// Dry samples still receive air drag.
+	if (s_dry_bits != 0 && (g_body_masks.Load(s_dry_bits + 4 * (ordinal >> 5)) & (1u << (ordinal & 31))) != 0)
+		return true;
+	if (s_other_masks == 0)
+		return false;
+
+	// The sample pass reads poses before the integrator moves any owner.
+	uint count = g_body_masks.Load(0);
+	for (uint i = 0; i != count; ++i)
+	{
+		// The final bit covers every remaining owner, so the filter never limits the number of masks.
+		if ((s_other_masks & (1u << min(i, 31u))) == 0)
+			continue;
+
+		// World axes are rows in the shader matrix.
+		uint2 entry = g_body_masks.Load2(4 + 12 * i);
+		if (entry.x == (uint)body_index)
+			continue;
+		float4x4 pose = g_bodies[entry.x].o2w;
+		float3 local = mul((float3x3)pose, sample_ws - pose[3].xyz);
+		if (ExclusionContains(g_body_masks, entry.y, local, ExclusionMaskWater))
+			return true;
+	}
+	return false;
+}
+
+// Project the original shape bounds directly into each owner's frame to avoid expanding the box twice as bodies turn.
+void FindBodyMasks(int body_index, float3 centre, float3 radius_os, float3x3 axes)
+{
+	// Pressure clipping must not remove a constant head from an open surface.
+	s_dry_bits = 0;
+	s_other_masks = 0;
+	uint count = g_body_masks.Load(0);
+	for (uint i = 0; i != count; ++i)
+	{
+		// Absolute axis projections include every corner of the oriented box.
+		uint3 entry = g_body_masks.Load3(4 + 12 * i);
+		if (entry.x == (uint)body_index)
+		{
+			// All samples in this group use the same body-local bitset.
+			s_dry_bits = entry.z;
+			continue;
+		}
+		float4x4 pose = g_bodies[entry.x].o2w;
+		float3 c = mul((float3x3)pose, centre - pose[3].xyz);
+		float3 r = mul(radius_os, abs(mul(axes, transpose((float3x3)pose))));
+		if (ExclusionMayOverlap(g_body_masks, entry.y, c - r, c + r, ExclusionMaskWater))
+			s_other_masks |= 1u << min(i, 31u);
+	}
+}
 
 // One record per wave for the group reduction. Waves have at least 4 lanes.
 groupshared BuoyancySums s_wave_sums[BUOYANCY_SAMPLE_THREAD_COUNT / 4];
@@ -532,13 +590,15 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 				min_water_height -= WaterFieldElementAmplitudeBound(g_water_field[header.element_base + element_index]);
 
 			s_pressure_clip = max(0.0f, min_water_height - s_hull_top);
+			float3 radius_ws = mul(body.os_bbox.radius.xyz, abs((float3x3)body.o2w));
+			FindBodyMasks(header.body_index, centre_ws, body.os_bbox.radius.xyz, (float3x3)body.o2w);
 			if (s_pressure_clip > 0.0f)
 			{
 				// Exclusions can open the contributing surface, so its constant pressure head no longer cancels.
 				// Test the world-aligned hull bounds once per group, not once per surface sample.
-				float3 radius_ws = mul(body.os_bbox.radius.xyz, abs((float3x3)body.o2w));
 				if (ExclusionMayOverlap(g_water_exclusions_static, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater) ||
-					ExclusionMayOverlap(g_water_exclusions_dynamic, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater))
+					ExclusionMayOverlap(g_water_exclusions_dynamic, 0, centre_ws - radius_ws, centre_ws + radius_ws, ExclusionMaskWater) ||
+					s_dry_bits != 0 || s_other_masks != 0)
 					s_pressure_clip = 0.0f;
 			}
 		}
@@ -641,7 +701,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 						{
 							above_water =
 								ExclusionContains(g_water_exclusions_static, 0, sample_ws, ExclusionMaskWater) ||
-								ExclusionContains(g_water_exclusions_dynamic, 0, sample_ws, ExclusionMaskWater);
+								ExclusionContains(g_water_exclusions_dynamic, 0, sample_ws, ExclusionMaskWater) ||
+								BodyExcludesWater(header.body_index, sample_index, sample_ws);
 						}
 
 						// Samples that may be wet evaluate the whole flow state in one pass over the elements, sharing each element's phase and crest profile.

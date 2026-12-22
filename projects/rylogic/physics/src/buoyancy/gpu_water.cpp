@@ -5,6 +5,8 @@
 #include "src/buoyancy/gpu_water.h"
 #include "pr/physics/articulation/articulation.h"
 #include "pr/physics/rigid_body/rigid_body.h"
+#include "pr/physics/terrain/exclusion_masks.hlsli"
+#include "pr/physics/terrain/landscape/baseline_surface.h"
 #include "pr/physics/terrain/water/water_field.hlsli"
 #include "src/utility/shader_recipes.h"
 #include "src/utility/parallel.h"
@@ -193,6 +195,7 @@ namespace pr::physics
 		, m_group_hulls_addr(nullptr)
 		, m_exclusions_static_addr(nullptr)
 		, m_exclusions_dynamic_addr(nullptr)
+		, m_body_masks()
 		, m_r_partials()
 		, m_r_diagnostics()
 		, m_partial_capacity()
@@ -222,6 +225,7 @@ namespace pr::physics
 			.SRV(hlsl::ESRVReg::t12)
 			.SRV(hlsl::ESRVReg::t2)
 			.SRV(hlsl::ESRVReg::t4)
+			.SRV(hlsl::ESRVReg::t5)
 			.UAV(hlsl::EUAVReg::u1)
 			.Create(gpu, "Physics.Water.Samples.RootSig");
 		m_surface_step.m_pso = ComputePSO(m_surface_step.m_sig.get(), CompileSampleKernel(shader_cache)).Cache(shader_cache).Create(gpu, "Physics.Water.Samples.PSO");
@@ -263,6 +267,10 @@ namespace pr::physics
 	// Forget the cached data of a shape that is about to be destroyed.
 	void GpuWater::ForgetShape(collision::Shape const& shape)
 	{
+		// A later prototype can reuse the same address.
+		if (std::ranges::any_of(m_mask_keys, [&](MaskKey const& key) { return key.m_plan.first == &shape; }))
+			m_body_masks.m_cpu.clear();
+
 		// Shape retirement also drops every sampling density of that prototype.
 		if (std::erase_if(m_shapes, [&](auto const& entry) { return entry.first.first == &shape; }) != 0)
 			CompactPlans();
@@ -329,6 +337,9 @@ namespace pr::physics
 	{
 		// Emptying the host arrays makes the next sync upload from the start, so the buffers can be reused.
 		m_shapes.clear();
+		m_mask_keys.clear();
+		m_body_masks.m_cpu.clear();
+		m_body_masks.m_uploaded = 0;
 		auto clear = [](auto& arr)
 		{
 			arr.m_cpu.clear();
@@ -340,7 +351,7 @@ namespace pr::physics
 	}
 
 	// Select and stage the hulls that may be wet this frame.
-	void GpuWater::BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic)
+	void GpuWater::BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic, std::span<BodyMask const> masks)
 	{
 		// Start an empty frame. Diagnostics and timestamps are only recorded for frames that dispatch.
 		m_active.clear();
@@ -489,6 +500,78 @@ namespace pr::physics
 		};
 		m_exclusions_static_addr = stage_blob(exclusions_static);
 		m_exclusions_dynamic_addr = stage_blob(exclusions_dynamic);
+
+		// Owners and wet hulls are in packed body order. Static owners can shelter another body without sampling water themselves.
+		auto keys = std::vector<MaskKey>{};
+		keys.reserve(masks.size());
+		auto next = wet.begin();
+		for (auto const& mask : masks)
+		{
+			// A dry or sleeping owner has no active sample ordinals.
+			while (next != wet.end() && (*next)->m_step_index < mask.m_index)
+				++next;
+
+			auto plan = PlanKey{};
+			if (next != wet.end() && (*next)->m_step_index == mask.m_index)
+				plan = {(*next)->m_shape, (*next)->m_shape_scale};
+
+			keys.push_back({mask.m_index, mask.m_revision, plan});
+		}
+
+		// The sample and its owner's cavity move together. Classify that pair once, leaving only other owners for runtime point tests.
+		auto& data = m_body_masks.m_cpu;
+		if (!m_body_masks.m_uploaded || data.empty() || keys != m_mask_keys)
+		{
+			// Each entry holds the packed body index, grid byte offset and dry bitset byte offset.
+			m_body_masks.m_uploaded = 0;
+			data.assign(1 + 3 * masks.size(), 0u);
+			data[0] = static_cast<uint32_t>(masks.size());
+			for (size_t i = 0; i != masks.size(); ++i)
+			{
+				// Keep all byte addresses representable in the shader.
+				auto const& [index, revision, plan] = keys[i];
+				auto const blob = masks[i].m_blob;
+				auto const shape = plan.first ? &m_shapes.at(plan) : nullptr;
+				auto const bits = data.size() + blob.size() / sizeof(uint32_t);
+				auto const end = bits + (shape ? (size_t(shape->m_total_surface_samples) + 31) / 32 : 0);
+				if (end > UINT32_MAX / sizeof(uint32_t))
+					throw std::length_error("Body water exclusions exceed GPU buffer addressing");
+
+				auto const grid = data.size();
+				data.resize(end);
+				data[1 + 3*i] = static_cast<uint32_t>(index);
+				data[2 + 3*i] = static_cast<uint32_t>(grid * sizeof(uint32_t));
+				data[3 + 3*i] = static_cast<uint32_t>(bits * sizeof(uint32_t));
+				memcpy(data.data() + grid, blob.data(), blob.size());
+				if (!shape)
+					continue;
+
+				// Use the resident patch order and float grid reader so a bit addresses the same cell as the sample shader.
+				auto const prims = buoyancy::CollectPrimitives(*plan.first);
+				auto ordinal = 0u;
+				for (int k = 0; k != shape->m_prim_count; ++k)
+				{
+					// Both the leaf offset and the emitted point scale with the prototype.
+					auto const& rec = m_records.m_cpu[shape->m_prim_base + k];
+					auto begin = 0u;
+					for (int j = 0; j != rec.m_patch_count; ++j)
+					{
+						// Patch ends count samples from the start of this leaf.
+						auto const& patch = m_patches.m_cpu[rec.m_patch_begin + j];
+						for (auto n = begin; n != patch.m_sample_end; ++n, ++ordinal)
+						{
+							// Dry cells retain air drag, so keep them distinct from hidden samples.
+							auto const p = (prims[k]->m_s2r * surface::EmitSurfaceSample(patch, n - begin).m_pos_local) * plan.second;
+							if (geometry::shared::ExclusionContains(geometry::shared::ExclusionBlobView{blob}, 0, hlsl::float3(p.x, p.y, p.z), terrain::shared::ExclusionMaskWater))
+								data[bits + ordinal / 32] |= 1u << (ordinal % 32);
+						}
+						begin = patch.m_sample_end;
+					}
+				}
+			}
+			m_mask_keys = std::move(keys);
+		}
+		SyncResident(job, m_body_masks, "Physics.Water.BodyMasks");
 	}
 
 	// Record one substep's sampled water forces.
@@ -545,6 +628,7 @@ namespace pr::physics
 		cmd_list.AddComputeRootShaderResourceView(m_group_hulls_addr);
 		cmd_list.AddComputeRootShaderResourceView(m_exclusions_static_addr);
 		cmd_list.AddComputeRootShaderResourceView(m_exclusions_dynamic_addr);
+		cmd_list.AddComputeRootShaderResourceView(m_body_masks.m_res.get());
 		cmd_list.AddComputeRootUnorderedAccessView(m_r_partials.get());
 		cmd_list.Dispatch(m_dispatch_width, (m_group_count + m_dispatch_width - 1) / m_dispatch_width, 1);
 		job.m_barriers.UAV(m_r_partials.get()).Commit();

@@ -530,12 +530,12 @@ namespace pr::physics::tests
 			auto& gpu = SharedTestGpu();
 			auto batched = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			auto serial = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
-			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			for (size_t count = 1; count <= hulls.size(); ++count)
 			{
 				// Keep earlier hulls alive: a scale no longer used is retired.
-				serial.BeginFrame(gpu.m_job, std::span(hulls).first(count), FrameTime, 1, {}, {});
+				serial.BeginFrame(gpu.m_job, std::span(hulls).first(count), FrameTime, 1, {}, {}, {});
 				gpu.m_job.Run();
 			}
 
@@ -680,19 +680,19 @@ namespace pr::physics::tests
 			auto& gpu = SharedTestGpu();
 			auto water = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			auto hulls = std::array{HullOf(first), HullOf(second)};
-			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_records.m_cpu.size() == 2);
 
 			// Replace the smaller hull with a scale so close to the larger one that all its division counts and masks are identical.
 			hulls[0] = HullOf(replacement);
-			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_shapes.size() == 2 && water.m_records.m_cpu.size() == 1 && water.m_patches.m_cpu.size() == 6);
 			PR_EXPECT(water.m_active.size() == 2 && water.m_active[0].m_shape->m_prim_base == water.m_active[1].m_shape->m_prim_base);
 
 			// The long-lived prototype no longer has a wet instance. No historical scales or sample ranges stay in use.
-			water.BeginFrame(gpu.m_job, {}, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, {}, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_shapes.empty() && water.m_records.m_cpu.empty() && water.m_patches.m_cpu.empty() && water.m_visible.m_cpu.empty());
 		}

@@ -12,6 +12,26 @@ namespace Rylogic.Physics;
 [TestFixture]
 public sealed class TestVessel
 {
+	/// <summary>Both sharp ends have a single vertical edge shared by the two sides.</summary>
+	[Test]
+	public void SharpStemFan()
+	{
+		// Raised landmarks on the centre line must not split the stem into alternating triangles.
+		VesselPoint[] ribs = [
+			new(0,-1,0), new(0,-1,0.12), new(0,-1,0.24), new(0,-1,0.6),
+			new(0,0,0), new(0.3,0,0.12), new(0.6,0,0.24), new(0.6,0,0.6),
+			new(0,1,0), new(0,1,0.12), new(0,1,0.24), new(0,1,0.6),
+		];
+		using var hull = new Vessel(ribs, 4, 0.04);
+		foreach (var y in new[] { -1, 1 })
+		{
+			// No collision or display vertex may introduce a crease between the two endpoints.
+			var stem = hull.Faces.Concat(hull.Walls).SelectMany(face => face).Where(p => p.y == y);
+			Assert.True(stem.All(p => p.x == 0 && (p.z == 0 || p.z == 0.6f)));
+			Assert.Equal(2, hull.Faces.Count(face => face.Count(p => p.y == y) == 2));
+		}
+	}
+
 	/// <summary>The native geometry export sizes the entire buffer before writing the first primitive.</summary>
 	[Test]
 	public unsafe void NativeGeometryBuffer()
@@ -345,6 +365,43 @@ public sealed class TestPhysics
 			engine.Step(1f / 60, commands: commands);
 
 		Assert.True(body.GetState().m_object_to_world.pos.z < -2);
+	}
+
+	/// <summary>A local pocket shelters a separate body until its owner changes or disappears.</summary>
+	[Test]
+	public void BodyWaterPocket()
+	{
+		// Offset the pocket from its owner so collision cannot support the floating sphere.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		engine.SetWater(new WaterConfiguration(0));
+		using var sphere = engine.CreateSphere(0.2f);
+		using var cargo = engine.CreateBody(sphere, new BodyOptions { ObjectToWorld = m4x4.Translation(0, 0, -1), MassOrDensity = 250 });
+		var points = new[] { new Vector3d(0, 0, -1), new Vector3d(1, 0, -1) };
+		var excluded = new bool[points.Length];
+		using (var owner = engine.CreateBody(sphere, new BodyOptions { MotionType = EMotionType.Static, ObjectToWorld = m4x4.Translation(3, 0, -1) }))
+		{
+			// A rejected edit must not discard the previous pocket.
+			owner.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(-3, 0, 0), 0.5)]);
+			ExpectStatus(EStatus.InvalidArgument, () => owner.SetWaterExclusions([ExclusionVolume.Sphere(0, new Vector3d(0, 0, 0), 1)]));
+			engine.WaterExcluded(points, excluded);
+			Assert.Equal(new[] { true, false }, excluded);
+			engine.Step(1f / 60, substep_count: 4);
+			Assert.True(cargo.GetState().m_velocity.m_linear.z < 0);
+
+			// A same-size replacement changes both the CPU query and the next GPU dispatch.
+			owner.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(-2, 0, 0), 0.5)]);
+			engine.WaterExcluded(points, excluded);
+			Assert.Equal(new[] { false, true }, excluded);
+			for (var i = 1; i != 6; ++i)
+				engine.Step(1f / 60, i / 60.0, substep_count: 4);
+
+			Assert.True(cargo.GetState().m_velocity.m_linear.z > 0);
+		}
+
+		// The registered owner no longer exists.
+		engine.WaterExcluded(points, excluded);
+		Assert.Equal(new[] { false, false }, excluded);
 	}
 
 	/// <summary>A wind-sea table marshals as elements, and applies with terrain heights and local winds through the engine.</summary>
