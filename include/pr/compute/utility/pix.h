@@ -7,7 +7,7 @@
 #include <filesystem>
 #include "pr/compute/utility/gpu_stamps.h"
 
-// Defined in '/build/targets/WinPixEventRuntime.targets'
+// Defined in '/tooling/targets/WinPixEventRuntime.targets'
 #ifndef PR_PIX_ENABLED
 #define PR_PIX_ENABLED 0
 #endif

@@ -32,11 +32,11 @@ flowchart LR
     B -->|inputs unchanged| G[Skip: up to date]
 ```
 
-- **One publish point.** `build\nuget\Rylogic.Native.Dev.vcxproj` (in `Rylogic.sln` under `Rylogic`) is the only project that publishes
+- **One publish point.** `tooling\nuget\Rylogic.Native.Dev.vcxproj` (in `Rylogic.sln` under `Rylogic`) is the only project that publishes
   `Rylogic.Native` during a build. It references every project that contributes to the package, so all of them have finished building before it
   stages anything. A validation target fails the build if a project sets `RylogicNativeRuntimePackage` or `RylogicNativeLinkPackage` to `Include`
   but is not referenced by the aggregator.
-- **Staging.** `script\StageNativeRuntimePackage.csx` copies the runtime DLLs, link libraries, tools, headers, and `build\Rylogic.Native.props` into
+- **Staging.** `script\StageNativeRuntimePackage.csx` copies the runtime DLLs, link libraries, tools, headers, and `tooling\Rylogic.Native.props` into
   a version-private folder under `obj\nuget\Rylogic.Native\x64\Debug\`. Each native project writes a runtime manifest when it builds; if any
   manifest or output is missing, the script reports what is missing and nothing is published.
 - **Skip unchanged inputs.** The script hashes the content of every input and compares it with `obj\nuget\Rylogic.Native\x64\Debug\published.txt`

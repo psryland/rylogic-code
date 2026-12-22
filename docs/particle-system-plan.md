@@ -459,7 +459,7 @@ Paths under **Petri** are relative to `E:\Rylogic\petri`; **Rylogic** paths are 
 | R6 | Rylogic `projects\rylogic\physics\src\utility\gpu.h:6-38`; `include\pr\compute\gpu_job.h:67-71,105-126` - existing shared compute facilities |
 | R7 | Rylogic `include\pr\view3d-12\view3d-dll.h:1810-1874` - opaque populations, updates and render-frame GPU producers |
 | R8 | Rylogic `include\pr\compute\particle_collision\particle_collision.h:17-106` - existing collision helper, limitations and API shape |
-| R9 | Rylogic `build\nuget\Rylogic.Native.Dev.vcxproj:38-64`; `projects\rylogic\Rylogic.Gfx\Rylogic.Gfx.csproj:27-31`; `projects\rylogic\Rylogic.Physics\Rylogic.Physics.csproj:30-33` - package and managed dependencies |
+| R9 | Rylogic `tooling\nuget\Rylogic.Native.Dev.vcxproj:38-64`; `projects\rylogic\Rylogic.Gfx\Rylogic.Gfx.csproj:27-31`; `projects\rylogic\Rylogic.Physics\Rylogic.Physics.csproj:30-33` - package and managed dependencies |
 | R10 | Rylogic `projects\tests\view3d-12-tests\view3d-12-tests.vcxproj` - existing automated renderer/UI tests, interactive demo sources, explicit native linkage and runtime DLL deployment |
 | P1 | Petri `native\Petri.Native\src\petri_native.cpp:4253-4342` - expanded tracer indices and logical vertex IDs |
 | P2 | Petri `adapters\Petri.Rendering.Rylogic\src\RylogicRenderer.Climate.cs:119-188` - resource leases and graphics-fence release |

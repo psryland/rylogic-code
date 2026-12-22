@@ -72,7 +72,7 @@ function Get-CISelection([string]$Solution, [object[]]$Changes, [string]$FullRea
 			continue
 		}
 		# CodeSync runs implicitly before other projects compile, outside the project-reference graph.
-		if ($path -match '^(include|sdk|build|script|\.github|projects\\tools\\code_sync)\\' -or
+		if ($path -match '^(include|sdk|tooling|script|\.github|projects\\tools\\code_sync)\\' -or
 			$path -notmatch '\\' -or
 			$path -match '\.(h|hpp|hxx|inl|hlsl|hlsli|props|targets|csproj|vcxproj|sln|config|csx)$')
 		{
@@ -81,7 +81,7 @@ function Get-CISelection([string]$Solution, [object[]]$Changes, [string]$FullRea
 	}
 
 	# The packaging aggregate is a validation root, not a consumer: its references would select every native library.
-	$projects.Remove('build\nuget\Rylogic.Native.Dev.vcxproj')
+	$projects.Remove('tooling\nuget\Rylogic.Native.Dev.vcxproj')
 	$dependencies = @{}
 	$consumers = @{}
 	$linked_sources = @{}

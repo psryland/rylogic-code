@@ -65,7 +65,7 @@ public class Nuget
 	{
 		// Create a nuspec file based on the template
 		var ns = "http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd";
-		var xml_nuspec = XDocument.Load(Tools.Path([UserVars.Root, "build\\nuget\\rylogic.template.nuspec"])).Root ?? throw new Exception("Root element not found in nuspec template");;
+		var xml_nuspec = XDocument.Load(Tools.Path([UserVars.Root, "tooling\\nuget\\rylogic.template.nuspec"])).Root ?? throw new Exception("Root element not found in nuspec template");;
 
 		// Update metadata
 		var xml_metadata = xml_nuspec.Element(XName.Get("metadata", ns)) ?? throw new Exception("metadata element not found in nuspec template");

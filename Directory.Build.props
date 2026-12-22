@@ -8,8 +8,8 @@
 		<RylogicRoot>$(MSBuildThisFileDirectory)</RylogicRoot>
 		<ScriptPath>$(MSBuildThisFileDirectory)script\</ScriptPath>
 		<ToolsPath>$(MSBuildThisFileDirectory)tools\</ToolsPath>
-		<PropsPath>$(MSBuildThisFileDirectory)build\props\</PropsPath>
-		<TargetsPath>$(MSBuildThisFileDirectory)build\targets\</TargetsPath>
+		<PropsPath>$(MSBuildThisFileDirectory)tooling\props\</PropsPath>
+		<TargetsPath>$(MSBuildThisFileDirectory)tooling\targets\</TargetsPath>
 		<DeployPath>$(MSBuildThisFileDirectory)lib\</DeployPath>
 		<SDKPath>$(MSBuildThisFileDirectory)sdk\</SDKPath>
 

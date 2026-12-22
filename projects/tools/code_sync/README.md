@@ -70,7 +70,7 @@ Building this utility does not invoke CodeSync on the repository's sources.
 ## Isolated verification
 
 ```powershell
-pwsh -NoProfile -File build\TestRepositoryToolBootstrap.ps1
+pwsh -NoProfile -File tooling\TestRepositoryToolBootstrap.ps1
 ```
 
 The script uses a unique temporary deployment root and asserts that both tools exist before managed and native consumer compilation.

@@ -15,7 +15,7 @@
 		<Task>
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Framework.dll" />
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Utilities.Core.dll" />
-			<Code Type="Class" Language="cs" Source="$(RylogicRoot)build\tasks\BootstrapRepositoryTool.cs" />
+			<Code Type="Class" Language="cs" Source="$(RylogicRoot)tooling\tasks\BootstrapRepositoryTool.cs" />
 		</Task>
 	</UsingTask>
 	<!-- Both tools must be available before build events, source generation, or compilation, including when CodeSync is disabled. -->
@@ -46,7 +46,7 @@
 		<Task>
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Framework.dll" />
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Utilities.Core.dll" />
-			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)build\tasks\RunRylogicUnitTests.cs" />
+			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)tooling\tasks\RunRylogicUnitTests.cs" />
 		</Task>
 	</UsingTask>
 
@@ -81,14 +81,14 @@
 		<Task>
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Framework.dll" />
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Utilities.Core.dll" />
-			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)build\tasks\InstallNuGetCache.cs" />
+			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)tooling\tasks\InstallNuGetCache.cs" />
 		</Task>
 	</UsingTask>
 	<UsingTask TaskName="PublishLocalPackageVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
 		<Task>
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Framework.dll" />
 			<Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Utilities.Core.dll" />
-			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)build\tasks\PublishLocalPackageVersion.cs" />
+			<Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)tooling\tasks\PublishLocalPackageVersion.cs" />
 		</Task>
 	</UsingTask>
 

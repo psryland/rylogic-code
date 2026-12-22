@@ -76,7 +76,7 @@ This repo is actively developed, often refactored, and frequently broken. It is 
 
 ### PIX instrumentation and capture modes
 
-`build\targets\WinPixEventRuntime.targets` enables `PR_PIX_ENABLED` by default in Debug.
+`tooling\targets\WinPixEventRuntime.targets` enables `PR_PIX_ENABLED` by default in Debug.
 This enables CPU and command-list event instrumentation, not a capture engine.
 `pr::compute::pix::LoadDll()` loads only the optional `WinPixEventRuntime.dll`;
 neither renderer nor standalone compute-device construction loads a capturer.

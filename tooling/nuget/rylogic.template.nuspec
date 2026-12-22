@@ -47,8 +47,8 @@
         <file src="lib/x64/Release/*.dll" target="runtimes/win-x64/native/" />
 
         - Misc files
-        <file src="build/props/**/*.*" target="build/props/" />
-        <file src="build/targets/**/*.*" target="build/targets/" />
+        <file src="tooling/props/**/*.*" target="build/props/" />
+        <file src="tooling/targets/**/*.*" target="build/targets/" />
         -->
     </files>
 </package>

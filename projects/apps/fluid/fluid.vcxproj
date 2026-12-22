@@ -80,7 +80,7 @@
 		<ResourceCompile Include="res\shaders.rc" />
 	</ItemGroup>
 	<ItemGroup>
-		<None Include="$(RylogicRoot)build\cpp.hint" />
+		<None Include="$(RylogicRoot)tooling\cpp.hint" />
 	</ItemGroup>
 	<!-- Targets -->
 	<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

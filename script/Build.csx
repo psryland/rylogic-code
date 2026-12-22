@@ -1205,7 +1205,7 @@ public class AllNative : Group
 		// Publish the local Rylogic.Native development package once per build. The project references every packaged native project,
 		// so MSBuild builds it after them. See docs/local-dev-packages.md.
 		if (BuildOptions.GeneratePackageOnBuild && m_platforms.Contains("x64", StringComparer.OrdinalIgnoreCase) && m_configs.Contains("Debug", StringComparer.OrdinalIgnoreCase))
-			plan.AddNative(["x64"], ["Debug"], Tools.Path([Workspace, "build", "nuget", "Rylogic.Native.Dev.vcxproj"]));
+			plan.AddNative(["x64"], ["Debug"], Tools.Path([Workspace, "tooling", "nuget", "Rylogic.Native.Dev.vcxproj"]));
 	}
 	public override void Deploy()
 	{
