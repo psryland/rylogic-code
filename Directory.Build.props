@@ -24,7 +24,7 @@
 
 	<PropertyGroup>
 		<RylogicGeneratePackageOnBuild Condition="'$(RylogicGeneratePackageOnBuild)' == ''">true</RylogicGeneratePackageOnBuild>
-		<RylogicLibraryVersion>2.4.2</RylogicLibraryVersion>
+		<RylogicLibraryVersion>2.5.0</RylogicLibraryVersion>
 	</PropertyGroup>
 
 	<!-- C# -->
