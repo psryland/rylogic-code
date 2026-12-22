@@ -267,13 +267,20 @@ namespace pr::physics
 	// Forget the cached data of a shape that is about to be destroyed.
 	void GpuWater::ForgetShape(collision::Shape const& shape)
 	{
-		// A later prototype can reuse the same address.
-		if (std::ranges::any_of(m_mask_keys, [&](MaskKey const& key) { return key.m_plan.first == &shape; }))
-			m_body_masks.m_cpu.clear();
+		// Drop dry bitsets classified from this shape, because a later prototype can reuse the same address.
+		RefreshShapeTransform(shape);
 
 		// Shape retirement also drops every sampling density of that prototype.
 		if (std::erase_if(m_shapes, [&](auto const& entry) { return entry.first.first == &shape; }) != 0)
 			CompactPlans();
+	}
+
+	// Reclassify the samples of a shape whose shape-to-root transform changed.
+	void GpuWater::RefreshShapeTransform(collision::Shape const& shape)
+	{
+		// The dry bitsets are classified from the leaf transform, but their keys hold only the shape address. Emptying the host data rebuilds them.
+		if (std::ranges::any_of(m_mask_keys, [&](MaskKey const& key) { return key.m_plan.first == &shape; }))
+			m_body_masks.m_cpu.clear();
 	}
 
 	// Compact the resident streams once, even when a frame retires many scales together.

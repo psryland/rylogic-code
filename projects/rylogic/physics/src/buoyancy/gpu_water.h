@@ -211,6 +211,9 @@ namespace pr::physics
 		// valid; entries after the removed geometry are uploaded again at the next sync. Call only between steps.
 		void ForgetShape(collision::Shape const& shape);
 
+		// Reclassify the samples of 'shape' against its owner's cavity after its shape-to-root transform changed. Call only between steps.
+		void RefreshShapeTransform(collision::Shape const& shape);
+
 		// One body-local spatial index and the packed rigid body that supplies its pose.
 		struct BodyMask
 		{

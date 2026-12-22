@@ -967,6 +967,8 @@ namespace pr::physics
 			throw std::runtime_error("Engine::RefreshShapeTransform cannot run while a step is pending or the engine is closing");
 
 		m_cache->m_shape_cache.RefreshTransform(shape);
+		if (m_gpu_water)
+			m_gpu_water->RefreshShapeTransform(shape);
 	}
 
 	// Drop the cached data of one caller-owned shape before it is destroyed.
