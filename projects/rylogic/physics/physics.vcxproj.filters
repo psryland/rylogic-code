@@ -428,6 +428,9 @@
     <ClInclude Include="src\diagnostics\physics_log.h">
       <Filter>src\diagnostics</Filter>
     </ClInclude>
+    <ClInclude Include="src\diagnostics\step_trace.h">
+      <Filter>src\diagnostics</Filter>
+    </ClInclude>
     <ClInclude Include="src\diagnostics\dbg_physics.h">
       <Filter>src\diagnostics</Filter>
     </ClInclude>
