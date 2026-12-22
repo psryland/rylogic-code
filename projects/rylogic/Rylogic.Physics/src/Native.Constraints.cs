@@ -53,41 +53,6 @@ internal static unsafe partial class Native
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
-	internal struct ConstraintAxis
-	{
-		internal EConstraintMode m_mode;
-		internal float m_lower_limit;
-		internal float m_upper_limit;
-		internal float m_target_position;
-		internal float m_target_velocity;
-		internal float m_stiffness;
-		internal float m_damping;
-		internal float m_max_force;
-
-		/// <summary>Convert one managed scalar row configuration to native force or torque units.</summary>
-		internal static ConstraintAxis From(global::Rylogic.Physics.ConstraintAxis axis)
-		{
-			return new ConstraintAxis
-			{
-				m_mode = axis.m_mode,
-				m_lower_limit = axis.m_lower_limit,
-				m_upper_limit = axis.m_upper_limit,
-				m_target_position = axis.m_target_position,
-				m_target_velocity = axis.m_target_velocity,
-				m_stiffness = axis.m_stiffness,
-				m_damping = axis.m_damping,
-				m_max_force = axis.m_max_force,
-			};
-		}
-
-		/// <summary>Convert one native scalar row configuration to its caller-facing value.</summary>
-		internal global::Rylogic.Physics.ConstraintAxis ToPublic()
-		{
-			return new global::Rylogic.Physics.ConstraintAxis(m_mode, m_lower_limit, m_upper_limit, m_target_position, m_target_velocity, m_stiffness, m_damping, m_max_force);
-		}
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
 	internal struct D6Constraint
 	{
 		internal NativeHeader m_header;
@@ -112,12 +77,12 @@ internal static unsafe partial class Native
 				m_header = NativeHeader.Create<D6Constraint>(),
 				m_frame_a = ConstraintFrame.From(options.FrameA),
 				m_frame_b = ConstraintFrame.From(options.FrameB),
-				m_linear0 = ConstraintAxis.From(options.Linear[0]),
-				m_linear1 = ConstraintAxis.From(options.Linear[1]),
-				m_linear2 = ConstraintAxis.From(options.Linear[2]),
-				m_angular0 = ConstraintAxis.From(options.Angular[0]),
-				m_angular1 = ConstraintAxis.From(options.Angular[1]),
-				m_angular2 = ConstraintAxis.From(options.Angular[2]),
+				m_linear0 = options.Linear[0],
+				m_linear1 = options.Linear[1],
+				m_linear2 = options.Linear[2],
+				m_angular0 = options.Angular[0],
+				m_angular1 = options.Angular[1],
+				m_angular2 = options.Angular[2],
 				m_break_force = options.BreakForce,
 				m_break_torque = options.BreakTorque,
 				m_flags = options.Flags,
@@ -133,12 +98,12 @@ internal static unsafe partial class Native
 				BreakTorque = m_break_torque,
 				Flags = m_flags,
 			};
-			result.Linear[0] = m_linear0.ToPublic();
-			result.Linear[1] = m_linear1.ToPublic();
-			result.Linear[2] = m_linear2.ToPublic();
-			result.Angular[0] = m_angular0.ToPublic();
-			result.Angular[1] = m_angular1.ToPublic();
-			result.Angular[2] = m_angular2.ToPublic();
+			result.Linear[0] = m_linear0;
+			result.Linear[1] = m_linear1;
+			result.Linear[2] = m_linear2;
+			result.Angular[0] = m_angular0;
+			result.Angular[1] = m_angular1;
+			result.Angular[2] = m_angular2;
 			return result;
 		}
 	}

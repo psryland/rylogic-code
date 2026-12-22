@@ -1635,12 +1635,33 @@ namespace pr::physics
 		}
 
 		// Resolve and validate one complete D6 descriptor before mutating persistent storage or references.
-		D6ConstraintDesc ToNative(EngineRecord& engine, PhysicsD6Constraint const& value, std::array<PhysicsBodyHandle, 2>& body_refs, std::array<PhysicsArticulationHandle, 2>& articulation_refs)
+		D6ConstraintDesc ToNative(EngineRecord& engine, PhysicsD6Constraint const& value, std::array<PhysicsBodyHandle, 2>& body_refs, std::array<PhysicsArticulationHandle, 2>& articulation_refs, ConstraintRecord const* previous = nullptr)
 		{
+			// The retained owners keep the accepted endpoints live. Compare both frames against the committed pair, never a pending duplicate.
 			RequireKnownFlags(value.flags, static_cast<std::uint32_t>(PhysicsConstraintFlags::Enabled) | static_cast<std::uint32_t>(PhysicsConstraintFlags::CollideConnected), "Constraint flags");
+			auto const* stored = previous ? &engine.m_constraint_set.Get(previous->m_constraint) : nullptr;
+			auto resolve = [&](PhysicsConstraintFrame const& frame, int index)
+			{
+				// Only identical wire input can reuse a validated transform, including the full handle generation and articulation link.
+				if (previous)
+				{
+					// A change to either identity or matrix takes the normal checked conversion path.
+					auto const& accepted = index == 0 ? previous->m_desc.frame_a : previous->m_desc.frame_b;
+					if (memcmp(&frame, &accepted, sizeof(frame)) == 0)
+					{
+						// Stage the original references too: an earlier entry for this handle may change them during commit.
+						body_refs[index] = previous->m_body_refs[index];
+						articulation_refs[index] = previous->m_articulation_refs[index];
+						return index == 0 ? stored->m_frame_a : stored->m_frame_b;
+					}
+				}
+				return ToNative(engine, frame, body_refs[index], articulation_refs[index]);
+			};
+
+			// Axes and limits can change independently of either frame.
 			auto result = D6ConstraintDesc{
-				.m_frame_a = ToNative(engine, value.frame_a, body_refs[0], articulation_refs[0]),
-				.m_frame_b = ToNative(engine, value.frame_b, body_refs[1], articulation_refs[1]),
+				.m_frame_a = resolve(value.frame_a, 0),
+				.m_frame_b = resolve(value.frame_b, 1),
 				.m_linear = {},
 				.m_angular = {},
 				.m_break_force = value.break_force,
@@ -1707,7 +1728,7 @@ namespace pr::physics
 				auto const& value = RequireStruct(&descs[i]);
 				scratch.m_records[i] = &RequireConstraint(engine, constraints[i]);
 				scratch.m_handles[i] = scratch.m_records[i]->m_constraint;
-				scratch.m_descs[i] = ToNative(engine, value, scratch.m_body_refs[i], scratch.m_articulation_refs[i]);
+				scratch.m_descs[i] = ToNative(engine, value, scratch.m_body_refs[i], scratch.m_articulation_refs[i], scratch.m_records[i]);
 			}
 
 			// The native set checks the whole batch before replacing any descriptor
