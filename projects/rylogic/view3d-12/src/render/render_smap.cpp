@@ -406,6 +406,12 @@ namespace pr::rdr12
 				HashWord(h, nugget.m_model->m_revision);
 				HashPtr(h, FindMaterial(instance).get());
 				HashPtr(h, &nugget.mat());
+
+				// The shadow shader multiplies cut-out coverage by the instance tint alpha. RGB changes alone do not affect depth.
+				if (auto tint = instance.find<Colour32>(EInstComp::TintColour32))
+					HashWord(h, tint->a);
+
+				// A pose can change the caster geometry without changing the model.
 				if (pose != nullptr)
 				{
 					HashPtr(h, pose.get());
