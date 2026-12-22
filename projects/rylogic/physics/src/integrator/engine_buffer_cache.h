@@ -7,6 +7,7 @@
 #include "src/compute/physics_types.h"
 #include "src/collision/shape_cache.h"
 #include "src/diagnostics/physics_log.h"
+#include "src/diagnostics/step_trace.h"
 
 namespace pr::physics
 {
@@ -41,6 +42,9 @@ namespace pr::physics
 
 	struct EngineBufferCache
 	{
+		// Per-engine timestamp storage must outlive submitted prefixes and be released before the GPU job.
+		std::unique_ptr<StepTrace> m_trace;
+
 		// Persists across frames
 		ShapeCache m_shape_cache;
 

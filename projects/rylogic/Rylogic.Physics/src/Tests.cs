@@ -752,6 +752,45 @@ public sealed class TestPhysics
 		body.Dispose();
 	}
 
+	/// <summary>Repeated D6 replacements retain the final owners and reject changed invalid frames atomically.</summary>
+	[Test]
+	public void ConstraintBatchFrameReuse()
+	{
+		// Start with two interchangeable owners so the matrix alone cannot identify the endpoint.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		using var shape = engine.CreateBox(new v4(1, 1, 1, 0));
+		using var first = engine.CreateBody(shape, new BodyOptions { MassOrDensity = 1 });
+		using var second = engine.CreateBody(shape, new BodyOptions { MassOrDensity = 1 });
+		var original = ConstraintFrame.ForBody(first, m4x4.Identity);
+		var options = D6ConstraintOptions.Weld(ConstraintFrame.World(m4x4.Identity), original);
+		using var constraint = engine.CreateConstraint(options);
+		var batch = new ConstraintUpdateBatch(engine);
+
+		// Returning to the committed endpoint must undo the intermediate transfer, without losing changes to other fields.
+		options.FrameB = ConstraintFrame.ForBody(second, m4x4.Identity);
+		batch.Add(constraint, options);
+		options.FrameB = original;
+		options.FrameA = ConstraintFrame.World(m4x4.Translation(1, 2, 3));
+		options.Angular[2] = ConstraintAxis.Driven(1, 2, 3, 4, 5);
+		batch.Add(constraint, options);
+		engine.UpdateConstraints(batch);
+		second.Dispose();
+		ExpectStatus(EStatus.InvalidArgument, () => first.Dispose());
+		var accepted = constraint.GetState().Options;
+		Assert.Equal(1f, accepted.FrameA.ConstraintToBody.pos.x);
+		Assert.Equal(options.Angular[2], accepted.Angular[2]);
+
+		// A different matrix on the same body still requires validation. Even the valid first entry must not take effect.
+		options.Angular[2] = ConstraintAxis.Free;
+		batch.Add(constraint, options);
+		options.FrameB = ConstraintFrame.ForBody(first, m4x4.Translation(float.NaN, 0, 0));
+		batch.Add(constraint, options);
+		ExpectStatus(EStatus.InternalError, () => engine.UpdateConstraints(batch));
+		Assert.Equal(0, batch.Count);
+		Assert.Equal(accepted.Angular[2], constraint.GetState().Options.Angular[2]);
+	}
+
 	/// <summary>Marshal break events and nested diagnostics while retaining the one-readback frame contract.</summary>
 	[Test]
 	public void ConstraintBreakEventsAndDiagnostics()
