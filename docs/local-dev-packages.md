@@ -8,7 +8,7 @@ Release packages are a separate process; see [`.github/nuget-release.md`](../.gi
 
 ## Fresh machine setup
 
-1. Install Visual Studio 2026 with the C++ desktop workload, the .NET 9 SDK, and `dotnet-script` (`dotnet tool install -g dotnet-script`).
+1. Install Visual Studio 2026 with the C++ desktop workload, the .NET 10 SDK, and `dotnet-script` (`dotnet tool install -g dotnet-script`).
 2. Clone the repository and run `dotnet-script ./script/Build.csx -project AllNative -build` to publish a local development version of
    `Rylogic.Native`.
 3. Restore and build `Rylogic.sln` in `Debug|x64`.
