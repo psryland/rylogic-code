@@ -14,6 +14,7 @@
 #include "physics/src/dll/interop.h"
 #include "physics/src/dll/api_exception.h"
 #include "physics/src/dll/failure_dump.h"
+#include "physics/src/diagnostics/step_trace.h"
 #include "physics/src/utility/gpu.h"
 #include "physics/src/utility/shader_recipes.h"
 
@@ -1634,12 +1635,33 @@ namespace pr::physics
 		}
 
 		// Resolve and validate one complete D6 descriptor before mutating persistent storage or references.
-		D6ConstraintDesc ToNative(EngineRecord& engine, PhysicsD6Constraint const& value, std::array<PhysicsBodyHandle, 2>& body_refs, std::array<PhysicsArticulationHandle, 2>& articulation_refs)
+		D6ConstraintDesc ToNative(EngineRecord& engine, PhysicsD6Constraint const& value, std::array<PhysicsBodyHandle, 2>& body_refs, std::array<PhysicsArticulationHandle, 2>& articulation_refs, ConstraintRecord const* previous = nullptr)
 		{
+			// The retained owners keep the accepted endpoints live. Compare both frames against the committed pair, never a pending duplicate.
 			RequireKnownFlags(value.flags, static_cast<std::uint32_t>(PhysicsConstraintFlags::Enabled) | static_cast<std::uint32_t>(PhysicsConstraintFlags::CollideConnected), "Constraint flags");
+			auto const* stored = previous ? &engine.m_constraint_set.Get(previous->m_constraint) : nullptr;
+			auto resolve = [&](PhysicsConstraintFrame const& frame, int index)
+			{
+				// Only identical wire input can reuse a validated transform, including the full handle generation and articulation link.
+				if (previous)
+				{
+					// A change to either identity or matrix takes the normal checked conversion path.
+					auto const& accepted = index == 0 ? previous->m_desc.frame_a : previous->m_desc.frame_b;
+					if (memcmp(&frame, &accepted, sizeof(frame)) == 0)
+					{
+						// Stage the original references too: an earlier entry for this handle may change them during commit.
+						body_refs[index] = previous->m_body_refs[index];
+						articulation_refs[index] = previous->m_articulation_refs[index];
+						return index == 0 ? stored->m_frame_a : stored->m_frame_b;
+					}
+				}
+				return ToNative(engine, frame, body_refs[index], articulation_refs[index]);
+			};
+
+			// Axes and limits can change independently of either frame.
 			auto result = D6ConstraintDesc{
-				.m_frame_a = ToNative(engine, value.frame_a, body_refs[0], articulation_refs[0]),
-				.m_frame_b = ToNative(engine, value.frame_b, body_refs[1], articulation_refs[1]),
+				.m_frame_a = resolve(value.frame_a, 0),
+				.m_frame_b = resolve(value.frame_b, 1),
 				.m_linear = {},
 				.m_angular = {},
 				.m_break_force = value.break_force,
@@ -1690,6 +1712,8 @@ namespace pr::physics
 		void UpdateConstraints(EngineRecord& engine, PhysicsConstraintHandle const* constraints, PhysicsD6Constraint const* descs, std::uint32_t count)
 		{
 			// Resolve every entry into reusable scratch storage
+			auto trace = StepTrace::Get(*engine.m_engine);
+			auto start = trace ? StepTrace::Now() : 0;
 			if (count != 0 && (constraints == nullptr || descs == nullptr))
 				throw ApiException(PhysicsStatus::InvalidArgument, "Constraint update arrays are null");
 
@@ -1704,11 +1728,17 @@ namespace pr::physics
 				auto const& value = RequireStruct(&descs[i]);
 				scratch.m_records[i] = &RequireConstraint(engine, constraints[i]);
 				scratch.m_handles[i] = scratch.m_records[i]->m_constraint;
-				scratch.m_descs[i] = ToNative(engine, value, scratch.m_body_refs[i], scratch.m_articulation_refs[i]);
+				scratch.m_descs[i] = ToNative(engine, value, scratch.m_body_refs[i], scratch.m_articulation_refs[i], scratch.m_records[i]);
 			}
 
 			// The native set checks the whole batch before replacing any descriptor
+			if (trace)
+				StepTrace::Split(start, trace->m_host.m_convert_ms);
+
+			// Isolate validation and storage from both ABI conversion and endpoint bookkeeping.
 			engine.m_constraint_set.Update(std::span{scratch.m_handles}, std::span{scratch.m_descs});
+			if (trace)
+				StepTrace::Split(start, trace->m_host.m_update_ms);
 
 			// Move the endpoint references to the accepted descriptors. Entries are applied in order, so a repeated constraint keeps its last descriptor.
 			for (std::uint32_t i = 0; i != count; ++i)
@@ -1725,6 +1755,12 @@ namespace pr::physics
 				constraint_record.m_body_refs = scratch.m_body_refs[i];
 				constraint_record.m_articulation_refs = scratch.m_articulation_refs[i];
 				RetainConstraintReferences(engine, constraint_record);
+			}
+			if (trace)
+			{
+				// Charge the accepted batch to the next submitted step.
+				StepTrace::Split(start, trace->m_host.m_references_ms);
+				trace->m_host.m_updates += count;
 			}
 		}
 
@@ -1950,7 +1986,14 @@ namespace pr::physics
 
 		void ApplyCommands(EngineRecord& engine, PhysicsBodyCommand const* commands, std::uint32_t count)
 		{
+			// Separate the validity pass from mutations without timing individual commands.
+			auto trace = StepTrace::Get(*engine.m_engine);
+			auto start = trace ? StepTrace::Now() : 0;
 			ValidateCommands(engine, commands, count);
+			if (trace)
+				StepTrace::Split(start, trace->m_host.m_validate_ms);
+
+			// Apply the validated batch in the caller's order.
 			for (auto i = std::uint32_t{}; i != count; ++i)
 			{
 				auto const& command = commands[i];
@@ -2030,6 +2073,12 @@ namespace pr::physics
 					}
 				}
 			}
+			if (trace)
+			{
+				// Include separate command batches issued before BeginStep.
+				StepTrace::Split(start, trace->m_host.m_apply_ms);
+				trace->m_host.m_commands += count;
+			}
 		}
 
 		// Return the constant twist that moves 'body' from its current pose to 'target' in 'elapsed_seconds'. The angular part takes the shortest rotation,
@@ -2058,6 +2107,8 @@ namespace pr::physics
 			ApplyCommands(engine, commands, command_count);
 
 			// Stable slot ordering makes replay checksums, topology packing, and event ordering deterministic.
+			auto trace = StepTrace::Get(*engine.m_engine);
+			auto start = trace ? StepTrace::Now() : 0;
 			engine.m_step_bodies.clear();
 			engine.m_step_articulations.clear();
 			engine.m_events.clear();
@@ -2090,6 +2141,15 @@ namespace pr::physics
 				});
 			}
 
+			if (trace)
+			{
+				// The native engine interval starts after command application and slot gathering.
+				StepTrace::Split(start, trace->m_host.m_gather_ms);
+				trace->m_host.m_begin = start;
+				trace->m_host.m_time_s = absolute_time_seconds;
+			}
+
+			// Publish the ordinal only after successful submission, including a no-work step.
 			engine.m_engine->BeginStep(Engine::StepInput{
 				.m_bodies = engine.m_step_bodies,
 				.m_articulations = engine.m_step_articulations,
@@ -2100,6 +2160,52 @@ namespace pr::physics
 				.m_time_s = absolute_time_seconds,
 			});
 			++engine.m_submitted_step;
+			if (trace)
+				trace->m_host.m_submitted = StepTrace::Now();
+		}
+
+		// Write a completed ordinal and its nested host and device timings without extending PhysicsDiagnostics.
+		void WriteStepTrace(EngineRecord& engine, StepTrace& trace) noexcept
+		{
+			// Detach the counters before formatting so a dropped record cannot contaminate the next step.
+			auto end = StepTrace::Now();
+			auto h = std::exchange(trace.m_host, StepTrace::Host{});
+			try
+			{
+				// QPC boundaries distinguish the exposed wait from work that can overlap between begin and complete.
+				auto const& p = engine.m_engine->LastStepProfile();
+				auto const& f = engine.m_engine->LastFeatureStats();
+				auto line = std::format("engine={} step={} time_s={:.9f} substeps={} submissions={} flushes={} qpc_hz={} qpc_begin={} qpc_submitted={} qpc_complete={} qpc_unpacked={} qpc_end={}",
+					engine.m_cookie, engine.m_completed_step, h.m_time_s, p.m_substep_count, p.m_submission_count, p.m_flush_count, StepTrace::HostFrequency(), h.m_begin, h.m_submitted, h.m_complete, h.m_unpacked, end);
+				line += std::format(" slots={} live={} enabled={} declared={} active={} ignored_pairs={} commands={} command_bytes={} updates={} update_bytes={} readback_bytes={}",
+					engine.m_bodies.size(), engine.m_body_handles.size(), engine.m_step_bodies.size(), f.m_constraints.m_declared_count, f.m_constraints.m_active_count, engine.m_collision_ignore_pairs.size(),
+					h.m_commands, h.m_commands * sizeof(PhysicsBodyCommand), h.m_updates, h.m_updates * (sizeof(PhysicsConstraintHandle) + sizeof(PhysicsD6Constraint)), f.m_frame_output.m_readback_bytes);
+				line += std::format(" exclusions={} exclusion_table_bytes={}", h.m_exclusions, h.m_exclusion_bytes);
+
+				// Host stages are elapsed milliseconds. Unpack is inclusive of the readback and event work that follows it in the report.
+				line += std::format(" host_convert_ms={:.6f} host_update_ms={:.6f} host_references_ms={:.6f} host_validate_ms={:.6f} host_apply_ms={:.6f} host_gather_ms={:.6f}",
+					h.m_convert_ms, h.m_update_ms, h.m_references_ms, h.m_validate_ms, h.m_apply_ms, h.m_gather_ms);
+				line += std::format(" host_pack_ms={:.6f} host_constraint_pack_ms={:.6f} host_articulation_pack_ms={:.6f} host_upload_ms={:.6f} host_constraint_upload_ms={:.6f} host_articulation_upload_ms={:.6f}",
+					p.m_pack_ms, p.m_constraint_pack_ms, p.m_articulation_pack_ms, p.m_upload_ms, p.m_constraint_upload_ms, p.m_articulation_upload_ms);
+				line += std::format(" host_new_frame_ms={:.6f} host_forces_ms={:.6f} host_integrate_ms={:.6f} host_articulation_integrate_ms={:.6f} host_sleep_wake_ms={:.6f} host_selective_ms={:.6f} host_sleep_update_ms={:.6f}",
+					p.m_new_frame_ms, p.m_external_forces_ms, p.m_integrate_ms, p.m_articulation_integrate_ms, p.m_sleepwake_ms, p.m_selective_ms, p.m_sleepupdate_ms);
+				line += std::format(" host_broadphase_ms={:.6f} host_collide_ms={:.6f} host_solve_ms={:.6f} host_readback_ms={:.6f} host_prepare_ms={:.6f} host_execute_ms={:.6f} host_wait_ms={:.6f} host_reset_ms={:.6f}",
+					p.m_broadphase_ms, p.m_collide_ms, p.m_resolve_ms, p.m_readback_ms, p.m_gpu_prepare_ms, p.m_gpu_execute_ms, p.m_gpu_wait_ms, p.m_gpu_reset_ms);
+				line += std::format(" host_unpack_ms={:.6f} host_access_ms={:.6f} host_body_copy_ms={:.6f} host_events_ms={:.6f} host_islands_ms={:.6f} host_bodies_ms={:.6f} host_articulations_ms={:.6f} gpu_terrain_ms={:.6f} gpu_water_ms={:.6f}",
+					p.m_unpack_ms, p.m_readback_access_ms, p.m_body_readback_copy_ms, p.m_collision_events_ms, p.m_sleep_island_unpack_ms, p.m_body_unpack_ms, p.m_articulation_unpack_ms, p.m_terrain_gpu_ms, p.m_water_gpu_ms);
+				trace.AppendDevice(line, *engine.m_engine);
+				// A host can unload the DLL without closing its CRT streams. Keep the final completed line readable.
+				auto file = StepTrace::Output();
+				if (fprintf(file, "%s\n", line.c_str()) < 0 || fflush(file) != 0)
+					OutputDebugStringA("Failed to write PR_PHYSICS_TRACE record.\n");
+			}
+			catch (std::exception const& ex)
+			{
+				// Diagnostics must not turn a committed simulation step into a failed ABI call.
+				OutputDebugStringA(ex.what());
+				trace.m_count = 0;
+				trace.m_readback = {};
+			}
 		}
 
 		void CompleteStep(EngineRecord& engine)
@@ -2108,10 +2214,17 @@ namespace pr::physics
 			if (engine.m_submitted_step == engine.m_completed_step)
 				throw ApiException(PhysicsStatus::NoStepPending, "CompleteStep called without a pending step");
 
+			// Do not charge the caller's intervening work to the exposed fence.
+			auto trace = StepTrace::Get(*engine.m_engine);
+			if (trace)
+				trace->m_host.m_complete = StepTrace::Now();
+
 			try
 			{
 				// Failures that escape step completion are often GPU-dependent and hard to reproduce, so they may be dumped while the throwing stack still exists.
 				RunWithFailureDump([](void* ctx) { static_cast<Engine*>(ctx)->CompleteStep(); }, engine.m_engine.get(), engine.m_engine->Device());
+				if (trace)
+					trace->m_host.m_unpacked = StepTrace::Now();
 			}
 			catch (...)
 			{
@@ -2120,6 +2233,13 @@ namespace pr::physics
 				{
 					engine.m_completed_step = engine.m_submitted_step;
 					engine.m_events.clear();
+					if (trace)
+					{
+						// Discard diagnostics for a rejected result only after its work has retired.
+						trace->m_host = {};
+						trace->m_count = 0;
+						trace->m_readback = {};
+					}
 				}
 				throw;
 			}
@@ -2158,6 +2278,8 @@ namespace pr::physics
 				});
 			}
 			engine.m_completed_step = engine.m_submitted_step;
+			if (trace)
+				WriteStepTrace(engine, *trace);
 		}
 
 		// Bring the engine to an idle state so that complete, self-consistent results can be serialised.

@@ -196,8 +196,10 @@ public readonly struct ConstraintFrame
 }
 
 /// <summary>Scalar D6 coordinate configuration in force units for linear rows and torque units for angular rows.</summary>
+[StructLayout(LayoutKind.Sequential)]
 public readonly struct ConstraintAxis
 {
+	// This is also the fixed PhysicsConstraintAxis wire layout.
 	public readonly EConstraintMode m_mode;
 	public readonly float m_lower_limit;
 	public readonly float m_upper_limit;

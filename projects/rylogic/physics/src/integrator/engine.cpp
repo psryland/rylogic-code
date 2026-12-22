@@ -52,36 +52,42 @@ namespace pr::physics
 		{
 			return std::chrono::duration<double, std::milli>(end - beg).count();
 		}
-		template <bool Enabled, auto Field> struct StepProfileScope;
-		template <auto Field> struct StepProfileScope<true, Field>
+		// Keep the normal build policy, but allow explicit tracing to collect the same stages in a non-profiling build.
+		bool ProfileEnabled()
+		{
+			// The destination is fixed for the life of this module.
+			static bool const enabled = PR_PHYSICS_PROFILE != 0 || StepTrace::Output() != nullptr;
+			return enabled;
+		}
+		// Measure a host stage only when the build or caller has requested profiling.
+		template <auto Field> struct StepProfileScope
 		{
 			Engine::StepProfile& m_profile;
 			Clock::time_point m_beg;
 
+			// Start a new interval for one profile field.
 			explicit StepProfileScope(Engine::StepProfile& profile)
 				: m_profile(profile)
-				, m_beg(Clock::now())
+				, m_beg(ProfileEnabled() ? Clock::now() : Clock::time_point{})
 			{
 			}
+			// Accumulate intervals from all substeps.
 			~StepProfileScope()
 			{
-				m_profile.*Field += ElapsedMs(m_beg, Clock::now());
-			}
-		};
-		template <auto Field> struct StepProfileScope<false, Field>
-		{
-			explicit StepProfileScope(Engine::StepProfile&)
-			{
+				// A disabled scope never reads the clock.
+				if (ProfileEnabled())
+					m_profile.*Field += ElapsedMs(m_beg, Clock::now());
 			}
 		};
 		template <auto Field> auto ProfileScope(Engine::StepProfile& profile)
 		{
-			return StepProfileScope<PR_PHYSICS_PROFILE != 0, Field>(profile);
+			// Use one accumulator for repeated substeps.
+			return StepProfileScope<Field>(profile);
 		}
 		GpuJob::RunHandle SubmitGpuJob(GpuJob& job, Engine::StepProfile& profile)
 		{
 			++profile.m_submission_count;
-			if constexpr (PR_PHYSICS_PROFILE != 0)
+			if (ProfileEnabled())
 			{
 				auto run_profile = GpuJob::RunProfile{};
 				auto run = job.Submit(&run_profile);
@@ -98,7 +104,7 @@ namespace pr::physics
 		void FlushGpuJob(GpuJob& job, Engine::StepProfile& profile)
 		{
 			++profile.m_flush_count;
-			if constexpr (PR_PHYSICS_PROFILE != 0)
+			if (ProfileEnabled())
 			{
 				auto run_profile = GpuJob::RunProfile{};
 				job.Flush(&run_profile);
@@ -118,9 +124,9 @@ namespace pr::physics
 			auto run_profile = GpuJob::RunProfile{};
 			job.Complete(run, &run_profile);
 			profile.m_gpu_wait_ms += run_profile.m_wait_ms;
-			if constexpr (PR_PHYSICS_PROFILE != 0)
+			if (ProfileEnabled())
 			{
-				// The remaining job phases are profiled only in profiling builds.
+				// The remaining job phases are collected only while profiling.
 				profile.m_gpu_reset_ms += run_profile.m_reset_ms;
 				profile.m_gpu_run_ms =
 					profile.m_gpu_prepare_ms +
@@ -185,6 +191,69 @@ namespace pr::physics
 		{
 			return offset >= 0 && count >= 0 && static_cast<uint64_t>(offset) + static_cast<uint64_t>(count) <= size;
 		}
+	}
+
+	// Create a recorder only for a DLL engine whose caller requested a trace.
+	StepTrace* StepTrace::Get(Engine& engine)
+	{
+		// Check once per batch, never once per body.
+		if (!Output())
+			return nullptr;
+
+		// The cache and queue share the engine's lifetime, even when restoring a checkpoint replaces the whole engine.
+		auto& trace = engine.m_cache->m_trace;
+		if (!trace)
+			trace.reset(new (std::nothrow) StepTrace());
+
+		// Aggregate all batches up to the next completion.
+		return trace.get();
+	}
+
+	// Read only after completion. Raw list boundaries retain gaps between prefix submissions, unlike a single duration for the whole step.
+	void StepTrace::AppendDevice(std::string& line, Engine& engine)
+	{
+		// Empty or entirely sleeping steps submit no lists. Never reuse the preceding frame's values.
+		if (!m_count)
+			return;
+
+		// Release the mapped allocation before the next frame, even if formatting fails.
+		auto readback = std::move(m_readback);
+		auto ticks = readback.span<uint64_t>(0, std::exchange(m_count, 0u));
+		auto queue = engine.m_gpu->m_job.m_queue.get();
+		uint64_t gpu = 0, cpu = 0;
+		auto calibrated = SUCCEEDED(queue->GetClockCalibration(&gpu, &cpu));
+		line += std::format(" queue={} gpu_hz={} calibrated={} gpu_origin={} qpc_origin={}", static_cast<void*>(queue), m_frequency, calibrated, gpu, cpu);
+
+		// The collision lane is fixed for a step. The last list also contains the frame-output readback.
+		auto substeps = engine.LastStepProfile().m_substep_count;
+		auto index = size_t{};
+		auto broad = uint64_t{}, collide = uint64_t{}, solve = uint64_t{}, lists = uint64_t{};
+		for (int i = 0; i != substeps; ++i)
+		{
+			// Subtract adjacent boundaries on the device clock only. Do not charge inter-list scheduling gaps to any stage.
+			auto start = ticks[index++];
+			if (m_collisions)
+			{
+				// The main solve excludes selective refresh, which may itself repeat collision and resolution.
+				broad += ticks[index + 1] - ticks[index];
+				collide += ticks[index + 2] - ticks[index + 1];
+				solve += ticks[index + 3] - ticks[index + 2];
+				index += 4;
+			}
+			if (i + 1 == substeps)
+				++index;
+
+			// List times are inclusive of all device work between the stamps, not shader self time.
+			auto end = ticks[index++];
+			lists += end - start;
+			line += std::format(" gpu_list{}={}:{}", i, start, end);
+		}
+
+		// Keep the stage sums separate from the inclusive list total.
+		assert(index == ticks.size());
+		auto ms = 1000.0 / static_cast<double>(m_frequency);
+		line += std::format(" gpu_lists_ms={:.6f} gpu_broadphase_ms={:.6f} gpu_collide_ms={:.6f} gpu_solve_ms={:.6f} gpu_readback_ms={:.6f}",
+			static_cast<double>(lists) * ms, static_cast<double>(broad) * ms, static_cast<double>(collide) * ms, static_cast<double>(solve) * ms, static_cast<double>(ticks[index - 1] - ticks[index - 2]) * ms);
 	}
 
 	// Readback resources and flags that must survive between GPU submission and CPU unpack.
@@ -1204,6 +1273,15 @@ namespace pr::physics
 			if (!m_coupled_contacts_active && m_gpu_coupled_contact_solver != nullptr)
 				m_gpu_coupled_contact_solver->Deactivate();
 
+			// Distinguish occupied entries from the power-of-two table sent to the broadphase.
+			auto trace = m_cache->m_trace.get();
+			if (trace)
+			{
+				// Explicit ignored pairs and constraint exclusions share this packed table.
+				trace->m_host.m_exclusions = constraint_upload.m_collision_exclusions.m_count;
+				trace->m_host.m_exclusion_bytes = constraint_upload.m_collision_exclusions.m_slots.size() * sizeof(GpuCollisionExclusion);
+			}
+
 			// Persistent constraints may wake sleeping bodies, while active articulations always require their independent pure-tree dispatch.
 			if (m_config.sleeping_enabled && m_cache->MovingBodyCount() == 0 && !m_constraints_active && !m_coupled_constraints_active && articulations.empty() &&
 				!(m_gpu_world_contacts && m_gpu_world_contacts->m_boundary))
@@ -1215,6 +1293,10 @@ namespace pr::physics
 				UpdateFeatureResourceStats(false);
 				return;
 			}
+
+			// Timestamp only submitted frames, starting before the first upload.
+			if (trace)
+				trace->Begin(m_gpu->m_job, input.m_substep_count);
 
 			// Upload -> transfers staged body dynamics and resets GPU counters
 			if (m_cache->BodyCount() != 0)
@@ -1337,9 +1419,16 @@ namespace pr::physics
 				// Submit the previous substep. The last substep is submitted with the readback by 'SubmitGpuJob'.
 				if (substep_index != 0)
 				{
+					// Close this device interval before the prefix is submitted and its command list is reset.
+					if (trace)
+						trace->Stamp(m_gpu->m_job);
+
+					// Keep each list's marker and timestamps balanced independently.
 					pix_step.reset();
 					FlushGpuJob(m_gpu->m_job, m_last_step_profile);
 					pix_step.emplace(m_gpu->m_job.m_cmd_list.get(), 0xFF45BCF2, "Physics::Step");
+					if (trace)
+						trace->Stamp(m_gpu->m_job);
 				}
 
 				// Keep each internal integration pass distinct within the submission.
@@ -1391,18 +1480,32 @@ namespace pr::physics
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_sleepwake_ms>(m_last_step_profile);
 							SleepWake();
 						}
+						if (trace)
+						{
+							// Only steps with a collision lane have the four additional boundaries on each list.
+							trace->m_collisions = true;
+							trace->Stamp(m_gpu->m_job);
+						}
 						{
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_broadphase_ms>(m_last_step_profile);
 							BroadPhase(m_config.sleeping_enabled, constraint_upload.m_collision_exclusions.m_slots);
 						}
+						if (trace)
+							trace->Stamp(m_gpu->m_job);
+
 						{
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_collide_ms>(m_last_step_profile);
 							Collide(dt);
 						}
+						if (trace)
+							trace->Stamp(m_gpu->m_job);
+
 						{
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_resolve_ms>(m_last_step_profile);
 							Resolve(dt, substep_index);
 						}
+						if (trace)
+							trace->Stamp(m_gpu->m_job);
 
 						// The final normal solve supplies next frame's admission without adding a CPU-visible GPU wait.
 						if (m_config.selective_refresh_passes > 0 && substep_index == input.m_substep_count - 1)
@@ -1439,11 +1542,19 @@ namespace pr::physics
 			}
 
 			// ReadBody -> read back body dynamics and contact data
+			// Keep the diagnostic timestamp copy outside the frame-output interval.
+			if (trace)
+				trace->Stamp(m_gpu->m_job);
+
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_readback_ms>(m_last_step_profile);
 				auto pix_readback = pr::compute::pix::EventScope<ID3D12GraphicsCommandList>(m_gpu->m_job.m_cmd_list.get(), 0xFF45BCF2, "Physics::Readback");
 				Readback(*m_pending_step.m_buffers, articulation_output, true);
 			}
+			if (trace)
+				trace->Resolve(m_gpu->m_job);
+
+			// Report the production features, not diagnostic storage.
 			UpdateFeatureResourceStats(true);
 
 		}
