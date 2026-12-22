@@ -9,7 +9,9 @@ Release packages are a separate process; see [`.github/nuget-release.md`](../.gi
 ## Fresh machine setup
 
 1. Install Visual Studio 2026 with the C++ desktop workload, the .NET 9 SDK, and `dotnet-script` (`dotnet tool install -g dotnet-script`).
-2. Clone the repository and build `Rylogic.sln` in `Debug|x64` (or run `dotnet-script ./script/Build.csx -project AllNative -build`).
+2. Clone the repository and run `dotnet-script ./script/Build.csx -project AllNative -build` to publish a local development version of
+   `Rylogic.Native`.
+3. Restore and build `Rylogic.sln` in `Debug|x64`.
 
 No manual package steps are needed:
 
@@ -18,7 +20,9 @@ No manual package steps are needed:
 - `nuget.config` also registers `MicrosoftProtectedNuGet`, a protected proxy of nuget.org, for third-party packages. Do not add `api.nuget.org`
   directly; machines that block it will fail to restore.
 - Until the first native Debug build publishes a development version, managed projects restore the stable `Rylogic.Native` version
-  (`$(RylogicLibraryVersion)`) from the feeds. At run time, Debug builds still load the freshly built native DLLs from `lib\x64\Debug`.
+  (`$(RylogicLibraryVersion)`) from the feeds. After a version bump, that version is not on the feeds until it is released, so restoring
+  the solution first fails. Build the native projects first, as in step 2. At run time, Debug builds still load the freshly built native DLLs
+  from `lib\x64\Debug`.
 
 ## How a development version is published
 
