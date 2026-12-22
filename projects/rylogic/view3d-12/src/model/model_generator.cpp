@@ -321,7 +321,19 @@ namespace pr::rdr12
 
 			// Prepared models share the same GPU cache and view settings as synchronous imports.
 			if (prepared)
+			{
+				// Images that were cached during preparation have no decoded pixels. Their last view may have been deleted since then, which removes the
+				// URI from the store, so register the retained backing again. One store lock covers the check and the new view so no other thread can race it.
+				if (auto resident = prepared->m_resident.find(uri); resident != end(prepared->m_resident))
+				{
+					ResourceStore::Access store(factory.rdr());
+					if (store.FindRes(uri) == nullptr)
+						store.Add(uri, const_cast<ID3D12Resource*>(resident->second.get()));
+
+					return factory.CreateTexture2D(TextureDesc(AutoId, ResDesc()).uri(uri).has_alpha(has_alpha).components(components).name(name));
+				}
 				return UploadImageTexture(factory, uri, prepared->m_images.at(uri), has_alpha, name, components);
+			}
 
 			// Request the bytes only for the first use of the content.
 			auto data = texture.m_resolve();
@@ -1727,7 +1739,7 @@ namespace pr::rdr12
 				{
 					// The store lock has been released before taking the set lock.
 					auto lock = std::lock_guard(m_mutex);
-					m_resident.push_back(std::move(resource));
+					m_resident.emplace(uri, std::move(resource));
 					continue;
 				}
 

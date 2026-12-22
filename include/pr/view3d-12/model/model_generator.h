@@ -19,8 +19,8 @@ namespace pr::rdr12
 		// Each worker owns one scene. Only the first use of an image and colour space needs to decode it.
 		std::vector<geometry::p3d::Scene> m_scenes;
 		std::unordered_map<RdrId, LoadedImageResult> m_images;
-		// Keep cache hits alive until the owner has created the new texture views.
-		std::vector<D3DPtr<ID3D12Resource>> m_resident;
+		// Backings that were already cached, by image id. They stay alive, and are registered again if needed, until the owner has created the new texture views.
+		std::unordered_map<RdrId, D3DPtr<ID3D12Resource>> m_resident;
 		std::mutex m_mutex;
 
 		// Parse one distinct slot and decode the textures it introduces. The resolver supplies immutable bytes for this call.
