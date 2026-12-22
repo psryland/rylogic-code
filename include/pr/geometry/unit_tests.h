@@ -10,8 +10,125 @@
 #include "pr/geometry/point.h"
 #include "pr/geometry/distance.h"
 #include "pr/geometry/closest_point.h"
+#include "pr/geometry/vessel.h"
+#include "pr/geometry/exclusion_volumes.h"
 namespace pr::geometry
 {
+	// Independent clipping, geometric partition and material boundary checks.
+	PRUnitTestClass(VesselTests)
+	{
+		// A simplex cut at half its height leaves a similar dry simplex of one eighth the volume.
+		PRUnitTestMethod(SimplexAndRigidTransform, Quick)
+		{
+			// Compare a horizontal cut with the same cut rotated and translated.
+			using P = Reservoir::Point;
+			auto r = Reservoir{}, transformed = Reservoir{};
+			r.Add({P{0,0,0},P{1,0,0},P{0,1,0},P{0,0,1}});
+			transformed.Add({P{2,3,4},P{2,3,3},P{2,4,4},P{3,3,4}});
+			auto cut = r.Below({0,0,1},0.5);
+			auto moved = transformed.Below({1,0,0},2.5);
+			PR_EXPECT(std::abs(cut.m_volume - 7.0/48) < 1e-14);
+			PR_EXPECT(std::abs(cut.Centroid()->z - 11.0/56) < 1e-14);
+			PR_EXPECT(std::abs(moved.m_volume - cut.m_volume) < 1e-14);
+			PR_EXPECT(std::abs(moved.Centroid()->x - 2 - cut.Centroid()->z) < 1e-14);
+			PR_EXPECT(std::abs(moved.Centroid()->z - 4 + cut.Centroid()->x) < 1e-14);
+		}
+
+		// The same tank partitioned at an extra rib must have the same tilted liquid and section.
+		PRUnitTestMethod(TankAndSharedFaces, Quick)
+		{
+			// A 1 x 2 x 0.5 m cavity with the inside floor at Z=0.1.
+			VesselRib plain[] = {{-1.1,0.6},{1.1,0.6}};
+			VesselRib split[] = {{-1.1,0.6},{0,0.6},{1.1,0.6}};
+			auto tank = Vessel(plain,0.6,0.1);
+			auto other = Vessel(split,0.6,0.1);
+			auto const& cavity = tank.Cavity();
+			auto up = Reservoir::Point{0,0,1};
+			auto surface = std::vector<Reservoir::Triangle>{};
+			auto fill = cavity.Solve(up,0.2,1e-13,0,&surface);
+			PR_EXPECT(fill.m_converged && std::abs(fill.m_height-0.2) < 1e-12);
+			PR_EXPECT(std::abs(fill.Centroid()->z-0.15) < 1e-12 && !surface.empty());
+			PR_EXPECT(std::abs(cavity.Full().m_volume-1) < 1e-13);
+			PR_EXPECT(std::abs(tank.MaterialVolume()-0.584) < 1e-13);
+			PR_EXPECT(!cavity.Solve(up,0,0,0,&surface).Centroid() && surface.empty());
+			PR_EXPECT(std::abs(cavity.Solve(up,cavity.Full().m_volume,0,0,&surface).Centroid()->z-0.35) < 1e-13 && surface.empty());
+
+			// The liquid is a triangular wedge spanning the whole length.
+			auto normal = Reservoir::Point{1,0,2} / std::sqrt(5.0);
+			auto wedge = cavity.Solve(normal,0.5,1e-13,0);
+			auto divided = other.Cavity().Below(normal,wedge.m_height);
+			PR_EXPECT(std::abs(wedge.Centroid()->x + 1.0/6) < 1e-12);
+			PR_EXPECT(std::abs(wedge.Centroid()->z - 0.1 - 1.0/6) < 1e-12);
+			PR_EXPECT(std::abs(divided.m_volume - wedge.m_volume) < 1e-13);
+			PR_EXPECT(std::abs(divided.m_moment.x - wedge.m_moment.x) < 1e-13);
+
+			// Exactly one side emits a coplanar shared face.
+			other.Cavity().Below({0,1,0},0,&surface);
+			auto area = 0.0;
+			for (auto const& tri : surface)
+			{
+				// Every triangle faces the dry half.
+				auto signed_area = 0.5 * Cross(tri[1]-tri[0],tri[2]-tri[0]).y;
+				PR_EXPECT(signed_area > 0);
+				area += signed_area;
+			}
+			PR_EXPECT(std::abs(area-0.5) < 1e-13);
+		}
+
+		// Concave sides retain perpendicular offsets and a closed, outward-wound material surface.
+		PRUnitTestMethod(MitresAndMasks, Quick)
+		{
+			// A waist forces the side mitres out of the rib planes in the neighbouring spans.
+			VesselRib ribs[] = {{0,1},{1,0.5},{3,1.5},{4,1.5}};
+			auto vessel = Vessel(ribs,0.8,0.1);
+			auto signed_volume = 0.0;
+			for (auto const& face : vessel.Faces())
+			{
+				// Integrate the displayed skin independently of the collision prisms.
+				signed_volume += Dot(face[0],Cross(face[1],face[2])+Cross(face[2],face[3])) / 6;
+			}
+			PR_EXPECT(std::abs(signed_volume-vessel.MaterialVolume()) < 1e-12);
+			PR_EXPECT(std::abs(vessel.MaterialVolume()+vessel.Cavity().Full().m_volume-6.8) < 1e-12);
+			PR_EXPECT(std::abs(vessel.Cavity().Full().m_moment.x) < 1e-13);
+
+			// Exercise the actual convex exclusions across span joins, the inner floor and both end caps.
+			auto volumes = std::vector<ExclusionVolume>{};
+			for (auto const& mask : vessel.Masks())
+				volumes.push_back({.m_shape = EExclusionShape::ConvexHull, .m_mask = 1, .m_hull_points = mask});
+
+			// The centre line is shielded up to the rim but not below the bottom or past the ends.
+			auto set = ExclusionSet(volumes);
+			PR_EXPECT(set.Contains({0,0.1,0.1},1) && set.Contains({0,3.9,0.79},1));
+			PR_EXPECT(!set.Contains({0,0,0.4},1) && !set.Contains({0,4,0.4},1) && !set.Contains({0,2,0},1));
+			for (size_t i = 0; i != vessel.Masks().size(); ++i)
+			{
+				// Compare the signed distances from both mask and inner wall to the corresponding exterior plane.
+				auto const& wall = vessel.Walls()[3*i+1];
+				auto const& mask = vessel.Masks()[i];
+				auto edge = wall[1]-wall[0];
+				auto length = std::hypot(edge.x,edge.y);
+				PR_EXPECT(std::abs(Cross(edge,mask[1]-wall[0]).z / length - 0.05) < 1e-13);
+				PR_EXPECT(std::abs(Cross(edge,wall[3]-wall[0]).z / length - 0.1) < 1e-13);
+				PR_EXPECT(mask[0].z > 0 && mask[0].z < wall[0].z && mask[4].z == wall[4].z);
+				PR_EXPECT(set.Contains(wall[3],1) && set.Contains(wall[2],1));
+				PR_EXPECT(!set.Contains(wall[0],1) && !set.Contains(wall[1],1));
+			}
+		}
+
+		// Narrow ends, short spans and invalid queries must not be silently repaired.
+		PRUnitTestMethod(InvalidInputs, Quick)
+		{
+			// Cover both transverse collapse and longitudinal reversal.
+			VesselRib narrow[] = {{0,0.1},{1,0.1}};
+			VesselRib short_span[] = {{0,1},{0.01,1},{1,1}};
+			PR_THROWS(Vessel(narrow,1,0.1), std::invalid_argument);
+			PR_THROWS(Vessel(short_span,1,0.1), std::invalid_argument);
+			auto tank = Vessel(narrow,1,0.01);
+			PR_THROWS(tank.Cavity().Below({0,0,0},1), std::invalid_argument);
+			PR_THROWS(tank.Cavity().Solve({0,0,1},1,0,0), std::invalid_argument);
+		}
+	};
+
 	PRUnitTestClass(PointTests)
 	{
 		PRUnitTestMethod(PointWithinConvexPolygon, Quick)

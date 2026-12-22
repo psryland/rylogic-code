@@ -2433,6 +2433,65 @@ namespace pr::physics
 		return result;
 	}
 
+	// Caller-owned vessel geometry with no dependency on the engine registry.
+	struct VesselGeometry
+	{
+		geometry::Vessel m_shape;
+	};
+
+	// Map geometry diagnostics to the ABI without changing exception handling for the solver.
+	template <typename Fn>
+	EStatus VesselCall(Fn fn)
+	{
+		// Preserve thread-local error text for the managed wrapper.
+		return ApiCall([&]
+		{
+			// Only contract errors are attributed to the caller.
+			try
+			{
+				// Construction and read-only queries need no context lock.
+				fn();
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				// Include the station or cell identified by the geometry compiler.
+				throw ApiException(EStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
+	// Copy complete primitives only after checking the total vertex count.
+	template <typename... Groups>
+	void CopyVesselPoints(Vector4* points, int capacity, int* required, Groups const&... groups)
+	{
+		// Allow a null buffer with zero capacity for sizing.
+		if (!required || capacity < 0 || (!points && capacity))
+			throw std::invalid_argument("Invalid vessel output buffer or count");
+
+		// The creation limit ensures the combined vertex count fits the ABI.
+		*required = static_cast<int>(((groups.size() * std::tuple_size_v<std::remove_cvref_t<decltype(groups[0])>>) + ...));
+		if (capacity < *required)
+			throw ApiException(EStatus::BufferTooSmall, "Vessel vertex buffer too small");
+
+		// Narrow only the final rendering and collision vertices.
+		auto copy = [&](auto const& group)
+		{
+			// Retain the native primitive and vertex ordering.
+			for (auto const& primitive : group)
+				for (auto p : primitive)
+					*points++ = Vector4{float(p.x),float(p.y),float(p.z),1};
+		};
+		(copy(groups), ...);
+	}
+
+	// Return the integrated moment even for empty regions, without manufacturing a centroid.
+	VesselFill ToVesselFill(geometry::Reservoir::Fill const& fill)
+	{
+		// Wire records have no C++ optional or vector members.
+		auto p = fill.m_moment;
+		return {fill.m_height,fill.m_volume,p.x,p.y,p.z,fill.m_residual,int(fill.m_converged)};
+	}
+
 	// The object behind a LandscapeHandle. Immutable after construction, so concurrent sampling needs no lock.
 	struct Landscape
 	{
@@ -2450,6 +2509,100 @@ using namespace pr::physics;
 
 extern "C"
 {
+	// Compile independent geometry and publish ownership only on success.
+	PhysicsStatus __stdcall Physics_VesselCreate(VesselRib const* ribs, int count, double height, double thickness, VesselHandle* vessel, VesselInfo* info)
+	{
+		// No input storage survives this call.
+		return VesselCall([&]
+		{
+			// Each span adds 64 exported points, plus 40 points for both end walls.
+			if (!ribs || !vessel || !info || count < 2 || count-1 > (INT_MAX-40)/64)
+				throw std::invalid_argument("Expected at least two vessel ribs, representable vertex counts and output pointers");
+
+			// Keep the ABI independent of native member layout.
+			auto stations = std::vector<pr::geometry::VesselRib>{};
+			stations.reserve(count);
+			for (int i = 0; i != count; ++i)
+				stations.push_back({ribs[i].position,ribs[i].half_width});
+
+			// Publish exact integrals before any single-precision conversion.
+			auto owner = std::make_unique<VesselGeometry>(VesselGeometry{pr::geometry::Vessel(stations,height,thickness)});
+			auto const& shape = owner->m_shape;
+			*info = {shape.MaterialVolume(),shape.Cavity().Full().m_volume,int(shape.Walls().size()),int(shape.Faces().size()),int(shape.Masks().size())};
+			*vessel = owner.release();
+		});
+	}
+
+	// Release caller-owned geometry after the last read.
+	void __stdcall Physics_VesselDestroy(VesselHandle vessel)
+	{
+		// There is no engine ownership to detach.
+		delete vessel;
+	}
+
+	// Copy the immutable geometry in the order specified by VesselInfo.
+	PhysicsStatus __stdcall Physics_VesselCopy(VesselHandle vessel, Vector4* points, int capacity, int* required)
+	{
+		// The three groups share one size check.
+		return VesselCall([&]
+		{
+			// A live handle is required even for sizing.
+			if (!vessel)
+				throw std::invalid_argument("Vessel is required");
+
+			// Never export pointers into the owner.
+			auto const& shape = vessel->m_shape;
+			CopyVesselPoints(points,capacity,required,shape.Walls(),shape.Faces(),shape.Masks());
+		});
+	}
+
+	// Integrate the cavity below a prescribed local plane.
+	PhysicsStatus __stdcall Physics_VesselBelow(VesselHandle vessel, double nx, double ny, double nz, double height, VesselFill* result)
+	{
+		// No surface storage is needed for integrals.
+		return VesselCall([&]
+		{
+			// Validate the wire pointers before querying the partition.
+			if (!vessel || !result)
+				throw std::invalid_argument("Vessel and fill output are required");
+
+			// Return local integrals.
+			*result = ToVesselFill(vessel->m_shape.Cavity().Below({nx,ny,nz},height));
+		});
+	}
+
+	// Invert a prescribed volume at a local orientation.
+	PhysicsStatus __stdcall Physics_VesselSolve(VesselHandle vessel, double nx, double ny, double nz, double volume, double volume_tol, double height_tol, VesselFill* result)
+	{
+		// Solver scratch is local to this call.
+		return VesselCall([&]
+		{
+			// Validate the wire pointers before querying the partition.
+			if (!vessel || !result)
+				throw std::invalid_argument("Vessel and fill output are required");
+
+			// Preserve achieved accuracy rather than claiming the requested volume.
+			*result = ToVesselFill(vessel->m_shape.Cavity().Solve({nx,ny,nz},volume,volume_tol,height_tol));
+		});
+	}
+
+	// Copy triangles for a final local plane.
+	PhysicsStatus __stdcall Physics_VesselSection(VesselHandle vessel, double nx, double ny, double nz, double height, Vector4* points, int capacity, int* required)
+	{
+		// Surface generation is independent of the numerical solve.
+		return VesselCall([&]
+		{
+			// A live handle is required even for sizing.
+			if (!vessel)
+				throw std::invalid_argument("Vessel is required");
+
+			// The partition clips each patch separately.
+			auto triangles = std::vector<pr::geometry::Reservoir::Triangle>{};
+			vessel->m_shape.Cavity().Below({nx,ny,nz},height,&triangles);
+			CopyVesselPoints(points,capacity,required,triangles);
+		});
+	}
+
 	std::uint32_t __stdcall Physics_ApiVersion()
 	{
 		return PHYSICS_API_VERSION;

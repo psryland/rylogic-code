@@ -1,8 +1,51 @@
 # Procedural hulls and contained water
 
-**Proposal, December 2026.** Shared library design and delivery plan, not a shipped API. Names below describe roles, not reserved symbols.
+**December 2026.** The first geometry profile and consumer boundary are implemented below. The wider loft, moving-water and liquid dynamics design
+is a proposal, not a shipped API.
 The first consumer is [Petri's hull editor](https://github.com/psryland/petri/blob/main/docs/design/hulls.md), but a tank, bucket, ballast cell
 or floating platform should not need an editor, game assets, a particular up axis or even a renderer.
+
+## Implemented geometry (stages 1–2)
+
+`pr/geometry/vessel.h` and `Rylogic.Physics.Vessel` compile an open symmetric punt, without an engine or graphics device.
+Ribs are **outer** Y positions and X half-widths in metres, in increasing Y order. The outer floor is Z=0. The inside floor is Z=thickness.
+Vertical side and end planes move inward by perpendicular thickness and meet at mitres. Collapsed spans, reversed inner ribs, nonpositive
+widths and geometry that loses wall or mask separation at exported float precision are invalid. There is no pointed end, flare or curved interpolation.
+`Walls` and `Masks` contain convex prisms (four bottom points counter-clockwise viewed from +Z, then matching top points).
+Floors cover the whole footprint up to thickness. Only side and end strips continue above it. `Faces` contains outward-wound exposed quads.
+Masks extend from halfway through the floor to the rim and halfway into each wall. They do not account for motion between simulation samples.
+
+**Rigid contact proof.** Box versus convex prism contacts retain the exact separating axis and penetration. Nearly parallel faces can share
+support across their corners only when their combined height variation along the normal fits within the overlap. This prevents alternating
+single-corner impulses without supporting a raised end. The bench drop covers both the prism on a box and loose box cargo on the prism.
+
+The same 1 × 2 × 0.5 m **interior** tank in both APIs, with a 0.1 m floor and walls:
+
+```cpp
+using namespace pr::geometry;
+VesselRib ribs[] = {{-1.1,0.6},{1.1,0.6}};
+auto tank = Vessel(ribs,0.6,0.1);
+auto surface = std::vector<Reservoir::Triangle>{};
+auto fill = tank.Cavity().Solve({0,0,1},0.2,1e-12,1e-12,&surface);
+auto centre = fill.Centroid(); // optional local point (0,0,0.15), plane Z=0.20
+```
+
+```cs
+using var tank = new Vessel([new(-1.1, 0.6), new(1.1, 0.6)], 0.6, 0.1);
+var up = new Vector3d(0, 0, 1);
+var fill = tank.Solve(up, 0.2, 1e-12, 1e-12);
+var centre = fill.Centroid; // nullable local point
+var points = new v4[tank.Section(up, fill.Height, Span<v4>.Empty)];
+tank.Section(up, fill.Height, points);
+```
+
+`Below(normal, height)` measures a fixed local plane. `Solve(normal, volume, volume_tolerance, height_tolerance)` uses absolute tolerances in
+m³ and m. Supply a unit double-precision normal. Inspect `Converged` and `Residual` (achieved minus requested volume). The empty/full levels
+are the minimum/maximum projected cavity vertices; neither emits triangles. The virtual closure does not model spillage. `pr/geometry/reservoir.h`
+also accepts caller-partitioned tetrahedra via `Reservoir::Add`; the caller guarantees disjoint interiors and a communicating reservoir.
+Managed geometry arrays are copies. `Section` reports the required vertex count and never writes a short span. Dispose the native partition after use.
+The C ABI is `Physics_Vessel*` in `pr/physics/physics-dll.h`, version `0x000E0001`; refresh `Rylogic.Native` and `Rylogic.Physics` together.
+Focused examples and error cases: `VesselTests` in `pr/geometry/unit_tests.h` and `TestVessel` in `Rylogic.Physics/src/Tests.cs`.
 
 ## What already exists
 
@@ -131,6 +174,10 @@ Never read back GPU state per sample. Other bodies inside must also see the excl
   subtracting occupied volume and applying equal and opposite interaction loads.
 
 ## Delivery and proof
+
+The first profile is an open, flat-bottomed symmetric vessel with vertical sides, linear half-width spans and finite ends.
+Use perpendicular plane offsets and mitred corners; reject invalid offsets. The first playable consumer needs signed rim exchange
+alongside stage 4, but not complete swamping, inversion or recovery.
 
 1. **Geometry first.** Implement and test plane clipping/inversion independently, then loft, shell and mask generation. Compare boxes, wedges,
    tilted cells, shared faces, empty/full, partition invariance, rigid transforms and invalid offsets. Check symmetry and volume conservation.

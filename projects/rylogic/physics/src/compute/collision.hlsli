@@ -1320,6 +1320,22 @@ odr bool PolytopeVsPolytope(
 	FindContactManifold(shape_a, a2w, shape_b, b2w, sat.axis, sat.depth, verts, out_contact);
 	return true;
 }
+
+// Distance between the nearest and farthest feature points along a unit axis.
+odr float FeatureSpread(in_(GpuFeature) feature, float4 axis)
+{
+	// Work relative to a corner so a large world offset does not dominate the projection.
+	float lo = 0, hi = 0;
+	for (int i = 1; i < feature.count; ++i)
+	{
+		// The reference corner itself contributes zero.
+		float distance = dot((feature.points[i] - feature.points[0]).xyz, axis.xyz);
+		lo = min(lo, distance);
+		hi = max(hi, distance);
+	}
+	return hi - lo;
+}
+
 odr bool PolytopeVsBox(
 	in_(GpuShape) poly, float4x4 poly2w_,
 	in_(GpuShape) box, float4x4 box2w_,
@@ -1386,7 +1402,59 @@ odr bool PolytopeVsBox(
 		}
 	}
 
-	FindContactManifold(poly, poly2w, box, box2w, best_axis, best_depth, verts, out_contact);
+	// Keep the exact SAT axis and depth. When both shapes present a face, use each face's own normal to collect its corners.
+	// Otherwise even a slight tilt can reduce a resting contact to a single point that alternates between opposite ends.
+	float4 poly_axis = float4(PolytopeTransposeRotate(poly2w, best_axis.xyz), 0);
+	float4 box_axis = float4(PolytopeTransposeRotate(box2w, -best_axis.xyz), 0);
+	if (BoxHasSupportFace((float3x3)box2w, best_axis.xyz))
+	{
+		// Include faces omitted from SAT as duplicate axes: only the outward face on the contacting side is relevant here.
+		float alignment = ContactParallelFaceTol;
+		float4 face_axis = poly_axis;
+		for (int i = 0; i != poly.face_count; ++i)
+		{
+			// Select the closest face without combining vertices from adjacent, nearly parallel planes.
+			float4 normal = faces[poly.face_offset + i].normal;
+			float facing = dot(normal.xyz, poly_axis.xyz);
+			if (facing > alignment)
+			{
+				// Keep the search relative to the original contact direction.
+				alignment = facing;
+				face_axis = normal;
+			}
+		}
+		if (alignment > ContactParallelFaceTol)
+		{
+			// Only the dominant local box component is normal to its supporting face.
+			poly_axis = face_axis;
+			for (int j = 0; j != 3; ++j)
+			{
+				// Discard only the tangential components allowed by the box face tolerance.
+				if (abs(box_axis[j]) <= ContactFaceFeatureTol)
+					box_axis[j] = 0;
+			}
+		}
+	}
+
+	// Clip in the original world frame, not the shifted SAT projection frame.
+	GpuFeature poly_feature, box_feature;
+	SupportFeature_Polytope(poly, poly_axis, verts, poly_feature);
+	SupportFeature_Box(box, box_axis, box_feature);
+	TransformFeature(poly_feature, poly2w);
+	TransformFeature(box_feature, box2w);
+	if (poly_feature.count >= 3 && box_feature.count >= 3)
+	{
+		// A small angle can still lift one end of a long face well clear of the other shape. Only share the impulse across
+		// the two faces if their combined variation along the contact normal fits inside the measured penetration.
+		float spread = FeatureSpread(poly_feature, best_axis) + FeatureSpread(box_feature, best_axis);
+		if (spread > best_depth)
+		{
+			// Use the actual supporting corner or edge until the other end lands.
+			FindContactManifold(poly, poly2w, box, box2w, best_axis, best_depth, verts, out_contact);
+			return true;
+		}
+	}
+	FindContactManifold(poly_feature, box_feature, best_axis, best_depth, out_contact);
 	return true;
 }
 odr bool PolytopeVsTriangle(
