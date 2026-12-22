@@ -7,13 +7,26 @@ or floating platform should not need an editor, game assets, a particular up axi
 
 ## Implemented geometry (stages 1–2)
 
-`pr/geometry/vessel.h` and `Rylogic.Physics.Vessel` compile an open symmetric punt, without an engine or graphics device.
-Ribs are **outer** Y positions and X half-widths in metres, in increasing Y order. The outer floor is Z=0. The inside floor is Z=thickness.
-Vertical side and end planes move inward by perpendicular thickness and meet at mitres. Collapsed spans, reversed inner ribs, nonpositive
-widths and geometry that loses wall or mask separation at exported float precision are invalid. There is no pointed end, flare or curved interpolation.
-`Walls` and `Masks` contain convex prisms (four bottom points counter-clockwise viewed from +Z, then matching top points).
-Floors cover the whole footprint up to thickness. Only side and end strips continue above it. `Faces` contains outward-wound exposed quads.
-Masks extend from halfway through the floor to the rim and halfway into each wall. They do not account for motion between simulation samples.
+Petri uses the same compiler for each displayed shape. The editor owns rib identities, grip motion, attachment checks and acceptance.
+
+**H2 geometry:** `pr/geometry/vessel_loft.h` takes matching right-half landmarks from keel to rim at increasing Y,
+with nondecreasing X and Z within each section. `VesselLoft` mirrors these sections, triangulates between them and offsets each
+station against the supporting planes of both neighbouring spans. A twisted strip can cost more timber than a planar one.
+At either end a taper can narrow continuously to a vertical stem at zero width. The solid tip meets the shell where the half-width reaches twice
+the stock thickness. The adjoining span must have room for this joint and its inboard end wall. The tip contributes collision
+and mass but no cavity or water mask. A non-square stem joint scales its inner section towards the mouth centre to avoid crossed
+offsets. The double-ended diamond proof checks signed skin volume, capacity and mask separation.
+The outputs are exposed triangles, convex collision point sets, a `Reservoir` and convex masks. The optional preview omits the last two.
+Each mask covers a cavity cell or the inner half of a material tetrahedron, including the cuts on diagonal edges of twisted strips.
+Merge panel cells only when their boundary supports the whole union in both double and exported float coordinates. Level vertical-sided
+stock is cut horizontally at the cargo floor to avoid twisted internal mitres. The engine rejects oversized compounds; do not simplify the skin.
+`VesselLoftTests` covers an analytic box and V, signed skin volume, preview parity, 11 contact regions on the starter punt, invalid sections
+and inner/outer triangle centres on a rising mixed-profile bow against float-rounded mask points. Petri's loose-cargo cases exercise
+the same loft through the managed API. Mixed-profile cargo and moving water are separate from those level-floor proofs.
+
+`Rylogic.Physics.Vessel` takes a flat array of `VesselPoint` coordinates in metres and the number of landmarks per section.
+The native export includes a vertex count per primitive. Neither a fixed wall stride nor a vertex ordering for convex hulls is assumed.
+Water masks do not account for motion between simulation samples.
 
 **Rigid contact proof.** Box versus convex prism contacts retain the exact separating axis and penetration. Nearly parallel faces can share
 support across their corners only when their combined height variation along the normal fits within the overlap. This prevents alternating
@@ -23,15 +36,14 @@ The same 1 × 2 × 0.5 m **interior** tank in both APIs, with a 0.1 m floor and 
 
 ```cpp
 using namespace pr::geometry;
-VesselRib ribs[] = {{-1.1,0.6},{1.1,0.6}};
-auto tank = Vessel(ribs,0.6,0.1);
+auto tank = VesselLoft({{{0,-1.1,0},{0.6,-1.1,0},{0.6,-1.1,0.6}},{{0,1.1,0},{0.6,1.1,0},{0.6,1.1,0.6}}},0.1);
 auto surface = std::vector<Reservoir::Triangle>{};
 auto fill = tank.Cavity().Solve({0,0,1},0.2,1e-12,1e-12,&surface);
 auto centre = fill.Centroid(); // optional local point (0,0,0.15), plane Z=0.20
 ```
 
 ```cs
-using var tank = new Vessel([new(-1.1, 0.6), new(1.1, 0.6)], 0.6, 0.1);
+using var tank = new Vessel([new(0,-1.1,0), new(0.6,-1.1,0), new(0.6,-1.1,0.6), new(0,1.1,0), new(0.6,1.1,0), new(0.6,1.1,0.6)], 3, 0.1);
 var up = new Vector3d(0, 0, 1);
 var fill = tank.Solve(up, 0.2, 1e-12, 1e-12);
 var centre = fill.Centroid; // nullable local point
@@ -44,8 +56,10 @@ m³ and m. Supply a unit double-precision normal. Inspect `Converged` and `Resid
 are the minimum/maximum projected cavity vertices; neither emits triangles. The virtual closure does not model spillage. `pr/geometry/reservoir.h`
 also accepts caller-partitioned tetrahedra via `Reservoir::Add`; the caller guarantees disjoint interiors and a communicating reservoir.
 Managed geometry arrays are copies. `Section` reports the required vertex count and never writes a short span. Dispose the native partition after use.
-The C ABI is `Physics_Vessel*` in `pr/physics/physics-dll.h`, version `0x000E0001`; refresh `Rylogic.Native` and `Rylogic.Physics` together.
-Focused examples and error cases: `VesselTests` in `pr/geometry/unit_tests.h` and `TestVessel` in `Rylogic.Physics/src/Tests.cs`.
+The C ABI is `Physics_Vessel*` in `pr/physics/physics-dll.h`, version `0x000E0003`; refresh `Rylogic.Native` and `Rylogic.Physics` together.
+`Vessel.Preview` requests `include_water = 0`: the same offset checks, contact regions and exposed faces, without mask cells or
+reservoir tetrahedra. Only the complete constructor exposes fill queries.
+Focused examples and error cases: `VesselLoftTests` in `pr/geometry/unit_tests.h` and `TestVessel` in `Rylogic.Physics/src/Tests.cs`.
 
 ## What already exists
 
@@ -87,7 +101,8 @@ queries rather than silently repairing input. Publish genuine backend limits sep
 1. Accept explicit ordered cross-section contours in parallel planes along a local length axis. A convenience profile can sample a half-width,
    bottom, rim, flare and bottom shape, then mirror it. Explicit profiles allow other applications to skip this convention. Match corresponding
    landmarks (keel, chines, rim) across sections. Keep sharp corners where requested. Use bounded interpolation; validate sampled spans, not just ribs.
-2. Form the inner surface by a thickness-aware offset, including the floor and end walls. Reject a collapsed offset, crossing spans, or a wall
+2. Treat thickness as the minimum perpendicular separation, including the floor and end walls. Permit extra material at twisting joins
+   where adjacent faces cannot share an exact mitre. Reject a collapsed offset, crossing spans, or a wall
    too thin for the selected collision approximation. Handle a pointed end with a dedicated terminal fan or use a finite end section; never emit
    coincident rings of zero-area faces. A closed pontoon has a real top; an open bowl has just a connecting rim, not a collision lid.
 3. Split strips into consistent triangular faces. Build non-overlapping volumetric wedges/tetrahedra for the shell and merge to convex pieces only

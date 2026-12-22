@@ -22,7 +22,7 @@ namespace pr::geometry
 		using Prism = std::array<Point, 8>;
 
 		// Compile increasing ribs with perpendicular wall and floor thickness. Reject offsets that lose a span.
-		Vessel(std::span<VesselRib const> ribs, double height, double thickness)
+		Vessel(std::span<VesselRib const> ribs, double height, double thickness, bool include_water = true)
 		{
 			// The exported collision vertices must still distinguish the floor, cavity and rim in single precision.
 			if (ribs.size() < 2 || !std::isfinite(float(height)) || !(float(height) > float(thickness) && float(thickness/2) > 0 && float(thickness/2) < float(thickness)))
@@ -69,17 +69,26 @@ namespace pr::geometry
 			{
 				// Keep the transverse edges identical on both sides of every join.
 				auto floor = Extrude(Span(outer[i-1],outer[i]), 0, thickness);
-				auto cavity = Extrude(Span(inner[i-1],inner[i]), thickness, height);
-				AddWall(floor);
-				m_masks.push_back(Extrude(Span(mask[i-1],mask[i]), thickness/2, height));
-				m_faces.push_back({floor[3],floor[2],floor[1],floor[0]});
-				m_faces.push_back({cavity[0],cavity[1],cavity[2],cavity[3]});
+				auto base = Span(inner[i-1],inner[i]);
+				for (auto& p : base)
+					p.z = thickness;
 
-				// Use the same left-bottom to right-top diagonal on every transverse face.
-				AddTriangle(cavity, 0,1,2);
-				AddTriangle(cavity, 0,3,2);
-				AddStrip(floor[1],floor[2],cavity[1],cavity[2],height);
-				AddStrip(floor[3],floor[0],cavity[3],cavity[0],height);
+				// The exposed floor and the joinable strips need only the bottom of the cavity.
+				AddWall(floor);
+				m_faces.push_back({floor[3],floor[2],floor[1],floor[0]});
+				m_faces.push_back(base);
+				AddStrip(floor[1],floor[2],base[1],base[2],height);
+				AddStrip(floor[3],floor[0],base[3],base[0],height);
+
+				// Validate the same offsets in previews, but partition only the finished shape.
+				if (include_water)
+				{
+					// Use the same left-bottom to right-top diagonal on every transverse face.
+					m_masks.push_back(Extrude(Span(mask[i-1],mask[i]), thickness/2, height));
+					auto cavity = Extrude(base, thickness, height);
+					AddTriangle(cavity, 0,1,2);
+					AddTriangle(cavity, 0,3,2);
+				}
 			}
 
 			// End strips share their sloping mitres with the first and last side strips. No physical lid closes the mouth.
@@ -98,7 +107,10 @@ namespace pr::geometry
 		// Interior including its virtual closure at the rim.
 		Reservoir const& Cavity() const
 		{
-			// No liquid state belongs to this shape.
+			// A wall-only preview has no partition to query.
+			if (m_masks.empty())
+				throw std::logic_error("Vessel compiled without water geometry");
+
 			return m_cavity;
 		}
 

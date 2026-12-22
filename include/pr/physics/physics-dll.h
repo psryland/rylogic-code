@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0001U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0003U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 
@@ -72,17 +72,17 @@ namespace pr::physics
 	struct VesselGeometry;
 	using VesselHandle = VesselGeometry const*;
 
-	// Outside station in metres along Y, with half-width along X.
-	struct VesselRib
+	// Outer landmark in local metres, ordered from keel to rim within each station.
+	struct VesselPoint
 	{
-		double position, half_width;
+		double x, y, z;
 	};
 
-	// Counts are numbers of prisms, quads and prisms respectively.
+	// Primitive counts, total vertex count and the engine's per-compound leaf limit.
 	struct VesselInfo
 	{
 		double material_volume, capacity;
-		std::int32_t walls, faces, masks;
+		std::int32_t walls, faces, masks, vertices, max_children;
 	};
 
 	// Local plane and integrals. Divide first moment by positive volume to obtain the centroid.
@@ -1126,11 +1126,12 @@ extern "C"
 	PHYSICS_API std::uint32_t __stdcall Physics_ApiVersion();
 
 	// Compile an open symmetric vessel. No engine, context or retained caller buffers.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_VesselCreate(pr::physics::VesselRib const* ribs, int count, double height, double thickness, pr::physics::VesselHandle* vessel, pr::physics::VesselInfo* info);
+	// Set include_water to zero for walls and faces only; fill and section queries require water geometry.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_VesselCreate(pr::physics::VesselPoint const* points, int count, int stride, double thickness, int include_water, pr::physics::VesselHandle* vessel, pr::physics::VesselInfo* info);
 	PHYSICS_API void __stdcall Physics_VesselDestroy(pr::physics::VesselHandle vessel);
 
-	// Copy wall prisms, exposed quads and mask prisms in that order. Capacity and required count are in vertices; short buffers are untouched.
-	PHYSICS_API pr::physics::EStatus __stdcall Physics_VesselCopy(pr::physics::VesselHandle vessel, pr::physics::Vector4* points, int capacity, int* required);
+	// Copy convex walls, exposed triangles and convex masks. Supply one size per primitive. Short buffers are untouched.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_VesselCopy(pr::physics::VesselHandle vessel, pr::physics::Vector4* points, int capacity, int* sizes, int size_count, int* required);
 
 	// Unit local normal. Measure below height or solve for volume with absolute volume and height tolerances.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_VesselBelow(pr::physics::VesselHandle vessel, double nx, double ny, double nz, double height, pr::physics::VesselFill* result);

@@ -2436,7 +2436,7 @@ namespace pr::physics
 	// Caller-owned vessel geometry with no dependency on the engine registry.
 	struct VesselGeometry
 	{
-		geometry::Vessel m_shape;
+		geometry::VesselLoft m_shape;
 	};
 
 	// Map geometry diagnostics to the ABI without changing exception handling for the solver.
@@ -2460,16 +2460,35 @@ namespace pr::physics
 		});
 	}
 
+	// Count variable-sized convex regions and triangles before narrowing to the ABI count.
+	template <typename... Groups>
+	int VesselPointCount(Groups const&... groups)
+	{
+		// Every output point belongs to exactly one exported primitive.
+		auto total = size_t{};
+		auto count = [&](auto const& group)
+		{
+			// Include each primitive's actual number of vertices.
+			for (auto const& primitive : group)
+				total += primitive.size();
+		};
+		(count(groups), ...);
+		if (total > INT_MAX)
+			throw std::invalid_argument("Vessel exceeds the output vertex limit");
+
+		return int(total);
+	}
+
 	// Copy complete primitives only after checking the total vertex count.
 	template <typename... Groups>
-	void CopyVesselPoints(Vector4* points, int capacity, int* required, Groups const&... groups)
+	void CopyVesselPoints(Vector4* points, int capacity, int* required, int* sizes, Groups const&... groups)
 	{
 		// Allow a null buffer with zero capacity for sizing.
 		if (!required || capacity < 0 || (!points && capacity))
 			throw std::invalid_argument("Invalid vessel output buffer or count");
 
-		// The creation limit ensures the combined vertex count fits the ABI.
-		*required = static_cast<int>(((groups.size() * std::tuple_size_v<std::remove_cvref_t<decltype(groups[0])>>) + ...));
+		// Do not partially fill either output.
+		*required = VesselPointCount(groups...);
 		if (capacity < *required)
 			throw ApiException(EStatus::BufferTooSmall, "Vessel vertex buffer too small");
 
@@ -2478,8 +2497,14 @@ namespace pr::physics
 		{
 			// Retain the native primitive and vertex ordering.
 			for (auto const& primitive : group)
+			{
+				// Plane sections always contain triangles and need no size table.
+				if (sizes)
+					*sizes++ = int(primitive.size());
+
 				for (auto p : primitive)
 					*points++ = Vector4{float(p.x),float(p.y),float(p.z),1};
+			}
 		};
 		(copy(groups), ...);
 	}
@@ -2510,25 +2535,25 @@ using namespace pr::physics;
 extern "C"
 {
 	// Compile independent geometry and publish ownership only on success.
-	PhysicsStatus __stdcall Physics_VesselCreate(VesselRib const* ribs, int count, double height, double thickness, VesselHandle* vessel, VesselInfo* info)
+	PhysicsStatus __stdcall Physics_VesselCreate(VesselPoint const* points, int count, int stride, double thickness, int include_water, VesselHandle* vessel, VesselInfo* info)
 	{
 		// No input storage survives this call.
 		return VesselCall([&]
 		{
-			// Each span adds 64 exported points, plus 40 points for both end walls.
-			if (!ribs || !vessel || !info || count < 2 || count-1 > (INT_MAX-40)/64)
-				throw std::invalid_argument("Expected at least two vessel ribs, representable vertex counts and output pointers");
+			// Count is the total number of landmarks, not the number of sections.
+			if (!points || !vessel || !info || stride < 2 || count / stride < 2 || count % stride != 0)
+				throw std::invalid_argument("Expected at least two complete vessel sections and output pointers");
 
 			// Keep the ABI independent of native member layout.
-			auto stations = std::vector<pr::geometry::VesselRib>{};
-			stations.reserve(count);
+			auto stations = std::vector<pr::geometry::VesselLoft::Section>(count / stride);
 			for (int i = 0; i != count; ++i)
-				stations.push_back({ribs[i].position,ribs[i].half_width});
+				stations[i / stride].push_back({points[i].x,points[i].y,points[i].z});
 
 			// Publish exact integrals before any single-precision conversion.
-			auto owner = std::make_unique<VesselGeometry>(VesselGeometry{pr::geometry::Vessel(stations,height,thickness)});
+			auto owner = std::make_unique<VesselGeometry>(VesselGeometry{pr::geometry::VesselLoft(stations,thickness,include_water != 0)});
 			auto const& shape = owner->m_shape;
-			*info = {shape.MaterialVolume(),shape.Cavity().Full().m_volume,int(shape.Walls().size()),int(shape.Faces().size()),int(shape.Masks().size())};
+			auto vertices = VesselPointCount(shape.Walls(),shape.Faces(),shape.Masks());
+			*info = {shape.MaterialVolume(),include_water ? shape.Cavity().Full().m_volume : 0.0,int(shape.Walls().size()),int(shape.Faces().size()),int(shape.Masks().size()),vertices,MaxCompoundChildren};
 			*vessel = owner.release();
 		});
 	}
@@ -2541,7 +2566,7 @@ extern "C"
 	}
 
 	// Copy the immutable geometry in the order specified by VesselInfo.
-	PhysicsStatus __stdcall Physics_VesselCopy(VesselHandle vessel, Vector4* points, int capacity, int* required)
+	PhysicsStatus __stdcall Physics_VesselCopy(VesselHandle vessel, Vector4* points, int capacity, int* sizes, int size_count, int* required)
 	{
 		// The three groups share one size check.
 		return VesselCall([&]
@@ -2552,7 +2577,16 @@ extern "C"
 
 			// Never export pointers into the owner.
 			auto const& shape = vessel->m_shape;
-			CopyVesselPoints(points,capacity,required,shape.Walls(),shape.Faces(),shape.Masks());
+			if (!required || size_count < 0 || (!sizes && size_count))
+				throw std::invalid_argument("Invalid vessel primitive buffer");
+
+			if (size_t(size_count) < shape.Walls().size()+shape.Faces().size()+shape.Masks().size())
+			{
+				// A sizing call can omit both buffers.
+				*required = VesselPointCount(shape.Walls(),shape.Faces(),shape.Masks());
+				throw ApiException(EStatus::BufferTooSmall, "Vessel primitive buffer too small");
+			}
+			CopyVesselPoints(points,capacity,required,sizes,shape.Walls(),shape.Faces(),shape.Masks());
 		});
 	}
 
@@ -2599,7 +2633,7 @@ extern "C"
 			// The partition clips each patch separately.
 			auto triangles = std::vector<pr::geometry::Reservoir::Triangle>{};
 			vessel->m_shape.Cavity().Below({nx,ny,nz},height,&triangles);
-			CopyVesselPoints(points,capacity,required,triangles);
+			CopyVesselPoints(points,capacity,required,nullptr,triangles);
 		});
 	}
 

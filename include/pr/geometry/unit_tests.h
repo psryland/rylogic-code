@@ -11,9 +11,203 @@
 #include "pr/geometry/distance.h"
 #include "pr/geometry/closest_point.h"
 #include "pr/geometry/vessel.h"
+#include "pr/geometry/vessel_loft.h"
 #include "pr/geometry/exclusion_volumes.h"
 namespace pr::geometry
 {
+	// Independent measurements of the lofted shell, virtual closure and water partition.
+	PRUnitTestClass(VesselLoftTests)
+	{
+		// Compare against a reference box with a one cubic metre interior.
+		PRUnitTestMethod(Box, Quick)
+		{
+			// Include the transom thickness at both ends.
+			auto sections = std::vector<VesselLoft::Section>{
+				{{0,-1.1,0},{0.6,-1.1,0},{0.6,-1.1,0.6}},
+				{{0,+1.1,0},{0.6,+1.1,0},{0.6,+1.1,0.6}},
+			};
+			auto box = VesselLoft(sections,0.1);
+			PR_EXPECT(box.Walls().size() == 5);
+			PR_EXPECT(std::abs(box.Cavity().Full().m_volume-1) < 1e-12);
+			PR_EXPECT(std::abs(box.MaterialVolume()-0.584) < 1e-12);
+			PR_EXPECT(std::abs(box.Cavity().Below({0,0,1},0.35).m_volume-0.5) < 1e-12);
+			auto volumes = std::vector<ExclusionVolume>{};
+			for (auto const& mask : box.Masks())
+				volumes.push_back({.m_shape = EExclusionShape::ConvexHull, .m_mask = 1, .m_hull_points = mask});
+
+			// Exercise the consumer's actual convex mask queries at the floor, end and side.
+			auto set = ExclusionSet(volumes);
+			PR_EXPECT(set.Contains({0,0,0.1},1) && !set.Contains({0,0,0},1));
+			PR_EXPECT(set.Contains({0,1,0.3},1) && !set.Contains({0,1.1,0.3},1));
+			PR_EXPECT(set.Contains({0.5,0,0.3},1) && !set.Contains({0.6,0,0.3},1));
+			PR_THROWS(VesselLoft(sections,0.6),std::invalid_argument);
+			PR_THROWS(VesselLoft(sections,0.1,false).Cavity(),std::logic_error);
+		}
+
+		// The centre of the cargo bay must not have a longitudinal contact seam.
+		PRUnitTestMethod(PuntContacts, Quick)
+		{
+			// Two tapered ends and a level middle span with a flat floor.
+			auto sections = std::vector<VesselLoft::Section>{};
+			for (auto [y,w] : {std::pair{-1.2,0.33},std::pair{-0.6,0.55},std::pair{0.6,0.55},std::pair{1.2,0.33}})
+				sections.push_back({{0,y,0},{w,y,0},{w,y,0.36}});
+
+			auto boat = VesselLoft(sections,0.04);
+			auto floors = 0;
+			for (auto const& wall : boat.Walls())
+			{
+				// A full-width floor has vertices on both sides of X=0 and none above the inside floor.
+				auto left = std::ranges::min(wall,{},&VesselLoft::Point::x).x;
+				auto right = std::ranges::max(wall,{},&VesselLoft::Point::x).x;
+				auto top = std::ranges::max(wall,{},&VesselLoft::Point::z).z;
+				if (left < 0 && right > 0 && top <= 0.04)
+					++floors;
+			}
+			PR_EXPECT(floors == 3);
+			PR_EXPECT(boat.Walls().size() == 11);
+		}
+
+		// Two vertical stems form a diamond in plan without closing the opening between them.
+		PRUnitTestMethod(SharpEnds, Quick)
+		{
+			// The two triangular footprints together cover one square metre.
+			auto sections = std::vector<VesselLoft::Section>{
+				{{0,-1,0},{0,-1,0},{0,-1,0.4}},
+				{{0,0,0},{0.5,0,0},{0.5,0,0.4}},
+				{{0,1,0},{0,1,0},{0,1,0.4}},
+			};
+			auto boat = VesselLoft(sections,0.04);
+			auto volume = 0.0;
+			for (auto const& tri : boat.Faces())
+			{
+				// Reject degenerate skin and a doubled internal end face.
+				auto normal = Cross(tri[1]-tri[0],tri[2]-tri[0]);
+				PR_EXPECT(Dot(normal,normal) > 0);
+				volume += Dot(tri[0],normal) / 6;
+			}
+			PR_EXPECT(std::abs(volume-boat.MaterialVolume()) < 1e-12);
+			PR_EXPECT(std::abs(volume+boat.Cavity().Full().m_volume-0.4) < 1e-12);
+			auto volumes = std::vector<ExclusionVolume>{};
+			for (auto const& mask : boat.Masks())
+				volumes.push_back({.m_shape = EExclusionShape::ConvexHull, .m_mask = 1, .m_hull_points = mask});
+
+			// The interior stays wettable but the solid ends contain no water cells.
+			auto set = ExclusionSet(volumes);
+			PR_EXPECT(set.Contains({0,0,0.2},1));
+			for (auto sign : {-1,+1})
+				PR_EXPECT(!set.Contains({0,sign*0.99,0.2},1));
+
+			// Sweep both ends through the solid-to-hollow transition. The outer volume is the area of two trapezoids times height.
+			for (int mm = 1; mm != 101; ++mm)
+			{
+				// No intermediate width may lose material or count a hidden transverse face.
+				auto width = mm / 1000.0;
+				auto blunt = sections;
+				for (auto i : {0,2})
+					blunt[i][1].x = blunt[i][2].x = width;
+
+				auto loft = VesselLoft(blunt,0.04);
+				auto skin = 0.0;
+				for (auto const& face : loft.Faces())
+					skin += Dot(face[0],Cross(face[1],face[2])) / 6;
+
+				PR_EXPECT(std::abs(skin-loft.MaterialVolume()) < 1e-12);
+				PR_EXPECT(std::abs(skin+loft.Cavity().Full().m_volume-(1+2*width)*0.4) < 1e-12);
+			}
+
+			// A rising stem still reaches the authored height, even next to a curved rib.
+			sections[2][0].z = sections[2][1].z = 0.08;
+			sections[2][2].z = 0.5;
+			sections[1][1] = {0.4,0,0.14};
+			PR_EXPECT(VesselLoft(sections,0.04).Cavity().Full().m_volume > 0);
+			sections[1][1].x = sections[1][2].x = 0;
+			PR_THROWS(VesselLoft(sections,0.04),std::invalid_argument);
+		}
+
+		// Cross-section landmarks can move from flat stock to a V and a faceted curve.
+		PRUnitTestMethod(RisingBow, Quick)
+		{
+			// The keel, chine and rim move independently. Each half retains the same number of landmarks.
+			auto sections = std::vector<VesselLoft::Section>{
+				{{0,-1,0},{0.3,-1,0},{0.6,-1,0},{0.6,-1,0.6}},
+				{{0,0,0},{0.3,0,0.05},{0.55,0,0.2},{0.6,0,0.65}},
+				{{0,1,0.1},{0.25,1,0.225},{0.5,1,0.35},{0.5,1,0.8}},
+			};
+			auto boat = VesselLoft(sections,0.04);
+			auto preview = VesselLoft(sections,0.04,false);
+			// Compare all components exactly; the vector equality operator returns a per-axis mask.
+			auto same = [](auto const& lhs, auto const& rhs)
+			{
+				// The order also determines the triangulation used by the renderer.
+				for (size_t i = 0; i != lhs.size(); ++i)
+				{
+					// Geometry must not move on release.
+					if (lhs[i].x != rhs[i].x || lhs[i].y != rhs[i].y || lhs[i].z != rhs[i].z)
+						return false;
+				}
+				return true;
+			};
+			PR_EXPECT(std::ranges::equal(boat.Faces(),preview.Faces(),same));
+			PR_EXPECT(std::ranges::equal(boat.Walls(),preview.Walls(),same));
+			PR_EXPECT(preview.Masks().empty());
+			PR_EXPECT(std::abs(boat.Cavity().Full().m_moment.x) < 1e-13);
+
+			// The signed skin integral must match the sum of all positive stock tetrahedra.
+			auto volume = 0.0;
+			for (auto const& tri : boat.Faces())
+				volume += Dot(tri[0], Cross(tri[1],tri[2])) / 6;
+
+			PR_EXPECT(std::abs(volume-boat.MaterialVolume()) < 1e-12);
+
+			// Probe both skins after rounding mask points for the single-precision consumer. Each wall emits
+			// an outer pair followed by an inner pair; the final two pairs per span or end are exposed rim stock.
+			auto masks = boat.Masks();
+			auto volumes = std::vector<ExclusionVolume>{};
+			for (auto& mask : masks)
+			{
+				// Round shared points identically across all cells.
+				for (auto& p : mask)
+					p = VesselLoft::Point{math::Vec3<float>(p)};
+
+				volumes.push_back({.m_shape = EExclusionShape::ConvexHull, .m_mask = 1, .m_hull_points = mask});
+			}
+			auto set = ExclusionSet(volumes);
+			auto index = size_t{};
+			for (auto strips : {6,6,3,3})
+			{
+				// Sample away from the edges of the virtual mouth.
+				for (int i = 0; i != strips; ++i, index += 4)
+				{
+					// Both sides must retain the same exclusion even across the rising bow.
+					for (size_t side = 0; side != 2; ++side)
+					{
+						// Use the signed skin itself rather than deriving expected points from the mask.
+						auto const& outer = boat.Faces()[index+side];
+						auto const& inner = boat.Faces()[index+side+2];
+						PR_EXPECT(!set.Contains((outer[0]+outer[1]+outer[2])/3.0,1));
+						PR_EXPECT(set.Contains((inner[0]+inner[1]+inner[2])/3.0,1));
+					}
+				}
+				index += 4;
+			}
+			PR_EXPECT(index == boat.Faces().size());
+			sections[1][1].x = 0.7;
+			PR_THROWS(VesselLoft(sections,0.04),std::invalid_argument);
+		}
+
+		// On a uniform V the perpendicular setback determines the height of the inside keel.
+		PRUnitTestMethod(VBottom, Quick)
+		{
+			// A 45-degree slope raises the keel by sqrt(2) times the stock thickness.
+			auto sections = std::vector<VesselLoft::Section>{{{0,0,0},{1,0,1}},{{0,2,0},{1,2,1}}};
+			auto boat = VesselLoft(sections,0.1);
+			auto depth = 1 - 0.1 * std::sqrt(2.0);
+			PR_EXPECT(std::abs(boat.Cavity().Full().m_volume - 1.8*depth*depth) < 1e-12);
+			PR_EXPECT(std::abs(boat.MaterialVolume()+boat.Cavity().Full().m_volume-2) < 1e-12);
+			PR_EXPECT(boat.Cavity().Below({0,0,1},0.14).m_volume == 0);
+		}
+	};
+
 	// Independent clipping, geometric partition and material boundary checks.
 	PRUnitTestClass(VesselTests)
 	{

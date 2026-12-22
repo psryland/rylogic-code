@@ -5,9 +5,9 @@ using Rylogic.Maths;
 
 namespace Rylogic.Physics;
 
-/// <summary>Outside half-width along X at a Y station, both in metres.</summary>
+/// <summary>One outer landmark in local metres, with X measured from the centre plane and Z upwards.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public readonly record struct VesselRib(double Position, double HalfWidth);
+public readonly record struct VesselPoint(double X, double Y, double Z);
 
 /// <summary>Local plane height, cubic metres below it and first moment in metres to the fourth power.</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -31,12 +31,26 @@ public sealed unsafe class Vessel : IDisposable
 {
 	private readonly VesselHandle m_handle;
 
-	/// <summary>Compile increasing stations with vertical sides, a floor at Z=0 and a rim at height. All dimensions are metres.</summary>
-	public Vessel(VesselRib[] ribs, double height, double thickness)
+	/// <summary>Supply stride landmarks per increasing Y station, from keel to rim with nondecreasing X and Z, in metres.
+	/// Tapered ends fill with solid stock below two thicknesses of half-width, down to a vertical edge at zero.
+	/// Leave room in the adjoining span for the joint and end wall.</summary>
+	public Vessel(VesselPoint[] landmarks, int stride, double thickness) : this(landmarks, stride, thickness, true)
+	{}
+
+	/// <summary>Validate the same shape and return its material geometry without building water exclusions or a reservoir.</summary>
+	public static (v4[][] Walls, v4[][] Faces, int MaxChildren) Preview(VesselPoint[] landmarks, int stride, double thickness)
+	{
+		// Only complete vessels can escape as queryable objects.
+		using var shape = new Vessel(landmarks, stride, thickness, false);
+		return (shape.Walls, shape.Faces, shape.MaxChildren);
+	}
+
+	/// <summary>Compile the requested geometry groups into independent snapshots.</summary>
+	private Vessel(VesselPoint[] landmarks, int stride, double thickness, bool include_water)
 	{
 		// Check the ABI before acquiring an owner whose release requires the matching DLL.
-		if (ribs == null)
-			throw new ArgumentNullException(nameof(ribs));
+		if (landmarks == null)
+			throw new ArgumentNullException(nameof(landmarks));
 
 		// No context token or graphics device is required.
 		Native.EnsureLoaded();
@@ -45,8 +59,8 @@ public sealed unsafe class Vessel : IDisposable
 
 		// Station data is borrowed only during compilation.
 		Native.VesselInfo info;
-		fixed (VesselRib* ptr = ribs)
-			Check(Native.Physics_VesselCreate(ptr, ribs.Length, height, thickness, out m_handle, out info));
+		fixed (VesselPoint* ptr = landmarks)
+			Check(Native.Physics_VesselCreate(ptr, landmarks.Length, stride, thickness, include_water ? 1 : 0, out m_handle, out info));
 
 		// Copy static geometry once. Dispose the native owner if managed allocation or export fails.
 		try
@@ -54,26 +68,31 @@ public sealed unsafe class Vessel : IDisposable
 			// Keep integrated quantities at double precision.
 			MaterialVolume = info.m_material_volume;
 			Capacity = info.m_capacity;
-			var points = new v4[checked(8 * info.m_walls + 4 * info.m_faces + 8 * info.m_masks)];
+			MaxChildren = info.m_max_children;
+			var points = new v4[info.m_vertices];
+			var sizes = new int[checked(info.m_walls + info.m_faces + info.m_masks)];
 			fixed (v4* ptr = points)
-				Check(Native.Physics_VesselCopy(m_handle, ptr, points.Length, out _));
+			fixed (int* lengths = sizes)
+				Check(Native.Physics_VesselCopy(m_handle, ptr, points.Length, lengths, sizes.Length, out _));
 
 			// The ABI groups complete primitives, not individual face indices.
 			var offset = 0;
-			Walls = Take(info.m_walls, 8);
-			Faces = Take(info.m_faces, 4);
-			Masks = Take(info.m_masks, 8);
+			var primitive = 0;
+			Walls = Take(info.m_walls);
+			Faces = Take(info.m_faces);
+			Masks = Take(info.m_masks);
 
 			// Unpack one primitive group in native vertex order.
-			v4[][] Take(int count, int stride)
+			v4[][] Take(int count)
 			{
 				// Each snapshot is independent of the native storage.
 				var group = new v4[count][];
 				for (int i = 0; i != count; ++i)
 				{
 					// Advance only by complete primitives.
-					group[i] = points.AsSpan(offset, stride).ToArray();
-					offset += stride;
+					var length = sizes[primitive++];
+					group[i] = points.AsSpan(offset, length).ToArray();
+					offset += length;
 				}
 				return group;
 			}
@@ -92,13 +111,16 @@ public sealed unsafe class Vessel : IDisposable
 	/// <summary>Cubic metres up to the virtual closure across the rim.</summary>
 	public double Capacity { get; }
 
-	/// <summary>Disjoint convex prisms: CCW bottom viewed from above, then matching top.</summary>
+	/// <summary>Maximum convex leaves per assembled compound, including any attached stock.</summary>
+	public int MaxChildren { get; }
+
+	/// <summary>Disjoint convex material regions as unordered point clouds.</summary>
 	public v4[][] Walls { get; }
 
-	/// <summary>Only exposed quads, wound out of the material.</summary>
+	/// <summary>Only exposed triangles, wound out of the material.</summary>
 	public v4[][] Faces { get; }
 
-	/// <summary>Water exclusion prisms ending halfway into the walls and floor.</summary>
+	/// <summary>Convex water exclusions covering the cavity and the inner half of the material.</summary>
 	public v4[][] Masks { get; }
 
 	/// <summary>Measure the cavity where dot(unit normal, local point) is at most height.</summary>
@@ -181,12 +203,12 @@ internal static unsafe partial class Native
 	internal struct VesselInfo
 	{
 		internal double m_material_volume, m_capacity;
-		internal int m_walls, m_faces, m_masks;
+		internal int m_walls, m_faces, m_masks, m_vertices, m_max_children;
 	}
 
-	[DllImport(Dll)] internal static extern EStatus Physics_VesselCreate(VesselRib* ribs, int count, double height, double thickness, out VesselHandle vessel, out VesselInfo info);
+	[DllImport(Dll)] internal static extern EStatus Physics_VesselCreate(VesselPoint* points, int count, int stride, double thickness, int include_water, out VesselHandle vessel, out VesselInfo info);
 	[DllImport(Dll)] internal static extern void Physics_VesselDestroy(IntPtr vessel);
-	[DllImport(Dll)] internal static extern EStatus Physics_VesselCopy(VesselHandle vessel, v4* points, int capacity, out int required);
+	[DllImport(Dll)] internal static extern EStatus Physics_VesselCopy(VesselHandle vessel, v4* points, int capacity, int* sizes, int size_count, out int required);
 	[DllImport(Dll)] internal static extern EStatus Physics_VesselBelow(VesselHandle vessel, double nx, double ny, double nz, double height, out VesselFill result);
 	[DllImport(Dll)] internal static extern EStatus Physics_VesselSolve(VesselHandle vessel, double nx, double ny, double nz, double volume, double volume_tol, double height_tol, out VesselFill result);
 	[DllImport(Dll)] internal static extern EStatus Physics_VesselSection(VesselHandle vessel, double nx, double ny, double nz, double height, v4* points, int capacity, out int required);
