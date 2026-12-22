@@ -131,6 +131,9 @@ namespace pr::rdr12
 		// Create an LdrObject from the p3d model
 		ldraw::LdrObject* ObjectCreateP3D(char const* name, Colour32 colour, std::filesystem::path const& p3d_filepath, view3d::ResolveTextureCB tex_resolver, Guid const* context_id);
 		ldraw::LdrObject* ObjectCreateP3D(char const* name, Colour32 colour, std::span<std::byte const> p3d_data, view3d::ResolveTextureCB tex_resolver, Guid const* context_id);
+		// Prepare one slot without creating scene or GPU resources, then consume it on the render owner.
+		void PrepareP3D(PreparedP3D& set, int index, std::span<std::byte const> data, view3d::ResolveTextureCB resolver);
+		ldraw::LdrObject* ObjectCreatePreparedP3D(PreparedP3D& set, int index, char const* name, Colour32 colour, Guid const& context_id);
 
 		// Create a camera-centred background that shows a cube map at the far plane, using the cube map's own orientation.
 		ldraw::LdrObject* ObjectCreateSkybox(char const* name, TextureCubePtr cube_map, Guid const* context_id);

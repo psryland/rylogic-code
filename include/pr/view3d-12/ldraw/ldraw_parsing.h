@@ -411,6 +411,9 @@ namespace pr::rdr12::ldraw
 		ModelGenerator::CreateOptions const* opts = nullptr, // Import options
 		Guid const& context_id = GuidZero);  // The context id to assign to the object
 
+	// Consume a prepared scene on the render owner, with the same hierarchy and pose as a stream import.
+	LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, geometry::p3d::Scene& scene, ModelGenerator::CreateOptions const* opts, Guid const& context_id);
+
 	// Create an instance of an existing ldr object.
 	LdrObjectPtr CreateInstance(
 		LdrObject const* existing);         // The existing object whose model the instance will use.

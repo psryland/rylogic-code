@@ -9,9 +9,24 @@
 #include "pr/view3d-12/model/model_tree.h"
 #include "pr/view3d-12/model/model_desc.h"
 #include "pr/view3d-12/main/renderer.h"
+#include "pr/view3d-12/texture/texture_loader.h"
 
 namespace pr::rdr12
 {
+	// Staging data for a group of P3D models with content-addressed textures. Finish all preparation before creating any objects.
+	struct PreparedP3D
+	{
+		// Each worker owns one scene. Only the first use of an image and colour space needs to decode it.
+		std::vector<geometry::p3d::Scene> m_scenes;
+		std::unordered_map<RdrId, LoadedImageResult> m_images;
+		// Keep cache hits alive until the owner has created the new texture views.
+		std::vector<D3DPtr<ID3D12Resource>> m_resident;
+		std::mutex m_mutex;
+
+		// Parse one distinct slot and decode the textures it introduces. The resolver supplies immutable bytes for this call.
+		void Prepare(size_t index, std::span<std::byte const> data, Renderer& rdr, std::function<std::span<uint8_t const>(std::string_view)> const& resolve);
+	};
+
 	// Parameters structure for creating mesh models
 	struct MeshCreationData
 	{
@@ -109,6 +124,9 @@ namespace pr::rdr12
 			// calling the resolver. Returning an empty span means the texture is unavailable, and the importer
 			// then falls back to treating the id as a file path. The returned bytes must stay valid until model creation completes.
 			std::function<std::span<uint8_t const>(std::string_view)> m_texture_resolver = {};
+
+			// Prepared imports use decoded images instead of asking for encoded bytes during upload.
+			PreparedP3D const* m_prepared = nullptr;
 
 			// Algorithmically generate surface normals. Value is the smoothing angle.
 			float m_gen_normals = {};
@@ -297,6 +315,12 @@ namespace pr::rdr12
 			}
 		};
 		static void LoadP3DModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts = nullptr);
+		// Consume a parsed scene using the same mesh, animation and material conversion as stream imports.
+		static void LoadP3DModel(ResourceFactory& factory, geometry::p3d::Scene& src, IModelOut& out, CreateOptions const* opts);
+	private:
+		// Both input forms feed the same output callbacks.
+		template <typename Source> static void ImportP3D(ResourceFactory& factory, Source& src, IModelOut& out, CreateOptions const* opts);
+	public:
 		static void Load3DSModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts = nullptr);
 		static void LoadSTLModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts = nullptr);
 		static void LoadFBXModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts = nullptr);

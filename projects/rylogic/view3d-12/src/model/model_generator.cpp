@@ -266,12 +266,12 @@ namespace pr::rdr12
 			return factory.CreateTexture2D(TextureDesc(AutoId, ResDesc()).uri(uri).has_alpha(has_alpha).components(components).name(name));
 		}
 
-		// Decode 'data' and create the GPU resource 'uri' with a texture that views it.
-		static Texture2DPtr DecodeImageTexture(ResourceFactory& factory, RdrId uri, std::span<uint8_t const> data, bool has_alpha, std::string_view name, EColourSpace colour_space, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+		// Upload the authored levels with the component mapping of this material's view.
+		static Texture2DPtr UploadImageTexture(ResourceFactory& factory, RdrId uri, LoadedImageResult const& image, bool has_alpha, std::string_view name, UINT components)
 		{
-			// Decode outside the store lock. If another thread creates the resource first, CreateTexture2D finds it and ignores the decoded data.
-			auto [images, rdesc] = LoadImageData(data, AuthoredMipLevels, false, 0, &factory.rdr().Features(), colour_space);
-			rdesc.Data = images;
+			// The descriptor borrows its pixels only while the factory records the copy.
+			auto rdesc = image.desc;
+			rdesc.Data = image.images;
 			rdesc.def_state(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
 			auto desc = TextureDesc(AutoId, rdesc)
@@ -281,6 +281,14 @@ namespace pr::rdr12
 				.name(name);
 
 			return factory.CreateTexture2D(desc);
+		}
+
+		// Decode 'data' and create the GPU resource 'uri' with a texture that views it.
+		static Texture2DPtr DecodeImageTexture(ResourceFactory& factory, RdrId uri, std::span<uint8_t const> data, bool has_alpha, std::string_view name, EColourSpace colour_space, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+		{
+			// Decode outside the store lock. If another thread creates the resource first, CreateTexture2D finds it and ignores the decoded data.
+			auto image = LoadImageData(data, AuthoredMipLevels, false, 0, &factory.rdr().Features(), colour_space);
+			return UploadImageTexture(factory, uri, image, has_alpha, name, components);
 		}
 
 		// Create a renderer texture from embedded image bytes.
@@ -302,7 +310,7 @@ namespace pr::rdr12
 		// Textures with the same content id and colour space share one GPU resource, and the bytes are only requested for the first texture to use it.
 		// Returns null when the content is unknown so the caller can try the reference's URI instead.
 		template <typename Material>
-		static Texture2DPtr CreateResolvedTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space, UINT components)
+		static Texture2DPtr CreateResolvedTexture(ResourceFactory& factory, geometry::TextureRef const& texture, bool has_alpha, EColourSpace colour_space, UINT components, PreparedP3D const* prepared)
 		{
 			// The content id names immutable content, so a live resource for the id can be reused without requesting or hashing the bytes.
 			auto id = std::span(reinterpret_cast<uint8_t const*>(texture.m_content_id.data()), texture.m_content_id.size());
@@ -310,6 +318,10 @@ namespace pr::rdr12
 			auto name = texture.name();
 			if (auto existing = FindImageTexture(factory, uri, has_alpha, name, components))
 				return existing;
+
+			// Prepared models share the same GPU cache and view settings as synchronous imports.
+			if (prepared)
+				return UploadImageTexture(factory, uri, prepared->m_images.at(uri), has_alpha, name, components);
 
 			// Request the bytes only for the first use of the content.
 			auto data = texture.m_resolve();
@@ -383,7 +395,7 @@ namespace pr::rdr12
 
 		// Create a material texture slot from an imported texture reference, returning an empty slot when the texture cannot be used.
 		template <typename Material>
-		static materials::TextureSlot CreateTextureSlot(ResourceFactory& factory, Material const& material, std::string_view slot_name, geometry::TextureRef const& texture, materials::ETextureColourSpace colour_space, bool has_alpha, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+		static materials::TextureSlot CreateTextureSlot(ResourceFactory& factory, Material const& material, std::string_view slot_name, geometry::TextureRef const& texture, materials::ETextureColourSpace colour_space, bool has_alpha, UINT components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, PreparedP3D const* prepared = nullptr)
 		{
 			materials::TextureSlot slot = {};
 			slot.m_colour_space = colour_space;
@@ -410,7 +422,7 @@ namespace pr::rdr12
 			{
 				slot.m_texture =
 					!texture.m_data.empty() ? CreateEmbeddedTexture<Material>(factory, texture, has_alpha, colour_space) :
-					!texture.m_content_id.empty() && texture.m_resolve ? CreateResolvedTexture<Material>(factory, texture, has_alpha, colour_space, components) :
+					!texture.m_content_id.empty() && (prepared || texture.m_resolve) ? CreateResolvedTexture<Material>(factory, texture, has_alpha, colour_space, components, prepared) :
 					nullptr;
 
 				// Unknown content falls back to the reference's URI.
@@ -436,14 +448,14 @@ namespace pr::rdr12
 		// All formats describe the same set of slots, so the mapping onto the renderer material is shared.
 		template <typename Material>
 		static void ApplyPbrTextures(ResourceFactory& factory, MaterialPBR& material, Material const& src, geometry::TextureRef const& base, geometry::TextureRef const& metallic_roughness, geometry::TextureRef const& emissive, geometry::TextureRef const& normal, materials::ENormalMapConvention normal_convention, bool base_has_alpha,
-			UINT scalar_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, UINT normal_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+			UINT scalar_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, UINT normal_components = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, PreparedP3D const* prepared = nullptr)
 		{
-			auto base_texture = CreateTextureSlot(factory, src, "base-colour", base, materials::ETextureColourSpace::Srgb, base_has_alpha);
+			auto base_texture = CreateTextureSlot(factory, src, "base-colour", base, materials::ETextureColourSpace::Srgb, base_has_alpha, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, prepared);
 			if (base_texture)
 				material.base_texture(base_texture);
 
 			// One texture supplies both scalars, with metallic in blue and roughness in green.
-			auto metallic_roughness_texture = CreateTextureSlot(factory, src, "metallic-roughness", metallic_roughness, materials::ETextureColourSpace::Linear, false, scalar_components);
+			auto metallic_roughness_texture = CreateTextureSlot(factory, src, "metallic-roughness", metallic_roughness, materials::ETextureColourSpace::Linear, false, scalar_components, prepared);
 			if (metallic_roughness_texture)
 			{
 				material.metallic_texture(materials::ScalarTextureSlot{
@@ -456,11 +468,11 @@ namespace pr::rdr12
 				});
 			}
 
-			auto emissive_texture = CreateTextureSlot(factory, src, "emissive", emissive, materials::ETextureColourSpace::Srgb, false);
+			auto emissive_texture = CreateTextureSlot(factory, src, "emissive", emissive, materials::ETextureColourSpace::Srgb, false, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, prepared);
 			if (emissive_texture)
 				material.emissive_texture(emissive_texture);
 
-			auto normal_texture = CreateTextureSlot(factory, src, "normal", normal, materials::ETextureColourSpace::Linear, false, normal_components);
+			auto normal_texture = CreateTextureSlot(factory, src, "normal", normal, materials::ETextureColourSpace::Linear, false, normal_components, prepared);
 			if (normal_texture)
 				material.normal_texture(normal_texture, normal.m_scale, materials::ENormalMapSpace::Tangent, normal_convention);
 		}
@@ -660,7 +672,12 @@ namespace pr::rdr12
 			ref.m_mag_filter = tex.m_mag_filter;
 
 			// Defer the resolver call so images already loaded for the id are not requested again. 'opts' outlives model creation.
-			if (opts != nullptr && opts->m_texture_resolver)
+			if (opts != nullptr && opts->m_prepared)
+			{
+				// The prepared image is already indexed by this identity and the slot's colour space.
+				ref.m_content_id = tex.m_filepath;
+			}
+			else if (opts != nullptr && opts->m_texture_resolver)
 			{
 				ref.m_content_id = tex.m_filepath;
 				ref.m_resolve = [opts, id = tex.m_filepath]()
@@ -712,7 +729,7 @@ namespace pr::rdr12
 				auto b = AllSet(tex->m_flags, Flag::WhiteBlue) ? UINT(D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) : next;
 				return D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(r, g, b, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
 			};
-			ApplyPbrTextures(factory, material, src, base, metallic_roughness, emissive, normal, normal_convention, src.m_alpha_mode != geometry::p3d::Material::EAlphaMode::Opaque, components(src.find_texture(geometry::p3d::Texture::EType::MetallicRoughness)), components(normal_tex));
+			ApplyPbrTextures(factory, material, src, base, metallic_roughness, emissive, normal, normal_convention, src.m_alpha_mode != geometry::p3d::Material::EAlphaMode::Opaque, components(src.find_texture(geometry::p3d::Texture::EType::MetallicRoughness)), components(normal_tex), opts ? opts->m_prepared : nullptr);
 		}
 	}
 
@@ -1658,9 +1675,90 @@ namespace pr::rdr12
 	}
 
 	// ModelFile **************************************************************************
+	// Prepare the geometry and content-addressed images of one model without creating renderer objects.
+	void PreparedP3D::Prepare(size_t index, std::span<std::byte const> data, Renderer& rdr, std::function<std::span<uint8_t const>(std::string_view)> const& resolve)
+	{
+		// The parsed scene owns its data, so the caller can release the stream after this call.
+		auto src = mem_istream<char>(data.data(), data.size());
+		auto& scene = m_scenes.at(index);
+		scene = geometry::p3d::Read(src).m_scene;
+
+		// WIC needs COM on each worker. Leave a caller's existing apartment unchanged.
+		auto hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		if (hr != RPC_E_CHANGED_MODE)
+			Check(hr);
+
+		auto com = Scope<void>([hr]
+		{
+			// Balance only a successful initialisation, including S_FALSE.
+			if (SUCCEEDED(hr))
+				::CoUninitialize();
+		});
+
+		// Match the PBR slots in ConfigureP3DMaterial. References to the same image may require different sampling formats.
+		using Type = geometry::p3d::Texture::EType;
+		for (auto const& mat : scene.m_materials)
+		{
+			// Only these slots participate in rendering.
+			for (auto type : {Type::Diffuse, Type::MetallicRoughness, Type::Emissive, Type::NormalMap})
+			{
+				// Missing slots do not need an image.
+				auto tex = mat.find_texture(type);
+				if (!tex || tex->m_filepath.empty())
+					continue;
+
+				// Only insertion needs the lock. Rehashing preserves element addresses and uploads start after all workers join.
+				auto const& id = tex->m_filepath;
+				auto space = type == Type::Diffuse || type == Type::Emissive ? EColourSpace::Srgb : EColourSpace::Linear;
+				auto uri = model_generator::ImageResourceId({reinterpret_cast<uint8_t const*>(id.data()), id.size()}, space);
+				LoadedImageResult* image;
+				{
+					// A failed worker fails the entire set, so no other worker has to wait for its result.
+					auto lock = std::lock_guard(m_mutex);
+					auto [it, inserted] = m_images.try_emplace(uri);
+					if (!inserted)
+						continue;
+
+					image = &it->second;
+				}
+
+				// Earlier groups may already have uploaded this image. Pin the backing, not a view with another material's component mapping.
+				if (auto resource = ResourceStore::Access(rdr).FindRes(uri))
+				{
+					// The store lock has been released before taking the set lock.
+					auto lock = std::lock_guard(m_mutex);
+					m_resident.push_back(std::move(resource));
+					continue;
+				}
+
+				// Keep the original pixel format, authored mip levels and colour space.
+				auto bytes = resolve(id);
+				if (bytes.empty())
+					throw std::runtime_error(std::format("Missing P3D texture '{}'", id));
+
+				*image = LoadImageData(bytes, AuthoredMipLevels, false, 0, &rdr.Features(), space);
+			}
+		}
+	}
+
 	// Load a P3D model from a stream, emitting models for each mesh via 'out'.
 	void ModelGenerator::LoadP3DModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts)
 	{
+		// Preserve streaming and early termination for callers reading only part of a file.
+		ImportP3D(factory, src, out, opts);
+	}
+
+	// Emit a prepared scene in file order.
+	void ModelGenerator::LoadP3DModel(ResourceFactory& factory, geometry::p3d::Scene& src, IModelOut& out, CreateOptions const* opts)
+	{
+		// No encoded payload is needed during upload.
+		ImportP3D(factory, src, out, opts);
+	}
+
+	// Convert either source into renderer resources on the owning thread.
+	template <typename Source> void ModelGenerator::ImportP3D(ResourceFactory& factory, Source& src, IModelOut& out, CreateOptions const* opts)
+	{
+		// Both sources use the same material, skeleton and mesh conversions.
 		using namespace geometry;
 
 		// Model output helpers
@@ -1919,19 +2017,41 @@ namespace pr::rdr12
 		};
 		ModelOut model_out(factory, opts, out);
 
-		// Material read from the p3d model, extended with associated renderer resources.
-		p3d::ExtractMaterials<std::istream, ModelOut&>(src, model_out);
+		// A parsed scene owns the same records as the stream callbacks. Stop each sequence independently, as the extractors do.
+		if constexpr (std::is_same_v<Source, p3d::Scene>)
+		{
+			// Move the whole material list rather than copying it per mesh.
+			auto emit = [&](auto& records)
+			{
+				// An output may need only the first animation or model.
+				for (auto& record : records)
+					if (model_out(std::move(record))) break;
+			};
+			model_out.m_mats = std::move(src.m_materials);
+			if (AllSet(out.Parts(), ESceneParts::Skeletons))
+				emit(src.m_skeletons);
 
-		// Skeletons must be read before the meshes whose skins refer to them
-		if (AllSet(out.Parts(), ESceneParts::Skeletons))
-			p3d::ExtractSkeletons<std::istream, ModelOut&>(src, model_out);
+			if (AllSet(out.Parts(), ESceneParts::Skeletons | ESceneParts::Animation))
+				emit(src.m_animations);
 
-		// Animations refer to skeletons by name, so they are read after the skeletons
-		if (AllSet(out.Parts(), ESceneParts::Skeletons | ESceneParts::Animation))
-			p3d::ExtractAnimations<std::istream, ModelOut&>(src, model_out);
+			emit(src.m_meshes);
+		}
+		else
+		{
+			// Material read from the p3d model, extended with associated renderer resources.
+			p3d::ExtractMaterials<std::istream, ModelOut&>(src, model_out);
 
-		// Load each mesh in the P3D stream and emit it as a model
-		p3d::ExtractMeshes<std::istream, ModelOut&>(src, model_out);
+			// Skeletons must be read before the meshes whose skins refer to them
+			if (AllSet(out.Parts(), ESceneParts::Skeletons))
+				p3d::ExtractSkeletons<std::istream, ModelOut&>(src, model_out);
+
+			// Animations refer to skeletons by name, so they are read after the skeletons
+			if (AllSet(out.Parts(), ESceneParts::Skeletons | ESceneParts::Animation))
+				p3d::ExtractAnimations<std::istream, ModelOut&>(src, model_out);
+
+			// Load each mesh in the P3D stream and emit it as a model
+			p3d::ExtractMeshes<std::istream, ModelOut&>(src, model_out);
+		}
 	}
 	void ModelGenerator::Load3DSModel(ResourceFactory& factory, std::istream& src, IModelOut& out, CreateOptions const* opts)
 	{

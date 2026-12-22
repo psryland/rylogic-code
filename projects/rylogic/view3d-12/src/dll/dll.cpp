@@ -15,6 +15,7 @@
 #include "pr/view3d-12/view3d-dll.h"
 #include "pr/view3d-12/ldraw/ldraw_ui_script_editor.h"
 #include "pr/view3d-12/model/model.h"
+#include "pr/view3d-12/model/model_generator.h"
 #include "pr/view3d-12/model/pose.h"
 #include "pr/view3d-12/material/components/detail_normals.h"
 #include "pr/view3d-12/material/components/normal_map.h"
@@ -2984,6 +2985,67 @@ VIEW3D_API view3d::Object __stdcall View3D_ObjectCreateP3DStream(char const* nam
 		return Dll().ObjectCreateP3D(name, colour, { byte_ptr(p3d_data), size }, tex_resolver, context_id);
 	}
 	CatchAndReport(View3D_ObjectCreateP3D, , {});
+}
+
+// Allocate one scene slot per input without creating GPU resources.
+VIEW3D_API PreparedP3D* __stdcall View3D_P3DCreateSet(int count)
+{
+	// The slots stay at fixed addresses until all workers have joined.
+	try
+	{
+		// Reject invalid sizes before converting to an unsigned count.
+		if (count < 0)
+			throw std::invalid_argument("Negative P3D model count");
+
+		auto set = std::make_unique<PreparedP3D>();
+		set->m_scenes.resize(size_t(count));
+		return set.release();
+	}
+	CatchAndReport(View3D_P3DCreateSet, , nullptr);
+}
+
+// Decode a model without serialising workers behind the scene lock.
+VIEW3D_API char const* __stdcall View3D_P3DPrepare(PreparedP3D* set, int index, size_t size, void const* data, view3d::ResolveTextureCB resolver)
+{
+	// The caller keeps View3D, the set and the source bytes alive for the call.
+	try
+	{
+		// Each worker has exclusive use of its slot.
+		Dll().PrepareP3D(*set, index, {byte_ptr(data), size}, resolver);
+		return nullptr;
+	}
+	catch (std::exception const& ex)
+	{
+		// The global error callback can dispatch synchronously to the owner, which is waiting for these workers.
+		static thread_local char error[1024];
+		strncpy_s(error, ex.what(), _TRUNCATE);
+		return error;
+	}
+	catch (...)
+	{
+		// No exception may cross the DLL boundary.
+		return "Unknown P3D preparation error";
+	}
+}
+
+// Consume one slot after preparation completes.
+VIEW3D_API view3d::Object __stdcall View3D_ObjectCreatePreparedP3D(PreparedP3D* set, int index, char const* name, view3d::Colour colour, GUID const& context_id)
+{
+	// Registration and uploads follow the ordinary object creation contract.
+	try
+	{
+		// Only the render owner may publish the object.
+		DllLockGuard;
+		return Dll().ObjectCreatePreparedP3D(*set, index, name, colour, context_id);
+	}
+	CatchAndReport(View3D_ObjectCreatePreparedP3D, , {});
+}
+
+// Release decoded images and any unconsumed models.
+VIEW3D_API void __stdcall View3D_P3DDeleteSet(PreparedP3D* set)
+{
+	// Drop references to any previously uploaded images along with the CPU data.
+	delete set;
 }
 
 // Create a far-plane background from a retained cube map.
