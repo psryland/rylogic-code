@@ -2,6 +2,9 @@
 
 Managed, allocation-conscious ownership and stepping APIs for the Rylogic rigid-body physics engine.
 
+`Vessel` is independent of the engine and GPU. Compile matched `VesselPoint` sections once for convex wall and water-mask point sets,
+exposed triangles, material volume and cavity queries. See [geometry and tank examples](../../../docs/physics-hulls-and-contained-water-plan.md).
+
 `Physics` owns the native DLL context. Each `Engine` owns a rigid-body world, private GPU job and synchronization resources, and all `Shape` and `RigidBody`
 objects created through it. Mutable and lifetime operations must run on the OS thread that created the engine; completed snapshots, events, configuration, and
 diagnostics use caller-owned buffers or immutable values.
@@ -23,7 +26,7 @@ For scale `s`, the centre offset scales by `s` and unit inertia by `s²`. At fix
 
 ## Explicit GPU cleanup
 
-The native and managed runtimes must use the same API version (`0x000E0000`). Engines using the same explicitly supplied device may share a queue, but their jobs,
+The native and managed runtimes must use the same API version (`0x000E0003`). Engines using the same explicitly supplied device may share a queue, but their jobs,
 fences and resources remain independently owned.
 
 `Engine.TryDispose(timeout_ms)` permanently stops its work. `-1` requests an infinite wait; other nonnegative values

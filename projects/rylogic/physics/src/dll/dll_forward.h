@@ -4,6 +4,7 @@
 //*********************************************
 #pragma once
 #include "pr/physics/forward.h"
+#include "pr/geometry/vessel_loft.h"
 #include <bitset>
 #include <filesystem>
 #include <format>

@@ -8,6 +8,101 @@ using Rylogic.UnitTests;
 
 namespace Rylogic.Physics;
 
+/// <summary>Exercise independent geometry without a runtime, engine or GPU.</summary>
+[TestFixture]
+public sealed class TestVessel
+{
+	/// <summary>The native geometry export sizes the entire buffer before writing the first primitive.</summary>
+	[Test]
+	public unsafe void NativeGeometryBuffer()
+	{
+		// Exercise the raw entry points without opening a Physics context.
+		Native.EnsureLoaded();
+		var ribs = stackalloc VesselPoint[] { new(0,-1.1,0), new(0.6,-1.1,0), new(0.6,-1.1,0.6), new(0,1.1,0), new(0.6,1.1,0), new(0.6,1.1,0.6) };
+		Native.Check(Native.Physics_VesselCreate(ribs, 6, 3, 0.1, 1, out var handle, out var info));
+		using (handle)
+		{
+			// The size is reported in vertices, not bytes or primitive counts.
+			Assert.Equal(EStatus.BufferTooSmall, Native.Physics_VesselCopy(handle, null, 0, null, 0, out var required));
+			Assert.Equal(info.m_vertices, required);
+			var sizes = new int[info.m_walls + info.m_faces + info.m_masks];
+			var points = new v4[required];
+			fixed (int* lengths = sizes)
+			fixed (v4* ptr = points)
+			{
+				// A short buffer cannot contain a valid prefix mistaken for the complete hull.
+				Assert.Equal(EStatus.BufferTooSmall, Native.Physics_VesselCopy(handle, ptr, required - 1, lengths, sizes.Length, out var count));
+				Assert.Equal(EStatus.BufferTooSmall, Native.Physics_VesselCopy(handle, ptr, required, lengths, sizes.Length - 1, out count));
+				Assert.Equal(required, count);
+				Assert.True(points.All(p => p.w == 0));
+				Native.Check(Native.Physics_VesselCopy(handle, ptr, required, lengths, sizes.Length, out count));
+				Assert.Equal(required, sizes.Sum());
+				Assert.True(points.All(p => p.w == 1));
+			}
+		}
+	}
+
+	/// <summary>Match the native analytic tank and tilted wedge, including caller-owned geometry.</summary>
+	[Test]
+	public void TankAndTilt()
+	{
+		// Include a centre rib to test the shared transverse face.
+		var ribs = TankSections();
+		using var tank = new Vessel(ribs, 3, 0.1);
+		Assert.True(Math.Abs(tank.MaterialVolume - 0.584) < 1e-13);
+		Assert.True(Math.Abs(tank.Capacity - 1) < 1e-13);
+		Assert.True(tank.Walls.Length == 8 && tank.Walls.All(p => p.Length == 8 && p[0].z < p[4].z));
+		Assert.True(tank.Faces.Length > 0 && tank.Faces.All(p => p.Length == 3 && p.All(v => v.w == 1)));
+		Assert.True(tank.Masks.SelectMany(p => p).Min(p => p.z) == 0.05f);
+
+		// Mutating both the input and a snapshot must not alter the immutable partition.
+		ribs[0] = default;
+		tank.Walls[0][0] = default;
+		var up = new Vector3d(0, 0, 1);
+		var fill = tank.Solve(up, 0.2, 1e-13, 0);
+		Assert.True(fill.Converged && Math.Abs(fill.Residual) <= 1e-13);
+		Assert.True(Math.Abs(fill.Height - 0.2) < 1e-12 && Math.Abs(fill.Centroid!.Value.z - 0.15) < 1e-12);
+		Assert.True(tank.Below(up, 0.1).Centroid == null);
+		Assert.True(Math.Abs(tank.Below(up, 0.6).FirstMoment.z - 0.35) < 1e-13);
+
+		// Half-full at this angle is a triangular wedge.
+		var tilted = tank.Solve(new Vector3d(1 / Math.Sqrt(5), 0, 2 / Math.Sqrt(5)), 0.5, 1e-13, 0);
+		Assert.True(Math.Abs(tilted.Centroid!.Value.x + 1.0 / 6) < 1e-12);
+	}
+
+	/// <summary>Three transverse sections of a tank with a one cubic metre cavity.</summary>
+	private static VesselPoint[] TankSections()
+	{
+		// Split the volume at Y=0 to exercise a cut coincident with an internal partition.
+		return new[] { -1.1, 0.0, 1.1 }.SelectMany(y => new VesselPoint[] { new(0,y,0), new(0.6,y,0), new(0.6,y,0.6) }).ToArray();
+	}
+
+	/// <summary>Queries report required counts before writing and reject invalid geometry or lifetimes.</summary>
+	[Test]
+	public void BuffersAndOwnership()
+	{
+		// Each half of the shared face contributes two triangles.
+		var ribs = TankSections();
+		using var tank = new Vessel(ribs, 3, 0.1);
+		var normal = new Vector3d(0, 1, 0);
+		var count = tank.Section(normal, 0, Span<v4>.Empty);
+		Assert.Equal(12, count);
+		var points = new v4[count];
+		Assert.Equal(count, tank.Section(normal, 0, points.AsSpan(0, count - 1)));
+		Assert.True(points.All(p => p.w == 0));
+		Assert.Equal(count, tank.Section(normal, 0, points));
+		Assert.True(points.All(p => p.w == 1 && p.y == 0));
+		Assert.Equal(0, tank.Section(normal, 2, Span<v4>.Empty));
+
+		// Invalid offsets and out-of-domain queries are caller errors, not engine errors.
+		Assert.Throws<ArgumentException>(() => new Vessel(ribs, 3, 0.6));
+		Assert.Throws<ArgumentException>(() => tank.Solve(normal, -0.1, 0, 0));
+		Assert.Throws<ArgumentException>(() => tank.Below(default, 0));
+		tank.Dispose();
+		Assert.Throws<ObjectDisposedException>(() => tank.Below(normal, 0));
+	}
+}
+
 /// <summary>Validates managed/native layouts, ownership, stepping, and restart behavior.</summary>
 [TestFixture]
 public sealed class TestPhysics
