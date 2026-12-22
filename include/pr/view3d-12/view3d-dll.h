@@ -27,6 +27,7 @@ namespace pr
 	namespace rdr12
 	{
 		struct Context;
+		struct PreparedP3D;
 		struct V3dWindow;
 		struct Texture2D;
 		struct TextureCube;
@@ -2371,6 +2372,14 @@ extern "C"
 
 	// Load a p3d model in memory as a view3d object. 'tex_resolver' may be empty when the model's textures are plain file paths.
 	VIEW3D_API pr::view3d::Object __stdcall View3D_ObjectCreateP3DStream(char const* name, pr::view3d::Colour colour, size_t size, void const* p3d_data, pr::view3d::ResolveTextureCB tex_resolver, GUID const* context_id);
+
+	// Prepare distinct indices concurrently while View3D is alive. Each resolver must supply all requested content until its call returns.
+	// Join all calls before consuming each index once on the render owner. Discard the entire set on failure.
+	VIEW3D_API pr::rdr12::PreparedP3D* __stdcall View3D_P3DCreateSet(int count);
+	// Returns null on success or an error string valid until the next preparation on this thread.
+	VIEW3D_API char const* __stdcall View3D_P3DPrepare(pr::rdr12::PreparedP3D* set, int index, size_t size, void const* data, pr::view3d::ResolveTextureCB resolver);
+	VIEW3D_API pr::view3d::Object __stdcall View3D_ObjectCreatePreparedP3D(pr::rdr12::PreparedP3D* set, int index, char const* name, pr::view3d::Colour colour, GUID const& context_id);
+	VIEW3D_API void __stdcall View3D_P3DDeleteSet(pr::rdr12::PreparedP3D* set);
 
 	// Create a background that shows 'cube_map' behind all scene geometry, centred on the camera at the far plane.
 	// The sky retains the cube map and uses its orientation (CubeMapOptions::m_cube2w). Object transforms are ignored. Destroy using View3D_ObjectDelete.

@@ -141,7 +141,7 @@ namespace Rylogic.Gfx
 				Owned = true;
 				var ctx = context_id ?? Guid.NewGuid();
 				using var resolver = new TextureResolver(texture_resolver);
-				Handle = View3D_ObjectCreateP3DFile(name, colour, p3d_filepath, resolver.Callback, ref ctx);
+				Handle = resolver.CheckResult(View3D_ObjectCreateP3DFile(name, colour, p3d_filepath, resolver.Callback, ref ctx));
 				if (Handle == HObject.Zero)
 					throw new Exception($"Failed to create object from p3d model file: '{p3d_filepath}'");
 			}
@@ -154,9 +154,74 @@ namespace Rylogic.Gfx
 
 				using var pin = Marshal_.Pin(p3d_data, GCHandleType.Pinned);
 				using var resolver = new TextureResolver(texture_resolver);
-				Handle = View3D_ObjectCreateP3DStream(name, colour, p3d_data.Length, pin.Pointer, resolver.Callback, ref ctx);
+				Handle = resolver.CheckResult(View3D_ObjectCreateP3DStream(name, colour, p3d_data.Length, pin.Pointer, resolver.Callback, ref ctx));
 				if (Handle == HObject.Zero)
 					throw new Exception($"Failed to create object from p3d model data stream");
+			}
+
+			/// <summary>Staging data for models with content-addressed textures. Dispose the set before shutting down View3D.</summary>
+			public sealed class PreparedP3D : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+			{
+				// A parsed scene can be consumed only once.
+				private readonly bool[] m_available;
+
+				/// <summary>Prepare models in parallel. Both delegates must support concurrent calls and supply all referenced content.</summary>
+				public PreparedP3D(int count, Func<int, byte[]> read_model, Func<string, byte[]?> read_texture, int parallelism) : base(true)
+				{
+					// Each worker owns its input pins. Join all workers before freeing a failed set or exposing it for upload.
+					m_available = new bool[count];
+					SetHandle(View3D_P3DCreateSet(count));
+					if (IsInvalid)
+						throw new InvalidOperationException("Failed to allocate P3D scene storage.");
+
+					try
+					{
+						// No renderer calls are required from the delegates.
+						System.Threading.Tasks.Parallel.For(0, count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = parallelism }, index =>
+						{
+							// The native call borrows both the stream and all resolved images until it returns.
+							var data = read_model(index);
+							using var pin = Marshal_.Pin(data, GCHandleType.Pinned);
+							using var resolver = new TextureResolver(read_texture);
+							var error = View3D_P3DPrepare(this, index, (nuint)data.Length, pin.Pointer, resolver.Callback);
+							resolver.Failure?.Throw();
+							if (error != IntPtr.Zero)
+								throw new InvalidDataException($"Failed to prepare P3D model {index}: {Marshal.PtrToStringAnsi(error)}");
+
+							m_available[index] = true;
+						});
+					}
+					catch
+					{
+						// A partially decoded set cannot be used.
+						Dispose();
+						throw;
+					}
+				}
+
+				/// <summary>Consume one prepared model on the render owner. The returned object outlives the set.</summary>
+				public Object CreateObject(int index, string name, uint colour, Guid? context_id = null)
+				{
+					// A failed upload also consumes the geometry.
+					if (!m_available[index])
+						throw new InvalidOperationException($"P3D model {index} has already been consumed.");
+
+					m_available[index] = false;
+					var ctx = context_id ?? Guid.NewGuid();
+					var obj = View3D_ObjectCreatePreparedP3D(this, index, name, colour, ref ctx);
+					if (obj == HObject.Zero)
+						throw new InvalidOperationException($"Failed to create prepared P3D model '{name}'.");
+
+					return new Object(obj, true);
+				}
+
+				/// <summary>Release the CPU data, including any models not uploaded.</summary>
+				protected override bool ReleaseHandle()
+				{
+					// Release decoded data and references to shared texture resources.
+					View3D_P3DDeleteSet(handle);
+					return true;
+				}
 			}
 
 			/// <summary>Create a background that shows 'cube_map' behind all scene geometry, centred on the camera at the far plane.</summary>
@@ -182,6 +247,7 @@ namespace Rylogic.Gfx
 
 				// The delegate is stored so it is not collected while native code still holds the function pointer.
 				private readonly ResolveTextureCBInternal.FuncCB? m_callback;
+				public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure { get; private set; }
 
 				public TextureResolver(Func<string, byte[]?>? resolve)
 				{
@@ -193,11 +259,37 @@ namespace Rylogic.Gfx
 				/// <summary>The native callback, empty when no managed resolver was supplied.</summary>
 				public ResolveTextureCBInternal Callback => new() { m_ctx = IntPtr.Zero, m_cb = m_callback };
 
+				/// <summary>Release an incomplete import before propagating a managed lookup failure.</summary>
+				public HObject CheckResult(HObject obj)
+				{
+					// The native stream importer can return an object even when a resolver failed.
+					if (Failure == null)
+						return obj;
+
+					if (obj != HObject.Zero)
+						View3D_ObjectDelete(obj);
+
+					Failure.Throw();
+					return HObject.Zero;
+				}
+
 				/// <summary>Look up one texture id and hand out pinned bytes, reporting an unknown id as a null pointer.</summary>
 				private IntPtr Resolve(IntPtr ctx, string texture_id, out ulong size)
 				{
+					// Never unwind a managed read failure through a native callback.
 					size = 0;
-					var data = m_resolve?.Invoke(texture_id);
+					byte[]? data;
+					try
+					{
+						// The caller owns the content lookup.
+						data = m_resolve?.Invoke(texture_id);
+					}
+					catch (Exception ex)
+					{
+						// Rethrow the original error once native code returns.
+						Failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+						return IntPtr.Zero;
+					}
 					if (data == null || data.Length == 0)
 						return IntPtr.Zero;
 

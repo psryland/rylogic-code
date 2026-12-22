@@ -906,6 +906,27 @@ namespace pr::rdr12
 		return obj.get();
 	}
 
+	// Prepare one model without creating GPU resources.
+	void Context::PrepareP3D(PreparedP3D& set, int index, std::span<std::byte const> data, view3d::ResolveTextureCB resolver)
+	{
+		// Workers can query existing resources and device capabilities without modifying the scene.
+		set.Prepare(s_cast<size_t>(index), data, m_rdr, P3DImportOptions(resolver).m_texture_resolver);
+	}
+
+	// Upload a prepared model and register its hierarchy synchronously.
+	ldraw::LdrObject* Context::ObjectCreatePreparedP3D(PreparedP3D& set, int index, char const* name, Colour32 colour, Guid const& context_id)
+	{
+		// Release the geometry as soon as the renderer has its own copy.
+		auto scene = std::move(set.m_scenes.at(s_cast<size_t>(index)));
+		auto opts = ModelGenerator::CreateOptions{};
+		opts.m_prepared = &set;
+		auto obj = ldraw::CreateP3D(m_rdr, ldraw::ELdrObject::Model, scene, &opts, context_id);
+		obj->m_name = name;
+		obj->m_base_colour = colour;
+		m_sources.Add(obj);
+		return obj.get();
+	}
+
 	// Wrap a configured sky as a scene object. The sky follows the camera, so it is excluded from bounds, hit tests, and shadow casting.
 	static ldraw::LdrObjectPtr CreateSkyObject(std::unique_ptr<game_systems::ProceduralSky> sky, char const* name, Guid const* context_id)
 	{

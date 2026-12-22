@@ -208,6 +208,70 @@ namespace render_tests
 		fixture.CheckDebugLayer();
 	}
 
+	// A prepared model whose image was cached at preparation must still find that backing after every earlier view is deleted.
+	void PreparedP3DRetainedTextureTests()
+	{
+		// One textured triangle, imported first through the stream API to cache its image, then through a prepared set.
+		using namespace pr::geometry::p3d;
+		Fixture fixture(1);
+		auto hdr = pr::gfx::dds::Header{ .size = 124, .flags = 0x100f, .height = 4, .width = 4, .pitchOrLinearSize = 4,
+			.ddspf = { .size = 32, .flags = 4, .fourCC = 0x30315844 }, .caps = 0x1000 };
+		auto ext = pr::gfx::dds::HeaderDXT10{ .dxgiFormat = DXGI_FORMAT_R8_UNORM, .resourceDimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .array_size = 1 };
+		auto dds = std::string("DDS ", 4);
+		dds.append(reinterpret_cast<char const*>(&hdr), sizeof(hdr)).append(reinterpret_cast<char const*>(&ext), sizeof(ext)).append(16, '\x80');
+
+		File file;
+		auto& mat = file.m_scene.m_materials.emplace_back("mat", pr::ColourWhite);
+		mat.m_textures.emplace_back("retained.dds", Texture::EType::MetallicRoughness, Texture::EAddrMode::Wrap, Texture::EFlags::WhiteRed | Texture::EFlags::WhiteBlue);
+		auto& mesh = file.m_scene.m_meshes.emplace_back("triangle");
+		mesh.m_bbox = pr::BBox{ pr::v4::Origin(), pr::v4{1, 1, 0, 0} };
+		mesh.m_vert.assign({ pr::v4{-1,-1,0,1}, pr::v4{1,-1,0,1}, pr::v4{0,1,0,1} });
+		auto& nug = mesh.m_nugget.emplace_back(pr::geometry::ETopo::TriList, pr::geometry::EGeom::Vert, "mat", int(sizeof(uint16_t)));
+		nug.m_vidx.append<uint16_t>({0,1,2});
+		std::ostringstream stream(std::ios::binary);
+		Write(stream, file, EFlags::Default);
+		auto p3d = stream.str();
+
+		struct Source { std::string const& data; int calls; } source{dds, 0};
+		auto resolve = +[](void* ctx, char const*, size_t* size) -> uint8_t const*
+		{
+			// Count requests so the test can confirm that preparation found the cached backing.
+			auto& src = *static_cast<Source*>(ctx);
+			++src.calls;
+			*size = src.data.size();
+			return reinterpret_cast<uint8_t const*>(src.data.data());
+		};
+		auto backing = [](pr::view3d::Object obj)
+		{
+			// The imported model is either the object itself or its only child.
+			auto node = obj->m_model != nullptr ? obj : View3D_ObjectGetChildByIndex(obj, 0);
+			Require(node && node->m_model && node->m_model->m_nuggets, "Missing imported mesh");
+			auto& material = static_cast<pr::rdr12::MaterialPBR const&>(*node->m_model->m_nuggets->m_material.get());
+			auto tex = material.m_metallic.m_tex.m_slot.m_texture;
+			return tex ? tex->m_res.get() : nullptr;
+		};
+
+		// Cache the image, then prepare while it is cached so preparation keeps the backing rather than decoding it.
+		auto first = View3D_ObjectCreateP3DStream("first", ~0u, p3d.size(), p3d.data(), {&source, resolve}, nullptr);
+		fixture.CheckErrors();
+		Require(first != nullptr && source.calls == 1, "Failed to cache the texture");
+		auto cached = backing(first);
+		Require(cached != nullptr, "First import has no texture");
+		auto set = View3D_P3DCreateSet(1);
+		Require(set != nullptr && View3D_P3DPrepare(set, 0, p3d.size(), p3d.data(), {&source, resolve}) == nullptr, "Preparation failed");
+		Require(source.calls == 1, "Preparation decoded a cached texture");
+
+		// Deleting the last view removes the cache entry, so upload must register the retained backing again.
+		View3D_ObjectDelete(first);
+		auto prepared = View3D_ObjectCreatePreparedP3D(set, 0, "prepared", ~0u, GUID{});
+		View3D_P3DDeleteSet(set);
+		fixture.CheckErrors();
+		Require(prepared != nullptr, "Prepared import failed");
+		fixture.m_objects.push_back(prepared);
+		Require(backing(prepared) == cached, "Prepared import lost the retained texture");
+		fixture.CheckDebugLayer();
+	}
+
 	// Write a P3D file containing two root meshes with the given names.
 	void WriteTwoMeshP3D(std::filesystem::path const& filepath, std::string_view name0, std::string_view name1)
 	{
@@ -276,6 +340,12 @@ namespace pr::unittests::view3d12
 	PRUnitTest(View3d12_PackedMaterialViews, Extended | Serial)
 	{
 		render_tests::PackedMaterialViewTests();
+	}
+
+	PRUnitTest(View3d12_PreparedP3DRetainedTexture, Extended | Serial)
+	{
+		// Preparation can outlive the views that cached its images.
+		render_tests::PreparedP3DRetainedTextureTests();
 	}
 
 	PRUnitTest(View3d12_ModelTreeNames, Extended | Serial)

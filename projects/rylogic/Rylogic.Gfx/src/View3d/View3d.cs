@@ -2435,6 +2435,10 @@ namespace Rylogic.Gfx
 
 		// Load a p3d model in memory as a view3d object
 		[DllImport(Dll, CharSet = CharSet.Ansi)] private static extern HObject View3D_ObjectCreateP3DStream([MarshalAs(UnmanagedType.LPStr)] string name, uint colour, int size, IntPtr p3d_data, ResolveTextureCBInternal tex_resolver, ref Guid context_id);
+		[DllImport(Dll)] private static extern IntPtr View3D_P3DCreateSet(int count);
+		[DllImport(Dll)] private static extern IntPtr View3D_P3DPrepare(Object.PreparedP3D set, int index, nuint size, IntPtr data, ResolveTextureCBInternal resolver);
+		[DllImport(Dll, CharSet = CharSet.Ansi)] private static extern HObject View3D_ObjectCreatePreparedP3D(Object.PreparedP3D set, int index, string name, uint colour, ref Guid context_id);
+		[DllImport(Dll)] private static extern void View3D_P3DDeleteSet(IntPtr set);
 
 		// Create a six-sided skybox from individual cube-map face images.
 		[DllImport(Dll, CharSet = CharSet.Ansi)] private static extern HObject View3D_ObjectCreateSkybox([MarshalAs(UnmanagedType.LPStr)] string name, HCubeMap cube_map, ref Guid context_id);

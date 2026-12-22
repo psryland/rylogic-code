@@ -6628,7 +6628,7 @@ namespace pr::rdr12::ldraw
 	// Create an ldr object from a p3d model stream.
 	// The object is posed with the first animation in the file. The caller drives that pose with 'AnimTime', so the object is not
 	// flagged 'Animated' and the window animation clock does not move it. Times outside the animation clamp to its first or last key.
-	static LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, std::istream& src, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
+	template <typename Source> static LdrObjectPtr CreateP3DObject(Renderer& rdr, ELdrObject type, Source& src, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
 	{
 		// The P3D loader emits one tree per root mesh, so collect them all before building the object hierarchy
 		struct ModelOut :ModelGenerator::IModelOut
@@ -6692,13 +6692,19 @@ namespace pr::rdr12::ldraw
 	{
 		// Read the model from the file
 		std::ifstream src(p3d_filepath, std::ios::binary);
-		return CreateP3D(rdr, type, src, opts, context_id);
+		return CreateP3DObject(rdr, type, src, opts, context_id);
 	}
 	LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, std::span<std::byte const> p3d_data, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
 	{
 		// Read the model from memory
 		mem_istream<char> src(p3d_data.data(), p3d_data.size());
-		return CreateP3D(rdr, type, src, opts, context_id);
+		return CreateP3DObject(rdr, type, src, opts, context_id);
+	}
+	// Create an ldr object from prepared model data.
+	LdrObjectPtr CreateP3D(Renderer& rdr, ELdrObject type, geometry::p3d::Scene& scene, ModelGenerator::CreateOptions const* opts, Guid const& context_id)
+	{
+		// Use the stream importer's pose and object construction.
+		return CreateP3DObject(rdr, type, scene, opts, context_id);
 	}
 	// Create an instance of an existing ldr object.
 	LdrObjectPtr CreateInstance(LdrObject const* existing)
