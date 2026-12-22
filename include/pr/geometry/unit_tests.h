@@ -217,6 +217,26 @@ namespace pr::geometry
 			PR_EXPECT(std::abs(boat.MaterialVolume()+boat.Cavity().Full().m_volume-2) < 1e-12);
 			PR_EXPECT(boat.Cavity().Below({0,0,1},0.14).m_volume == 0);
 		}
+
+		// Previews must reject designs whose masks or cavity cells collapse after export, as a full compilation does.
+		PRUnitTestMethod(CollapsedExports, Quick)
+		{
+			// Adjacent stations one float step apart put every half-thickness point of the short span in the inner plane.
+			auto tank = std::vector<VesselLoft::Section>{};
+			for (auto y : {1023.0, 1024.0+std::ldexp(1.0,-13), 1024.0+std::ldexp(1.0,-12), 1025.0})
+				tank.push_back({{0,y,0},{0.6,y,0},{0.6,y,0.6}});
+
+			// A thick V wall far from the origin leaves cavity cells with no single-precision volume.
+			auto vee = std::vector<VesselLoft::Section>{};
+			for (auto [y,w] : {std::pair{-100.0,2.0},std::pair{0.0,1.0},std::pair{100.0,2.0}})
+				vee.push_back({{0,y,1e6},{w,y,1e6+1}});
+
+			for (auto water : {true,false})
+			{
+				PR_THROWS(VesselLoft(tank,0.1,water),std::invalid_argument);
+				PR_THROWS(VesselLoft(vee,0.55,water),std::invalid_argument);
+			}
+		}
 	};
 
 	// Independent clipping, geometric partition and material boundary checks.

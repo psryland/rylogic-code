@@ -177,12 +177,12 @@ namespace pr::geometry
 					if (!extruded)
 						Collision(panel);
 
+					// The mouth is a virtual cap only. Its fan covers the cavity without adding physical faces.
+					// Previews split the cavity too so that they reject the same collapsed cells as a full compilation.
+					auto cavity = Split({u[0],u[j-1],u[j]},{v[0],v[j-1],v[j]},-1);
 					if (include_water)
 					{
-						// The mouth is a virtual cap only. Its fan covers the cavity without adding physical faces.
-						auto first = Triangle{u[0],u[j-1],u[j]};
-						auto last = Triangle{v[0],v[j-1],v[j]};
-						for (auto const& cell : Split(first,last,-1))
+						for (auto const& cell : cavity)
 						{
 							// Mirror only once; the centre plane has zero volume.
 							m_cavity.Add(cell);
@@ -554,6 +554,14 @@ namespace pr::geometry
 				throw std::invalid_argument("Inverted loft cell");
 		}
 
+		// Reject a prism between corresponding triangles that collapses or folds in either representation.
+		static void Prism(Triangle const& a, Triangle const& b)
+		{
+			// The orientation follows from the authored coordinates. A zero volume throws in Orient.
+			auto sign = Volume(Cell{a[0],a[1],a[2],b[2]}) > 0 ? +1 : -1;
+			Split(a,b,sign);
+		}
+
 		// Signed tetrahedral volume in cubic metres.
 		static double Volume(Cell const& cell)
 		{
@@ -609,6 +617,13 @@ namespace pr::geometry
 				auto cell = Cell{a[0],a[1],a[2],p};
 				Orient(cell,sign);
 			}
+
+			// Each mask must still span a volume after export, or the consumer cannot build its hull. The tip is a scaled copy
+			// of the first cell, so it keeps its orientation. Each prism is a clipped cell with planar sides, so any consistent split works.
+			auto tip = Cell{mid(0,2),mid(1,2),mid(2,2),b[2]};
+			Orient(tip,sign);
+			Prism({b[2],mid(0,2),mid(1,2)},{b[1],mid(0,1),mid(1,1)});
+			Prism({mid(0,0),mid(0,1),mid(0,2)},{b[0],b[1],b[2]});
 			if (include_water)
 			{
 				// Masks are only needed for water.
