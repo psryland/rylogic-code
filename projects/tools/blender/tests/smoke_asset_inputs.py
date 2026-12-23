@@ -23,8 +23,8 @@ def Main(folder):
 	context = bpy.context
 	settings = context.scene.rylogic_asset
 	image = bpy.data.images.new("Clipboard fixture", width=3, height=4)
-	with patch.object(addon.bpy.utils, "user_resource", return_value=str(folder)):
-		path = addon.SavePaste(image)
+	path = addon.SavePaste(image)
+	assert path.parent.samefile(bpy.app.tempdir)
 	assert path.read_bytes().startswith(b"\x89PNG")
 	assert tuple(bpy.data.images.load(str(path)).size) == (3, 4)
 	assert bpy.ops.rylogic.asset_reference(filepath=str(path)) == {"FINISHED"}
@@ -42,8 +42,8 @@ def Main(folder):
 	drop.area.type = "IMAGE_EDITOR"
 	assert not addon.RYLOGIC_FH_asset_reference.poll_drop(drop)
 
-	with context.temp_override(area=area), patch.object(addon.bpy.utils, "user_resource", return_value=str(folder)), patch.object(addon, "bpy", wraps=bpy) as host:
-		host.utils = bpy.utils
+	with context.temp_override(area=area), patch.object(addon, "bpy", wraps=bpy) as host:
+		host.app = bpy.app
 		host.path = bpy.path
 		host.data = bpy.data
 		host.ops.image.clipboard_paste.poll.return_value = True
