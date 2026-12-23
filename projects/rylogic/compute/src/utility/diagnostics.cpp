@@ -109,11 +109,15 @@ namespace pr::compute
 		for (;;)
 		{
 			// Matching an applied value is allowed so that independent modules can each state what they need.
+			// A failed claim means another thread claimed first, so wait for its result before comparing it with this request.
 			auto current = SettledState(state);
-			if (current == 0 && state.compare_exchange_strong(current, PendingBit | value))
-				break;
 			if (current == 0)
+			{
+				if (state.compare_exchange_strong(current, PendingBit | value))
+					break;
+
 				continue;
+			}
 			if (current == (FixedBit | value))
 				return;
 
