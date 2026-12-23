@@ -554,32 +554,56 @@ namespace pr::physics
 	}
 
 	// Wake sleepers that overlap the region where dynamic water exclusions changed.
-	void Engine::WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
+	void Engine::WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations, float elapsed_seconds)
 	{
-		// A moving owner can expose a sleeper at the old pose or shelter it at the new one.
+		// Grow the pending world-space wake region to include a point, padded by 'margin' on every axis.
+		auto merge = [this](v4 p, double margin)
+		{
+			// An empty region starts at the first point.
+			auto& box = m_dynamic_water_wake;
+			if (box.m_min.x > box.m_max.x)
+				box.m_min = box.m_max = {p.x, p.y, p.z};
+
+			box.m_min = {std::min(box.m_min.x, p.x - margin), std::min(box.m_min.y, p.y - margin), std::min(box.m_min.z, p.z - margin)};
+			box.m_max = {std::max(box.m_max.x, p.x + margin), std::max(box.m_max.y, p.y + margin), std::max(box.m_max.z, p.z + margin)};
+		};
+
+		// A moving owner can expose a sleeper at the old pose or shelter it at the new one. An owner still moving at frame start keeps moving
+		// through the substeps, so its cavity can also reach sleepers ahead of it before the next frame starts.
 		for (auto& [owner, mask] : m_body_water_exclusions)
 		{
 			// Stationary exclusions do not prevent a cargo stack from sleeping.
 			auto const& pose = owner->O2W();
-			if (All(pose == mask.m_previous))
+			auto const twist = owner->VelocityWS();
+			auto const moving = LengthSq(twist.ang) != 0.0f || LengthSq(twist.lin) != 0.0f;
+			if (!moving && All(pose == mask.m_previous))
 				continue;
+
+			// Predict the end-of-frame pose by holding the twist constant about the centre of mass. This is exact for kinematic owners and an
+			// estimate for dynamic owners.
+			auto const com = owner->CentreOfMassPositionWS();
+			auto const angle = Length(twist.ang.xyz) * elapsed_seconds;
+			auto const next_rot = m3x3::Rotation(twist.ang.xyz * elapsed_seconds) * pose.rot;
+			auto const next = m4x4{next_rot, com + twist.lin * elapsed_seconds - next_rot * owner->CentreOfMassOS()};
 
 			// The mask can extend beyond collision stock. Transform its own local bounds, not the body's shape bounds.
 			auto const bounds = mask.m_set.Bounds();
 			for (int i = 0; i != 8; ++i)
 			{
-				// Include all corner extrema under both rotations.
+				// Include all corner extrema at the previous, current and predicted poses.
 				auto const corner = v4{float(i & 1 ? bounds.m_max.x : bounds.m_min.x), float(i & 2 ? bounds.m_max.y : bounds.m_min.y), float(i & 4 ? bounds.m_max.z : bounds.m_min.z), 1};
-				for (auto p : {mask.m_previous * corner, pose * corner})
-				{
-					// Merge with any pending world-space exclusion changes.
-					auto& box = m_dynamic_water_wake;
-					if (box.m_min.x > box.m_max.x)
-						box.m_min = box.m_max = {p.x, p.y, p.z};
+				merge(mask.m_previous * corner, 0.0);
+				merge(pose * corner, 0.0);
+				if (!moving)
+					continue;
 
-					box.m_min = {std::min(box.m_min.x, double(p.x)), std::min(box.m_min.y, double(p.y)), std::min(box.m_min.z, double(p.z))};
-					box.m_max = {std::max(box.m_max.x, double(p.x)), std::max(box.m_max.y, double(p.y)), std::max(box.m_max.z, double(p.z))};
-				}
+				// A corner turning about the centre of mass follows an arc of radius r. Up to half a turn, the arc bulges past its end points by at
+				// most r(1 - cos(angle/2)). Beyond half a turn it can reach the far side of its circle, up to 2r from the current corner.
+				auto const p = pose * corner;
+				auto const r = double(Length((p - com).xyz));
+				auto const bulge = angle <= math::constants<double>::tau_by_2 ? r * (1.0 - std::cos(0.5 * angle)) : 2.0 * r;
+				merge(next * corner, bulge);
+				merge(p, bulge);
 			}
 			mask.m_previous = pose;
 		}
@@ -967,6 +991,8 @@ namespace pr::physics
 			throw std::runtime_error("Engine::RefreshShapeTransform cannot run while a step is pending or the engine is closing");
 
 		m_cache->m_shape_cache.RefreshTransform(shape);
+		if (m_gpu_water)
+			m_gpu_water->RefreshShapeTransform(shape);
 	}
 
 	// Drop the cached data of one caller-owned shape before it is destroyed.
@@ -1145,7 +1171,7 @@ namespace pr::physics
 			m_gpu_water->WakeInSurfaceBand(input.m_bodies, input.m_articulations);
 
 		// Moving dynamic water exclusions can add or remove water around resting bodies.
-		WakeInDynamicWaterExclusions(input.m_bodies, input.m_articulations);
+		WakeInDynamicWaterExclusions(input.m_bodies, input.m_articulations, input.m_elapsed_seconds);
 
 		// Keep the world endpoint last among rigid bodies so contacts can address it before articulation proxies.
 		if (m_gpu_world_contacts && (!input.m_bodies.empty() || !input.m_articulations.empty()))

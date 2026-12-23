@@ -422,6 +422,28 @@ public sealed class TestPhysics
 		Assert.True(exposed.GetState().m_velocity.m_linear.z > 0);
 	}
 
+	/// <summary>Moving a leaf shape out of its owner's pocket restores buoyancy on the next frame.</summary>
+	[Test]
+	public void BodyWaterPocketShapeMove()
+	{
+		// The owner's own samples start inside its pocket, so the submerged light sphere sinks.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		engine.SetWater(new WaterConfiguration(0));
+		using var sphere = engine.CreateSphere(0.2f);
+		using var owner = engine.CreateBody(sphere, new BodyOptions { ObjectToWorld = m4x4.Translation(0, 0, -1), MassOrDensity = 250 });
+		owner.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), 0.5)]);
+		engine.Step(1f / 60, substep_count: 4);
+		Assert.True(owner.GetState().m_velocity.m_linear.z < 0);
+
+		// Outside the pocket the same samples are wet, so buoyancy lifts the sphere. A vertical offset keeps the lift in line with the centre of mass.
+		sphere.SetShapeToRoot(m4x4.Translation(0, 0, -1));
+		for (var i = 1; i != 6; ++i)
+			engine.Step(1f / 60, i / 60.0, substep_count: 4);
+
+		Assert.True(owner.GetState().m_velocity.m_linear.z > 0);
+	}
+
 	/// <summary>A wind-sea table marshals as elements, and applies with terrain heights and local winds through the engine.</summary>
 	[Test]
 	public void Waves()

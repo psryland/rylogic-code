@@ -269,8 +269,9 @@ namespace pr::physics
 		// Replace the volumes of 'state' with the water-excluding members of 'volumes'. Throws invalid_argument and keeps 'state' unchanged on failure.
 		static void AssignWaterExclusions(WaterExclusionState& state, std::span<geometry::ExclusionVolume const> volumes);
 
-		// Wake sleeping bodies and articulations that overlap the region where dynamic water exclusions changed, then clear that region.
-		void WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
+		// Wake sleeping bodies and articulations that overlap the region where dynamic water exclusions changed, or will sweep through during the
+		// next 'elapsed_seconds' at their owners' current velocities, then clear that region.
+		void WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations, float elapsed_seconds);
 
 		// GPU collision resolver
 		GpuResolverPtr m_gpu_resolver;
