@@ -91,7 +91,7 @@ public sealed class TestVessel
 	}
 
 	/// <summary>Three transverse sections of a tank with a one cubic metre cavity.</summary>
-	private static VesselPoint[] TankSections()
+	internal static VesselPoint[] TankSections()
 	{
 		// Split the volume at Y=0 to exercise a cut coincident with an internal partition.
 		return new[] { -1.1, 0.0, 1.1 }.SelectMany(y => new VesselPoint[] { new(0,y,0), new(0.6,y,0), new(0.6,y,0.6) }).ToArray();
@@ -120,6 +120,93 @@ public sealed class TestVessel
 		Assert.Throws<ArgumentException>(() => tank.Below(default, 0));
 		tank.Dispose();
 		Assert.Throws<ObjectDisposedException>(() => tank.Below(normal, 0));
+	}
+}
+
+/// <summary>Exchange between still exterior water and the one cubic metre tank cavity of TestVessel, whose lip is the rectangle x=±0.5, y=±1 at z=0.6.</summary>
+[TestFixture]
+[TestFlags(EUnitTestFlags.Serial)] // Shares the process-wide native physics context, which TestPhysics expects to own alone.
+public sealed class TestVesselWater
+{
+	private const double Gravity = 9.81;
+	private const double Coefficient = 0.6;
+	private const double VolumeTolerance = 1e-10;
+	private const double HeightTolerance = 1e-12;
+
+	/// <summary>Water above the whole lip fills an empty tank at the free-overflow rate, and the tank keeps that water once lifted clear.</summary>
+	[Test]
+	public void InflowAndRetentionAfterLifting()
+	{
+		// Submerge the upright lip by 0.2 m.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		engine.SetWater(new WaterConfiguration(0.8));
+		using var tank = new Vessel(TankSections(), 3, 0.1);
+		var water = new VesselWater(tank, Lip(), 0.25);
+
+		// The 6 m lip has a uniform head, and an empty tank has no discharge.
+		var dt = 0.01;
+		var fill = water.Advance(engine, m4x4.Identity, 0, dt, Gravity, Coefficient, VolumeTolerance, HeightTolerance, double.PositiveInfinity);
+		var expected = dt * Coefficient * Math.Sqrt(2 * Gravity) * 6 * Math.Pow(0.2, 1.5);
+		Assert.True(Math.Abs(water.Volume - expected) < 1e-6 * expected);
+		Assert.True(fill.Volume > 0);
+
+		// Lifting the rim out of the water leaves the upright fill below the lip, so nothing drains.
+		var held = water.Volume;
+		water.Advance(engine, m4x4.Translation(0, 0, 10), dt, 100, Gravity, Coefficient, VolumeTolerance, HeightTolerance, double.PositiveInfinity);
+		Assert.Equal(held, water.Volume);
+	}
+
+	/// <summary>A tilted, lifted tank drains in one large step only down to its lowest lip, keeping the water below it.</summary>
+	[Test]
+	public void TiltedDrainageStopsAtLowestLip()
+	{
+		// Half full spills once the tilt exceeds atan(0.5), so 0.6 rad spills through the +X lip, far above the water.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		engine.SetWater(new WaterConfiguration(0));
+		using var tank = new Vessel(TankSections(), 3, 0.1);
+		var water = new VesselWater(tank, Lip(), 0.25, 0.5);
+		var angle = 0.6;
+		var pose = m4x4.Transform(v4.YAxis, (float)angle, new v4(0, 0, 10, 1));
+		var lowest = 0.6 * Math.Cos(angle) - 0.5 * Math.Sin(angle);
+
+		// A step far longer than the drain time must not empty the tank.
+		var fill = water.Advance(engine, pose, 0, 100, Gravity, Coefficient, VolumeTolerance, HeightTolerance, double.PositiveInfinity);
+		Assert.True(water.Volume > 0 && water.Volume < 0.5);
+		Assert.True(Math.Abs(fill.Height - lowest) < 1e-6);
+	}
+
+	/// <summary>A large inflow step through a partly submerged tilted lip stops where the interior level meets the exterior level.</summary>
+	[Test]
+	public void LargeInflowStepStopsAtEqualLevel()
+	{
+		// The +X lip dips 0.19 m below the water while the -X lip stays dry, so the tank cannot fill to capacity.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		engine.SetWater(new WaterConfiguration(0));
+		using var tank = new Vessel(TankSections(), 3, 0.1);
+		var water = new VesselWater(tank, Lip(), 0.25);
+		var pose = m4x4.Transform(v4.YAxis, 0.6f, new v4(0, 0, -0.4f, 1));
+
+		// Exterior water stands 0.4 m above the vessel origin along local up.
+		var fill = water.Advance(engine, pose, 0, 100, Gravity, Coefficient, VolumeTolerance, HeightTolerance, double.PositiveInfinity);
+		Assert.True(water.Volume > 0 && water.Volume < tank.Capacity);
+		Assert.True(fill.Height <= 0.4 + 1e-6 && fill.Height > 0.4 - 1e-6);
+	}
+
+	/// <summary>The tank cavity lip as a closed circuit.</summary>
+	private static v4[] Lip()
+	{
+		// Corners only. The water subdivides the edges.
+		return [new v4(0.5f, -1, 0.6f, 1), new v4(0.5f, 1, 0.6f, 1), new v4(-0.5f, 1, 0.6f, 1), new v4(-0.5f, -1, 0.6f, 1)];
+	}
+
+	/// <summary>Same tank as TestVessel.</summary>
+	private static VesselPoint[] TankSections()
+	{
+		// Share the tested geometry rather than a copy.
+		return TestVessel.TankSections();
 	}
 }
 

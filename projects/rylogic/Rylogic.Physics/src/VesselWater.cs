@@ -136,9 +136,9 @@ public sealed class VesselWater
 		if (next == Volume)
 			return fill;
 
-		// Shorten only an interval which would reverse the flow. Keep the last non-crossing volume.
+		// Shorten only an interval which would reverse the flow or drain below the retained level. Keep the last safe volume.
 		var candidate = Solve(up, next, volume_tolerance, height_tolerance);
-		if ((outside - Inside(candidate)) * rate < 0)
+		if (Crosses(candidate))
 		{
 			// Bisect in volume, not height, so the error bound is in cubic metres.
 			var limit = next;
@@ -153,7 +153,7 @@ public sealed class VesselWater
 
 				// A non-crossing trial becomes the new safe end of the bracket.
 				var trial = Solve(up, mid, volume_tolerance, height_tolerance);
-				if ((outside - Inside(trial)) * rate < 0)
+				if (Crosses(trial))
 					limit = mid;
 				else
 				{
@@ -165,6 +165,15 @@ public sealed class VesselWater
 		}
 		Volume = next;
 		return candidate;
+
+		// A trial is unsafe when its flow opposes the starting flow. Without exterior head, discharge is zero at every volume below the lowest lip,
+		// so a draining trial with zero discharge has passed the retained level and is unsafe too.
+		bool Crosses(VesselFill trial)
+		{
+			// Compare the trial's net flow with the direction at the start of the interval.
+			var flow = outside - Inside(trial);
+			return flow * rate < 0 || (flow == 0 && rate < 0);
+		}
 
 		// Empty compartments have no discharge, even when tipped.
 		double Inside(VesselFill liquid)
