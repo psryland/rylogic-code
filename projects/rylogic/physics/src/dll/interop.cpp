@@ -2755,8 +2755,8 @@ extern "C"
 			if (!vessel)
 				throw std::invalid_argument("Vessel is required");
 
-			// The partition clips each patch separately.
-			auto triangles = std::vector<pr::geometry::Reservoir::Triangle>{};
+			// Below clears the output. Retain the largest section on this thread until thread exit; no triangles escape the copy.
+			thread_local std::vector<pr::geometry::Reservoir::Triangle> triangles;
 			vessel->m_shape.Cavity().Below({nx,ny,nz},height,&triangles);
 			CopyVesselPoints(points,capacity,required,nullptr,triangles);
 		});
