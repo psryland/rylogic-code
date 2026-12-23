@@ -114,7 +114,7 @@ namespace render_tests
 		// Native objects only, so every container is allocated and freed by this executable's heap (see 'RayCastLifetimeNativeTests').
 		namespace rdr = pr::rdr12;
 		namespace gpu = pr::compute;
-		auto settings = rdr::RdrSettings(GetModuleHandleW(nullptr)).DebugLayer(true, false, false).DefaultAdapter();
+		auto settings = rdr::RdrSettings(GetModuleHandleW(nullptr)).DefaultAdapter();
 		auto renderer = rdr::Renderer(settings);
 		auto info = Microsoft::WRL::ComPtr<ID3D12InfoQueue>{};
 		pr::Check(renderer.d3d()->QueryInterface(IID_PPV_ARGS(info.GetAddressOf())));

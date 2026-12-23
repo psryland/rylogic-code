@@ -4,23 +4,27 @@ This assembly is an interop wrapper for the native View3d dll
 
 ## Graphics device diagnostics
 
-Set `VIEW3D_DEVICE_DEBUG=1` before the first `View3d.Create()` (native `View3D_Initialise`) to opt into graphics
-device diagnostics for a test or investigation. Unset or `0` leaves these diagnostics off, including in Debug builds.
-Other values fail initialization before adapter/DXGI factory creation. The process-wide View3D context reads this
-setting once at construction; changing the environment does not change an existing device. Use a fresh process when
-changing policy, and do not enable/disable D3D12 debugging after another component has created a device.
+D3D12 diagnostics belong to the whole process, not to a device or renderer. Enabling the D3D12 debug layer removes
+every device that already exists, so the diagnostics are configured once, before any component creates a device, and
+cannot change afterwards. Native code sets them with `pr::compute::ConfigureD3D12Diagnostics`; a later request for a
+different setting throws.
 
-The switch selects the existing renderer debug-layer settings: DXGI/D3D11/D3D12 diagnostics, device-removal
-breadcrumbs/page-fault reporting, and warning/error breaks. It does not change ordinary Debug assertions, contracts,
-or error reporting. GPU-based validation is separate and is not enabled by this switch. Native renderer callers
-continue to use `RdrSettings::DebugLayer` explicitly, including its separate GPU-validation argument.
-Other components that create their own compute devices have their own policy and are outside this renderer switch;
-Physics using a View3D device lease shares that device's diagnostic state.
+Set `VIEW3D_DEVICE_DEBUG=1` before the first `View3d.Create()` (native `View3D_Initialise`) to opt into graphics
+device diagnostics for a test or investigation. Unset or `0` leaves the diagnostics as the host process configured
+them (off by default), including in Debug builds. Other values fail initialization before adapter/DXGI factory creation.
+The View3D context reads this setting once at construction; changing the environment does not change an existing device.
+Use a fresh process when changing policy.
+
+The switch enables the D3D12 debug layer (with the matching DXGI and D3D11 diagnostics), device-removal
+breadcrumbs/page-fault reporting, and error breaks (warning breaks only when a debugger is attached). It does not
+change ordinary Debug assertions, contracts, or error reporting. GPU-based validation is not enabled by this switch;
+native hosts can request it with `ED3D12Diagnostics::GpuBasedValidation`. Physics and other components that create
+their own compute devices use the same process diagnostics.
 
 Set `VIEW3D_DEVICE_REMOVED_DIAGNOSTICS=1` to record only device-removal breadcrumbs and page-fault data (DRED), without
 the debug layer. It costs little, so it suits Debug game runs where a GPU fault must be traced to the command list and
 resource that caused it. It accepts the same values, is read at the same time, and is implied by `VIEW3D_DEVICE_DEBUG=1`.
-Native renderer callers use `RdrSettings::DeviceRemovedDiagnostics`.
+Native callers use `ED3D12Diagnostics::DeviceRemovedData`.
 
 ## Procedural surface materials
 

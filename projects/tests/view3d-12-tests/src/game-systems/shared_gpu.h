@@ -28,7 +28,7 @@ namespace pr::game_systems::tests
 		if (!gpu)
 		{
 			// The release may run on another thread, so it holds this thread's slot by address.
-			gpu = std::make_unique<atmosphere::Gpu>(::pr::compute::TestGpuOptions);
+			gpu = std::make_unique<atmosphere::Gpu>();
 			auto slot = &gpu;
 			unittests::TestFramework::AddClassFixture([slot] { slot->reset(); });
 		}

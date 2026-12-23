@@ -98,7 +98,7 @@ struct Main :Form, IProbeActions
 			.main_wnd()
 			.dbl_buffer()
 			.wndclass(RegisterWndClass<Main>()))
-		, m_rdr(rdr12::RdrSettings(hinst).DebugLayer())
+		, m_rdr(rdr12::RdrSettings(hinst))
 		, m_wnd(m_rdr, rdr12::WndSettings(CreateHandle(), true, m_rdr.Settings()).BackgroundColour(0xFFA0A080))
 		, m_scn(m_wnd)
 		, m_gpu(m_rdr.D3DDevice(), m_rdr.GfxQueue())
@@ -603,6 +603,9 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE, LPWSTR, int)
 	try
 	{
 		InitCom com;
+
+		// Fluid is a development app, so it always validates its D3D12 use. The diagnostics must be set before the renderer creates its device.
+		pr::compute::ConfigureD3D12Diagnostics(pr::compute::ED3D12Diagnostics::BreakOnErrors);
 
 		Main main(hinstance);
 		main.Show();

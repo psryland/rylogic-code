@@ -792,7 +792,7 @@ namespace pr::physics
 	Engine::Engine(EngineConfig const& config, IShaderCache* shader_cache, ID3D12Device4* existing_device, ID3D12CommandQueue* existing_queue)
 		: m_config(ValidatedConfig(config))
 		, m_shader_cache(shader_cache)
-		, m_gpu(new Gpu(existing_device, existing_queue, config.device_debug ? ::pr::compute::EGpuOptions::DeviceDebug : ::pr::compute::EGpuOptions::None))
+		, m_gpu(new Gpu(existing_device, existing_queue))
 		, m_gpu_integrator()
 		, m_gpu_sleep_manager()
 		, m_gpu_sort_and_sweep()

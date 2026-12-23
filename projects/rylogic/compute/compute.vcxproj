@@ -62,6 +62,7 @@
     <ClCompile Include="src\shaders\shader_precompile.cpp" />
     <ClCompile Include="src\shaders\source_resolver.cpp" />
     <ClCompile Include="src\utility\cmd_list.cpp" />
+    <ClCompile Include="src\utility\diagnostics.cpp" />
     <ClCompile Include="src\utility\pix.cpp" />
     <ClCompile Include="src\utility\utility.cpp" />
   </ItemGroup>
@@ -98,6 +99,7 @@
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\cmd_alloc.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\cmd_list_collection.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\cmd_list.h" />
+    <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\diagnostics.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\gpu_sync.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\gpu_memory.h" />
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\keep_alive.h" />

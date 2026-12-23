@@ -137,6 +137,14 @@ namespace pr::rdr12
 			auto device_debug = ReadDiagnosticsEnvironment("VIEW3D_DEVICE_DEBUG");
 			auto device_removed_diagnostics = ReadDiagnosticsEnvironment("VIEW3D_DEVICE_REMOVED_DIAGNOSTICS");
 
+			// The D3D12 diagnostics belong to the process, so only configure them when the environment asks for them. Otherwise the
+			// host process may have configured them already. A request that conflicts with the host's configuration throws.
+			auto const requested =
+				(device_debug ? compute::ED3D12Diagnostics::BreakOnErrors : compute::ED3D12Diagnostics::None) |
+				(device_removed_diagnostics ? compute::ED3D12Diagnostics::DeviceRemovedData : compute::ED3D12Diagnostics::None);
+			if (requested != compute::ED3D12Diagnostics::None)
+				compute::ConfigureD3D12Diagnostics(requested);
+
 			// Allow falling back to the software (WARP) adapter if the app opts in via the
 			// VIEW3D_ALLOW_SOFTWARE_ADAPTER environment variable. This lets view3d render (slowly)
 			// on machines without a hardware DX12 adapter, e.g. inside a VM. Off by default.
@@ -147,8 +155,6 @@ namespace pr::rdr12
 			}();
 
 			return RdrSettings(instance)
-				.DebugLayer(device_debug)
-				.DeviceRemovedDiagnostics(device_removed_diagnostics)
 				.AllowSoftwareAdapter(allow_software_adapter)
 				.DefaultAdapter()
 				.RayTracingSupport();
