@@ -118,7 +118,8 @@ namespace pr::view3d::ui
 		// Current keyboard focus after input or transaction reconciliation, or zero.
 		ControlId FocusedControl() const;
 
-		// Topmost visible non-root in the last Update at a DIP point, ignoring children of excluded parents. Zero id means no hit.
+		// Topmost visible non-root in the last Update at a DIP point, in paint order, ignoring children of excluded parents and culled world roots.
+		// An open ComboBox popup hits its owner, reporting the popup's bounds. Zero id means no hit.
 		SemanticNode HitTest(float x, float y, std::span<ControlId const> excluded_parents) const;
 
 		// Pending event queue accessors (section 5.4). Count/PayloadBytes report the true pending

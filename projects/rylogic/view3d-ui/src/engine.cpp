@@ -132,6 +132,20 @@ namespace pr::view3d::ui
 				.selection_end = payload.selection_end,
 			};
 		}
+
+		// Order in which the renderer draws root policies; a higher pass paints over a lower one.
+		int PaintPass(ERootPolicy policy)
+		{
+			switch (policy)
+			{
+				case ERootPolicy::DepthTested: { return 0; }
+				case ERootPolicy::OcclusionFaded: { return 1; }
+				case ERootPolicy::Overlay: { return 2; }
+				case ERootPolicy::Screen: { return 3; }
+				case ERootPolicy::Count:
+				default: { throw EngineException(EStatus::InternalError, "PaintPass: unknown root policy"); }
+			}
+		}
 	}
 
 	UiEngine::UiEngine(Config const& config)
@@ -544,25 +558,52 @@ namespace pr::view3d::ui
 	// Return only routing fields, never offsets into the semantic text blob.
 	SemanticNode UiEngine::HitTest(float x, float y, std::span<ControlId const> excluded_parents) const
 	{
-		// Reverse snapshot order gives the last drawn control priority. Disabled controls can still cover the scene.
-		auto const& nodes = m_impl->m_semantics.m_nodes;
-		for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
+		// The open ComboBox popup is drawn above every root, using the last Update's layout like pointer input does.
+		auto const& impl = *m_impl;
+		auto const open_combo_id = impl.m_input.m_open_combo_id;
+		auto const popup = open_combo_id != 0 ? ComboBoxPopupRect(impl.m_tree, impl.m_layout, impl.m_viewport, open_combo_id) : Rect{};
+		auto const contains = [x, y](Rect const& b)
 		{
 			// Adjacent controls share an edge, not a pixel.
-			auto const& node = *it;
-			auto const& b = node.bounds;
-			if (node.role == EControlType::Root || !(node.state_flags & static_cast<std::uint32_t>(ESemanticState::Visible)))
-				continue;
+			return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h;
+		};
 
-			if (!(x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h))
+		// Scan roots in tree order, keeping the hit painted last. The renderer draws roots in policy passes, and within a pass in tree order,
+		// so a later hit replaces an earlier one only when its pass is not earlier. Disabled controls can still cover the scene.
+		auto const* hit = static_cast<SemanticNode const*>(nullptr);
+		auto hit_pass = -1;
+		auto root_pass = 0;
+		auto root_culled = false;
+		for (auto const& node : impl.m_semantics.m_nodes)
+		{
+			// A root sets the paint pass and culling for the subtree that follows it. A culled root draws nothing, so its subtree cannot be hit.
+			if (node.role == EControlType::Root)
+			{
+				auto const placement = impl.m_placements.find(node.id);
+				root_culled = placement != impl.m_placements.end() && placement->second.visible == 0;
+				root_pass = placement != impl.m_placements.end() ? PaintPass(placement->second.policy) : PaintPass(ERootPolicy::Screen);
+				continue;
+			}
+			if (root_culled || !(node.state_flags & static_cast<std::uint32_t>(ESemanticState::Visible)))
 				continue;
 
 			if (std::ranges::find(excluded_parents, node.parent_id) != excluded_parents.end())
 				continue;
 
-			return SemanticNode{.header = node.header, .id = node.id, .parent_id = node.parent_id, .role = node.role, .state_flags = node.state_flags, .text_flags = node.text_flags, .bounds = b};
+			// The popup owner wins outright over the popup area, ahead of all ordinary hits.
+			if (node.id == open_combo_id && contains(popup))
+				return SemanticNode{.header = node.header, .id = node.id, .parent_id = node.parent_id, .role = node.role, .state_flags = node.state_flags, .text_flags = node.text_flags, .bounds = popup};
+
+			if (contains(node.bounds) && root_pass >= hit_pass)
+			{
+				hit = &node;
+				hit_pass = root_pass;
+			}
 		}
-		return {};
+		if (hit == nullptr)
+			return {};
+
+		return SemanticNode{.header = hit->header, .id = hit->id, .parent_id = hit->parent_id, .role = hit->role, .state_flags = hit->state_flags, .text_flags = hit->text_flags, .bounds = hit->bounds};
 	}
 
 	std::uint32_t UiEngine::EventCount() const
