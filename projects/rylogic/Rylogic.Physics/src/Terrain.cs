@@ -78,18 +78,31 @@ public enum EExclusionMask : uint
 }
 
 /// <summary>Conversion of exclusion volumes to native physics records.</summary>
-internal static class ExclusionVolumeInterop
+internal sealed class ExclusionVolumeInterop
 {
+	// Keep the largest registration on the engine's owner thread. Only the current slices are valid during a call.
+
+	private Vector3d[] m_points = [];
+	private Native.ExclusionVolumeDesc[] m_descs = [];
+
 	/// <summary>Convert 'volumes' to native records and pass them to 'call' with their count. Hull points stay pinned only for the call.</summary>
-	internal static unsafe void WithNative(IReadOnlyList<ExclusionVolume> volumes, Func<IntPtr, uint, EStatus> call)
+	internal unsafe void WithNative<T>(IReadOnlyList<ExclusionVolume> volumes, T owner, Func<T, IntPtr, uint, EStatus> call)
 	{
 		// Gather every hull point into one array so a single pin covers all records.
 		var point_count = 0;
-		foreach (var volume in volumes)
-			point_count += volume.HullPoints.Count;
+		for (var i = 0; i != volumes.Count; ++i)
+			point_count = checked(point_count + volumes[i].HullPoints.Count);
 
-		var points = new Vector3d[point_count];
-		var descs = new Native.ExclusionVolumeDesc[volumes.Count];
+		// A smaller replacement must not submit stale descriptors from the previous set.
+		if (m_points.Length < point_count)
+			m_points = new Vector3d[point_count];
+
+		if (m_descs.Length < volumes.Count)
+			m_descs = new Native.ExclusionVolumeDesc[volumes.Count];
+
+		// Rebuild pointers under the current pin, including after the arrays have moved.
+		var points = m_points.AsSpan(0, point_count);
+		var descs = m_descs.AsSpan(0, volumes.Count);
 		fixed (Vector3d* points_ptr = points)
 		fixed (Native.ExclusionVolumeDesc* descs_ptr = descs)
 		{
@@ -100,9 +113,10 @@ internal static class ExclusionVolumeInterop
 				// The mask is passed through unchanged so the native side reports bits that physics does not define.
 				var v = volumes[i];
 				var first = next;
-				foreach (var p in v.HullPoints)
-					points[next++] = p;
+				for (var j = 0; j != v.HullPoints.Count; ++j)
+					points[next++] = v.HullPoints[j];
 
+				// Supply only this hull's points to the native copy.
 				descs[i] = new Native.ExclusionVolumeDesc
 				{
 					m_header = NativeHeader.Create<Native.ExclusionVolumeDesc>(),
@@ -120,7 +134,7 @@ internal static class ExclusionVolumeInterop
 					m_hull_point_count = (uint)v.HullPoints.Count,
 				};
 			}
-			Native.Check(call((IntPtr)descs_ptr, (uint)descs.Length));
+			Native.Check(call(owner, (IntPtr)descs_ptr, (uint)descs.Length));
 		}
 	}
 }

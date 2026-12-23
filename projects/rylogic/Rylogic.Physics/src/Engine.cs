@@ -15,6 +15,7 @@ public sealed class Engine :IDisposable
 	private readonly HashSet<RigidBody> m_bodies;
 	private readonly HashSet<Articulation> m_articulations;
 	private readonly HashSet<PersistentConstraint> m_constraints;
+	internal readonly ExclusionVolumeInterop m_exclusions = new();
 	private EngineSafeHandle? m_handle;
 
 	/// <summary>Adopt a newly-created native engine.</summary>
@@ -91,7 +92,7 @@ public sealed class Engine :IDisposable
 	public void SetTerrainExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineTerrainExclusionsSet(Handle, ptr, count));
+		m_exclusions.WithNative(volumes, this, static (engine, ptr, count) => Native.Physics_EngineTerrainExclusionsSet(engine.Handle, ptr, count));
 	}
 
 	/// <summary>
@@ -101,14 +102,14 @@ public sealed class Engine :IDisposable
 	public void SetWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineWaterExclusionsSet(Handle, ptr, count));
+		m_exclusions.WithNative(volumes, this, static (engine, ptr, count) => Native.Physics_EngineWaterExclusionsSet(engine.Handle, ptr, count));
 	}
 
 	/// <summary>Replace the dynamic water exclusion volumes, for volumes that move every frame such as boat hulls. Semantics are as for SetWaterExclusions.</summary>
 	public void SetDynamicWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
 	{
 		EnsureOwner();
-		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(Handle, ptr, count));
+		m_exclusions.WithNative(volumes, this, static (engine, ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(engine.Handle, ptr, count));
 	}
 
 	/// <summary>Write true to the same index of 'excluded' for each world-space point inside a world or body-local water exclusion. Does not need water.</summary>

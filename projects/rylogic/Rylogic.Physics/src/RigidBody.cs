@@ -50,7 +50,7 @@ public sealed class RigidBody :IDisposable
 	{
 		// The engine copies the local geometry before returning.
 		Engine.EnsureOwner();
-		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_BodyWaterExclusionsSet(Engine.Handle, Handle.Value, ptr, count));
+		Engine.m_exclusions.WithNative(volumes, this, static (body, ptr, count) => Native.Physics_BodyWaterExclusionsSet(body.Engine.Handle, body.Handle.Value, ptr, count));
 	}
 
 	/// <summary>Read the complete current body state outside a pending step.</summary>
