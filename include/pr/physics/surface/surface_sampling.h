@@ -521,6 +521,11 @@ namespace pr::physics::surface
 	{
 		switch (patch.m_kind)
 		{
+			case 7:
+			{
+				// Each centroid carries the same cell area.
+				return patch.m_measure;
+			}
 			case 0:
 			case 4:
 			{

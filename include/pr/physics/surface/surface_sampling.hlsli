@@ -18,7 +18,8 @@ namespace pr::physics::surface
 #endif
 
 // Compact shape-local quadrature patch. Plans are validated by BuildPlan before CPU/GPU emission.
-// Kind 0 is a rectangle, 1 a tapered strip, 2 a sphere face, 3 a hemisphere face, 4 a cylinder, 5 a zero-area segment, and 6 a flat disc.
+// Kind 0 is a rectangle, 1 a tapered strip, 2 a sphere face, 3 a hemisphere face, 4 a cylinder, 5 a zero-area segment, 6 a flat disc,
+// and 7 a row of equal-area cell centroids (origin is the first centre, v the step and measure the area per cell).
 struct SurfacePatch
 {
 	float4 m_origin;
@@ -76,6 +77,13 @@ PR_SURFACE_ODR SurfaceSample EmitSurfaceSample(PR_SURFACE_IN(SurfacePatch) patch
 	sample.m_darea = patch.m_measure * wu * wv / ((float)patch.m_nu * (float)patch.m_nv);
 	switch (patch.m_kind)
 	{
+		case 7:
+		{
+			// The plan stores the centroid row directly, without boundary nodes.
+			sample.m_pos_local = patch.m_origin + patch.m_v * (float)index;
+			sample.m_darea = patch.m_measure;
+			return sample;
+		}
 		case 0:
 		{
 			return sample;
