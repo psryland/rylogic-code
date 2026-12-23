@@ -115,6 +115,12 @@ namespace pr::view3d::ui
 		// machine without text shaping.
 		Vec2 TextMeasure(ResourceId font_resource_id, std::string_view text_utf8);
 
+		// Current keyboard focus after input or transaction reconciliation, or zero.
+		ControlId FocusedControl() const;
+
+		// Topmost visible non-root in the last Update at a DIP point, ignoring children of excluded parents. Zero id means no hit.
+		SemanticNode HitTest(float x, float y, std::span<ControlId const> excluded_parents) const;
+
 		// Pending event queue accessors (section 5.4). Count/PayloadBytes report the true pending
 		// size regardless of the caller's buffer; Copy drains the entire queue and clears it.
 		std::uint32_t EventCount() const;

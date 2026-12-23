@@ -534,6 +534,37 @@ namespace pr::view3d::ui
 		out_valid = 1;
 	}
 
+	// Return the reconciled target without requiring a new layout.
+	ControlId UiEngine::FocusedControl() const
+	{
+		// Input owns focus even before the next semantic snapshot.
+		return m_impl->m_input.m_focus_id;
+	}
+
+	// Return only routing fields, never offsets into the semantic text blob.
+	SemanticNode UiEngine::HitTest(float x, float y, std::span<ControlId const> excluded_parents) const
+	{
+		// Reverse snapshot order gives the last drawn control priority. Disabled controls can still cover the scene.
+		auto const& nodes = m_impl->m_semantics.m_nodes;
+		for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
+		{
+			// Adjacent controls share an edge, not a pixel.
+			auto const& node = *it;
+			auto const& b = node.bounds;
+			if (node.role == EControlType::Root || !(node.state_flags & static_cast<std::uint32_t>(ESemanticState::Visible)))
+				continue;
+
+			if (!(x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h))
+				continue;
+
+			if (std::ranges::find(excluded_parents, node.parent_id) != excluded_parents.end())
+				continue;
+
+			return SemanticNode{.header = node.header, .id = node.id, .parent_id = node.parent_id, .role = node.role, .state_flags = node.state_flags, .text_flags = node.text_flags, .bounds = b};
+		}
+		return {};
+	}
+
 	std::uint32_t UiEngine::EventCount() const
 	{
 		return m_impl->m_events.Count();

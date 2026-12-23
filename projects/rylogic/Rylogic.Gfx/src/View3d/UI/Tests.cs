@@ -1112,6 +1112,47 @@ public sealed class TestUiContext
 		}
 	}
 
+	/// <summary>Focus follows transactions immediately, while pointer hits follow only the most recent layout.</summary>
+	[Test]
+	public void RoutingQueriesRespectFrameBoundaries()
+	{
+		// Use the live native input state, not a synthetic semantic snapshot.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var (viewport, id) = SetUpFocusedTextBox(context);
+		Assert.Equal(id, context.FocusedControl);
+		Assert.Equal(id, context.HitTest(0, 0)!.Value.Id);
+		Assert.True(context.HitTest(100, 10) == null);
+		Assert.True(context.HitTest(10, 30) == null);
+		Assert.True(context.HitTest(10, 10, new ControlId[] { new(1) }) == null);
+
+		// Replace the focused text box with overlapping buttons. Only focus changes before the next layout.
+		var builder = new UiTransactionBuilder();
+		var button = new UiControlDesc { Id = new(3), ParentId = new(1), Type = EControlType.Button, Focusable = true, Layout = new UiLayoutParams { Width = 100, Height = 30, HAlign = EHAlign.Left, VAlign = EVAlign.Top } };
+		var next = button with { Id = new(4) };
+		var last = button with { Id = new(5) };
+		builder.Upsert(button).Upsert(next).Upsert(last).Remove(id).Apply(context, 1, 2);
+		Assert.Equal(button.Id, context.FocusedControl);
+		Assert.Equal(id, context.HitTest(10, 10)!.Value.Id);
+		context.Update(viewport);
+		Assert.Equal(last.Id, context.HitTest(10, 10)!.Value.Id);
+
+		// No layout or event drain is needed to recover focus.
+		builder.Reset().Upsert(button with { Visibility = EVisibility.Hidden }).Apply(context, 2, 3);
+		Assert.Equal(next.Id, context.FocusedControl);
+		builder.Reset().Upsert(next with { Enabled = false }).Apply(context, 3, 4);
+		Assert.Equal(last.Id, context.FocusedControl);
+		builder.Reset().Remove(last.Id).Apply(context, 4, 5);
+		Assert.Equal(ControlId.None, context.FocusedControl);
+		context.Update(viewport);
+		Assert.Equal(next.Id, context.HitTest(10, 10)!.Value.Id);
+		Assert.True(context.EventCount() > 0);
+	}
+
 	/// <summary>
 	/// Apply a one-root-one-TextBox transaction, update the viewport once so layout/hit-testing is current, then press
 	/// inside the TextBox's laid-out bounds to focus it. Returns the viewport used, so callers can Update() again later.

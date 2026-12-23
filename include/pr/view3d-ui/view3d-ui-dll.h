@@ -78,6 +78,12 @@ extern "C"
 	VIEW3D_UI_API pr::view3d::ui::EStatus __stdcall View3DUI_EventCount(pr::view3d::ui::ContextHandle context, std::uint32_t* count);
 	VIEW3D_UI_API pr::view3d::ui::EStatus __stdcall View3DUI_EventsCopy(pr::view3d::ui::ContextHandle context, pr::view3d::ui::Event* events, std::uint32_t capacity, std::uint32_t* required, std::byte* payload_blob, std::uint32_t payload_capacity, std::uint32_t* payload_required);
 
+	// Live keyboard focus, or zero. Does not require Update after a transaction.
+	VIEW3D_UI_API pr::view3d::ui::EStatus __stdcall View3DUI_FocusedControl(pr::view3d::ui::ContextHandle context, pr::view3d::ui::ControlId* id);
+
+	// Last updated DIP layout, excluding direct children of the supplied parents. Only id, parent, role, state/text flags and bounds are returned.
+	VIEW3D_UI_API pr::view3d::ui::EStatus __stdcall View3DUI_HitTest(pr::view3d::ui::ContextHandle context, float x, float y, pr::view3d::ui::ControlId const* parents, std::uint32_t count, pr::view3d::ui::SemanticNode* hit);
+
 	// --- Semantics ---------------------------------------------------------------------------
 	VIEW3D_UI_API pr::view3d::ui::EStatus __stdcall View3DUI_SemanticsCopy(pr::view3d::ui::ContextHandle context, pr::view3d::ui::SemanticNode* nodes, std::uint32_t capacity, std::uint32_t* required, char* text_blob, std::uint32_t text_capacity, std::uint32_t* text_required);
 

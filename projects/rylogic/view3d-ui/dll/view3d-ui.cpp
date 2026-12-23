@@ -508,6 +508,10 @@ VIEW3D_UI_CONTEXT_CALL(View3DUI_TooltipSet, (ContextHandle context_handle, Contr
 // --- Update and render-neutral snapshot -----------------------------------------------------------
 VIEW3D_UI_CONTEXT_CALL(View3DUI_Update, (ContextHandle context_handle, ViewportState const* viewport), Validate(viewport, "ViewportState"); ContextFromHandle(context, context_handle).Update(*viewport))
 
+// Query routing state without draining events or copying the accessibility text.
+VIEW3D_UI_CONTEXT_CALL(View3DUI_FocusedControl, (ContextHandle context_handle, ControlId* id), if (id == nullptr) throw std::invalid_argument("View3DUI focus output is null"); *id = ContextFromHandle(context, context_handle).FocusedControl())
+VIEW3D_UI_CONTEXT_CALL(View3DUI_HitTest, (ContextHandle context_handle, float x, float y, ControlId const* parents, std::uint32_t count, SemanticNode* hit), if (hit == nullptr || (parents == nullptr && count != 0)) throw std::invalid_argument("View3DUI invalid hit test buffer"); *hit = ContextFromHandle(context, context_handle).HitTest(x, y, std::span(parents, count)))
+
 // --- Events ------------------------------------------------------------------------------------
 VIEW3D_UI_CONTEXT_CALL(View3DUI_EventCount, (ContextHandle context_handle, std::uint32_t* count), if (count == nullptr) throw std::invalid_argument("View3DUI event count output is null"); *count = ContextFromHandle(context, context_handle).EventCount())
 
