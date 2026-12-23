@@ -176,14 +176,12 @@ namespace pr::animation
 			, m_limbs()
 			, m_neutral()
 			, m_landings()
-			, m_tail_joints()
+			, m_tails()
 			, m_probe_rays()
 			, m_probe_hits()
 			, m_rot_offset(rig.bones.size())
 			, m_pos_offset(rig.bones.size())
-			, m_tail_bones()
 			, m_tail_ground()
-			, m_ropes(rig.chains.size())
 			, m_finish_refresh()
 			, m_legs()
 			, m_leg_reach(0.0f)
@@ -268,10 +266,36 @@ namespace pr::animation
 				std::vector<bool> moved(rig.bones.size());
 				for (auto const& limb : m_limbs)
 					moved[rig.chains[limb.chain].bones.back()] = true;
-				for (auto const& chain : rig.chains)
+				for (int c = 0, end = static_cast<int>(rig.chains.size()); c != end; ++c)
 				{
-					if (chain.role == EChainRole::Tail)
-						moved[chain.bones.front()] = true;
+					// Tail order also defines the order of the joint rays in the ground query.
+					auto const& chain = rig.chains[c];
+					if (chain.role != EChainRole::Tail)
+						continue;
+
+					// Each tail has one more joint than bones, including the tip.
+					moved[chain.bones.front()] = true;
+					auto& tail = m_tails.emplace_back();
+					tail.chain = c;
+					tail.guide.resize(chain.bones.size() + 1);
+					tail.rope.reserve(tail.guide.size());
+					tail.bones.reserve(chain.bones.size());
+					for (auto b : chain.bones)
+					{
+						// Resolve the first skin contact once. Its depth is its distance from the bone's line because the skin faces the ground.
+						auto& bone = tail.bones.emplace_back();
+						for (auto const& contact : rig.contacts)
+						{
+							// Without a skin point the planner keeps the tip above ground instead.
+							if (contact.kind != EContactKind::Tail || contact.bone != b)
+								continue;
+
+							// The contact offset is fixed in the bone's frame.
+							bone.skin = contact.offset.y;
+							bone.depth = Sqrt(Sqr(contact.offset.x) + Sqr(contact.offset.z));
+							break;
+						}
+					}
 				}
 				for (int b = 0, bend = static_cast<int>(rig.bones.size()); b != bend; ++b)
 				{
@@ -360,14 +384,11 @@ namespace pr::animation
 					s -= rig.bones[spine[k]].length;
 				}
 			}
-			for (auto const& chain : rig.chains)
+			for (auto const& tail : m_tails)
 			{
 				// Tail bones run from the base to the tip
-				if (chain.role != EChainRole::Tail)
-					continue;
-
 				auto s = spine_length;
-				for (auto b : chain.bones)
+				for (auto b : rig.chains[tail.chain].bones)
 				{
 					m_wave_bones.push_back(WaveBone{ .bone = b, .s = s, .length = rig.bones[b].length, .sign = 1.0f });
 					s += rig.bones[b].length;
@@ -593,8 +614,8 @@ namespace pr::animation
 		{
 			// The first step after this plants the feet and rebuilds the world-space state from the body
 			m_started = false;
-			for (auto& rope : m_ropes)
-				rope.clear();
+			for (auto& tail : m_tails)
+				tail.rope.clear();
 
 			m_terrain = TargetPath();
 			m_gait_speed = 0.0f;
@@ -959,21 +980,25 @@ namespace pr::animation
 			float sign;    // +1 if turning the bone bends the body the way that a tail bone does, -1 for the opposite way
 		};
 
-		// A tail joint whose height is checked against the ground
-		struct TailJoint
-		{
-			int chain;     // The tail's chain index
-			int joint;     // The joint's index within the chain, where the chain's base is 0
-		};
-
 		// One bone of a tail being planned over the ground
 		struct TailBone
 		{
 			v4 across;     // The bone's unit heading across the ground (world space)
+			std::optional<float> skin; // Distance along the bone to its authored skin point, or none to use the current tip
 			float length;  // The bone's length
 			float along;   // The distance along the bone from its head to the skin point that must stay above the ground
-			float depth;   // The distance of that skin point below the line of the bone
+			float depth = 0; // The distance of that skin point below the line of the bone
 			float ground;  // The droop of the bone when the skin beneath both of its joints rests on the ground. The tail flattens no further than this.
+		};
+
+		// One trailing tail. Only the rope carries world-space positions from one step to the next.
+		struct Tail
+		{
+			int chain;
+			std::vector<v4> rope;  // Empty until first posed or after a restart
+			std::vector<v4> guide; // This step's world-space joints before dragging, from base to tip
+			std::vector<TailBone> bones;
+			float length;          // Sum of the current guide link lengths
 		};
 
 		Rig const& m_rig;
@@ -986,14 +1011,12 @@ namespace pr::animation
 		std::vector<LimbState> m_limbs;
 		std::vector<xform> m_neutral;              // Per limb, the foot frame beneath the body this step
 		std::vector<Landing> m_landings;           // The landings that this step's second ground query answers
-		std::vector<TailJoint> m_tail_joints;      // The tail joints that this step's third ground query answers
+		std::vector<Tail> m_tails;                 // In rig order, excluding non-tail chains
 		std::vector<GroundRay> m_probe_rays;       // The rays of the next ground query
 		std::vector<GroundHit> m_probe_hits;       // The answers to the latest ground query
 		std::vector<v4> m_rot_offset;              // Per bone, this step's rotation-vector motion (scratch)
 		std::vector<v4> m_pos_offset;              // Per bone, this step's position motion (scratch)
-		std::vector<TailBone> m_tail_bones;              // The bones of the tail being planned (scratch)
 		std::vector<float> m_tail_ground;                // The ground height beneath each joint of the tail being planned (scratch)
-		std::vector<std::vector<v4>> m_ropes; // Per chain, the world-space tail joint positions from the previous step. Empty for other chains, and until a tail is first posed.
 		std::vector<int> m_finish_refresh;    // The bones, in bone order, whose model transforms can be stale after the pose is finished
 		std::vector<int> m_legs;    // Indices into 'm_limbs' of the limbs that carry the hips at the cycles' hip height
 		float m_leg_reach;          // The mean reach of 'm_legs', which scales the cycles' hip height
@@ -2595,32 +2618,38 @@ namespace pr::animation
 			auto water = WaterWeight();
 			if (water == 1.0f)
 			{
-				for (int c = 0, cend = static_cast<int>(m_rig.chains.size()); c != cend; ++c)
-					m_ropes[c].clear();
+				// No previous drag applies on leaving the water.
+				for (auto& tail : m_tails)
+					tail.rope.clear();
 
 				return;
 			}
 
 			// Drag each tail's joints after the joint in front of them, and gather them so that one ground query covers every tail
-			m_tail_joints.clear();
 			m_probe_rays.clear();
-			for (int c = 0, cend = static_cast<int>(m_rig.chains.size()); c != cend; ++c)
+			for (auto& tail : m_tails)
 			{
-				// Only tails trail
+				// Drag and ground planning use the same joints. Measure them once, before turning any tail bones.
+				auto c = tail.chain;
 				auto const& chain = m_rig.chains[c];
-				if (chain.role != EChainRole::Tail)
-					continue;
+				auto count = static_cast<int>(chain.bones.size());
+				auto& rope = tail.rope;
+				auto& joints = tail.guide;
+				tail.length = 0.0f;
+				joints[0] = TailJointPos(c, 0, model_to_world);
+				for (int k = 1; k <= count; ++k)
+				{
+					// Keep the length in world space, including the last bone's tip.
+					joints[k] = TailJointPos(c, k, model_to_world);
+					auto& bone = tail.bones[k - 1];
+					bone.length = Length(joints[k] - joints[k - 1]);
+					bone.along = bone.skin.value_or(bone.length);
+					tail.length += bone.length;
+				}
 
 				// A tail that has not been posed yet, or that the body has moved away from at once, starts from the guide's shape
-				auto count = static_cast<int>(chain.bones.size());
-				auto& rope = m_ropes[c];
-				auto length = TailLength(c, model_to_world);
-				if (static_cast<int>(rope.size()) != count + 1 || LengthSq(rope[0] - TailJointPos(c, 0, model_to_world)) > Sqr(length))
-				{
-					rope.resize(count + 1);
-					for (int k = 0; k <= count; ++k)
-						rope[k] = TailJointPos(c, k, model_to_world);
-				}
+				if (rope.empty() || LengthSq(rope[0] - joints[0]) > Sqr(tail.length))
+					rope = joints;
 
 				// The base follows the body, and the first bone takes the guide's heading across the ground, turned with the hips as they sway. It keeps
 				// its reach and height from last step, which the plan below set. Updating in order means each later joint follows the new position of
@@ -2629,60 +2658,56 @@ namespace pr::animation
 				auto parent = m_rig.bones[chain.bones[0]].parent;
 				auto sway = parent >= 0 ? m_pose.model[parent].rot * ~m_guide.model[parent].rot : Identity<quat>();
 				auto link = model_to_world * Rotate(sway, GuideLink(c));
-				rope[0] = TailJointPos(c, 0, model_to_world);
-				rope[1] = rope[0] + Normalise(Across(link), Normalise(Across(first), Normalise(Perpendicular(m_up)))) * Length(Across(first)) + m_up * Dot(first, m_up);
+				rope[0] = joints[0];
+				auto heading = Normalise(Across(link), [&]
+				{
+					// A vertical guide keeps the previous heading if it had one.
+					return NormaliseOrPerpendicular(Across(first), m_up);
+				});
+				rope[1] = rope[0] + heading * Length(Across(first)) + m_up * Dot(first, m_up);
 				for (int k = 2; k <= count; ++k)
 				{
-					auto guide = TailJointPos(c, k, model_to_world) - TailJointPos(c, k - 1, model_to_world);
-					rope[k] = rope[k - 1] + Normalise(rope[k] - rope[k - 1], Normalise(guide)) * Length(guide);
+					// Preserve the guide length even when the dragged joints coincide.
+					auto direction = Normalise(rope[k] - rope[k - 1], [&]
+					{
+						// The guide gives coincident points a direction.
+						return Normalise(joints[k] - joints[k - 1]);
+					});
+					rope[k] = rope[k - 1] + direction * tail.bones[k - 1].length;
 				}
-				for (int k = 0; k <= count; ++k)
-				{
-					m_tail_joints.push_back(TailJoint{ .chain = c, .joint = k });
-					m_probe_rays.push_back(RayBeneath(rope[k], m_up, length));
-				}
+
+				// Keep each rope's probes together, base first.
+				for (auto point : rope)
+					m_probe_rays.push_back(RayBeneath(point, m_up, tail.length));
 			}
 
 			// Plan each tail's curve over the ground, then turn each bone onto the plan. The joints of one tail are adjacent in the query.
 			auto hits = ProbeGround(ground);
-			for (int j = 0, jend = static_cast<int>(m_tail_joints.size()); j != jend;)
+			for (auto& tail : m_tails)
 			{
 				// Record the ground height beneath each joint. Where no ground is in reach, the ground is far enough below that the tail hangs freely.
-				auto c = m_tail_joints[j].chain;
+				auto c = tail.chain;
 				auto const& chain = m_rig.chains[c];
 				auto count = static_cast<int>(chain.bones.size());
-				auto& rope = m_ropes[c];
-				auto length = TailLength(c, model_to_world);
+				auto& rope = tail.rope;
 				auto base_height = Height(rope[0]);
 				m_tail_ground.resize(count + 1);
-				for (; j != jend && m_tail_joints[j].chain == c; ++j)
-					m_tail_ground[m_tail_joints[j].joint] = hits[j].hit ? Height(hits[j].point) : base_height - 2 * length;
+				for (int k = 0; k <= count; ++k)
+					m_tail_ground[k] = hits[k].hit ? Height(hits[k].point) : base_height - 2 * tail.length;
 
-				// Measure each bone, its heading across the ground from the dragged rope (or the guide where the rope is vertical), and the point of its
-				// skin that must stay above the ground: 'along' the bone from its head and 'depth' below the line of the bone.
-				m_tail_bones.resize(count);
+				// The next tail starts immediately after this tip.
+				hits = hits.subspan(rope.size());
+
+				// Measure each bone's heading across the ground from the dragged rope, or the guide where the rope is vertical.
+				auto& bones = tail.bones;
 				for (int i = 0; i != count; ++i)
 				{
-					auto guide = TailJointPos(c, i + 1, model_to_world) - TailJointPos(c, i, model_to_world);
-					auto bone_length = Length(guide);
-					auto& bone = m_tail_bones[i];
-					bone = TailBone{
-						.across = Normalise(Across(rope[i + 1] - rope[i]), Normalise(Across(guide), Normalise(Perpendicular(m_up)))),
-						.length = bone_length,
-						.along = bone_length,
-						.depth = 0.0f,
-						.ground = 0.0f,
-					};
-					for (auto const& contact : m_rig.contacts)
+					// A vertical rope link has no horizontal direction.
+					bones[i].across = Normalise(Across(rope[i + 1] - rope[i]), [&]
 					{
-						// The contact's depth is its distance from the bone's line, because the skin beneath the bone faces the ground
-						if (contact.kind != EContactKind::Tail || contact.bone != chain.bones[i])
-							continue;
-
-						bone.along = contact.offset.y;
-						bone.depth = Sqrt(Sqr(contact.offset.x) + Sqr(contact.offset.z));
-						break;
-					}
+						// The guide has not been dragged onto the ground.
+						return NormaliseOrPerpendicular(Across(tail.guide[i + 1] - tail.guide[i]), m_up);
+					});
 				}
 
 				// Find the droop of each bone when the tail rests on the ground. A tapering tail is thinner at each joint than the one before, so its line
@@ -2691,19 +2716,19 @@ namespace pr::animation
 				{
 					// The base and tip have skin on one side only
 					if (j == 0)
-						return m_tail_bones[0].depth;
+						return bones[0].depth;
 					if (j == count)
 						return 0.0f;
 
-					auto const& a = m_tail_bones[j - 1];
-					auto const& b = m_tail_bones[j];
+					auto const& a = bones[j - 1];
+					auto const& b = bones[j];
 					auto gap = (a.length - a.along) + b.along;
 					return gap > 0 ? a.depth + (b.depth - a.depth) * (a.length - a.along) / gap : a.depth;
 				};
 				for (int i = 0; i != count; ++i)
 				{
 					// The drop between the lowest heights of the bone's joints sets its resting droop
-					auto& bone = m_tail_bones[i];
+					auto& bone = bones[i];
 					auto drop = (m_tail_ground[i] + joint_depth(i)) - (m_tail_ground[i + 1] + joint_depth(i + 1));
 					bone.ground = std::asin(std::clamp(drop / bone.length, -1.0f, 1.0f));
 				}
@@ -2741,7 +2766,7 @@ namespace pr::animation
 				// on the ground, so that the tail never curls up off the ground. A bone after one that is already flatter than that keeps its line.
 				auto flattest = [&](int i, float prev)
 				{
-					return std::max(prev - TailBend, std::min(m_tail_bones[i].ground, prev));
+					return std::max(prev - TailBend, std::min(bones[i].ground, prev));
 				};
 
 				// True if bone 'i', with its head at 'height' and drooping by 'droop', and the bones after it flattening as fast as they can, stay clear of the ground
@@ -2750,7 +2775,7 @@ namespace pr::animation
 					// Walk down the rest of the tail, checking each bone's skin point against the ground interpolated between its joints
 					for (;; droop = flattest(i, droop))
 					{
-						auto const& bone = m_tail_bones[i];
+						auto const& bone = bones[i];
 						auto sin = std::sin(droop);
 						auto skin = height - bone.along * sin - bone.depth * std::cos(droop);
 						auto t = bone.along / bone.length;
@@ -2791,7 +2816,7 @@ namespace pr::animation
 					}
 
 					// Place the bone's end along its heading at the chosen droop
-					auto const& bone = m_tail_bones[i];
+					auto const& bone = bones[i];
 					auto direction = bone.across * std::cos(droop) - m_up * std::sin(droop);
 					rope[i + 1] = rope[i] + direction * bone.length;
 					height -= bone.length * std::sin(droop);
@@ -2809,12 +2834,11 @@ namespace pr::animation
 			// While the body enters or leaves the water, each tail bone turns from the plan towards its guide shape by how much the body swims
 			if (water != 0)
 			{
-				for (auto const& chain : m_rig.chains)
+				// Non-tail bones already have their final rotations.
+				for (auto const& tail : m_tails)
 				{
-					if (chain.role != EChainRole::Tail)
-						continue;
-
-					for (auto b : chain.bones)
+					// Blend every link of the same rope together.
+					for (auto b : m_rig.chains[tail.chain].bones)
 						m_pose.local[b].rot = Slerp(m_pose.local[b].rot, m_guide.local[b].rot, water);
 				}
 			}
@@ -2836,16 +2860,6 @@ namespace pr::animation
 			auto const& bones = m_rig.chains[c].bones;
 			auto count = static_cast<int>(bones.size());
 			return model_to_world * (k != count ? m_pose.model[bones[k]].pos : m_pose.Tip(m_rig, bones.back()));
-		}
-
-		// The length of tail chain 'c' in the current pose, from its base to its tip
-		float TailLength(int c, xform const& model_to_world) const
-		{
-			auto length = 0.0f;
-			for (int k = 1, kend = static_cast<int>(m_rig.chains[c].bones.size()); k <= kend; ++k)
-				length += Length(TailJointPos(c, k, model_to_world) - TailJointPos(c, k - 1, model_to_world));
-
-			return length;
 		}
 
 		// The height of the world-space point 'point' along the body's up direction
@@ -4223,6 +4237,57 @@ namespace pr::animation::tests
 				// The first bone bends down from the line of the spine, from the chest back through the pelvis, by no more than the bend limit
 				auto spine = Normalise(loco.targets()[0].base.pos - loco.targets()[0].frame.pos);
 				PR_EXPECT(droop(0) < std::asin(-spine.z) + 0.35f + 0.02f);
+			}
+		}
+		// Each tail must use its own ground results, including after a restart.
+		PRUnitTestMethod(IndependentTailProbes, Quick)
+		{
+			// A second, shorter tail stands over a raised shelf. Compare its tip with the same tail posed alone.
+			auto desc = TestRigDesc();
+			auto extra = desc.bones[12];
+			extra.name = "short";
+			extra.rest.pos.x -= 0.5f;
+			extra.length = 0.5f;
+			extra.limit.swing = { .min_x = -0.8f, .max_x = 0.8f, .min_z = -0.8f, .max_z = 0.8f };
+			desc.bones.push_back(extra);
+			desc.chains.push_back(Chain{ .role = EChainRole::Tail, .bones = { 15 } });
+			auto both = Rig(desc);
+			desc.chains.erase(desc.chains.begin() + 4);
+			auto single = Rig(desc);
+			auto pair = Locomotion(both, TestGait());
+			auto alone = Locomotion(single, TestGait());
+
+			// Offset the ground only under the short tail so reusing the first tail's hits would let it droop too far.
+			struct Shelf : TestGround
+			{
+				// Put the shelf just below the short tail's base.
+				void Probe(std::span<GroundRay const> rays, std::span<GroundHit> hits) const override
+				{
+					// Leave the walking limbs and the long tail on the flat plane.
+					TestGround::Probe(rays, hits);
+					for (size_t i = 0; i != rays.size(); ++i)
+					{
+						// Only the short tail reaches the shelf.
+						if (rays[i].origin.x > 0.4f)
+							hits[i] = GroundHit{ .point = v4(rays[i].origin.x, rays[i].origin.y, 0.9f, 1), .normal = v4::ZAxis(), .hit = true };
+					}
+				}
+			} ground;
+			for (int i = 0; i != 4; ++i)
+			{
+				// Restart with a different world origin to expose stale joint positions.
+				if (i == 2)
+				{
+					// Both controllers lose their motion history together.
+					pair.Restart();
+					alone.Restart();
+				}
+				auto body = BodyState{};
+				body.model_to_world.pos.y = i < 2 ? 0.0f : 5.0f;
+				pair.Step(1.0f / 60, body, ground);
+				alone.Step(1.0f / 60, body, ground);
+				PR_EXPECT(FEqlAbsolute(pair.pose().Tip(both, 15), alone.pose().Tip(single, 15), 1e-5f));
+				PR_EXPECT(pair.pose().Tip(both, 15).z > 0.89f);
 			}
 		}
 		PRUnitTestMethod(TailWavesWithHips, Quick)

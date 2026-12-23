@@ -9,6 +9,17 @@
 
 namespace pr::animation
 {
+	// Unit direction of 'v', or a unit perpendicular to 'axis' when 'v' is too short to normalise.
+	inline v4 NormaliseOrPerpendicular(v4 v, v4 axis)
+	{
+		// Only a degenerate bend needs a replacement axis.
+		return Normalise(v, [&]
+		{
+			// Perpendicular does not guarantee a unit vector.
+			return Normalise(Perpendicular(axis));
+		});
+	}
+
 	// The solved joint positions of a two-bone chain
 	struct TwoBonePositions
 	{
@@ -25,8 +36,8 @@ namespace pr::animation
 	{
 		// The reach direction, and the in-plane direction the middle joint bends towards.
 		// Degenerate directions (target at the root, pole along the reach line) fall back to an arbitrary perpendicular.
-		auto dir = Normalise(target - root, Normalise(Perpendicular(pole)));
-		auto bend = Normalise(pole - dir * Dot3(pole, dir), Normalise(Perpendicular(dir)));
+		auto dir = NormaliseOrPerpendicular(target - root, pole);
+		auto bend = NormaliseOrPerpendicular(pole - dir * Dot3(pole, dir), dir);
 
 		// Clamp the reach, then find the angle at the root. The sine comes from the triangle's side factors (Heron's form) rather than
 		// sqrt(1 - cos^2), so that a fully extended or fully folded limb is exactly straight instead of amplifying rounding error.
@@ -45,7 +56,7 @@ namespace pr::animation
 	inline quat BendFrame(v4 x, v4 normal)
 	{
 		// Complete a right-handed orthonormal basis
-		auto z = Normalise(normal - x * Dot3(normal, x), Normalise(Perpendicular(x)));
+		auto z = NormaliseOrPerpendicular(normal - x * Dot3(normal, x), x);
 		auto y = Cross(z, x);
 		return quat(math::Mat3x3<float>(x, y, z));
 	}
@@ -54,7 +65,7 @@ namespace pr::animation
 	inline v4 BendNormal(v4 reach, v4 pole)
 	{
 		// The pole is not parallel to the reach for valid rigs; fall back to any perpendicular otherwise
-		return Normalise(Cross(reach, pole), Normalise(Perpendicular(reach)));
+		return NormaliseOrPerpendicular(Cross(reach, pole), reach);
 	}
 
 	// Return how far 'rot', a rotation from a bone's rest orientation in bone space, is outside 'limit'. The result is the sum of the swing and twist
@@ -94,59 +105,41 @@ namespace pr::animation
 		auto parent_rot = parent < 0 ? Identity<quat>() : pose.model[parent].rot;
 		auto root = (parent < 0 ? pose.local[b0] : pose.model[parent] * pose.local[b0]).pos;
 
-		// The joint positions and the model-space orientations of the upper and lower bones for one choice of pole
-		struct Solution
-		{
-			TwoBonePositions joints;
-			quat upper;
-			quat lower;
-		};
-		auto solve = [&](v4 pole_dir)
-		{
-			// Rotate each bone by the change of its bend frame
-			auto joints = SolveTwoBone(root, Length(r1 - r0), Length(r2 - r1), end.pos, pole_dir);
-			auto normal = BendNormal(joints.end - root, pole_dir);
-			auto upper = BendFrame(Normalise(joints.mid - root), normal) * ~BendFrame(Normalise(r1 - r0), rest_normal);
-			auto lower = BendFrame(Normalise(joints.end - joints.mid), normal) * ~BendFrame(Normalise(r2 - r1), rest_normal);
+		// Rotate each bone by the change of its bend frame, keeping the caller's choice of pole.
+		auto joints = SolveTwoBone(root, Length(r1 - r0), Length(r2 - r1), end.pos, pole);
+		auto normal = BendNormal(joints.end - root, pole);
+		auto upper = BendFrame(Normalise(joints.mid - root), normal) * ~BendFrame(Normalise(r1 - r0), rest_normal);
+		auto lower = BendFrame(Normalise(joints.end - joints.mid), normal) * ~BendFrame(Normalise(r2 - r1), rest_normal);
 
-			// Measure how far the end bone rolls about the lower bone's axis, relative to where the untwisted lower bone would carry it. The positive-w
-			// form keeps the angle within [-pi, pi]. Rolling a bone about its own axis leaves its tip in place, so the joints do not move.
-			auto lower_axis = Normalise(joints.end - joints.mid, Normalise(Perpendicular(normal)));
-			auto upper_axis = Normalise(joints.mid - root, Normalise(Perpendicular(normal)));
-			auto residual = end.rot * ~(lower * rig.rest_model[b2].rot);
-			if (residual.w < 0)
-				residual = quat(-residual.x, -residual.y, -residual.z, -residual.w);
+		// Measure how far the end bone rolls about the lower bone's axis, relative to where the untwisted lower bone would carry it. The positive-w
+		// form keeps the angle within [-pi, pi]. Rolling a bone about its own axis leaves its tip in place, so the joints do not move.
+		auto lower_axis = NormaliseOrPerpendicular(joints.end - joints.mid, normal);
+		auto upper_axis = NormaliseOrPerpendicular(joints.mid - root, normal);
+		auto residual = end.rot * ~(lower * rig.rest_model[b2].rot);
+		if (residual.w < 0)
+			residual = quat(-residual.x, -residual.y, -residual.z, -residual.w);
 
-			auto roll = 2.0f * std::atan2(Dot3(v4(residual.x, residual.y, residual.z, 0), lower_axis), residual.w);
-			upper = quat(upper_axis, 0.25f * roll) * upper;
-			lower = quat(lower_axis, 0.5f * roll) * lower;
-			return Solution{
-				.joints = joints,
-				.upper = Normalise(upper * rig.rest_model[b0].rot),
-				.lower = Normalise(lower * rig.rest_model[b1].rot),
-			};
-		};
-		auto sol = solve(pole);
+		// Apply the shared roll before composing with the rest orientations.
+		auto roll = 2.0f * std::atan2(Dot3(v4(residual.x, residual.y, residual.z, 0), lower_axis), residual.w);
+		upper = Normalise((quat(upper_axis, 0.25f * roll) * upper) * rig.rest_model[b0].rot);
+		lower = Normalise((quat(lower_axis, 0.5f * roll) * lower) * rig.rest_model[b1].rot);
 
 		// Without limits, or when the solve keeps within them, the end bone takes the frame 'end' exactly
 		auto const& bone0 = rig.bones[b0];
 		auto const& bone1 = rig.bones[b1];
 		auto const& bone2 = rig.bones[b2];
 		auto limited = chain.role == EChainRole::Arm && (!bone0.limit.IsFree() || !bone1.limit.IsFree() || !bone2.limit.IsFree());
-		auto excess = [&](Solution const& s)
-		{
-			// Each bone's rotation from rest is measured relative to its parent's solved orientation
-			return
-				LimitExcess(bone0.limit, ~bone0.rest.rot * ~parent_rot * s.upper) +
-				LimitExcess(bone1.limit, ~bone1.rest.rot * ~s.upper * s.lower) +
-				LimitExcess(bone2.limit, ~bone2.rest.rot * ~s.lower * end.rot);
-		};
-		if (!limited || excess(sol) == 0)
+
+		// Excess is non-negative. Once a parent exceeds its limit, testing children against that unclamped parent cannot change the decision.
+		if (!limited || (
+			LimitExcess(bone0.limit, ~bone0.rest.rot * ~parent_rot * upper) == 0 &&
+			LimitExcess(bone1.limit, ~bone1.rest.rot * ~upper * lower) == 0 &&
+			LimitExcess(bone2.limit, ~bone2.rest.rot * ~lower * end.rot) == 0))
 		{
 			// Write the results from the base of the chain down
-			pose.SetModel(rig, b0, xform(root, sol.upper));
-			pose.SetModel(rig, b1, xform(sol.joints.mid, sol.lower));
-			pose.SetModel(rig, b2, xform(sol.joints.end, end.rot));
+			pose.SetModel(rig, b0, xform(root, upper));
+			pose.SetModel(rig, b1, xform(joints.mid, lower));
+			pose.SetModel(rig, b2, xform(joints.end, end.rot));
 			return;
 		}
 
@@ -154,12 +147,13 @@ namespace pr::animation
 		// the tip of its clamped parent, so the chain stays connected. Keeping the caller's bend avoids jumps between competing limit-search minima.
 		auto clamp_to = [&](Bone const& bone, quat parent_model, quat model)
 		{
+			// Measure from rest in the clamped parent's frame.
 			auto from_rest = ~bone.rest.rot * ~parent_model * model;
 			return Normalise(parent_model * bone.rest.rot * bone.limit.Clamp(from_rest));
 		};
-		auto upper = clamp_to(bone0, parent_rot, sol.upper);
+		upper = clamp_to(bone0, parent_rot, upper);
 		pose.SetModel(rig, b0, xform(root, upper));
-		auto lower = clamp_to(bone1, upper, sol.lower);
+		lower = clamp_to(bone1, upper, lower);
 		pose.SetModel(rig, b1, xform(pose.model[b0] * bone1.rest.pos, lower));
 		pose.SetModel(rig, b2, xform(pose.model[b1] * bone2.rest.pos, clamp_to(bone2, lower, end.rot)));
 	}
@@ -171,6 +165,22 @@ namespace pr::animation::tests
 {
 	PRUnitTestClass(TwoBoneIKTests)
 	{
+		// Degenerate reach and pole directions must still produce a connected limb.
+		PRUnitTestMethod(FoldedAndParallelBends, Quick)
+		{
+			// A target at the root folds equal links completely, with the middle joint along the pole.
+			auto root = v4::Origin();
+			auto pole = v4::YAxis();
+			auto folded = SolveTwoBone(root, 1, 1, root, pole);
+			PR_EXPECT(FEqlAbsolute(folded.mid, root + pole, 1e-5f));
+			PR_EXPECT(FEqlAbsolute(folded.end, root, 1e-5f));
+
+			// A parallel pole leaves the bend plane unspecified, but both lengths and the target still matter.
+			auto parallel = SolveTwoBone(root, 1, 1, root + pole, pole);
+			PR_EXPECT(FEqlAbsolute(parallel.end, root + pole, 1e-5f));
+			PR_EXPECT(FEqlAbsolute(Length(parallel.mid - root), 1.0f, 1e-5f));
+			PR_EXPECT(FEqlAbsolute(Length(parallel.end - parallel.mid), 1.0f, 1e-5f));
+		}
 		PRUnitTestMethod(Reachable, Quick)
 		{
 			// The end reaches the target, the bones keep their lengths, and the middle joint is on the pole side
