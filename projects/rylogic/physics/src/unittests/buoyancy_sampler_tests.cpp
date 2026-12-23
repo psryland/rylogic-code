@@ -99,6 +99,74 @@ namespace pr::physics::tests
 			PR_EXPECT(std::abs(area - (2.0 + std::sqrt(3.0))) < 1e-5);
 			PR_EXPECT(std::abs(lift - 1.0/3) < 1e-5);
 		}
+
+		// A sibling that partly covers a polytope face must refine the cut rows and keep the visibility mask aligned with the doubled samples.
+		PRUnitTestMethod(PartiallyCoveredFace, Quick)
+		{
+			// Stack a shorter box on part of a longer one. The edge at x = 0.73 falls between samples and crosses the diagonal face strips.
+			ShapeBuilder builder;
+			auto add_box = [&](v4 lo, v4 hi)
+			{
+				// Build each box as a polytope so its faces use the strip plans.
+				v4 points[8];
+				for (int i = 0; i != 8; ++i)
+					points[i] = v4{(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z, 1};
+
+				auto buffer = BuildPolytopeFromPoints(points, m4x4::Identity(), 0, Shape::EFlags::None, 0);
+				builder.AddShape(buffer.as<ShapePolytope>());
+			};
+			add_box(v4{0.00f, 0, 0, 1}, v4{2, 1, 1, 1});
+			add_box(v4{0.73f, 0, 1, 1}, v4{2, 1, 2, 1});
+
+			byte_data<16> data;
+			MassProperties mp;
+			v4 model_to_com;
+			auto const* hull = builder.BuildShape(data, mp, model_to_com);
+			auto const prims = CollectPrimitives(*hull);
+			auto const eps = HullInsideSlack(*hull);
+			auto r2s = std::vector<m4x4>{};
+			for (auto const* prim : prims)
+				r2s.push_back(InvertOrthonormal(prim->m_s2r));
+
+			auto const unbounded = std::vector<BBox>(prims.size(), BBox::Infinity());
+
+			// Integrate a unit-weight fluid up to z = 3 over the exposed samples, checking each mask bit against the per-sample cull.
+			auto const plans = BuildHullSurfacePlans(*hull, surface::SamplePolicy::Fixed(0.2f));
+			auto refined = false;
+			auto area = 0.0;
+			auto lift = 0.0;
+			for (size_t k = 0; k != plans.size(); ++k)
+			{
+				// A refined row holds two samples for each cell of its strip.
+				auto const& plan = plans[k];
+				auto begin = 0u;
+				for (auto const& patch : plan.m_plan.m_patches)
+				{
+					// Compare each row's sample count with its cell count.
+					refined |= patch.m_kind == 7 && patch.m_sample_end - begin == 2 * patch.m_nv;
+					begin = patch.m_sample_end;
+				}
+				for (auto i = 0u; i != plan.m_plan.m_count; ++i)
+				{
+					// Only the exposed samples carry pressure.
+					auto const sample = surface::EmitSurfaceSample(plan.m_plan, i);
+					auto const point = prims[k]->m_s2r * sample.m_pos_local;
+					auto const normal = prims[k]->m_s2r * sample.m_normal_local;
+					auto const culled = IsCulledBySibling(prims, r2s, unbounded, k, point, Normalise(normal.w0(), v4::Zero()), eps);
+					PR_EXPECT(plan.IsVisible(i) == !culled);
+					if (culled)
+						continue;
+
+					area += sample.m_darea;
+					lift -= (3.0 - point.z) * normal.z * sample.m_darea;
+				}
+			}
+			PR_EXPECT(refined);
+
+			// The union exposes 10 + 7.08 - 2*1.27 of area and displaces 2 + 1.27 of volume. Only the rows cut at x = 0.73 approximate their exposed width.
+			PR_EXPECT(std::abs(area - 14.54) < 0.005);
+			PR_EXPECT(std::abs(lift - 3.27) < 0.01);
+		}
 	};
 
 	PRUnitTestClass(BuoyancySamplerTests)
