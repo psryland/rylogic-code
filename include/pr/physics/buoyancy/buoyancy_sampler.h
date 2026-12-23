@@ -337,6 +337,111 @@ namespace pr::physics::buoyancy
 
 	namespace impl
 	{
+		// Partition box faces where another solid can hide pressure samples. Contact sampling still uses the original edge nodes.
+		inline surface::Plan BoxPressurePlan(surface::Plan const& source, std::vector<collision::Shape const*> const& prims, size_t k, m4x4 const& root_to_box, float eps)
+		{
+			// Work in the box frame, so a rigid rotation of the whole compound cannot change the cuts.
+			// The projected bounds are exact for aligned boxes. Curved and oblique surfaces still need the point test.
+			auto plan = surface::Plan{};
+			auto us = std::vector<float>{};
+			auto vs = std::vector<float>{};
+			for (auto face : source.m_patches)
+			{
+				// Box patches run from the negative to the positive extent along two successive local axes.
+				auto const axis = face.m_normal.x != 0 ? 0 : face.m_normal.y != 0 ? 1 : 2;
+				auto const u = (axis + 1) % 3;
+				auto const v = (axis + 2) % 3;
+				us.assign({0, face.m_u[u]});
+				vs.assign({0, face.m_v[v]});
+				auto touched = false;
+				for (size_t j = 0; j != prims.size(); ++j)
+				{
+					// Zero-area contacts can hide edge nodes too, but they must not remove any face area.
+					if (j == k)
+						continue;
+
+					// Express the sibling bounds relative to the low corner of the face.
+					auto const box = (root_to_box * prims[j]->m_s2r) * collision::CalcBBox(*prims[j]);
+					auto const lo = box.m_centre - face.m_origin - box.m_radius;
+					auto const hi = box.m_centre - face.m_origin + box.m_radius;
+					auto const slack = 4 * eps; // Match the outward probe and rounding allowance in SiblingCullReach.
+					if (lo[axis] > slack || hi[axis] < -slack || hi[u] < -slack || lo[u] > face.m_u[u] + slack || hi[v] < -slack || lo[v] > face.m_v[v] + slack)
+						continue;
+
+					// Preserve the actual width of a narrow overlap rather than assigning it a whole grid column.
+					touched = true;
+					for (auto edge : {lo, hi})
+					{
+						// Endpoints already belong to the face.
+						if (edge[u] > eps && edge[u] < face.m_u[u] - eps)
+							us.push_back(edge[u]);
+
+						if (edge[v] > eps && edge[v] < face.m_v[v] - eps)
+							vs.push_back(edge[v]);
+					}
+				}
+				if (!touched)
+				{
+					// Leave isolated faces at the requested resolution.
+					surface::impl::Append(plan, face);
+					continue;
+				}
+
+				// Adjacent parts often share a boundary. Merge cuts within the same tolerance used for visibility.
+				auto order = [eps](std::vector<float>& cuts)
+				{
+					// Compare each cut to the last retained one to avoid accumulating small gaps.
+					std::ranges::sort(cuts);
+					size_t n = 1;
+					for (size_t i = 1; i != cuts.size(); ++i)
+					{
+						// Keep both outer edges even on a face narrower than the tolerance.
+						if (cuts[i] - cuts[n-1] > eps || i + 1 == cuts.size())
+							cuts[n++] = cuts[i];
+					}
+					cuts.resize(n);
+				};
+				order(us);
+				order(vs);
+
+				// Use the existing centroid rows. Each rectangle retains at least the original grid density, and no sample sits on a cut.
+				for (size_t a = 1; a != us.size(); ++a)
+				{
+					// Subdivide the strip along its first axis.
+					auto const width = us[a] - us[a-1];
+					auto const nu = surface::impl::Divisions(width, double(face.m_u[u]) / face.m_nu);
+					auto const du = width / nu;
+					for (size_t b = 1; b != vs.size(); ++b)
+					{
+						// Store a uniform run of cell centres rather than individual points.
+						auto const height = vs[b] - vs[b-1];
+						auto const nv = surface::impl::Divisions(height, double(face.m_v[v]) / face.m_nv);
+						auto const dv = height / nv;
+						if (nu > (surface::MaxSampleCount - plan.m_count) / nv || du * dv < std::numeric_limits<float>::min())
+							throw std::runtime_error("Box pressure grid is not representable");
+
+						// All cells in this rectangle carry the same area.
+						auto row = face;
+						row.m_kind = 7;
+						row.m_nu = 1;
+						row.m_nv = nv;
+						row.m_v[v] = dv;
+						row.m_measure = du * dv;
+						row.m_origin[v] += vs[b-1] + 0.5f * dv;
+						for (auto i = 0u; i != nu; ++i)
+						{
+							// Row ordinals are contiguous across the face.
+							row.m_origin[u] = face.m_origin[u] + us[a-1] + (i + 0.5f) * du;
+							plan.m_count += nv;
+							row.m_sample_end = plan.m_count;
+							plan.m_patches.push_back(row);
+						}
+					}
+				}
+			}
+			return plan;
+		}
+
 		// Build the plans of 'prims' from one request and classify every sample with the sibling cull (see BuildHullSurfacePlans).
 		inline std::vector<HullPrimitivePlan> ClassifyHullSurfacePlans(std::vector<collision::Shape const*> const& prims, std::vector<m4x4> const& r2s, std::vector<BBox> const& reach, float eps, surface::SampleRequest const& request)
 		{
@@ -344,7 +449,11 @@ namespace pr::physics::buoyancy
 			for (size_t k = 0; k != prims.size(); ++k)
 			{
 				// Classify every sample with the sibling cull. A single primitive has no siblings, so all of its samples are visible.
-				auto const full = surface::BuildPlan(*prims[k], request);
+				auto full = surface::BuildPlan(*prims[k], request);
+				if (prims.size() != 1 && prims[k]->m_type == collision::EShape::Box)
+					full = BoxPressurePlan(full, prims, k, r2s[k], eps);
+
+				// Assign visible ordinals only after the face boundaries are fixed.
 				auto& out = plans[k];
 				auto visible = std::vector<bool>{};
 				auto begin = 0u;
@@ -390,13 +499,19 @@ namespace pr::physics::buoyancy
 					if (patch.m_kind == 7 && hidden != 0 && hidden != count)
 					{
 						// A sibling cuts across this row. Halve the width error at the cut by using both half-cell centres.
-						// Two samples per cell still fit the original two nodal rows (a collapsed tip has only one cell).
+						if (count > (surface::MaxSampleCount - out.m_plan.m_count - out.m_hidden.m_count) / 2)
+							throw std::runtime_error("Refined pressure row exceeds the surface sample limit");
+
+						// Each half carries half the original area.
 						patch.m_origin -= patch.m_v * 0.25f;
 						patch.m_v *= 0.5f;
 						patch.m_measure *= 0.5f;
 						count *= 2;
 						hidden = classify();
 					}
+					if (count > surface::MaxSampleCount - out.m_plan.m_count - out.m_hidden.m_count)
+						throw std::runtime_error("Pressure plan exceeds the surface sample limit");
+
 					auto& dst = hidden == count ? out.m_hidden : out.m_plan;
 					if (hidden == count)
 						visible.resize(first);
@@ -418,7 +533,7 @@ namespace pr::physics::buoyancy
 	// Build the surface plans of every primitive of a hull, classified by the sibling cull (see HullPrimitivePlan). Every primitive uses the request
 	// 'policy.Request(surface::BodyExtent(hull), scale)', so all primitives share a request based on the physical hull size. When the hull has fewer
 	// than MinSurfaceSamplesPerHull visible samples, every spacing of the request, including its limits, is reduced until it has enough; this
-	// refinement may go below the policy's minimum spacing. Compound polytope faces use the cell centroids of the requested plan.
+	// refinement may go below the policy's minimum spacing. Compound polytope faces and box faces touching siblings use cell centroids.
 	// Samples are fixed in the hull's own frame, so the cull depends only on the shape.
 	// Callers that cache shapes run it once rather than for every sample on every step. The GPU pass and the CPU oracle both use these plans.
 	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy, float scale = 1.0f)

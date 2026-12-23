@@ -1223,12 +1223,30 @@ namespace physics_sandbox::diag
 
 			// The support vertex in the downward direction is the shape's true lowest point, unlike a bounding box,
 			// which is loose for rotated shapes.
-			auto const s2w = body.O2W() * body.Shape().m_s2r;
-			auto sup_id = 0;
-			auto const lowest_ws = s2w * collision::SupportVertex(body.Shape(), InvertAffine(s2w) * v4{0, 0, -1, 0}, 0, sup_id);
+			auto lowest_z = [](this auto const& self, collision::Shape const& shape, m4x4 const& r2w) -> float
+			{
+				// Compound shapes have no support map. Compare their leaves in world space.
+				if (shape.m_type == collision::EShape::Array)
+				{
+					// Child 'm_s2r' transforms map to model-root space, not parent space, so every nesting level uses the same 'r2w'.
+					auto const& array = collision::shape_cast<collision::ShapeArray>(shape);
+					auto z = std::numeric_limits<float>::infinity();
+					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
+						z = std::min(z, self(*child, r2w));
+
+					return z;
+				}
+
+				// Ask the primitive for its extreme point along world down.
+				auto const s2w = r2w * shape.m_s2r;
+				auto sup_id = 0;
+				return (s2w * collision::SupportVertex(shape, InvertAffine(s2w) * v4{0, 0, -1, 0}, 0, sup_id)).z;
+			};
+
+			// Match the sampled surface height to the body's horizontal position.
 			auto const pos = body.O2W().pos;
 			auto const surface = scene.m_water->forces.m_field.Height(physics::terrain::v2d{pos.x, pos.y}, scene.m_clock);
-			auto const clearance = lowest_ws.z - surface;
+			auto const clearance = lowest_z(body.Shape(), body.O2W()) - surface;
 			Emit(log, std::format("  water surface={:8.4f} clearance={:8.4f} {}\n", surface, clearance, clearance > 0 ? "AIRBORNE" : "wet"));
 		}
 

@@ -1,0 +1,54 @@
+{
+	"scene": {
+		"demo": {"command": "wooden-cart", "name": "Wooden Cart", "group": "Buoyancy", "order": 2},
+		"description": "Timber cart released from rest with the wheels touching calm water. The narrow drawbar overlaps the underside of the 20 mm deck. The cart should dip and resurface without diving handle-first and overturning.",
+		"camera": {"position": [2.1, -0.35, 1.3], "lookat": [0, 0.45, 0]},
+		"gravity": [0, 0, -9.81],
+		"physics": {"substeps": 2},
+		"material": {"friction": 0.6, "elasticity": 0.1},
+		"water": {
+			"level": 0, "size": [12, 12], "grid": [64, 64], "colour": "0x902080FF",
+			"forces": {"density": 1025, "gravity": 9.81, "linear_drag_time_constant": 0.5, "angular_drag_time_constant": 0.5, "quadratic_drag_coefficient": 0.5}
+		},
+		"shapes": {
+			"chassis": {
+				"name": "chassis", "type": "compound",
+				"children": [
+					{"type": "cylinder", "length": 0.9, "radius": 0.022, "rotation": [0, 90, 0]},
+					{"type": "box", "dimensions": [0.653, 0.752, 0.02], "position": [0.004801, 0.368182, 0.002250]},
+					{"type": "box", "dimensions": [0.021, 0.765, 0.021], "position": [0.326961, 0.357469, 0.023990]},
+					{"type": "box", "dimensions": [0.021, 0.767, 0.021], "position": [-0.299027, 0.358638, 0.024025]},
+					{"type": "box", "dimensions": [0.660, 0.232, 0.020], "position": [0.009116, -0.004878, 0.123060], "rotation": [-90, 0, 0]},
+					{"type": "box", "dimensions": [0.026, 0.276, 0.026], "position": [0.009412, 0.684273, -0.133800], "rotation": [-90, 0, 0]},
+					{"type": "box", "dimensions": [0.028, 1.096, 0.028], "position": [0.013454, 0.554032, -0.003408]},
+					{"type": "line", "length": 0.360, "thickness": 0.014, "position": [0.011938, 1.103471, -0.002721], "rotation": [0, 90, 0]}
+				]
+			},
+			"wheel": {
+				"name": "wheel", "type": "compound",
+				"children": [
+					{"type": "cylinder", "length": 0.048, "radius": 0.274, "rotation": [0, 90, 0]},
+					{"type": "cylinder", "length": 0.084, "radius": 0.036, "rotation": [0, 90, 0]}
+				]
+			}
+		},
+		"bodies": [
+			{"name": "cart", "shape": "chassis", "density": 700, "position": [0, 0, 0.273943], "colour": "0xFFFFBD68"},
+			{"name": "left", "shape": "wheel", "density": 700, "position": [-0.4, 0, 0.273943], "colour": "0xFF93582C"},
+			{"name": "right", "shape": "wheel", "density": 700, "position": [0.4, 0, 0.273943], "colour": "0xFF93582C"}
+		],
+		"collision_ignore_pairs": [["cart", "left"], ["cart", "right"]],
+		"constraints": [
+			{
+				"name": "left-hub", "type": "hinge", "axis": {"mode": "free"},
+				"frame_a": {"body": "cart", "space": "world", "position": [-0.4, 0, 0.273943], "x_axis": [1, 0, 0]},
+				"frame_b": {"body": "left", "space": "world", "position": [-0.4, 0, 0.273943], "x_axis": [1, 0, 0]}
+			},
+			{
+				"name": "right-hub", "type": "hinge", "axis": {"mode": "free"},
+				"frame_a": {"body": "cart", "space": "world", "position": [0.4, 0, 0.273943], "x_axis": [1, 0, 0]},
+				"frame_b": {"body": "right", "space": "world", "position": [0.4, 0, 0.273943], "x_axis": [1, 0, 0]}
+			}
+		]
+	}
+}
