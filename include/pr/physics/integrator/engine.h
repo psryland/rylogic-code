@@ -578,7 +578,7 @@ namespace pr::physics
 		void Resolve(float dt, int substep_index);
 
 		// Extra narrowphase/resolve passes over problematic contacts.
-		void SelectiveRefresh(float dt, int substep_index);
+		void SelectiveRefresh(float dt, int substep_index, int capacity);
 
 		// Persist wake-ups and update sleep state after collision resolution.
 		void SleepUpdate(float dt);

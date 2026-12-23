@@ -257,11 +257,14 @@ namespace pr::physics
 	}
 
 	// Create or grow GPU buffers for contacts and colour assignments.
-	void GpuResolver::ResizeBuffers(GpuJob& job, int body_count, int max_contacts, int max_materials)
+	void GpuResolver::Prepare(GpuJob& job, int body_count, int max_contacts, int max_materials)
 	{
+		// D3D12 buffers must have nonzero width.
 		body_count = std::max(1, body_count);
 		max_contacts = std::max(1, max_contacts);
 		max_materials = std::max(1, max_materials);
+
+		// The warm-start table needs a power of two with room for two entries per contact.
 		auto warm_start_capacity = 1;
 		while (warm_start_capacity < max_contacts * 2)
 			warm_start_capacity <<= 1;
@@ -289,8 +292,9 @@ namespace pr::physics
 		if (m_r_body_contact_head == nullptr || m_body_capacity < body_count)
 		{
 			// Grow geometrically so that bodies added one at a time rarely reallocate.
-			m_body_capacity = GrowCapacity(body_count, m_body_capacity);
-			m_r_body_contact_head = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(m_body_capacity, {}).usage(EUsage::UnorderedAccess), job, "Physics:BodyContactHead");
+			auto const count = GrowCapacity(body_count, m_body_capacity);
+			m_r_body_contact_head = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(count, {}).usage(EUsage::UnorderedAccess), job, "Physics:BodyContactHead");
+			m_body_capacity = count;
 		}
 		if (m_r_warm_start_prev == nullptr || m_warm_start_capacity < warm_start_capacity)
 		{
@@ -299,6 +303,9 @@ namespace pr::physics
 			m_warm_start_capacity = warm_start_capacity;
 			m_reset_warm_start_cache = true;
 		}
+
+		// Use the same current-pass clamp as ContactCount(), not the retained allocation.
+		m_contact_sorter.BindIndirect(job, max_contacts, m_r_contact_times, m_r_contact_order);
 	}
 
 	// Resolve ordinary rigid contacts while retaining proxy-touching contacts for the coupled articulation lane.
@@ -314,7 +321,7 @@ namespace pr::physics
 		auto material_count = static_cast<int>(materials.size());
 		pix::BeginEvent(job.m_cmd_list.get(), 0xFF6799Ab, "Physics::Resolve");
 
-		ResizeBuffers(job, body_count, max_contacts, material_count);
+		Prepare(job, body_count, max_contacts, material_count);
 
 		auto const push_out_steps = std::max(0, push_out_iterations >= 0 ? push_out_iterations : m_config.push_out_iterations);
 		auto const solver_iterations = std::max(0, solver_iterations_ >= 0 ? solver_iterations_ : m_config.solver_iterations);
@@ -601,8 +608,7 @@ namespace pr::physics
 			// Sort contacts by their collision-time and propagated-priority key.
 			void SortContacts()
 			{
-				// Use the same current-pass clamp as ContactCount(), not the retained allocation. Equal keys keep their original contact order.
-				m_resolver.m_contact_sorter.Bind(m_job, m_max_contacts, m_resolver.m_r_contact_times, m_resolver.m_r_contact_order);
+				// Equal keys keep their original contact order.
 				m_resolver.m_contact_sorter.Sort(m_job, m_counters.get(), offsetof(GpuCollisionCounters, contact_count), 1, "Physics::SortContactPriority");
 
 				m_job.m_barriers.UAV(m_resolver.m_r_contact_times.get());
