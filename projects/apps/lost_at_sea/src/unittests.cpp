@@ -46,6 +46,10 @@ namespace las
 		}
 
 		printf("Lost at Sea: Running unit tests...\n");
+
+		// Set the process D3D12 diagnostics before any test creates a device, because tests run in parallel and the diagnostics cannot change
+		// once a device exists. Stop at the first D3D12 error so GPU misuse is found where it happens.
+		pr::compute::ConfigureD3D12Diagnostics(pr::compute::ED3D12Diagnostics::BreakOnErrors);
 		exit_code = pr::unittests::RunAllTests({ .wordy = true, .filters = class_filters }) != 0 ? 1 : 0;
 
 		#else

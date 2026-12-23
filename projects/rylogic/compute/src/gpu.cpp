@@ -5,6 +5,7 @@
 #include "pr/compute/gpu.h"
 #include "pr/compute/gpu_job.h"
 #include "pr/compute/utility/barrier_batch.h"
+#include "pr/compute/utility/diagnostics.h"
 #include "pr/compute/utility/update_resource.h"
 #include "pr/compute/utility/utility.h"
 #include "pr/compute/utility/pix.h"
@@ -12,40 +13,11 @@
 namespace pr::compute
 {
 	template <D3D12_COMMAND_LIST_TYPE ListType>
-	Gpu<ListType>::Gpu(EGpuOptions options, D3D12_COMMAND_QUEUE_PRIORITY priority)
-		: m_device()
+	Gpu<ListType>::Gpu(D3D12_COMMAND_QUEUE_PRIORITY priority)
+		: m_device(CreateD3D12Device(nullptr, D3D_FEATURE_LEVEL_11_0))
 		, m_cmd_queue()
 	{
-		// Enable the debug layer. Must be done before creating the device, because enabling it later removes existing devices.
-		if (AllSet(options, EGpuOptions::DeviceDebug))
-		{
-			EnableDeviceRemovedDiagnostics();
-
-			D3DPtr<ID3D12Debug> dbg;
-			Check(D3D12GetDebugInterface(__uuidof(ID3D12Debug), (void**)dbg.address_of()));
-			dbg->EnableDebugLayer();
-
-			if (AllSet(options, EGpuOptions::DeviceGPUDebug))
-			{
-				D3DPtr<ID3D12Debug1> dbg1;
-				Check(dbg->QueryInterface<ID3D12Debug1>(dbg1.address_of()));
-				dbg1->SetEnableGPUBasedValidation(true);
-			}
-		}
-
-		// Create the d3d device
-		Check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device4), (void**)m_device.address_of()));
-
-		// The info queue exists only when the debug layer is enabled
-		if (AllSet(options, EGpuOptions::BreakOnErrors))
-		{
-			D3DPtr<ID3D12InfoQueue> info;
-			Check(m_device->QueryInterface<ID3D12InfoQueue>(info.address_of()));
-			Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE));
-			Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE));
-			Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, TRUE));
-		}
-
+		// The device is created with the process diagnostics, so only the queue remains.
 		InitQueue(priority);
 	}
 
@@ -55,7 +27,7 @@ namespace pr::compute
 		, m_cmd_queue(existing_queue, true)
 	{
 		// The device's diagnostics belong to its owner
-		assert(existing_device != nullptr && "Use the 'EGpuOptions' constructor to create a device");
+		assert(existing_device != nullptr && "Use the default constructor to create a device");
 		InitQueue(priority);
 	}
 

@@ -62,7 +62,7 @@ namespace pr::game_systems::tests
 			// Each constructor shares this instrumented initialization job.
 			auto& shared = SharedTestGpu();
 			compute::tests::ForwardingQueue proxy(shared.m_gpu.queue());
-			auto gpu = Gpu(shared.m_gpu.device(), &proxy, compute::EGpuOptions::None);
+			auto gpu = Gpu(shared.m_gpu.device(), &proxy);
 			auto solver = atmosphere::AtmosphereSolver(gpu, RecordConfig(), &SharedTestShaderCache());
 			auto tracers = atmosphere::AtmosphereTracers(solver, gpu, atmosphere::AtmosphereTracerConfig{ .m_particle_count = 64 }, &SharedTestShaderCache());
 			auto probes = atmosphere::AtmosphereProbes(solver, gpu, &SharedTestShaderCache());

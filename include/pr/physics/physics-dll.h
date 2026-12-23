@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0004U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000F0000U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 
@@ -269,9 +269,6 @@ namespace pr::physics
 		// Collision filter of the world surfaces (terrain and cylindrical boundary). See BodyDesc::collision_layer.
 		std::uint32_t world_collision_layer;
 		std::uint32_t world_collision_mask;
-
-		// Non-zero to enable the D3D12 debug layer on a device the engine creates. See EngineConfig::device_debug.
-		std::int32_t device_debug;
 	};
 
 	#pragma endregion

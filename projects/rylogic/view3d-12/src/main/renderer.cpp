@@ -103,53 +103,25 @@ namespace pr::rdr12
 		// Load event instrumentation only; explicit GPU capture must be enabled before renderer or adapter initialization.
 		PR_INFO_IF(PR_PIX_ENABLED, pix::LoadDll() != 0, "PIX event runtime loaded");
 
-		// Device diagnostics follow the caller's explicit settings, independently of the build's assertion policy.
-		PR_INFO_IF(PR_DBG_RDR, AllSet(m_settings.m_options, ERdrOptions::DeviceDebug), "DeviceDebug is enabled");
+		// Device diagnostics are a process setting (see compute::ConfigureD3D12Diagnostics), independent of the build's assertion policy.
+		auto const debug_layer = AllSet(compute::D3D12Diagnostics(), compute::ED3D12Diagnostics::DebugLayer);
+		PR_INFO_IF(PR_DBG_RDR, debug_layer, "D3D12 debug layer is enabled");
 		PR_INFO_IF(PR_DBG_RDR, AllSet(m_settings.m_options, ERdrOptions::BGRASupport), "BGRASupport is enabled");
 
-		// Record device removed diagnostics. Must be done before creating the d3d12 device.
-		if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug) || AllSet(m_settings.m_options, ERdrOptions::DeviceRemovedDiagnostics))
-			compute::EnableDeviceRemovedDiagnostics();
-
-		// Enable the debug layer. Must be done before creating the d3d12 device.
-		if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug))
-		{
-			D3DPtr<ID3D12Debug> dbg;
-			Check(D3D12GetDebugInterface(__uuidof(ID3D12Debug), (void**)dbg.address_of()));
-			dbg->EnableDebugLayer();
-
-			if (AllSet(m_settings.m_options, ERdrOptions::DeviceGPUDebug))
-			{
-				D3DPtr<ID3D12Debug1> dbg1;
-				Check(dbg->QueryInterface<ID3D12Debug1>(dbg1.address_of()));
-				dbg1->SetEnableGPUBasedValidation(true);
-			}
-		}
-
 		// Create the d3d device
-		D3DPtr<ID3D12Device> device;
-		Check(D3D12CreateDevice(m_settings.m_adapter.ptr.get(), m_settings.m_feature_level, __uuidof(ID3D12Device), (void**)device.address_of()));
-		Check(device->QueryInterface<ID3D12Device4>(m_d3d_device.address_of()));
+		m_d3d_device = compute::CreateD3D12Device(m_settings.m_adapter.ptr.get(), m_settings.m_feature_level);
 
-		// More debugging now the device exists
-		if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug))
+		// Hide debug layer messages that the renderer causes deliberately
+		if (debug_layer)
 		{
 			D3DPtr<ID3D12InfoQueue> info;
-			Check(device->QueryInterface<ID3D12InfoQueue>(info.address_of()));
-
-			if (AllSet(m_settings.m_options, ERdrOptions::BreakOnErrors))
-			{
-				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE));
-				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE));
-				// Without a debugger a break ends the process. Warnings are often harmless, so only stop on them when someone can continue.
-				Check(info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, IsDebuggerPresent()));
-			}
+			Check(m_d3d_device->QueryInterface<ID3D12InfoQueue>(info.address_of()));
 
 			// Suppress the CREATERESOURCE_STATE_IGNORED warning because ID3D11On12 is generating these.
-				D3D12_MESSAGE_ID hide[] = {
-					D3D12_MESSAGE_ID_CREATERESOURCE_STATE_IGNORED,
-					D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
-					D3D12_MESSAGE_ID_LIVE_DEVICE,
+			D3D12_MESSAGE_ID hide[] = {
+				D3D12_MESSAGE_ID_CREATERESOURCE_STATE_IGNORED,
+				D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+				D3D12_MESSAGE_ID_LIVE_DEVICE,
 
 				/*
 				D3D12_MESSAGE_ID_MAP_INVALID_NULLRANGE,
@@ -222,7 +194,7 @@ namespace pr::rdr12
 		// Create the D3D11-on-12 device so that D2D can draw on Dx12 resources
 		D3DPtr<ID3D11Device> dx11_device;
 		IUnknown* gfx_queue = m_gfx_queue.get();
-		UINT dx11_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug) ? D3D11_CREATE_DEVICE_DEBUG : 0);
+		UINT dx11_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0);
 		Check(D3D11On12CreateDevice(m_d3d_device.get(), dx11_device_flags, nullptr, 0, &gfx_queue, 1, 0, dx11_device.address_of(), m_dx11_dc.address_of(), nullptr));
 		Check(dx11_device->QueryInterface<ID3D11On12Device>(m_dx11_device.address_of()));
 
@@ -260,7 +232,7 @@ namespace pr::rdr12
 		}
 		if (m_d3d_device != nullptr)
 		{
-			if (AllSet(m_settings.m_options, ERdrOptions::DeviceDebug))
+			if (AllSet(compute::D3D12Diagnostics(), compute::ED3D12Diagnostics::DebugLayer))
 			{
 				D3DPtr<ID3D12InfoQueue> info;
 				if (SUCCEEDED(m_d3d_device->QueryInterface(__uuidof(ID3D12InfoQueue), (void**)info.address_of())))

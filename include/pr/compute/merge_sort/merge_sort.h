@@ -572,7 +572,7 @@ namespace pr::compute::gpu_merge_sort::tests
 			D3DPtr<ID3D12Resource> m_counter;
 
 			explicit Fixture(uint32_t capacity)
-				: m_gpu(TestGpuOptions)
+				: m_gpu()
 				, m_job(m_gpu, "Merge sort tests", 0xff90aa3f)
 				, m_sorter(m_gpu)
 			{
