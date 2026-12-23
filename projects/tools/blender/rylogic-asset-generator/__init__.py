@@ -1,6 +1,7 @@
 """Rylogic Asset Generator: View3D > Sidebar > Rylogic.
 
-Choose a PNG/JPEG using the file picker or drop it in the 3D View with the sidebar visible. Paste saves a local PNG.
+Choose a PNG/JPEG using the file picker or drop it in the 3D View with the sidebar visible. Pasted references last only until Blender exits.
+Each submitted job keeps its own reference copies. Choose a file instead of pasting to reuse the reference across sessions.
 The primary image is the front view. Additional Views lets you include back, left and right independently for each stage.
 By default only texturing uses extra views. Enable them for geometry when the views agree on shape and pose.
 Enable online access and connect once through the browser. Windows DPAPI protects the renewable Studio grant in local app data.
@@ -30,7 +31,7 @@ from . import asset, studio
 bl_info = {
 	"name": "Rylogic Asset Generator",
 	"author": "Rylogic",
-	"version": (1, 6, 0),
+	"version": (1, 6, 1),
 	"blender": (4, 2, 0),
 	"location": "View3D > Sidebar > Rylogic",
 	"description": "Generate editable Tripo drafts and texture approved static meshes",
@@ -80,10 +81,9 @@ def Reference(path):
 
 
 def SavePaste(image):
-	"""Keep the reference usable after saving and reopening the editing scene."""
-	# Clipboard contents have no stable path. Give each paste its own PNG, never overwriting an earlier reference.
-	root = bpy.utils.user_resource("DATAFILES", path="rylogic-asset-generator", create=True)
-	with tempfile.NamedTemporaryFile(dir=root, prefix="clipboard-", suffix=".png", delete=False) as file:
+	"""Keep a pasted reference available for the current Blender session."""
+	# Blender removes its session directory on exit. Give each paste a distinct path so replacing one view never overwrites another.
+	with tempfile.NamedTemporaryFile(dir=bpy.app.tempdir, prefix="clipboard-", suffix=".png", delete=False) as file:
 		path = Path(file.name)
 	try:
 		image.file_format = "PNG"
@@ -144,7 +144,7 @@ class RYLOGIC_OT_asset_reference(bpy.types.Operator):
 
 	def execute(self, context):
 		"""Keep the previous reference if the new selection fails."""
-		# All input sources converge on the same persisted path.
+		# Each slot holds a path, whether the image is temporary or chosen from disk.
 		try:
 			path = Paste(context) if self.paste else Reference(self.filepath)
 			setattr(context.scene.rylogic_asset, self.slot, str(path))
