@@ -2044,7 +2044,11 @@ namespace pr::physics
 					}
 					case PhysicsBodyCommandType::SetEnabled:
 					{
+						// Disabled bodies have no packed pose to drive a local water mask.
 						record.m_enabled = command.flags != 0;
+						if (!record.m_enabled)
+							engine.m_engine->BodyWaterExclusions(body, {});
+
 						break;
 					}
 					case PhysicsBodyCommandType::Wake:
@@ -3382,6 +3386,36 @@ extern "C"
 		});
 	}
 
+	// Replace one body's local water geometry between frames.
+	PhysicsStatus __stdcall Physics_BodyWaterExclusionsSet(PhysicsEngineHandle engine, PhysicsBodyHandle body, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count)
+	{
+		// The engine borrows the body until its slot is released.
+		return pr::physics::ApiCall([&]
+		{
+			// Only enabled bodies have a pose in the GPU frame.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+			auto& owner = pr::physics::RequireBody(record, body);
+			if (!owner.m_enabled && count != 0)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Water exclusions require an enabled body");
+
+			// Compile before releasing the caller's borrowed point arrays.
+			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			try
+			{
+				// Replace only this owner's contribution.
+				record.m_engine->BodyWaterExclusions(*owner.m_body, native.m_volumes);
+			}
+			catch (std::invalid_argument const& ex)
+			{
+				// Match world exclusion validation errors.
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, ex.what());
+			}
+		});
+	}
+
 	// Report which points are inside a water exclusion volume.
 	PhysicsStatus __stdcall Physics_EngineWaterExcluded(PhysicsEngineHandle engine, double const* points_xyz, std::uint8_t* excluded, std::int32_t count)
 	{
@@ -4261,6 +4295,8 @@ extern "C"
 			if (body_record.m_constraint_refs != 0)
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Body is still referenced by one or more persistent constraints");
 
+			// Drop the borrowed mask owner before its address can be reused.
+			record.m_engine->BodyWaterExclusions(*body_record.m_body, {});
 			record.m_body_handles.erase(body_record.m_body.get());
 			--pr::physics::RequireShape(record, body_record.m_shape).m_body_refs;
 
@@ -4362,6 +4398,8 @@ extern "C"
 			pr::physics::RequireBodyMass(pr::physics::RequireMotionType(value.motion_type), value.inertia);
 
 			pr::physics::ApplyBodyState(body_record, value);
+			if (!body_record.m_enabled)
+				record.m_engine->BodyWaterExclusions(*body_record.m_body, {});
 		});
 	}
 

@@ -314,6 +314,48 @@ namespace pr::physics::tests
 			PR_EXPECT(submerged.Sleeping());
 		}
 
+		PRUnitTestMethod(SpinningPocketWakesSleepersAcrossFullTurn, Quick)
+		{
+			// A kinematic owner at the origin turns once per frame, so its pocket 10 m along x sweeps the whole circle and ends where it started.
+			// A submerged sleeper on the far side, beyond half a turn, is inside the swept region although neither end pose reaches it.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto owner = RigidBody{};
+			owner.Shape(collision::shape_cast(&sphere), 1.0f);
+			owner.Motion(ERigidBodyMotion::Kinematic, v8motion{ 0, 0, constants<float>::tau / FrameTime, 0, 0, 0 });
+			auto sleeper = RigidBody{};
+			sleeper.Shape(collision::shape_cast(&sphere), 1.0f);
+			sleeper.O2W(m4x4::Translation(-10, 0, -5));
+
+			// Register the pocket and consume its registration wake.
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.Water(FlatWater(0.0));
+			auto const pocket = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {10, 0, -5}, .m_radius = 0.5};
+			engine.BodyWaterExclusions(owner, std::span{ &pocket, 1 });
+			auto bodies = std::array<RigidBody*, 2>{ &owner, &sleeper };
+			auto step = [&]
+			{
+				// One frame without gravity, in several substeps, so sleeping state is the only thing that changes.
+				engine.BeginStep(Engine::StepInput{
+					.m_bodies = std::span<RigidBody*>{ bodies },
+					.m_elapsed_seconds = FrameTime,
+					.m_substep_count = 4,
+					.m_time_s = 0.0,
+				});
+				engine.CompleteStep();
+			};
+			step();
+
+			// The next full turn passes over the sleeper.
+			sleeper.Sleep();
+			step();
+			auto const woke = !sleeper.Sleeping();
+			engine.BodyWaterExclusions(owner, {});
+			ClearWater(engine);
+
+			PR_EXPECT(woke);
+		}
+
 		PRUnitTestMethod(DryBodyMatchesNoWater, Quick)
 		{
 			// A body far above the water must follow exactly the same trajectory as without water.
@@ -530,12 +572,12 @@ namespace pr::physics::tests
 			auto& gpu = SharedTestGpu();
 			auto batched = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			auto serial = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
-			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			batched.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			for (size_t count = 1; count <= hulls.size(); ++count)
 			{
 				// Keep earlier hulls alive: a scale no longer used is retired.
-				serial.BeginFrame(gpu.m_job, std::span(hulls).first(count), FrameTime, 1, {}, {});
+				serial.BeginFrame(gpu.m_job, std::span(hulls).first(count), FrameTime, 1, {}, {}, {});
 				gpu.m_job.Run();
 			}
 
@@ -680,19 +722,19 @@ namespace pr::physics::tests
 			auto& gpu = SharedTestGpu();
 			auto water = GpuWater(gpu, FlatWater(0.0), &SharedTestShaderCache());
 			auto hulls = std::array{HullOf(first), HullOf(second)};
-			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_records.m_cpu.size() == 2);
 
 			// Replace the smaller hull with a scale so close to the larger one that all its division counts and masks are identical.
 			hulls[0] = HullOf(replacement);
-			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, hulls, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_shapes.size() == 2 && water.m_records.m_cpu.size() == 1 && water.m_patches.m_cpu.size() == 6);
 			PR_EXPECT(water.m_active.size() == 2 && water.m_active[0].m_shape->m_prim_base == water.m_active[1].m_shape->m_prim_base);
 
 			// The long-lived prototype no longer has a wet instance. No historical scales or sample ranges stay in use.
-			water.BeginFrame(gpu.m_job, {}, FrameTime, 1, {}, {});
+			water.BeginFrame(gpu.m_job, {}, FrameTime, 1, {}, {}, {});
 			gpu.m_job.Run();
 			PR_EXPECT(water.m_shapes.empty() && water.m_records.m_cpu.empty() && water.m_patches.m_cpu.empty() && water.m_visible.m_cpu.empty());
 		}

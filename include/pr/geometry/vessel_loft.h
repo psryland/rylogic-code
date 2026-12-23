@@ -315,6 +315,11 @@ namespace pr::geometry
 
 			CheckSection(ring);
 
+			// Keep the interpolated profile at the joint. At the stem itself, fan all lower panels into the keel
+			// so the two sides share one straight keel-to-rim edge rather than alternating folds along it.
+			if (width == 0)
+				std::fill(end.begin() + 2, end.end() - 1, end[1]);
+
 			// Sweep each fan triangle from the end to the joint, with the mouth centre last. At zero width
 			// the end face disappears and only nonzero edges contribute a second tetrahedron.
 			auto cells = std::vector<Cell>{};
