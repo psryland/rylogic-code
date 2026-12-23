@@ -1,108 +1,192 @@
-"""Tripo v3 worker. Run outside Blender so network waits never block the editor or touch bpy."""
+"""Confirmed Studio jobs. Run outside Blender so network waits never block the editor or touch bpy."""
 
 import json
 import os
 from pathlib import Path
-import secrets
 import shutil
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+
+# Blender starts this worker with -I, which excludes the script directory.
+if __name__ == "__main__":
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+import studio
 
 
-def Request(endpoint, payload=None, content_type="application/json"):
-	"""Call a Tripo endpoint once. Never retry potentially billable submissions."""
-	# Keep authorization on the API origin, never on model downloads or redirects.
-	request = urllib.request.Request("https://openapi.tripo3d.com/v3/" + endpoint, payload)
-	request.add_unredirected_header("Authorization", "Bearer " + os.environ["TRIPO_API_KEY"])
-	if payload is not None:
-		request.add_header("Content-Type", content_type)
-
-	# Service errors can arrive either as HTTP errors or within a successful HTTP response.
-	try:
-		with urllib.request.urlopen(request, timeout=120) as response:
-			result = json.load(response)
-	except urllib.error.HTTPError as error:
-		raise RuntimeError(f"Tripo HTTP {error.code}: {error.reason}") from error
-	if result["code"] != 0:
-		raise RuntimeError(f"Tripo {result['code']}: {result.get('message', 'Request failed')}")
-
-	return result["data"]
+def Call(send, name, **arguments):
+	"""Read one MCP tool result without exposing signed links or provider messages in the log."""
+	# MCP supports both structured results and JSON encoded in a text block.
+	result = send("tools/call", dict(name=name, arguments=arguments))
+	if result.get("isError"):
+		raise RuntimeError(f"Studio rejected {name}. Check your Studio account and task history.")
+	data = result.get("structuredContent")
+	if data is None:
+		text, = [item["text"] for item in result["content"] if item["type"] == "text"]
+		data = json.loads(text)
+	if not isinstance(data, dict) or data.get("error"):
+		raise RuntimeError(f"Unexpected Studio result from {name}")
+	return data
 
 
-def Upload(path):
-	"""Upload one local reference or approved model and return its file token."""
+def Upload(send, path):
+	"""PUT the snapshot to Studio's signed destination without sending MCP credentials."""
 	# Only send generated file names, not the user's local source path.
-	boundary = secrets.token_hex(16)
-	header = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
-	body = header.encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-	return Request("files", body, "multipart/form-data; boundary=" + boundary)["file_token"]
+	size = path.stat().st_size
+	if path.suffix == ".glb":
+		content_type = "application/octet-stream"
+		grant = Call(send, "tripo_create_model_upload_grant", size_bytes=size, format="glb")["upload_grant"]
+	else:
+		content_type = "image/png" if path.suffix == ".png" else "image/jpeg"
+		grant = Call(send, "tripo_create_image_upload_grant", size_bytes=size, content_type=content_type)["upload_grant"]
+
+	# urllib refuses redirects for PUT. Never forward the signed headers to a second destination.
+	url = grant["upload_url"]
+	if urllib.parse.urlsplit(url).scheme != "https":
+		raise ValueError("Expected an HTTPS upload grant")
+	with path.open("rb") as stream:
+		headers = {"Content-Type": content_type, **grant.get("required_headers", {}), "Content-Length": str(size)}
+		request = urllib.request.Request(url, stream, headers, method="PUT")
+		with studio.Open(request, "Studio upload", timeout=120) as response:
+			if not 200 <= response.status < 300:
+				raise RuntimeError("Studio upload failed")
+	return grant["object_key"]
 
 
-def Run(folder, action):
-	"""Submit a new job or resume an existing task without paying for it again."""
-	# Persist the receipt before polling so a lost connection does not require a second submission.
-	job = json.loads((folder / "job.json").read_text())
-	receipt = folder / "task.txt"
-	if action == "submit":
-		if receipt.exists():
-			raise ValueError("Job already submitted; resume instead")
-		image = Upload(folder / job["reference"])
-		if job["stage"] == "geometry":
-			endpoint = "generation/image-to-model"
-			params = dict(input=image, model=job["model"], face_limit=job["faces"], texture=False, pbr=False)
-		elif job["stage"] == "texture":
-			endpoint = "models/texture"
-			params = dict(input=Upload(folder / "approved.glb"), texture_prompt={"image": image}, texture_quality=job["quality"],
-				model="v3.5-20260815", pbr=True, delight=job["delight"], texture_alignment="geometry")
+def Task(send, folder, name, *, allow_submit=True, **arguments):
+	"""Start each operation once; recover an uncertain outcome by its original idempotency key."""
+	# Exclusive creation prevents overlapping workers from both submitting the same step.
+	intent = folder / (name + ".key")
+	receipt = folder / (name + ".task")
+	label = {
+		"tripo_image_to_model": "Generating draft",
+		"tripo_multiview_to_model": "Generating multi-view draft",
+		"tripo_import_model": "Importing approved meshes",
+		"tripo_texture_model": "Texturing meshes",
+		"tripo_export_model": "Exporting GLB",
+	}[name]
+	print(label, flush=True)
+	if receipt.exists():
+		task_id = receipt.read_text()
+	else:
+		# Retrieval cannot reserve a new intent, even if the original key disappears after the dialog.
+		try:
+			stream = intent.open("x") if allow_submit else None
+		except FileExistsError:
+			stream = None
+		if stream is None:
+			# A lost response is not permission to repeat a possibly billable request.
+			result = Call(send, "tripo_get_model_task_by_idempotency_key", creation_tool=name, idempotency_key=intent.read_text())
 		else:
-			raise ValueError("Unknown generation stage")
-		task = Request(endpoint, json.dumps(params).encode())
-		receipt.write_text(task["task_id"])
-	elif action != "resume":
-		raise ValueError("Expected submit or resume")
+			# Persist the key before the first request and the receipt before polling.
+			with stream:
+				key = str(uuid.uuid4())
+				stream.write(key)
+			result = Call(send, name, idempotency_key=key, **arguments)
+		task_id = result.get("task", result)["task_id"]
+		receipt.write_text(task_id)
 
-	# Only a successful task has a downloadable model. Keep incomplete downloads out of the importer.
-	task_id = receipt.read_text()
+	# Wait only for this task. A timeout leaves its receipt available for Resume.
 	deadline = time.monotonic() + 1800
 	while time.monotonic() < deadline:
-		task = Request("tasks/" + urllib.parse.quote(task_id, safe=""))
+		task = Call(send, "tripo_get_model_task", task_id=task_id)["task"]
 		status = task["status"]
-		print(status, task.get("progress", 0), "%", flush=True)
+		print(f"{label}: {status} ({task_id})", flush=True)
 		if status == "success":
-			output = task["output"]
-			url = output["model_url"]
-			if urllib.parse.urlsplit(url).scheme != "https":
-				raise ValueError("Expected an HTTPS model download")
-
-			# Tripo may normalize an uploaded model (normalized = original * scale + translation, in glTF space).
-			# Record it before publishing the model so the importer can map the result back to the approved coordinates.
-			normalize = folder / f"normalize.{os.getpid()}.part"
-			normalize.write_text(json.dumps(dict(scale=output.get("normalize_scale", 1.0), translation=output.get("normalize_translation", [0.0, 0.0, 0.0]))))
-			normalize.replace(folder / "normalize.json")
-
-			# Download into a worker-specific file, so an overlapping worker cannot alter it, and reject early EOF,
-			# which chunked reads report as a normal end of stream. Publish only a complete model.
-			part = folder / f"model.{os.getpid()}.part"
-			try:
-				with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as stream:
-					shutil.copyfileobj(response, stream)
-					expected = response.headers.get("Content-Length")
-					if expected is not None and stream.tell() != int(expected):
-						raise RuntimeError(f"Incomplete model download ({stream.tell()} of {expected} bytes). Resume to download again.")
-				part.replace(folder / "model.glb")
-			finally:
-				part.unlink(missing_ok=True)
-			return
-		if status in ("failed", "cancelled", "banned", "expired"):
-			raise RuntimeError(f"{status}: {task.get('error_message') or task.get('error_code') or task_id}")
+			return task
+		# Studio reports intermediate phases such as "submit". Only terminal states end the bounded poll.
+		if status in ("fail", "expire", "cancel", "failed", "expired", "cancelled", "canceled", "banned"):
+			raise RuntimeError(f"{name}: {status} ({task_id})")
 		time.sleep(4)
-
 	raise TimeoutError(f"Polling timed out. Resume task {task_id}.")
 
 
+def Download(folder, url):
+	"""Publish only a complete GLB, never a partial transfer or an error page."""
+	# Signed storage links are separate from the authenticated MCP transport.
+	if urllib.parse.urlsplit(url).scheme != "https":
+		raise ValueError("Expected an HTTPS model download")
+	part = folder / f"model.{os.getpid()}.part"
+	try:
+		# A chunked read may reach EOF without raising even when the declared size is larger.
+		with studio.Open(urllib.request.Request(url), "Studio download", timeout=120) as response, part.open("wb") as stream:
+			shutil.copyfileobj(response, stream)
+			expected = response.headers.get("Content-Length")
+			if expected is not None and stream.tell() != int(expected):
+				raise RuntimeError("Incomplete model download. Resume to download again.")
+		with part.open("rb") as stream:
+			header = stream.read(12)
+			if header[:8] != b"glTF\x02\x00\x00\x00" or int.from_bytes(header[8:], "little") != part.stat().st_size:
+				raise ValueError("Studio did not return a complete GLB. Resume to download again.")
+		part.replace(folder / "model.glb")
+	finally:
+		part.unlink(missing_ok=True)
+
+
+def Run(folder, action):
+	"""Run a confirmed draft or import/texture job through GLB export and download."""
+	# Resume uses uploaded object keys, never paths supplied by a saved project for new uploads.
+	job = json.loads((folder / "job.json").read_text())
+	stage = job["stage"]
+	if stage not in ("geometry", "texture"):
+		raise ValueError("Unknown Studio stage")
+	uploads = folder / "uploads.json"
+	if action in ("studio_resume", "studio_retrieve"):
+		keys = json.loads(uploads.read_text())
+	elif action != "studio_submit" or uploads.exists():
+		raise ValueError("Expected a new submission or an existing Studio job")
+
+	# Access tokens and signed URLs stay in this worker. All uploads finish before any paid task.
+	send = studio.Connect(studio.Authorize())
+	if action == "studio_submit":
+		# The manifest contains only the views approved for this stage.
+		images = {}
+		for side, filename in job["references"].items():
+			print(f"Uploading {side} image", flush=True)
+			images[side] = Upload(send, folder / filename)
+		keys = dict(images=images) if len(images) > 1 else dict(image=images["front"])
+		if stage == "texture":
+			# Only texturing takes a snapshot of the edited model.
+			print("Uploading approved meshes", flush=True)
+			keys["model"] = Upload(send, folder / "approved.glb")
+		with uploads.open("x") as stream:
+			json.dump(keys, stream)
+
+	# Studio uses distinct task, model and export identifiers. Never texture the pre-edit draft.
+	tool = studio.CreationTool(stage, keys)
+	if action == "studio_retrieve":
+		# A submitted task already identifies its inputs. Never repeat the import or purchase.
+		task = Task(send, folder, tool, allow_submit=False)
+	elif stage == "geometry":
+		# Geometry takes named views directly, unlike texturing's nested images field.
+		if "images" in keys:
+			# A saved upload record must not supply arbitrary generation options.
+			views = keys["images"]
+			if not isinstance(views, dict) or "front" not in views or len(views) < 2 or views.keys() - {"front", "back", "left", "right"}:
+				raise ValueError("Invalid Studio geometry views")
+		else:
+			views = dict(image_key=keys["image"])
+		task = Task(send, folder, tool, family="hd", model_version=job["model"], face_limit=job["faces"], texture=False, **views)
+	else:
+		imported = Task(send, folder, "tripo_import_model", resource_key=keys["model"], skip_normalization=True, use_original_uv=job["keep_uv"])
+		source, = imported["model_ids"]
+		# Resume uses the original uploaded views, never the current Blender settings.
+		guidance = dict(images=keys["images"]) if "images" in keys else dict(image_key=keys["image"])
+		task = Task(send, folder, tool, source_model_id=source, texture_quality=job["quality"], delight=job["delight"], texture_alignment="geometry", **guidance)
+
+	# Refresh the signed link for the same export on resume, not a new export.
+	model, = task["model_ids"]
+	export = Task(send, folder, "tripo_export_model", source_model_id=model, format="glb", pack_uv=False)
+	print("Downloading GLB", flush=True)
+	result = Call(send, "tripo_get_model_export", export_id=export["export_id"])
+	Download(folder, result.get("export", result)["download_url"])
+
+
 if __name__ == "__main__":
-	# Surface the worker failure in the job log, not in a hidden console window.
-	Run(Path(sys.argv[1]), sys.argv[2])
+	# Do not print raw responses, signed URLs or traceback locals to the job log.
+	try:
+		Run(Path(sys.argv[1]), sys.argv[2])
+	except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+		sys.exit(f"Studio job failed: {error}")
