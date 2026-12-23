@@ -50,6 +50,7 @@ def Main(folder):
 			loop.uv = ((index % 3) / 4, index / 64)
 	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_selection=True, export_format="GLB")
 	(folder / "job.json").write_text(json.dumps({"stage": "texture"}))
+	(folder / "normalize.json").write_text(json.dumps({"scale": 1.0, "translation": [0.0, 0.0, 0.0]}))
 	before = set(bpy.data.objects)
 	addon.Finish(context, folder)
 	assert context.scene == source and before == set(bpy.data.objects) and first.location.x == 100
