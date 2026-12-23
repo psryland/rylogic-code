@@ -4,34 +4,53 @@ import json
 import struct
 
 import bpy
-from mathutils import Vector
 from mathutils.kdtree import KDTree
 
 
-def Import(path):
-	"""Import a self-contained GLB and return only the newly created mesh objects."""
+def Import(context, path, name):
+	"""Import a self-contained Studio GLB into its own top-level collection."""
 	# Downloaded models must not refer to local files on the artist's machine.
 	with path.open("rb") as stream:
 		magic, version, size, length, kind = struct.unpack("<4sIII4s", stream.read(20))
 		if magic != b"glTF" or version != 2 or size != path.stat().st_size or kind != b"JSON" or length > size - 20:
 			raise ValueError("Expected a glTF 2 binary model")
 		data = json.loads(stream.read(length))
+		if len(data.get("scenes", [])) != 1:
+			raise ValueError("Expected one Studio scene per GLB")
 		if any("uri" in item for key in ("buffers", "images") for item in data.get(key, [])):
 			raise ValueError("Model must embed all buffers and images in the GLB")
 
-	# Selection can include imported transform nodes, so identify objects by ownership instead.
-	before = set(bpy.data.objects)
-	if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(path), import_pack_images=True):
-		raise ValueError("Blender could not import the downloaded model")
-	bpy.context.view_layer.update()
-	meshes = [obj for obj in bpy.data.objects if obj not in before and obj.type == "MESH"]
-	if not meshes:
-		raise ValueError("The downloaded model contains no meshes")
+	# Import beside the draft, never under a collection the artist may hide or delete.
+	layer = context.view_layer
+	active = layer.active_layer_collection
+	collection = bpy.data.collections.new(name)
+	context.scene.collection.children.link(collection)
+	complete = False
+	try:
+		# Blender puts single-scene GLBs directly in the active collection.
+		layer.active_layer_collection = layer.layer_collection.children[collection.name]
+		options = {"import_pack_images": True}
 
-	return meshes
+		# Blender 4.4 added the option to skip glTF extras. Older importers reject the keyword.
+		if "import_scene_extras" in bpy.ops.import_scene.gltf.get_rna_type().properties:
+			options["import_scene_extras"] = False
+		if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(path), **options):
+			raise ValueError("Blender could not import the downloaded model")
+		layer.update()
+
+		# Selection can include imported transform nodes, so identify meshes by ownership instead.
+		meshes = [obj for obj in collection.all_objects if obj.type == "MESH"]
+		if not meshes:
+			raise ValueError("The downloaded model contains no meshes")
+		complete = True
+		return collection, meshes
+	finally:
+		layer.active_layer_collection = active
+		if not complete:
+			bpy.data.collections.remove(collection)
 
 
-def Snapshot(context, folder):
+def Snapshot(context, folder, keep_uv):
 	"""Freeze the selected evaluated surfaces in world coordinates without copying source dependencies."""
 	# Read the artist's scene before switching to the isolated export scene.
 	objects = [obj for obj in context.selected_objects if obj.type == "MESH"]
@@ -56,6 +75,16 @@ def Snapshot(context, folder):
 			copy = bpy.data.meshes.new(obj.name)
 			temporary.append(copy)
 			copy.from_pydata([matrix @ v.co for v in mesh.vertices], [], indices)
+			if keep_uv:
+				# UVs belong to corners. Reverse them with the winding on mirrored parts.
+				if not mesh.uv_layers.active:
+					raise ValueError(f"{obj.name} needs an active UV map to keep original UVs")
+				source_uv = mesh.uv_layers.active.data
+				target_uv = copy.uv_layers.new().data
+				for face, tri in zip(copy.polygons, mesh.loop_triangles, strict=True):
+					loops = tuple(tri.loops)
+					for target, original in zip(face.loop_indices, loops[::-1] if matrix.is_negative else loops, strict=True):
+						target_uv[target].uv = source_uv[original].uv
 
 			# Transfer identifies triangles by their stored corner positions across all parts, so reject triangles it can never match
 			# one to one (repeated corner positions or the same oriented triangle twice) before anything is uploaded.
@@ -82,11 +111,11 @@ def Snapshot(context, folder):
 	finally:
 		context.window.scene = source
 		bpy.data.batch_remove(temporary)
+	return {obj.session_uid for obj in objects}
 
 
-def Transfer(approved, returned, normalize):
-	"""Match oriented triangles in world space, transferring only per-corner UVs and material assignments.
-	'normalize' is the provider's uniform scale and translation, in glTF Y-up space, applied to the returned model."""
+def Transfer(approved, returned):
+	"""Match oriented triangles in world space, transferring only per-corner UVs and material assignments."""
 	# UV seams may split vertices and the provider may reorder parts. Index unique approved positions, not vertex IDs.
 	points = {tuple(v.co) for obj in approved for v in obj.data.vertices}
 	tree = KDTree(len(points))
@@ -107,10 +136,7 @@ def Transfer(approved, returned, normalize):
 		return ids[start:] + ids[:start], start
 
 	# Reject ambiguous surfaces rather than guessing which side or object owns a texture.
-	# Undo the provider's normalization; the glTF importer maps Y-up (x, y, z) to Blender (x, -z, y).
-	scale = normalize["scale"]
-	tx, ty, tz = normalize["translation"]
-	offset = Vector((tx, -tz, ty))
+	# Studio import skips normalization, so a changed scale or translation is a mismatch.
 	faces = {}
 	for obj in returned:
 		mesh = obj.data
@@ -118,7 +144,7 @@ def Transfer(approved, returned, normalize):
 			raise ValueError("Expected one UV map per textured mesh")
 		uv = mesh.uv_layers[0].data
 		for tri in mesh.loop_triangles:
-			key, start = Key((obj.matrix_world @ mesh.vertices[i].co - offset) / scale for i in tri.vertices)
+			key, start = Key(obj.matrix_world @ mesh.vertices[i].co for i in tri.vertices)
 			if key in faces:
 				raise ValueError("Duplicate triangle in texture result")
 			if tri.material_index >= len(mesh.materials) or not mesh.materials[tri.material_index]:
@@ -129,7 +155,7 @@ def Transfer(approved, returned, normalize):
 	# Apply data to the private snapshot only. No returned vertex or object enters the final file.
 	for obj in approved:
 		mesh = obj.data
-		uv = mesh.uv_layers.new(name="UVMap").data
+		uv = (mesh.uv_layers.active or mesh.uv_layers.new(name="UVMap")).data
 		slots = {}
 		for face in mesh.polygons:
 			key, start = Key(mesh.vertices[i].co for i in face.vertices)
@@ -147,10 +173,9 @@ def Transfer(approved, returned, normalize):
 		raise ValueError("Texture result contains additional triangles")
 
 
-def Package(context, folder):
+def Package(folder, returned):
 	"""Write an isolated packed scene from the approval snapshot and downloaded textures."""
-	# Keep the source scene, selection, and unrelated datablocks out of the output.
-	source = context.window.scene
+	# Keep the editing scene, selection, and unrelated datablocks out of the output.
 	collections = (bpy.data.scenes, bpy.data.collections, bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images,
 		bpy.data.textures, bpy.data.cameras, bpy.data.lights, bpy.data.armatures, bpy.data.actions, bpy.data.node_groups)
 	before = {item for group in collections for item in group}
@@ -158,9 +183,7 @@ def Package(context, folder):
 		with bpy.data.libraries.load(str(folder / "approved.blend")) as (available, target):
 			target.scenes = available.scenes
 		scene, = target.scenes
-		context.window.scene = bpy.data.scenes.new("Texture import")
-		returned = Import(folder / "model.glb")
-		Transfer(list(scene.objects), returned, json.loads((folder / "normalize.json").read_text()))
+		Transfer(list(scene.objects), returned)
 
 		# The GLB importer packs embedded images. Never publish missing maps or external dependencies.
 		for obj in scene.objects:
@@ -170,5 +193,4 @@ def Package(context, folder):
 					raise ValueError("Expected a material with packed texture maps")
 		bpy.data.libraries.write(str(folder / "asset.blend"), {scene}, compress=True)
 	finally:
-		context.window.scene = source
 		bpy.data.batch_remove([item for group in collections for item in group if item not in before])

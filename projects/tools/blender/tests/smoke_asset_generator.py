@@ -3,6 +3,7 @@
 import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import traceback
@@ -26,11 +27,12 @@ def Main(folder):
 	first.select_set(True)
 	context.view_layer.update()
 	source = context.scene
-	addon.asset.Snapshot(context, folder)
+	submitted = addon.asset.Snapshot(context, folder, True)
+	addon._submitted[source.session_uid, folder] = submitted
 	assert context.scene == source and len(context.selected_objects) == 2
 	first.location.x = 100
 	bpy.ops.object.select_all(action="DESELECT")
-	meshes = addon.asset.Import(folder / "approved.glb")
+	draft, meshes = addon.asset.Import(context, folder / "approved.glb", "Fixture")
 	assert len(meshes) == 2 and sum(len(obj.data.polygons) for obj in meshes) == 24
 
 	# Create a real embedded image and UVs split at triangle boundaries.
@@ -45,36 +47,55 @@ def Main(folder):
 	tree.links.new(node.outputs["Color"], tree.nodes.get("Principled BSDF").inputs["Base Color"])
 	for obj in meshes:
 		obj.data.materials.append(mat)
-		uv = obj.data.uv_layers.new().data
+		uv = obj.data.uv_layers.active.data
 		for index, loop in enumerate(uv):
 			loop.uv = ((index % 3) / 4, index / 64)
-	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_selection=True, export_format="GLB")
+	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_active_scene=True, use_selection=True, export_format="GLB")
 	(folder / "job.json").write_text(json.dumps({"stage": "texture"}))
-	(folder / "normalize.json").write_text(json.dumps({"scale": 1.0, "translation": [0.0, 0.0, 0.0]}))
-	before = set(bpy.data.objects)
-	addon.Finish(context, folder)
-	assert context.scene == source and before == set(bpy.data.objects) and first.location.x == 100
+	before = set(source.objects)
+	# Importing under the active draft collection would make both versions disappear together.
+	context.view_layer.active_layer_collection = context.view_layer.layer_collection.children[draft.name]
+	first.name = "Renamed while waiting"
+	scenes = set(bpy.data.scenes)
+	assert "Verified asset.blend" in addon.Finish(context, folder)
+	comparison = source.collection.children["Studio Textured"]
+	assert len(comparison.objects) == 2 and not before.intersection(comparison.objects)
+	assert context.scene == source and set(bpy.data.scenes) == scenes and first.location.x == 100
+	assert first.hide_get() and second.hide_get() and all(not obj.hide_get() for obj in meshes)
+	assert set(context.selected_objects) == set(comparison.objects)
+	assert all(obj.visible_get() for obj in comparison.objects)
 
 	# Moved geometry must not create a second final file.
+	bpy.ops.object.select_all(action="DESELECT")
+	for obj in meshes:
+		obj.select_set(True)
 	meshes[0].location.z += 1
-	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_selection=True, export_format="GLB")
+	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_active_scene=True, use_selection=True, export_format="GLB")
 	(folder / "asset.blend").rename(folder / "verified.blend")
-	try:
-		addon.Finish(context, folder)
-	except ValueError as error:
-		assert "vertex" in str(error), error
-	else:
-		raise AssertionError("Accepted moved geometry")
+	scenes = set(bpy.data.scenes)
+	assert "moved vertex" in addon.Finish(context, folder)
+	changed = source.collection.children["Studio Textured.001"]
+	assert len(changed.objects) == 2
 	assert not (folder / "asset.blend").exists()
-	assert context.scene == source and before == set(bpy.data.objects)
+	assert context.scene == source and set(bpy.data.scenes) == scenes and before.issubset(source.objects)
+	assert all(not obj.hide_get() for obj in meshes)
+
+	# A long-running task must show elapsed time and a readable phase, not a provider ID.
+	(folder / "progress.log").write_text("Texturing meshes: submit (private-task-id)\n")
+	addon._running = SimpleNamespace(poll=lambda: None), folder / "progress.log", source, False, 100
+	with patch.object(addon.time, "monotonic", return_value=182):
+		assert addon.Poll() == 1
+		assert addon._status == "Texturing meshes  1:22"
+	addon._running = None
 
 	# Exercise the standalone interpreter without submitting any job or using a real key.
-	(folder / "task.txt").write_text("offline")
-	with patch.dict("os.environ", {"TRIPO_API_KEY": "offline"}), patch.object(addon, "__file__", str(folder / "__init__.py")):
+	with patch.dict("os.environ", {}, clear=False), patch.object(addon, "__file__", str(folder / "__init__.py")):
+		# A Studio job never needs the developer platform key.
+		addon.os.environ.pop("TRIPO_API_KEY", None)
 		(folder / "tripo.py").write_text("print('offline worker')")
 		with patch.object(addon, "bpy") as host:
 			host.app.online_access = True
-			addon.Start(context, folder, "resume")
+			addon.Start(context, folder, "studio_resume")
 		assert addon._running[0].wait(timeout=20) == 0, (folder / "progress.log").read_text()
 	addon.unregister()
 
