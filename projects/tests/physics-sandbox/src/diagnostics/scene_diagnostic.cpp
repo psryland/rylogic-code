@@ -1226,19 +1226,19 @@ namespace physics_sandbox::diag
 			auto lowest_z = [](this auto const& self, collision::Shape const& shape, m4x4 const& r2w) -> float
 			{
 				// Compound shapes have no support map. Compare their leaves in world space.
-				auto const s2w = r2w * shape.m_s2r;
 				if (shape.m_type == collision::EShape::Array)
 				{
-					// Apply each enclosing transform once, including nested compounds.
+					// Child 'm_s2r' transforms map to model-root space, not parent space, so every nesting level uses the same 'r2w'.
 					auto const& array = collision::shape_cast<collision::ShapeArray>(shape);
 					auto z = std::numeric_limits<float>::infinity();
 					for (auto child = array.begin(); child != array.end(); child = collision::next(child))
-						z = std::min(z, self(*child, s2w));
+						z = std::min(z, self(*child, r2w));
 
 					return z;
 				}
 
 				// Ask the primitive for its extreme point along world down.
+				auto const s2w = r2w * shape.m_s2r;
 				auto sup_id = 0;
 				return (s2w * collision::SupportVertex(shape, InvertAffine(s2w) * v4{0, 0, -1, 0}, 0, sup_id)).z;
 			};
