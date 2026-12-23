@@ -314,6 +314,48 @@ namespace pr::physics::tests
 			PR_EXPECT(submerged.Sleeping());
 		}
 
+		PRUnitTestMethod(SpinningPocketWakesSleepersAcrossFullTurn, Quick)
+		{
+			// A kinematic owner at the origin turns once per frame, so its pocket 10 m along x sweeps the whole circle and ends where it started.
+			// A submerged sleeper on the far side, beyond half a turn, is inside the swept region although neither end pose reaches it.
+			auto sphere = collision::ShapeSphere(0.5f);
+			auto owner = RigidBody{};
+			owner.Shape(collision::shape_cast(&sphere), 1.0f);
+			owner.Motion(ERigidBodyMotion::Kinematic, v8motion{ 0, 0, constants<float>::tau / FrameTime, 0, 0, 0 });
+			auto sleeper = RigidBody{};
+			sleeper.Shape(collision::shape_cast(&sphere), 1.0f);
+			sleeper.O2W(m4x4::Translation(-10, 0, -5));
+
+			// Register the pocket and consume its registration wake.
+			auto& engine = SharedEngine();
+			ResetEngineForNextTest(engine);
+			engine.Water(FlatWater(0.0));
+			auto const pocket = geometry::ExclusionVolume{.m_shape = geometry::EExclusionShape::Sphere, .m_mask = terrain::shared::ExclusionMaskWater, .m_position = {10, 0, -5}, .m_radius = 0.5};
+			engine.BodyWaterExclusions(owner, std::span{ &pocket, 1 });
+			auto bodies = std::array<RigidBody*, 2>{ &owner, &sleeper };
+			auto step = [&]
+			{
+				// One frame without gravity, in several substeps, so sleeping state is the only thing that changes.
+				engine.BeginStep(Engine::StepInput{
+					.m_bodies = std::span<RigidBody*>{ bodies },
+					.m_elapsed_seconds = FrameTime,
+					.m_substep_count = 4,
+					.m_time_s = 0.0,
+				});
+				engine.CompleteStep();
+			};
+			step();
+
+			// The next full turn passes over the sleeper.
+			sleeper.Sleep();
+			step();
+			auto const woke = !sleeper.Sleeping();
+			engine.BodyWaterExclusions(owner, {});
+			ClearWater(engine);
+
+			PR_EXPECT(woke);
+		}
+
 		PRUnitTestMethod(DryBodyMatchesNoWater, Quick)
 		{
 			// A body far above the water must follow exactly the same trajectory as without water.

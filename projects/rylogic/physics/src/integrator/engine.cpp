@@ -597,9 +597,11 @@ namespace pr::physics
 				if (!moving)
 					continue;
 
-				// A corner turning about the centre of mass follows an arc that can bulge past its end points by at most r(1 - cos(angle/2)).
+				// A corner turning about the centre of mass follows an arc of radius r. Up to half a turn, the arc bulges past its end points by at
+				// most r(1 - cos(angle/2)). Beyond half a turn it can reach the far side of its circle, up to 2r from the current corner.
 				auto const p = pose * corner;
-				auto const bulge = Length((p - com).xyz) * (1.0 - std::cos(0.5 * std::min<double>(angle, math::constants<double>::tau_by_2)));
+				auto const r = double(Length((p - com).xyz));
+				auto const bulge = angle <= math::constants<double>::tau_by_2 ? r * (1.0 - std::cos(0.5 * angle)) : 2.0 * r;
 				merge(next * corner, bulge);
 				merge(p, bulge);
 			}
