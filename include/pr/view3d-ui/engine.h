@@ -119,7 +119,7 @@ namespace pr::view3d::ui
 		ControlId FocusedControl() const;
 
 		// Topmost visible non-root in the last Update at a DIP point, in paint order, ignoring children of excluded parents and culled world roots.
-		// An open ComboBox popup hits its owner, reporting the popup's bounds. Zero id means no hit.
+		// An open ComboBox popup, laid out by the last Update and painted last in its owner's pass, hits its owner and reports the popup's bounds. Zero id means no hit.
 		SemanticNode HitTest(float x, float y, std::span<ControlId const> excluded_parents) const;
 
 		// Pending event queue accessors (section 5.4). Count/PayloadBytes report the true pending

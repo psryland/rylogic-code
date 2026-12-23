@@ -56,6 +56,7 @@ namespace pr::view3d::ui
 		TreeModel m_tree;
 		std::unordered_map<ControlId, Rect> m_layout;
 		std::unordered_map<ControlId, RootPlacement> m_placements; // One per root, from the same Update() as m_layout
+		std::vector<std::pair<ControlId, Rect>> m_popup_rects; // Popup geometry of every ComboBox, from the same Update() as m_layout
 		StyleResolver m_styles;
 		InputState m_input;
 		TooltipState m_tooltip;
@@ -236,6 +237,17 @@ namespace pr::view3d::ui
 		m_impl->m_placements = std::move(placements);
 		m_impl->m_semantics = std::move(semantics);
 		m_impl->m_visual_sequence++;
+
+		// Snapshot every ComboBox's popup geometry with this layout, so a popup opened before the next Update is queried as it will be drawn,
+		// even if later transactions change the combo's descriptor.
+		m_impl->m_popup_rects.clear();
+		for (auto const& node : m_impl->m_semantics.m_nodes)
+		{
+			// Only ComboBoxes have popups.
+			if (node.role == EControlType::ComboBox)
+				m_impl->m_popup_rects.emplace_back(node.id, ComboBoxPopupRect(m_impl->m_tree, m_impl->m_layout, m_impl->m_viewport, node.id));
+		}
+
 		m_impl->m_tooltip.Update(m_impl->m_tree, m_impl->m_input, m_impl->m_viewport, TextShaperOrNull(), m_impl->m_time_ms);
 		m_impl->m_draw_packet = BuildDrawPacket(m_impl->m_tree, m_impl->m_layout, m_impl->m_placements, m_impl->m_styles, m_impl->m_input, m_impl->m_tooltip.m_view, m_impl->m_tree.m_revision, m_impl->m_visual_sequence, m_impl->m_time_ms, viewport.dpi, m_impl->m_viewport);
 
@@ -558,10 +570,11 @@ namespace pr::view3d::ui
 	// Return only routing fields, never offsets into the semantic text blob.
 	SemanticNode UiEngine::HitTest(float x, float y, std::span<ControlId const> excluded_parents) const
 	{
-		// The open ComboBox popup is drawn above every root, using the last Update's layout like pointer input does.
+		// Use the popup geometry captured by the last Update for the live open ComboBox, so the query matches what was drawn.
 		auto const& impl = *m_impl;
 		auto const open_combo_id = impl.m_input.m_open_combo_id;
-		auto const popup = open_combo_id != 0 ? ComboBoxPopupRect(impl.m_tree, impl.m_layout, impl.m_viewport, open_combo_id) : Rect{};
+		auto const popup_it = open_combo_id != 0 ? std::ranges::find(impl.m_popup_rects, open_combo_id, &std::pair<ControlId, Rect>::first) : impl.m_popup_rects.end();
+		auto const popup = popup_it != impl.m_popup_rects.end() ? popup_it->second : Rect{};
 		auto const contains = [x, y](Rect const& b)
 		{
 			// Adjacent controls share an edge, not a pixel.
@@ -571,7 +584,9 @@ namespace pr::view3d::ui
 		// Scan roots in tree order, keeping the hit painted last. The renderer draws roots in policy passes, and within a pass in tree order,
 		// so a later hit replaces an earlier one only when its pass is not earlier. Disabled controls can still cover the scene.
 		auto const* hit = static_cast<SemanticNode const*>(nullptr);
+		auto const* popup_hit = static_cast<SemanticNode const*>(nullptr);
 		auto hit_pass = -1;
+		auto popup_pass = -1;
 		auto root_pass = 0;
 		auto root_culled = false;
 		for (auto const& node : impl.m_semantics.m_nodes)
@@ -590,20 +605,31 @@ namespace pr::view3d::ui
 			if (std::ranges::find(excluded_parents, node.parent_id) != excluded_parents.end())
 				continue;
 
-			// The popup owner wins outright over the popup area, ahead of all ordinary hits.
+			// The popup is drawn after every root in its owner's pass, so remember it separately and rank it against ordinary hits at the end.
 			if (node.id == open_combo_id && contains(popup))
-				return SemanticNode{.header = node.header, .id = node.id, .parent_id = node.parent_id, .role = node.role, .state_flags = node.state_flags, .text_flags = node.text_flags, .bounds = popup};
-
+			{
+				popup_hit = &node;
+				popup_pass = root_pass;
+				continue;
+			}
 			if (contains(node.bounds) && root_pass >= hit_pass)
 			{
 				hit = &node;
 				hit_pass = root_pass;
 			}
 		}
+
+		// The popup covers ordinary hits in its own or an earlier pass, but a control in a later pass is painted above it.
+		auto bounds = hit != nullptr ? hit->bounds : Rect{};
+		if (popup_hit != nullptr && popup_pass >= hit_pass)
+		{
+			hit = popup_hit;
+			bounds = popup;
+		}
 		if (hit == nullptr)
 			return {};
 
-		return SemanticNode{.header = hit->header, .id = hit->id, .parent_id = hit->parent_id, .role = hit->role, .state_flags = hit->state_flags, .text_flags = hit->text_flags, .bounds = hit->bounds};
+		return SemanticNode{.header = hit->header, .id = hit->id, .parent_id = hit->parent_id, .role = hit->role, .state_flags = hit->state_flags, .text_flags = hit->text_flags, .bounds = bounds};
 	}
 
 	std::uint32_t UiEngine::EventCount() const

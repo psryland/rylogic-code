@@ -1201,6 +1201,46 @@ public sealed class TestUiContext
 		Assert.Equal(combo.Id, hit!.Value.Id);
 		Assert.True(hit.Value.Bounds.m_y >= 28f);
 		Assert.True(context.HitTest(10, 84, new ControlId[] { root.Id }) == null);
+
+		// The popup geometry is that of the last Update, even after a transaction shrinks the popup.
+		new UiTransactionBuilder().Upsert(combo with { MaxVisibleItems = 1 }).Apply(context, 1, 2);
+		Assert.Equal(combo.Id, context.HitTest(10, 84)?.Id ?? ControlId.None);
+		context.Update(new ViewportState(220, 120, 220, 120, 0, 0, 220, 120, 96, 0));
+		Assert.True(context.HitTest(10, 84) == null);
+	}
+
+	/// <summary>An open ComboBox popup is painted last within its owner's pass, so a Screen control above a world Overlay popup wins the hit.</summary>
+	[Test]
+	public void RoutingHitTestRanksComboBoxPopupWithinItsPass()
+	{
+		// A full-viewport Screen button overlaps a ComboBox in a world Overlay root, which is centred in the viewport by the camera.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var screen = new UiControlDesc { Id = new(1), Type = EControlType.Root };
+		var cover = new UiControlDesc { Id = new(2), ParentId = screen.Id, Type = EControlType.Button };
+		var world = new UiControlDesc { Id = new(3), Type = EControlType.Root, RootPolicy = ERootPolicy.Overlay, World = new UiWorldRootParams { Anchor = new Vec3(0, 0, -5), Sizing = EWorldSizing.ConstantDip }, Layout = new UiLayoutParams { Width = 160, Height = 100 } };
+		var combo = new UiControlDesc { Id = new(4), ParentId = world.Id, Type = EControlType.ComboBox, Focusable = true, Items = new[] { "Alpha", "Beta", "Gamma" }, MaxVisibleItems = 3, Layout = new UiLayoutParams { Width = 160, Height = 28, HAlign = EHAlign.Left, VAlign = EVAlign.Top } };
+		new UiTransactionBuilder().Upsert(screen).Upsert(cover).Upsert(world).Upsert(combo).Apply(context, 0, 1);
+		var camera = new CameraState(Vec3.Zero, new Vec3(0, 0, -1), new Vec3(0, 1, 0), EProjection.Perspective, 1.0f, 1.0f, 0.1f, 100f);
+		var viewport = new ViewportState(400, 300, 400, 300, 0, 0, 400, 300, 96, 0, camera);
+		context.Update(viewport);
+
+		// Open the popup through pointer input, which routes the click to the later root.
+		var face = Array.Find(context.CaptureSemantics(), x => x.Id == combo.Id)!.Bounds;
+		Assert.True(face.m_w > 0 && face.m_h > 0);
+		context.InjectInput(NormalizedInput.PointerButtonDown(face.m_x + 5, face.m_y + 5, EPointerButton.Left, EPointerButtonMask.Left, EInputModifier.None, time_ms: 0));
+		context.InjectInput(NormalizedInput.PointerButtonUp(face.m_x + 5, face.m_y + 5, EPointerButton.Left, EPointerButtonMask.None, EInputModifier.None, time_ms: 0));
+		context.Update(viewport);
+
+		// The Screen pass paints over the Overlay popup. Without the Screen root, the popup owner is hit.
+		var x = face.m_x + 5;
+		var y = face.m_y + face.m_h + 5;
+		Assert.Equal(cover.Id, context.HitTest(x, y)?.Id ?? ControlId.None);
+		Assert.Equal(combo.Id, context.HitTest(x, y, new ControlId[] { screen.Id })?.Id ?? ControlId.None);
 	}
 
 	/// <summary>
