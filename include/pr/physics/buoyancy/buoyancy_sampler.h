@@ -348,20 +348,54 @@ namespace pr::physics::buoyancy
 				auto& out = plans[k];
 				auto visible = std::vector<bool>{};
 				auto begin = 0u;
-				for (auto const& patch : full.m_patches)
+				for (auto patch : full.m_patches)
 				{
-					// Patches that siblings hide completely move to 'm_hidden' and give up their ordinals.
-					auto const count = patch.m_sample_end - begin;
-					auto const first = visible.size();
-					auto hidden = 0u;
-					for (uint32_t i = 0; i != count; ++i)
+					// A node on a seam can be hidden by the neighbouring solid even when its share of the face is exposed.
+					// For compound polytope faces, classify and load each strip cell at its area centroid instead. Contact plans retain their edge nodes.
+					auto count = patch.m_sample_end - begin;
+					begin = patch.m_sample_end;
+					if (prims.size() != 1 && prims[k]->m_type == collision::EShape::Polytope && patch.m_kind == 1)
 					{
-						auto const sample = surface::EmitSurfaceSample(patch, i);
-						auto const p_root = prims[k]->m_s2r * sample.m_pos_local;
-						auto const n_root = Normalise((prims[k]->m_s2r * sample.m_normal_local).w0(), v4::Zero());
-						auto const culled = prims.size() != 1 && IsCulledBySibling(prims, r2s, reach, k, p_root, n_root, eps);
-						visible.push_back(!culled);
-						hidden += culled ? 1 : 0;
+						// Width varies as 1 - taper*u. Its first moment divided by its integral gives the centroid along the strip.
+						// Equal fractions of the width give equal areas and evenly spaced centroids across it, including at a triangular tip.
+						auto const t = patch.m_taper;
+						auto const u = (3.0f - 2.0f*t) / (6.0f - 3.0f*t);
+						count = patch.m_nv;
+						patch.m_kind = 7;
+						patch.m_v *= (1.0f - t*u) / count;
+						patch.m_origin += patch.m_u * u + patch.m_v * 0.5f;
+						patch.m_measure *= (1.0f - 0.5f*t) / count;
+					}
+
+					// Patches that siblings hide completely move to 'm_hidden' and give up their ordinals.
+					auto const first = visible.size();
+					auto classify = [&]()
+					{
+						// Replace this row's visibility bits when refining a partially covered face.
+						visible.resize(first);
+						auto hidden = 0u;
+						for (uint32_t i = 0; i != count; ++i)
+						{
+							// Test the outward side in the common hull frame.
+							auto const sample = surface::EmitSurfaceSample(patch, i);
+							auto const p_root = prims[k]->m_s2r * sample.m_pos_local;
+							auto const n_root = Normalise((prims[k]->m_s2r * sample.m_normal_local).w0(), v4::Zero());
+							auto const culled = prims.size() != 1 && IsCulledBySibling(prims, r2s, reach, k, p_root, n_root, eps);
+							visible.push_back(!culled);
+							hidden += culled ? 1 : 0;
+						}
+						return hidden;
+					};
+					auto hidden = classify();
+					if (patch.m_kind == 7 && hidden != 0 && hidden != count)
+					{
+						// A sibling cuts across this row. Halve the width error at the cut by using both half-cell centres.
+						// Two samples per cell still fit the original two nodal rows (a collapsed tip has only one cell).
+						patch.m_origin -= patch.m_v * 0.25f;
+						patch.m_v *= 0.5f;
+						patch.m_measure *= 0.5f;
+						count *= 2;
+						hidden = classify();
 					}
 					auto& dst = hidden == count ? out.m_hidden : out.m_plan;
 					if (hidden == count)
@@ -370,7 +404,6 @@ namespace pr::physics::buoyancy
 					dst.m_patches.push_back(patch);
 					dst.m_count += count;
 					dst.m_patches.back().m_sample_end = dst.m_count;
-					begin = patch.m_sample_end;
 				}
 
 				// Pack the per-sample classification into the bit mask.
@@ -385,8 +418,8 @@ namespace pr::physics::buoyancy
 	// Build the surface plans of every primitive of a hull, classified by the sibling cull (see HullPrimitivePlan). Every primitive uses the request
 	// 'policy.Request(surface::BodyExtent(hull), scale)', so all primitives share a request based on the physical hull size. When the hull has fewer
 	// than MinSurfaceSamplesPerHull visible samples, every spacing of the request, including its limits, is reduced until it has enough; this
-	// refinement may go below the policy's minimum spacing. A hull that reaches the minimum without refinement gets exactly
-	// surface::BuildPlan(prim, request) for each primitive. Samples are fixed in the hull's own frame, so the cull depends only on the shape.
+	// refinement may go below the policy's minimum spacing. Compound polytope faces use the cell centroids of the requested plan.
+	// Samples are fixed in the hull's own frame, so the cull depends only on the shape.
 	// Callers that cache shapes run it once rather than for every sample on every step. The GPU pass and the CPU oracle both use these plans.
 	inline std::vector<HullPrimitivePlan> BuildHullSurfacePlans(collision::Shape const& hull, surface::SamplePolicy const& policy, float scale = 1.0f)
 	{

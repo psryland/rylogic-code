@@ -54,6 +54,53 @@ namespace pr::physics::tests
 		}
 	}
 
+	// Pressure integration over adjoining convex solids.
+	PRUnitTestClass(BuoyancySeamTests)
+	{
+		// Joining two tetrahedra must hide their shared base without losing pressure around its perimeter.
+		PRUnitTestMethod(SharedTriangle, Quick)
+		{
+			// Reflect a unit right tetrahedron across its base. The union has four right triangles and two sloping faces.
+			ShapeBuilder builder;
+			for (auto z : {-1.0f, 1.0f})
+			{
+				// Each half has volume 1/6 and shares the triangle at z = 0.
+				v4 points[] = {v4::Origin(), v4{1,0,0,1}, v4{0,1,0,1}, v4{0,0,z,1}};
+				auto buffer = BuildPolytopeFromPoints(points, m4x4::Identity(), 0, Shape::EFlags::None, 0);
+				builder.AddShape(buffer.as<ShapePolytope>());
+			}
+
+			// Integrate a unit-weight fluid up to z = 2 so an unbalanced surface also introduces a depth error.
+			byte_data<16> data;
+			MassProperties mp;
+			v4 model_to_com;
+			auto const* hull = builder.BuildShape(data, mp, model_to_com);
+			auto const prims = CollectPrimitives(*hull);
+			auto const plans = BuildHullSurfacePlans(*hull, surface::SamplePolicy::Fixed(0.2f));
+			auto area = 0.0;
+			auto lift = 0.0;
+			for (size_t k = 0; k != plans.size(); ++k)
+			{
+				// Only the exposed samples carry pressure.
+				auto const& plan = plans[k];
+				for (auto i = 0u; i != plan.m_plan.m_count; ++i)
+				{
+					// Evaluate depth and normal in the common hull frame.
+					if (!plan.IsVisible(i))
+						continue;
+
+					auto const sample = surface::EmitSurfaceSample(plan.m_plan, i);
+					auto const point = prims[k]->m_s2r * sample.m_pos_local;
+					auto const normal = prims[k]->m_s2r * sample.m_normal_local;
+					area += sample.m_darea;
+					lift -= (2.0 - point.z) * normal.z * sample.m_darea;
+				}
+			}
+			PR_EXPECT(std::abs(area - (2.0 + std::sqrt(3.0))) < 1e-5);
+			PR_EXPECT(std::abs(lift - 1.0/3) < 1e-5);
+		}
+	};
+
 	PRUnitTestClass(BuoyancySamplerTests)
 	{
 		// Pin face-local corners, exact face quadrature, cell spacing, and all incident sharp normals.
