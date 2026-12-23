@@ -1339,6 +1339,9 @@ extern "C"
 
 	// Completed immutable state, buffered events, and diagnostics.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_SnapshotCopy(pr::physics::EngineHandle engine, pr::physics::BodySnapshot* snapshots, std::uint32_t capacity, std::uint32_t* required);
+	// Copy enabled bodies selected by motion type in snapshot order. Return both the selected and total enabled counts.
+	// On BufferTooSmall the counts are valid but the destination contents are unspecified.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_SnapshotCopyFiltered(pr::physics::EngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::BodySnapshot* snapshots, std::uint32_t capacity, std::uint32_t* required, std::uint32_t* enabled);
 	// Outline the collision shapes of the enabled bodies whose motion type is in 'motion_mask' as world-space line segments. Intended for debug views only.
 	// Terrain and articulations are not included. '*required' is always set to the full segment count. When it exceeds 'capacity' the call returns
 	// BufferTooSmall and the contents of 'lines' are unspecified; a caller that keeps its buffer between calls usually needs only one call.

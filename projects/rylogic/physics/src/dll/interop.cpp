@@ -4893,6 +4893,47 @@ extern "C"
 		});
 	}
 
+	// Return selected snapshots and the size of the complete enabled set from the same idle state.
+	PhysicsStatus __stdcall Physics_SnapshotCopyFiltered(PhysicsEngineHandle engine, pr::physics::EMotionMask motion_mask, PhysicsBodySnapshot* snapshots, std::uint32_t capacity, std::uint32_t* required, std::uint32_t* enabled)
+	{
+		// Keep body slots stable while counting and copying.
+		return pr::physics::ApiCall([&]
+		{
+			// A zero-capacity query needs no destination.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireIdle(record);
+			if (!required || !enabled || (!snapshots && capacity != 0))
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid filtered snapshot output");
+
+			// Keep counting after overflow so the caller can resize without a separate count pass.
+			auto total = std::uint32_t{};
+			auto count = std::uint32_t{};
+			for (auto i = std::size_t{}; i != record.m_bodies.size(); ++i)
+			{
+				// Exclude disabled slots from both counts, but apply the mask only to the output.
+				auto const& slot = record.m_bodies[i];
+				if (!slot.m_object || !slot.m_object->m_enabled)
+					continue;
+
+				++total;
+				auto motion = pr::physics::ToAbi(slot.m_object->m_body->Motion());
+				if ((static_cast<std::uint32_t>(motion_mask) & (1U << static_cast<std::uint32_t>(motion))) == 0)
+					continue;
+
+				// Use the same generation and completed state as an unfiltered copy.
+				if (count < capacity)
+					snapshots[count] = pr::physics::MakeSnapshot(pr::physics::MakeChildHandle(record.m_cookie, i, slot.m_generation), *slot.m_object);
+
+				++count;
+			}
+			*enabled = total;
+			*required = count;
+			if (count > capacity)
+				throw pr::physics::ApiException(PhysicsStatus::BufferTooSmall, "Filtered snapshot buffer is too small");
+		});
+	}
+
 	PhysicsStatus __stdcall Physics_DebugLinesCopy(PhysicsEngineHandle engine, pr::physics::EMotionMask motion_mask, pr::physics::DebugLine* lines, std::uint32_t capacity, std::uint32_t* required)
 	{
 		return pr::physics::ApiCall([&]
