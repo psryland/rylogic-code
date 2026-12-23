@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Rylogic.Maths;
 
 namespace Rylogic.Physics;
@@ -41,6 +42,15 @@ public sealed class RigidBody :IDisposable
 
 			return m_handle;
 		}
+	}
+
+	/// <summary>Replace this enabled body's water exclusions in object-space metres. They follow every substep and affect all bodies.
+	/// Clear with an empty list. Reapply after disabling the body or restoring a checkpoint.</summary>
+	public void SetWaterExclusions(IReadOnlyList<ExclusionVolume> volumes)
+	{
+		// The engine copies the local geometry before returning.
+		Engine.EnsureOwner();
+		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_BodyWaterExclusionsSet(Engine.Handle, Handle.Value, ptr, count));
 	}
 
 	/// <summary>Read the complete current body state outside a pending step.</summary>

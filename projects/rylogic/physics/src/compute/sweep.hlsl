@@ -202,11 +202,25 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 	if (count_a * count_b == 1)
 		return EmitPair(idxA, idxB, compound_a ? root_a.child_offset : root_idx_a, compound_b ? root_b.child_offset : root_idx_b, 0, 0, b2a, scale_a, scale_b);
 
+	// Long bodies can overlap in world axes while separated along either body's axes. Reject those pairs before visiting any leaves.
+	BBox bounds_a = ShapeInstanceBounds(root_a.rb_bbox, scale_a);
+	BBox bounds_b = ShapeInstanceBounds(root_b.rb_bbox, scale_b);
+	BBox bounds_b_in_a = bounds_b.Transform(b2a);
+	if (!bounds_a.IsIntersection(bounds_b_in_a) || !bounds_b.IsIntersection(bounds_a.Transform(InvertOrthonormal(b2a))))
+		return true;
+
 	// Each world box contains every leaf shape of its body, so any point where a leaf of A touches a leaf of B lies inside both world boxes.
 	// Their intersection, re-bounded in A's frame, therefore culls the leaves on both sides that cannot touch the other body before the pairwise tests.
 	// Pairwise testing is done for up to 32 leaves of A at a time so that the surviving A leaves fit in one bit mask.
 	BBox ws_overlap = BBox_FromMinMax(max(g_aabb_box[idxA].Min(), g_aabb_box[idxB].Min()), min(g_aabb_box[idxA].Max(), g_aabb_box[idxB].Max()));
 	BBox overlap_a = ws_overlap.Transform(InvertOrthonormal(a2w));
+	float4 lo = max(overlap_a.Min(), max(bounds_a.Min(), bounds_b_in_a.Min()));
+	float4 hi = min(overlap_a.Max(), min(bounds_a.Max(), bounds_b_in_a.Max()));
+	if (any(lo.xyz > hi.xyz))
+		return true;
+
+	// Only the intersection of all three conservative bounds can contain a contact.
+	overlap_a = BBox_FromMinMax(lo, hi);
 	for (int chunk = 0; chunk < count_a; chunk += 32)
 	{
 		// Find the leaves of A in this chunk that reach into the overlap region.

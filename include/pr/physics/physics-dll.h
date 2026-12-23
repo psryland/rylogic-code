@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0003U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000E0004U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 
@@ -1194,8 +1194,11 @@ extern "C"
 	// Physics_EngineWaterExclusionsSet; only sleeping bodies that overlap the old or the new volumes wake.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineDynamicWaterExclusionsSet(pr::physics::EngineHandle engine, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count);
 
-	// For each of the 'count' world-space points in 'points_xyz' ((x, y, z) triples), write 1 to 'excluded' if the point is inside a static or
-	// dynamic water exclusion volume, and 0 otherwise. Does not need water.
+	// Replace the enabled body's transient water exclusions in object-space metres. Empty removes them. Reapply after checkpoint restore.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_BodyWaterExclusionsSet(pr::physics::EngineHandle engine, pr::physics::BodyHandle body, pr::physics::ExclusionVolumeDesc const* volumes, std::uint32_t count);
+
+	// For each of the 'count' world-space points in 'points_xyz' ((x, y, z) triples), write 1 to 'excluded' if the point is inside a world or
+	// body-local water exclusion volume, and 0 otherwise. Does not need water.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterExcluded(pr::physics::EngineHandle engine, double const* points_xyz, std::uint8_t* excluded, std::int32_t count);
 
 	// For each of the 'count' world-space points in 'points_xyz' ((x, y, z) triples), write 1 to 'wet' if the point is below the water surface

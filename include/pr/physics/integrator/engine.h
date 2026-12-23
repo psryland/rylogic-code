@@ -250,14 +250,27 @@ namespace pr::physics
 		WaterExclusionState m_water_exclusions_static;
 		WaterExclusionState m_water_exclusions_dynamic;
 
+		// Local geometry persists between steps. Body indices are valid only for the current packed frame.
+		struct BodyWaterMask
+		{
+			// Geometry has a unique revision even when a replacement reuses the same body and allocation.
+			uint64_t m_revision;
+			geometry::ExclusionSet m_set;
+			std::vector<std::byte> m_blob;
+			m4x4 m_previous;
+		};
+		std::unordered_map<RigidBody const*, BodyWaterMask> m_body_water_exclusions;
+		uint64_t m_mask_revision = 0;
+
 		// World region where dynamic water exclusions changed since sleeping bodies were last tested against it, or empty bounds when none did.
 		geometry::ExclusionBounds m_dynamic_water_wake = {.m_min = {1, 1, 1}, .m_max = {-1, -1, -1}};
 
 		// Replace the volumes of 'state' with the water-excluding members of 'volumes'. Throws invalid_argument and keeps 'state' unchanged on failure.
 		static void AssignWaterExclusions(WaterExclusionState& state, std::span<geometry::ExclusionVolume const> volumes);
 
-		// Wake sleeping bodies and articulations that overlap the region where dynamic water exclusions changed, then clear that region.
-		void WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
+		// Wake sleeping bodies and articulations that overlap the region where dynamic water exclusions changed, or will sweep through during the
+		// next 'elapsed_seconds' at their owners' current velocities, then clear that region.
+		void WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations, float elapsed_seconds);
 
 		// GPU collision resolver
 		GpuResolverPtr m_gpu_resolver;
@@ -358,11 +371,14 @@ namespace pr::physics
 		// its capacity is reached. Semantics and validation are as for the static set. Only sleeping bodies that respond to water and overlap the old or new volumes wake.
 		void DynamicWaterExclusions(std::span<geometry::ExclusionVolume const> volumes);
 
+		// Replace water exclusions in rigid object metres. Submit the owner with every step and clear its volumes before destroying it.
+		void BodyWaterExclusions(RigidBody const& body, std::span<geometry::ExclusionVolume const> volumes);
+
 		// Return the static or dynamic water exclusion set.
 		geometry::ExclusionSet const& WaterExclusions() const;
 		geometry::ExclusionSet const& DynamicWaterExclusions() const;
 
-		// Return true if 'point' is inside a static or dynamic water exclusion volume, so it is dry whatever the water surface does there.
+		// Return true if a world or body-local volume keeps 'point' dry whatever the water surface does there.
 		bool WaterExcludes(terrain::v3d point) const noexcept;
 
 		// Return true if 'point' is wet at simulation time 'time_s': below the water surface that buoyancy uses, and not in a water exclusion volume.

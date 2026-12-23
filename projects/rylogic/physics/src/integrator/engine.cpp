@@ -501,6 +501,33 @@ namespace pr::physics
 		}
 	}
 
+	// Replace the geometry attached to one body without changing any world-space exclusions.
+	void Engine::BodyWaterExclusions(RigidBody const& body, std::span<geometry::ExclusionVolume const> volumes)
+	{
+		// A pending frame still owns the current registration.
+		if (m_pending_step.m_active || Closing())
+			throw std::runtime_error("Water exclusions cannot change during a step or shutdown");
+
+		// Build before replacing so a rejected edit leaves the previous geometry intact.
+		auto state = WaterExclusionState{};
+		if (!volumes.empty())
+			AssignWaterExclusions(state, volumes);
+
+		// Removing a body that had no exclusions must not disturb sleeping bodies.
+		if (state.m_set.Empty())
+		{
+			// The body pointer must not outlive its owner.
+			if (m_body_water_exclusions.erase(&body) == 0)
+				return;
+		}
+		else
+		{
+			// Source point spans are borrowed only for compilation.
+			m_body_water_exclusions.insert_or_assign(&body, BodyWaterMask{++m_mask_revision, std::move(state.m_set), std::move(state.m_blob), body.O2W()});
+		}
+		m_water_surfaces_changed = true;
+	}
+
 	// Return the static or dynamic water exclusion set.
 	geometry::ExclusionSet const& Engine::WaterExclusions() const
 	{
@@ -514,6 +541,15 @@ namespace pr::physics
 	// Return true if a point is in any water exclusion volume.
 	bool Engine::WaterExcludes(terrain::v3d point) const noexcept
 	{
+		// CPU queries see the last published pose, including the final contact corrections.
+		for (auto const& [body, state] : m_body_water_exclusions)
+		{
+			// The geometry is in physical metres, not unscaled prototype units.
+			auto const p = body->W2O() * v4{float(point.x), float(point.y), float(point.z), 1};
+			if (state.m_set.Contains({p.x, p.y, p.z}, terrain::shared::ExclusionMaskWater))
+				return true;
+		}
+
 		// Each set rejects at once when it is empty or the point is outside its bounds.
 		return
 			m_water_exclusions_static.m_set.Contains(point, terrain::shared::ExclusionMaskWater) ||
@@ -531,8 +567,60 @@ namespace pr::physics
 	}
 
 	// Wake sleepers that overlap the region where dynamic water exclusions changed.
-	void Engine::WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
+	void Engine::WakeInDynamicWaterExclusions(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations, float elapsed_seconds)
 	{
+		// Grow the pending world-space wake region to include a point, padded by 'margin' on every axis.
+		auto merge = [this](v4 p, double margin)
+		{
+			// An empty region starts at the first point.
+			auto& box = m_dynamic_water_wake;
+			if (box.m_min.x > box.m_max.x)
+				box.m_min = box.m_max = {p.x, p.y, p.z};
+
+			box.m_min = {std::min(box.m_min.x, p.x - margin), std::min(box.m_min.y, p.y - margin), std::min(box.m_min.z, p.z - margin)};
+			box.m_max = {std::max(box.m_max.x, p.x + margin), std::max(box.m_max.y, p.y + margin), std::max(box.m_max.z, p.z + margin)};
+		};
+
+		// A moving owner can expose a sleeper at the old pose or shelter it at the new one. An owner still moving at frame start keeps moving
+		// through the substeps, so its cavity can also reach sleepers ahead of it before the next frame starts.
+		for (auto& [owner, mask] : m_body_water_exclusions)
+		{
+			// Stationary exclusions do not prevent a cargo stack from sleeping.
+			auto const& pose = owner->O2W();
+			auto const twist = owner->VelocityWS();
+			auto const moving = LengthSq(twist.ang) != 0.0f || LengthSq(twist.lin) != 0.0f;
+			if (!moving && All(pose == mask.m_previous))
+				continue;
+
+			// Predict the end-of-frame pose by holding the twist constant about the centre of mass. This is exact for kinematic owners and an
+			// estimate for dynamic owners.
+			auto const com = owner->CentreOfMassPositionWS();
+			auto const angle = Length(twist.ang.xyz) * elapsed_seconds;
+			auto const next_rot = m3x3::Rotation(twist.ang.xyz * elapsed_seconds) * pose.rot;
+			auto const next = m4x4{next_rot, com + twist.lin * elapsed_seconds - next_rot * owner->CentreOfMassOS()};
+
+			// The mask can extend beyond collision stock. Transform its own local bounds, not the body's shape bounds.
+			auto const bounds = mask.m_set.Bounds();
+			for (int i = 0; i != 8; ++i)
+			{
+				// Include all corner extrema at the previous, current and predicted poses.
+				auto const corner = v4{float(i & 1 ? bounds.m_max.x : bounds.m_min.x), float(i & 2 ? bounds.m_max.y : bounds.m_min.y), float(i & 4 ? bounds.m_max.z : bounds.m_min.z), 1};
+				merge(mask.m_previous * corner, 0.0);
+				merge(pose * corner, 0.0);
+				if (!moving)
+					continue;
+
+				// A corner turning about the centre of mass follows an arc of radius r. Up to half a turn, the arc bulges past its end points by at
+				// most r(1 - cos(angle/2)). Beyond half a turn it can reach the far side of its circle, up to 2r from the current corner.
+				auto const p = pose * corner;
+				auto const r = double(Length((p - com).xyz));
+				auto const bulge = angle <= math::constants<double>::tau_by_2 ? r * (1.0 - std::cos(0.5 * angle)) : 2.0 * r;
+				merge(next * corner, bulge);
+				merge(p, bulge);
+			}
+			mask.m_previous = pose;
+		}
+
 		// Nothing changed, or there is no input to test yet; keep the region until nonempty input observes it.
 		auto const& wake = m_dynamic_water_wake;
 		if (wake.m_min.x > wake.m_max.x || (bodies.empty() && articulations.empty()))
@@ -917,6 +1005,8 @@ namespace pr::physics
 			throw std::runtime_error("Engine::RefreshShapeTransform cannot run while a step is pending or the engine is closing");
 
 		m_cache->m_shape_cache.RefreshTransform(shape);
+		if (m_gpu_water)
+			m_gpu_water->RefreshShapeTransform(shape);
 	}
 
 	// Drop the cached data of one caller-owned shape before it is destroyed.
@@ -1095,7 +1185,7 @@ namespace pr::physics
 			m_gpu_water->WakeInSurfaceBand(input.m_bodies, input.m_articulations);
 
 		// Moving dynamic water exclusions can add or remove water around resting bodies.
-		WakeInDynamicWaterExclusions(input.m_bodies, input.m_articulations);
+		WakeInDynamicWaterExclusions(input.m_bodies, input.m_articulations, input.m_elapsed_seconds);
 
 		// Keep the world endpoint last among rigid bodies so contacts can address it before articulation proxies.
 		if (m_gpu_world_contacts && (!input.m_bodies.empty() || !input.m_articulations.empty()))
@@ -1324,7 +1414,7 @@ namespace pr::physics
 			if (m_water_active)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
-				auto& hulls = m_gpu_water->m_hull_scratch;
+				auto& hulls = m_gpu_water->m_hulls;
 				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
@@ -1348,7 +1438,22 @@ namespace pr::physics
 							hulls.push_back(hull);
 					}
 				}
-				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count, m_water_exclusions_static.m_blob, m_water_exclusions_dynamic.m_blob);
+				// An owner can be static or ignore water itself, so use the complete packed list, not just buoyancy candidates.
+				auto& local = m_gpu_water->m_owners;
+				local.clear();
+				if (!hulls.empty() && !m_body_water_exclusions.empty())
+				{
+					// Packed indices can change whenever bodies are added or removed.
+					local.reserve(m_body_water_exclusions.size());
+					for (int i = 0, end = isize(bodies); i != end; ++i)
+					{
+						// All masks on one body share one local spatial index.
+						auto found = m_body_water_exclusions.find(bodies[i]);
+						if (found != m_body_water_exclusions.end())
+							local.push_back({i, found->second.m_blob, found->second.m_revision});
+					}
+				}
+				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count, m_water_exclusions_static.m_blob, m_water_exclusions_dynamic.m_blob, local);
 			}
 
 			// Shared stable-slot streams back both the independent and articulation-coupled constraint lanes.
@@ -1465,7 +1570,7 @@ namespace pr::physics
 
 						// Water goes last because its implicit response treats the other accumulated forces as part of the body's load.
 						if (m_water_active)
-							m_gpu_water->Apply(m_gpu->m_job, m_gpu_integrator->Bodies().get(), m_gpu_collision_detector->Shapes().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
+							m_gpu_water->Apply(m_gpu->m_job, *m_gpu_integrator, *m_gpu_sort_and_sweep, m_cache->BroadphaseSortAxis(), m_gpu_collision_detector->Shapes().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
 					}
 
 					// Advance both independent prediction lanes before any shared collision or constraint work so every broadphase consumer sees current-substep poses.
@@ -1920,7 +2025,7 @@ namespace pr::physics
 		auto sleep_island_count = m_cache->SleepIslandCount();
 		auto shapes = m_gpu_collision_detector->Shapes();
 		if (body_count != 0)
-			m_gpu_sort_and_sweep->Sort(m_gpu->m_job, body_count, aabb_sort, aabb_idx);
+			m_gpu_sort_and_sweep->SortProjections(m_gpu->m_job, 2 * body_count, aabb_sort, aabb_idx);
 		m_gpu_sort_and_sweep->Sweep(m_gpu->m_job, body_count, m_config.max_collision_pairs, counters, aabb_idx, aabb_box, bodies, shapes, sleep_island_count, sleep_islands, sleeping_enabled, collision_exclusions);
 
 		if constexpr (PR_PHYSICS_DIAGNOSTICS)

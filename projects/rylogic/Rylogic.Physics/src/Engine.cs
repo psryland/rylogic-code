@@ -111,7 +111,7 @@ public sealed class Engine :IDisposable
 		ExclusionVolumeInterop.WithNative(volumes, (ptr, count) => Native.Physics_EngineDynamicWaterExclusionsSet(Handle, ptr, count));
 	}
 
-	/// <summary>Write true to the same index of 'excluded' for each world-space point inside a static or dynamic water exclusion volume. Does not need water.</summary>
+	/// <summary>Write true to the same index of 'excluded' for each world-space point inside a world or body-local water exclusion. Does not need water.</summary>
 	public unsafe void WaterExcluded(ReadOnlySpan<Vector3d> points, Span<bool> excluded)
 	{
 		EnsureOwner();

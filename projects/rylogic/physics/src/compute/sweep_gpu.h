@@ -45,8 +45,8 @@ namespace pr::physics
 
 		explicit GpuSortAndSweep(Gpu& gpu, EngineConfig const& config, IShaderCache* shader_cache);
 
-		// Sort the body index list based on the bounding box bounds
-		void Sort(GpuJob& job, int body_count, D3DPtr<ID3D12Resource> aabb, D3DPtr<ID3D12Resource> aabb_idx);
+		// Sort projected positions and their payloads in place. Use two endpoints per box or one position per query target.
+		void SortProjections(GpuJob& job, int count, D3DPtr<ID3D12Resource> positions, D3DPtr<ID3D12Resource> indices);
 		
 		// Enumerate overlapping pairs using pre-computed world-space AABBs from the GPU integrate step.
 		// 'shapes' is required because compound bodies are expanded into their convex leaves here.
