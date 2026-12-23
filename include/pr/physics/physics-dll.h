@@ -48,7 +48,7 @@ namespace pr::physics
 
 namespace pr::physics
 {
-	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x000F0000U;
+	inline constexpr std::uint32_t PHYSICS_API_VERSION = 0x00100000U;
 	inline constexpr std::uint32_t PHYSICS_STRUCT_VERSION = 6U;
 	inline constexpr std::uint32_t PHYSICS_CHECKPOINT_VERSION = 6U;
 

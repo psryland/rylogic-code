@@ -10,7 +10,7 @@ namespace Rylogic.Physics;
 internal static unsafe partial class Native
 {
 	internal const string Dll = "physics";
-	internal const uint ApiVersion = 0x000F0000U;
+	internal const uint ApiVersion = 0x00100000U;
 	internal const uint StructVersion = 6U;
 	private static IntPtr m_module;
 
