@@ -856,9 +856,11 @@ namespace Rylogic.Gfx
 		[StructLayout(LayoutKind.Sequential)]
 		private struct AddNuggetCBInternal
 		{
-			public delegate void FuncCB(IntPtr ctx, ref Nugget nugget);
+			// Native receives a const reference. Copying back would replace the caller's inline shader array on every submission.
+			[UnmanagedFunctionPointer(CallingConvention.StdCall)]
+			public delegate void FuncCB(IntPtr ctx, [In] ref Nugget nugget);
 			public IntPtr m_ctx;
-			public FuncCB m_cb;
+			public IntPtr m_cb;
 		}
 
 		/// <summary>Resolve texture callback. Returns the image bytes for a texture id held in a model file, or null when the id is unknown.</summary>

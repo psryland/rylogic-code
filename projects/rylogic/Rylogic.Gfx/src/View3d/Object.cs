@@ -1234,6 +1234,8 @@ namespace Rylogic.Gfx
 				public readonly EditObjectCBInternal m_callback;
 				private readonly AddNuggetCB m_add_nugget;
 				private AddNuggetCBInternal m_output;
+				private IntPtr m_function;
+				private AddNuggetCBInternal.FuncCB? m_write;
 
 				/// <summary>Bind both directions of one synchronous edit.</summary>
 				public EditCB()
@@ -1257,7 +1259,7 @@ namespace Rylogic.Gfx
 					}
 					finally
 					{
-						// Never keep a native output function or context after this invocation.
+						// Invalidate the destination even if the caller retained the managed emit delegate.
 						m_output = default;
 					}
 				}
@@ -1266,8 +1268,17 @@ namespace Rylogic.Gfx
 				private void AddNugget(ref Nugget nugget)
 				{
 					// Reject calls outside the native callback rather than accessing an expired destination.
-					var output = m_output.m_cb ?? throw new InvalidOperationException("Nuggets can only be submitted during an edit.");
-					output(m_output.m_ctx, ref nugget);
+					if (m_output.m_cb == IntPtr.Zero)
+						throw new InvalidOperationException("Nuggets can only be submitted during an edit.");
+
+					// Reuse the function adapter, never the native stack context. A nested edit has its own binding.
+					if (m_function != m_output.m_cb)
+					{
+						// Native may supply a different writer for a different edit.
+						m_write = Marshal.GetDelegateForFunctionPointer<AddNuggetCBInternal.FuncCB>(m_output.m_cb);
+						m_function = m_output.m_cb;
+					}
+					m_write!(m_output.m_ctx, ref nugget);
 				}
 			}
 
@@ -1287,6 +1298,7 @@ namespace Rylogic.Gfx
 						// Record which native context would receive this nugget.
 						calls.Add(ctx.ToInt32());
 					};
+					var function = Marshal.GetFunctionPointerForDelegate(write);
 					var outer = new EditCB();
 					var inner = new EditCB();
 					AddNuggetCB? expired = null;
@@ -1302,14 +1314,15 @@ namespace Rylogic.Gfx
 					{
 						// An inner failure must not affect the enclosing native destination.
 						emit(ref nugget);
-						Assert.Throws<InvalidOperationException>(() => inner.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(2), m_cb = write }));
+						Assert.Throws<InvalidOperationException>(() => inner.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(2), m_cb = function }));
 						Assert.Throws<InvalidOperationException>(() => expired!(ref nugget));
 						emit(ref nugget);
 						return default;
 					};
 
 					// Only the two outer writes and the one inner write may reach the native stand-in.
-					outer.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(1), m_cb = write });
+					outer.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(1), m_cb = function });
+					GC.KeepAlive(write);
 					Assert.Equal(new[] { 1, 2, 1 }, calls);
 				}
 			}
