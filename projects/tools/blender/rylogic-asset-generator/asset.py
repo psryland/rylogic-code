@@ -4,6 +4,7 @@ import json
 import struct
 
 import bpy
+from mathutils import Vector
 from mathutils.kdtree import KDTree
 
 
@@ -40,6 +41,7 @@ def Snapshot(context, folder):
 	source = context.window.scene
 	scene = bpy.data.scenes.new("Approved")
 	temporary = [scene]
+	seen = set()
 	try:
 		# Freeze the same triangulation for both the upload and the local asset, including mirrored transforms.
 		for obj in objects:
@@ -54,6 +56,17 @@ def Snapshot(context, folder):
 			copy = bpy.data.meshes.new(obj.name)
 			temporary.append(copy)
 			copy.from_pydata([matrix @ v.co for v in mesh.vertices], [], indices)
+
+			# Transfer identifies triangles by their stored corner positions across all parts, so reject triangles it can never match
+			# one to one (repeated corner positions or the same oriented triangle twice) before anything is uploaded.
+			points = [tuple(v.co) for v in copy.vertices]
+			for face in copy.polygons:
+				corners = [points[i] for i in face.vertices]
+				start = corners.index(min(corners))
+				key = tuple(corners[start:] + corners[:start])
+				if len(set(corners)) != 3 or key in seen:
+					raise ValueError(f"{obj.name} has degenerate or duplicate triangles, which texturing cannot map back")
+				seen.add(key)
 			copy.polygons.foreach_set("use_smooth", [mesh.polygons[t.polygon_index].use_smooth for t in mesh.loop_triangles])
 			part = bpy.data.objects.new(obj.name + ".Approved", copy)
 			temporary.append(part)
@@ -71,8 +84,9 @@ def Snapshot(context, folder):
 		bpy.data.batch_remove(temporary)
 
 
-def Transfer(approved, returned):
-	"""Match oriented triangles in world space, transferring only per-corner UVs and material assignments."""
+def Transfer(approved, returned, normalize):
+	"""Match oriented triangles in world space, transferring only per-corner UVs and material assignments.
+	'normalize' is the provider's uniform scale and translation, in glTF Y-up space, applied to the returned model."""
 	# UV seams may split vertices and the provider may reorder parts. Index unique approved positions, not vertex IDs.
 	points = {tuple(v.co) for obj in approved for v in obj.data.vertices}
 	tree = KDTree(len(points))
@@ -93,6 +107,10 @@ def Transfer(approved, returned):
 		return ids[start:] + ids[:start], start
 
 	# Reject ambiguous surfaces rather than guessing which side or object owns a texture.
+	# Undo the provider's normalization; the glTF importer maps Y-up (x, y, z) to Blender (x, -z, y).
+	scale = normalize["scale"]
+	tx, ty, tz = normalize["translation"]
+	offset = Vector((tx, -tz, ty))
 	faces = {}
 	for obj in returned:
 		mesh = obj.data
@@ -100,7 +118,7 @@ def Transfer(approved, returned):
 			raise ValueError("Expected one UV map per textured mesh")
 		uv = mesh.uv_layers[0].data
 		for tri in mesh.loop_triangles:
-			key, start = Key(obj.matrix_world @ mesh.vertices[i].co for i in tri.vertices)
+			key, start = Key((obj.matrix_world @ mesh.vertices[i].co - offset) / scale for i in tri.vertices)
 			if key in faces:
 				raise ValueError("Duplicate triangle in texture result")
 			if tri.material_index >= len(mesh.materials) or not mesh.materials[tri.material_index]:
@@ -142,7 +160,7 @@ def Package(context, folder):
 		scene, = target.scenes
 		context.window.scene = bpy.data.scenes.new("Texture import")
 		returned = Import(folder / "model.glb")
-		Transfer(list(scene.objects), returned)
+		Transfer(list(scene.objects), returned, json.loads((folder / "normalize.json").read_text()))
 
 		# The GLB importer packs embedded images. Never publish missing maps or external dependencies.
 		for obj in scene.objects:

@@ -72,12 +72,29 @@ def Run(folder, action):
 		status = task["status"]
 		print(status, task.get("progress", 0), "%", flush=True)
 		if status == "success":
-			url = task["output"]["model_url"]
+			output = task["output"]
+			url = output["model_url"]
 			if urllib.parse.urlsplit(url).scheme != "https":
 				raise ValueError("Expected an HTTPS model download")
-			with urllib.request.urlopen(url, timeout=120) as response, (folder / "model.part").open("wb") as output:
-				shutil.copyfileobj(response, output)
-			(folder / "model.part").replace(folder / "model.glb")
+
+			# Tripo may normalize an uploaded model (normalized = original * scale + translation, in glTF space).
+			# Record it before publishing the model so the importer can map the result back to the approved coordinates.
+			normalize = folder / f"normalize.{os.getpid()}.part"
+			normalize.write_text(json.dumps(dict(scale=output.get("normalize_scale", 1.0), translation=output.get("normalize_translation", [0.0, 0.0, 0.0]))))
+			normalize.replace(folder / "normalize.json")
+
+			# Download into a worker-specific file, so an overlapping worker cannot alter it, and reject early EOF,
+			# which chunked reads report as a normal end of stream. Publish only a complete model.
+			part = folder / f"model.{os.getpid()}.part"
+			try:
+				with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as stream:
+					shutil.copyfileobj(response, stream)
+					expected = response.headers.get("Content-Length")
+					if expected is not None and stream.tell() != int(expected):
+						raise RuntimeError(f"Incomplete model download ({stream.tell()} of {expected} bytes). Resume to download again.")
+				part.replace(folder / "model.glb")
+			finally:
+				part.unlink(missing_ok=True)
 			return
 		if status in ("failed", "cancelled", "banned", "expired"):
 			raise RuntimeError(f"{status}: {task.get('error_message') or task.get('error_code') or task_id}")

@@ -12,6 +12,16 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "rylogic-asset-generator"))
 import tripo
 
 
+class Download(io.BytesIO):
+	"""A model download response with the length header the server declared."""
+
+	def __init__(self, body, length):
+		"""Serve 'body' while declaring 'length' bytes."""
+		# Mirror the response attributes the worker reads.
+		super().__init__(body)
+		self.headers = {"Content-Length": str(length)}
+
+
 class TripoTests(unittest.TestCase):
 	"""Check request contents and interruption recovery without network access."""
 
@@ -45,11 +55,25 @@ class TripoTests(unittest.TestCase):
 					self.assertTrue(params["pbr"])
 
 				# The signed download is separate from authenticated task polling.
-				success = {"status": "success", "output": {"model_url": "https://example.invalid/test.glb"}}
-				with patch.object(tripo, "Request", return_value=success) as request, patch.object(tripo.urllib.request, "urlopen", return_value=io.BytesIO(b"model")):
+				success = {"status": "success", "output": {"model_url": "https://example.invalid/test.glb", "normalize_scale": 0.5, "normalize_translation": [1, 2, 3]}}
+				with patch.object(tripo, "Request", return_value=success) as request, patch.object(tripo.urllib.request, "urlopen", return_value=Download(b"model", 5)):
 					tripo.Run(folder, "resume")
 					request.assert_called_once_with("tasks/paid")
 				self.assertEqual((folder / "model.glb").read_bytes(), b"model")
+				self.assertEqual(json.loads((folder / "normalize.json").read_text()), dict(scale=0.5, translation=[1, 2, 3]))
+
+	def test_truncated_download(self):
+		"""An early end of stream must not publish a model that resume would then import."""
+		# The server promises more bytes than it delivers.
+		with tempfile.TemporaryDirectory() as directory:
+			folder = Path(directory)
+			(folder / "job.json").write_text("{}")
+			(folder / "task.txt").write_text("paid")
+			success = {"status": "success", "output": {"model_url": "https://example.invalid/test.glb"}}
+			with patch.object(tripo, "Request", return_value=success), patch.object(tripo.urllib.request, "urlopen", return_value=Download(b"mod", 5)):
+				with self.assertRaises(RuntimeError):
+					tripo.Run(folder, "resume")
+			self.assertEqual(sorted(path.name for path in folder.iterdir()), ["job.json", "normalize.json", "task.txt"])
 
 	def test_resume_without_receipt(self):
 		"""A missing receipt must not turn resume into a purchase."""
