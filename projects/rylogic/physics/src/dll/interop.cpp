@@ -252,6 +252,7 @@ namespace pr::physics
 			std::vector<RigidBody*> m_step_bodies;
 			std::vector<Articulation*> m_step_articulations;
 			std::vector<Engine::CollisionIgnorePair> m_step_collision_ignore_pairs;
+			std::vector<std::pair<PhysicsBodyHandle, ERigidBodyMotion>> m_pending_motion;
 			std::vector<PhysicsEvent> m_events;
 			ExclusionVolumes m_exclusion_scratch;
 			std::uint64_t m_submitted_step;
@@ -1882,27 +1883,41 @@ namespace pr::physics
 			record.m_user_tag = state.user_tag;
 		}
 
+		// Only adjacent forces with the same complete handle share a body, motion type and pose.
+		bool NextForceOnBody(PhysicsBodyCommand const* commands, std::uint32_t count, std::uint32_t i)
+		{
+			// Any intervening command ends the run, even if it refers to the same body.
+			return i + 1 < count && commands[i + 1].type == PhysicsBodyCommandType::ApplyForce && commands[i + 1].body == commands[i].body;
+		}
+
 		// Validate every command before applying any command so a failed batch has no partial effect.
 		void ValidateCommands(EngineRecord& engine, PhysicsBodyCommand const* commands, std::uint32_t count)
 		{
 			if (count != 0 && commands == nullptr)
 				throw ApiException(PhysicsStatus::InvalidArgument, "Command buffer is null");
 
-			// A SetMotionType command changes which later commands in the batch are valid, so track the motion each body will have when a command runs.
-			// Batches are small, so a linear search is enough.
-			auto pending_motion = std::vector<std::pair<RigidBody const*, ERigidBodyMotion>>{};
-			auto const motion_at = [&](RigidBody const& body)
+			// A SetMotionType command changes which later commands in the batch are valid. Retain capacity for distinct switches, not the whole batch.
+			auto& pending_motion = engine.m_pending_motion;
+			pending_motion.clear();
+			auto const find_motion = [&](PhysicsBodyHandle handle) -> ERigidBodyMotion*
 			{
-				// Use the latest pending motion, or the body's own motion
-				auto const iter = std::ranges::find(pending_motion, &body, &std::pair<RigidBody const*, ERigidBodyMotion>::first);
-				return iter != pending_motion.end() ? iter->second : body.Motion();
+				// Only switched bodies need an entry, even in a large batch of forces.
+				for (auto i = std::size_t{}; i != pending_motion.size(); ++i)
+				{
+					// The result remains valid until the next insertion.
+					if (pending_motion[i].first == handle)
+						return &pending_motion[i].second;
+				}
+				return nullptr;
 			};
 
 			for (auto i = std::uint32_t{}; i != count; ++i)
 			{
+				// Use the latest pending motion, or the body's own motion when no switch precedes this command.
 				RequireStruct(&commands[i]);
 				auto const& body = *RequireBody(engine, commands[i].body).m_body;
-				auto const kinematic = motion_at(body) == ERigidBodyMotion::Kinematic;
+				auto const pending = find_motion(commands[i].body);
+				auto const kinematic = (pending ? *pending : body.Motion()) == ERigidBodyMotion::Kinematic;
 				switch (commands[i].type)
 				{
 					case PhysicsBodyCommandType::SetTransform:
@@ -1931,11 +1946,23 @@ namespace pr::physics
 					}
 					case PhysicsBodyCommandType::ApplyForce:
 					{
+						// Resolve the body and its pending motion once, but validate each load independently.
 						if (kinematic)
 							throw ApiException(PhysicsStatus::InvalidArgument, "Kinematic bodies cannot take momentum, forces or impulses");
-						if (commands[i].at.w != 0.0f)
-							throw ApiException(PhysicsStatus::InvalidArgument, "Force application point must be an offset from the model origin");
 
+						for (;;)
+						{
+							// All application points are world-space offsets from the model origin.
+							if (commands[i].at.w != 0.0f)
+								throw ApiException(PhysicsStatus::InvalidArgument, "Force application point must be an offset from the model origin");
+
+							// Leave the first unrelated command to the outer loop.
+							if (!NextForceOnBody(commands, count, i))
+								break;
+
+							// A matching handle does not guarantee a compatible record layout.
+							RequireStruct(&commands[++i]);
+						}
 						break;
 					}
 					case PhysicsBodyCommandType::SetMotionType:
@@ -1969,11 +1996,10 @@ namespace pr::physics
 						}
 
 						// Later commands in the batch see the new motion type
-						auto const iter = std::ranges::find(pending_motion, &body, &std::pair<RigidBody const*, ERigidBodyMotion>::first);
-						if (iter != pending_motion.end())
-							iter->second = motion;
+						if (pending)
+							*pending = motion;
 						else
-							pending_motion.emplace_back(&body, motion);
+							pending_motion.emplace_back(commands[i].body, motion);
 
 						break;
 					}
@@ -2023,7 +2049,19 @@ namespace pr::physics
 					}
 					case PhysicsBodyCommandType::ApplyForce:
 					{
-						body.ApplyForceWS(ToNative(command.value.linear), ToNative(command.value.angular), ToNative(command.at));
+						// A force cannot change the pose. Shift each load to the same centre of mass, preserving rounding and wake behaviour even for cancelling forces.
+						auto const com = body.CentreOfMassOffsetWS();
+						for (;;)
+						{
+							// Apply every load in submission order, including any torque supplied at its application point.
+							auto const& load = commands[i];
+							body.ApplyForceWS(Shift(ToForce(load.value), com - ToNative(load.at)));
+							if (!NextForceOnBody(commands, count, i))
+								break;
+
+							// The outer loop advances past the last force.
+							++i;
+						}
 						break;
 					}
 					case PhysicsBodyCommandType::ApplyImpulse:

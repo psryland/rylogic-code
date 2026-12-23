@@ -988,6 +988,67 @@ public sealed class TestPhysics
 		Assert.True(child_shape.IsDisposed);
 	}
 
+	/// <summary>Adjacent loads must have the same torque, wake effects and failure boundaries as individual commands.</summary>
+	[Test]
+	public void OrderedForceRuns()
+	{
+		// An off-centre shape makes the world-space lever arm depend on the current rotation.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		using var shape = engine.CreateSphere(0.5f);
+		shape.SetShapeToRoot(m4x4.Translation(0, 0, -1));
+		using var body = engine.CreateBody(shape);
+		using var other = engine.CreateBody(shape);
+		var handle = body.Handle;
+		var load = new SpatialVector(new v4(1, 2, 3, 0), new v4(4, -5, 6, 0));
+		var at = new v4(0.25f, -1, 2, 0);
+		var first = BodyCommand.ApplyForce(handle, load, at);
+		var reverse = BodyCommand.ApplyForce(handle, new SpatialVector(-load.m_angular, -load.m_linear), at);
+
+		// A bad later record must not apply the valid prefix, even inside a run.
+		engine.ApplyCommands([BodyCommand.Sleep(handle)]);
+		var invalid = new BodyCommand(handle, EBodyCommand.ApplyForce, m4x4.Identity, load, v4.Origin);
+		ExpectStatus(EStatus.InvalidArgument, () => engine.ApplyCommands([first, invalid]));
+		ExpectStatus(EStatus.InvalidArgument, () => engine.ApplyCommands([first, BodyCommand.SetMotionType(handle, EMotionType.Kinematic, SpatialVector.Zero), first]));
+		Assert.True((body.GetState().m_flags & EBodyFlags.Sleeping) != 0);
+
+		// The first load wakes the sleeper even though the second cancels it.
+		engine.ApplyCommands([first, reverse]);
+		Assert.True((body.GetState().m_flags & EBodyFlags.Sleeping) == 0);
+		Assert.True(body.GetState().m_force.Equals(SpatialVector.Zero));
+
+		// Compare a mixed batch with exactly the same commands applied one at a time.
+		BodyCommand[] commands = [
+			first, BodyCommand.ApplyForce(handle, load, v4.Zero),
+			BodyCommand.SetTransform(handle, m4x4.TransformDeg(20, 30, 40, v4.Origin)),
+			first, first, BodyCommand.ApplyForce(other.Handle, load, at), reverse,
+		];
+		var initial = body.GetState();
+		var initial_other = other.GetState();
+		engine.ApplyCommands(commands);
+		var actual = body.GetState().m_force;
+		var actual_other = other.GetState().m_force;
+		body.SetState(initial);
+		other.SetState(initial_other);
+		foreach (var command in commands)
+		{
+			// A single command cannot share a pose or handle with its neighbour.
+			engine.ApplyCommands([command]);
+		}
+		Assert.True(body.GetState().m_force.Equals(actual));
+		Assert.True(other.GetState().m_force.Equals(actual_other));
+
+		// The last switch for each body governs the following run, independently of other entries in the batch.
+		engine.ApplyCommands([
+			BodyCommand.SetMotionType(handle, EMotionType.Kinematic, SpatialVector.Zero),
+			BodyCommand.SetMotionType(other.Handle, EMotionType.Kinematic, SpatialVector.Zero),
+			BodyCommand.SetMotionType(handle, EMotionType.Dynamic, SpatialVector.Zero),
+			first, reverse,
+		]);
+		Assert.Equal(EMotionType.Dynamic, body.GetState().m_motion_type);
+		Assert.Equal(EMotionType.Kinematic, other.GetState().m_motion_type);
+	}
+
 	/// <summary>Filtered snapshots must match the enabled subset of a complete copy across changes in slot ownership and motion.</summary>
 	[Test]
 	public void FilteredSnapshots()
