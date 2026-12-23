@@ -1112,6 +1112,137 @@ public sealed class TestUiContext
 		}
 	}
 
+	/// <summary>Focus follows transactions immediately, while pointer hits follow only the most recent layout.</summary>
+	[Test]
+	public void RoutingQueriesRespectFrameBoundaries()
+	{
+		// Use the live native input state, not a synthetic semantic snapshot.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var (viewport, id) = SetUpFocusedTextBox(context);
+		Assert.Equal(id, context.FocusedControl);
+		Assert.Equal(id, context.HitTest(0, 0)!.Value.Id);
+		Assert.True(context.HitTest(100, 10) == null);
+		Assert.True(context.HitTest(10, 30) == null);
+		Assert.True(context.HitTest(10, 10, new ControlId[] { new(1) }) == null);
+
+		// Replace the focused text box with overlapping buttons. Only focus changes before the next layout.
+		var builder = new UiTransactionBuilder();
+		var button = new UiControlDesc { Id = new(3), ParentId = new(1), Type = EControlType.Button, Focusable = true, Layout = new UiLayoutParams { Width = 100, Height = 30, HAlign = EHAlign.Left, VAlign = EVAlign.Top } };
+		var next = button with { Id = new(4) };
+		var last = button with { Id = new(5) };
+		builder.Upsert(button).Upsert(next).Upsert(last).Remove(id).Apply(context, 1, 2);
+		Assert.Equal(button.Id, context.FocusedControl);
+		Assert.Equal(id, context.HitTest(10, 10)!.Value.Id);
+		context.Update(viewport);
+		Assert.Equal(last.Id, context.HitTest(10, 10)!.Value.Id);
+
+		// No layout or event drain is needed to recover focus.
+		builder.Reset().Upsert(button with { Visibility = EVisibility.Hidden }).Apply(context, 2, 3);
+		Assert.Equal(next.Id, context.FocusedControl);
+		builder.Reset().Upsert(next with { Enabled = false }).Apply(context, 3, 4);
+		Assert.Equal(last.Id, context.FocusedControl);
+		builder.Reset().Remove(last.Id).Apply(context, 4, 5);
+		Assert.Equal(ControlId.None, context.FocusedControl);
+		context.Update(viewport);
+		Assert.Equal(next.Id, context.HitTest(10, 10)!.Value.Id);
+		Assert.True(context.EventCount() > 0);
+	}
+
+	/// <summary>Pointer hits ignore descendants of world roots culled in the last Update, because nothing of them is drawn.</summary>
+	[Test]
+	public void RoutingHitTestSkipsCulledWorldRoots()
+	{
+		// Without a camera every world root is culled. A Canvas root's children keep their explicit sizes, so they still report positive bounds and Visible state.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var root = new UiControlDesc { Id = new(1), Type = EControlType.Root, RootPolicy = ERootPolicy.Overlay, LayoutMode = ELayoutMode.Canvas, World = new UiWorldRootParams { Anchor = new Vec3(0, 0, -5) }, Layout = new UiLayoutParams { Width = 100, Height = 100 } };
+		var button = new UiControlDesc { Id = new(2), ParentId = root.Id, Type = EControlType.Button, Layout = new UiLayoutParams { Width = 50, Height = 30, CanvasX = 10, CanvasY = 10 } };
+		new UiTransactionBuilder().Upsert(root).Upsert(button).Apply(context, 0, 1);
+		context.Update(new ViewportState(800, 600, 800, 600, 0, 0, 800, 600, 96f, 0.0));
+
+		// The query must reject a point that lies inside the culled child's reported bounds.
+		var semantic = Array.Find(context.CaptureSemantics(), x => x.Id == button.Id)!;
+		var b = semantic.Bounds;
+		Assert.True((semantic.State & ESemanticState.Visible) != 0 && b.m_w > 0 && b.m_h > 0);
+		Assert.True(context.HitTest(b.m_x + b.m_w * 0.5f, b.m_y + b.m_h * 0.5f) == null);
+	}
+
+	/// <summary>An open ComboBox popup hits its owner ahead of other controls, outside the closed face, and honours parent exclusions.</summary>
+	[Test]
+	public void RoutingHitTestIncludesOpenComboBoxPopup()
+	{
+		// Open the popup below the combo face with a click, as pointer input would.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var root = new UiControlDesc { Id = new(1), Type = EControlType.Root };
+		var combo = new UiControlDesc { Id = new(2), ParentId = root.Id, Type = EControlType.ComboBox, Focusable = true, Items = new[] { "Alpha", "Beta", "Gamma", "Delta" }, MaxVisibleItems = 3, Layout = new UiLayoutParams { Width = 160, Height = 28, HAlign = EHAlign.Left, VAlign = EVAlign.Top } };
+		new UiTransactionBuilder().Upsert(root).Upsert(combo).Apply(context, 0, 1);
+		context.Update(new ViewportState(220, 120, 220, 120, 0, 0, 220, 120, 96, 0));
+		Assert.True(context.HitTest(10, 84) == null);
+		context.InjectInput(NormalizedInput.PointerButtonDown(10, 10, EPointerButton.Left, EPointerButtonMask.Left, EInputModifier.None, time_ms: 0));
+		context.InjectInput(NormalizedInput.PointerButtonUp(10, 10, EPointerButton.Left, EPointerButtonMask.None, EInputModifier.None, time_ms: 0));
+
+		// A popup row outside the face hits the combo and reports the popup's bounds.
+		var hit = context.HitTest(10, 84);
+		Assert.True(hit != null);
+		Assert.Equal(combo.Id, hit!.Value.Id);
+		Assert.True(hit.Value.Bounds.m_y >= 28f);
+		Assert.True(context.HitTest(10, 84, new ControlId[] { root.Id }) == null);
+
+		// The popup geometry is that of the last Update, even after a transaction shrinks the popup.
+		new UiTransactionBuilder().Upsert(combo with { MaxVisibleItems = 1 }).Apply(context, 1, 2);
+		Assert.Equal(combo.Id, context.HitTest(10, 84)?.Id ?? ControlId.None);
+		context.Update(new ViewportState(220, 120, 220, 120, 0, 0, 220, 120, 96, 0));
+		Assert.True(context.HitTest(10, 84) == null);
+	}
+
+	/// <summary>An open ComboBox popup is painted last within its owner's pass, so a Screen control above a world Overlay popup wins the hit.</summary>
+	[Test]
+	public void RoutingHitTestRanksComboBoxPopupWithinItsPass()
+	{
+		// A full-viewport Screen button overlaps a ComboBox in a world Overlay root, which is centred in the viewport by the camera.
+		var lease = UiTestDevice.Lease;
+		if (lease == null)
+			return;
+
+		using var runtime = new UiRuntime();
+		using var context = runtime.CreateContext(device: lease);
+		var screen = new UiControlDesc { Id = new(1), Type = EControlType.Root };
+		var cover = new UiControlDesc { Id = new(2), ParentId = screen.Id, Type = EControlType.Button };
+		var world = new UiControlDesc { Id = new(3), Type = EControlType.Root, RootPolicy = ERootPolicy.Overlay, World = new UiWorldRootParams { Anchor = new Vec3(0, 0, -5), Sizing = EWorldSizing.ConstantDip }, Layout = new UiLayoutParams { Width = 160, Height = 100 } };
+		var combo = new UiControlDesc { Id = new(4), ParentId = world.Id, Type = EControlType.ComboBox, Focusable = true, Items = new[] { "Alpha", "Beta", "Gamma" }, MaxVisibleItems = 3, Layout = new UiLayoutParams { Width = 160, Height = 28, HAlign = EHAlign.Left, VAlign = EVAlign.Top } };
+		new UiTransactionBuilder().Upsert(screen).Upsert(cover).Upsert(world).Upsert(combo).Apply(context, 0, 1);
+		var camera = new CameraState(Vec3.Zero, new Vec3(0, 0, -1), new Vec3(0, 1, 0), EProjection.Perspective, 1.0f, 1.0f, 0.1f, 100f);
+		var viewport = new ViewportState(400, 300, 400, 300, 0, 0, 400, 300, 96, 0, camera);
+		context.Update(viewport);
+
+		// Open the popup through pointer input, which routes the click to the later root.
+		var face = Array.Find(context.CaptureSemantics(), x => x.Id == combo.Id)!.Bounds;
+		Assert.True(face.m_w > 0 && face.m_h > 0);
+		context.InjectInput(NormalizedInput.PointerButtonDown(face.m_x + 5, face.m_y + 5, EPointerButton.Left, EPointerButtonMask.Left, EInputModifier.None, time_ms: 0));
+		context.InjectInput(NormalizedInput.PointerButtonUp(face.m_x + 5, face.m_y + 5, EPointerButton.Left, EPointerButtonMask.None, EInputModifier.None, time_ms: 0));
+		context.Update(viewport);
+
+		// The Screen pass paints over the Overlay popup. Without the Screen root, the popup owner is hit.
+		var x = face.m_x + 5;
+		var y = face.m_y + face.m_h + 5;
+		Assert.Equal(cover.Id, context.HitTest(x, y)?.Id ?? ControlId.None);
+		Assert.Equal(combo.Id, context.HitTest(x, y, new ControlId[] { screen.Id })?.Id ?? ControlId.None);
+	}
+
 	/// <summary>
 	/// Apply a one-root-one-TextBox transaction, update the viewport once so layout/hit-testing is current, then press
 	/// inside the TextBox's laid-out bounds to focus it. Returns the viewport used, so callers can Update() again later.

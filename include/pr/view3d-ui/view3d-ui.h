@@ -55,7 +55,9 @@ namespace pr::view3d::ui
 	x(EventCount             , EStatus (__stdcall*)(ContextHandle context, std::uint32_t* count))\
 	x(EventsCopy             , EStatus (__stdcall*)(ContextHandle context, Event* events, std::uint32_t capacity, std::uint32_t* required, std::byte* payload_blob, std::uint32_t payload_capacity, std::uint32_t* payload_required))\
 	x(SemanticsCopy          , EStatus (__stdcall*)(ContextHandle context, SemanticNode* nodes, std::uint32_t capacity, std::uint32_t* required, char* text_blob, std::uint32_t text_capacity, std::uint32_t* text_required))\
-	x(DiagnosticsGet         , EStatus (__stdcall*)(ContextHandle context, Diagnostics* diagnostics))
+	x(DiagnosticsGet         , EStatus (__stdcall*)(ContextHandle context, Diagnostics* diagnostics))\
+	x(FocusedControl         , EStatus (__stdcall*)(ContextHandle context, ControlId* id))\
+	x(HitTest                , EStatus (__stdcall*)(ContextHandle context, float x, float y, ControlId const* parents, std::uint32_t count, SemanticNode* hit))
 
 	// Dynamically-loaded view3d-ui.dll. Every export is resolved once at construction (i.e. at
 	// first use of Dll::Get()); a missing export or an ApiVersion mismatch throws immediately
@@ -319,6 +321,24 @@ namespace pr::view3d::ui
 		void TooltipSet(ControlId root_id, std::uint64_t key, std::string_view text_utf8) const
 		{
 			impl::Check(Dll::Get().TooltipSet(m_handle, root_id, key, text_utf8.data(), static_cast<std::uint32_t>(text_utf8.size())));
+		}
+
+		// Current keyboard focus, or zero.
+		ControlId FocusedControl() const
+		{
+			// Query input independently of the last layout.
+			auto id = ControlId{};
+			impl::Check(Dll::Get().FocusedControl(m_handle, &id));
+			return id;
+		}
+
+		// Topmost visible non-root's routing fields at a DIP point in the last Update, or zero id on a miss.
+		SemanticNode HitTest(float x, float y, std::span<ControlId const> excluded_parents = {}) const
+		{
+			// Exclusions apply to direct parents only.
+			auto hit = SemanticNode{};
+			impl::Check(Dll::Get().HitTest(m_handle, x, y, excluded_parents.data(), static_cast<std::uint32_t>(excluded_parents.size()), &hit));
+			return hit;
 		}
 
 		// Count of currently pending queued events.

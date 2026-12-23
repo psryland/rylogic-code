@@ -223,6 +223,31 @@ public sealed unsafe class UiContext :IDisposable
 		Native.Check(Native.View3DUI_Update(Handle, &viewport));
 	}
 
+	/// <summary>Current keyboard focus after input or transaction reconciliation, without requiring Update.</summary>
+	public ControlId FocusedControl
+	{
+		get
+		{
+			// Do not consume focus events that the caller still needs to dispatch.
+			EnsureOwner();
+			Native.Check(Native.View3DUI_FocusedControl(Handle, out var id));
+			return id;
+		}
+	}
+
+	/// <summary>Topmost visible non-root at a DIP point in the last Update, ignoring direct children of excluded parents. Disabled controls still count.</summary>
+	public UiSemanticState? HitTest(float x, float y, ReadOnlySpan<ControlId> excluded_parents = default)
+	{
+		// Only the winning control crosses the boundary. The native query borrows the exclusions synchronously.
+		EnsureOwner();
+		fixed (ControlId* parents = excluded_parents)
+		{
+			// Zero is reserved for an empty hit.
+			Native.Check(Native.View3DUI_HitTest(Handle, x, y, parents, (uint)excluded_parents.Length, out var hit));
+			return hit.m_id.IsNone ? null : new UiSemanticState(in hit);
+		}
+	}
+
 	/// <summary>The number of events currently queued and awaiting DrainEvents.</summary>
 	public int EventCount()
 	{

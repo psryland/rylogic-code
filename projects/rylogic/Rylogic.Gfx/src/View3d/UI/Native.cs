@@ -478,6 +478,8 @@ internal static unsafe class Native
 	[DllImport(Dll)] internal static extern EStatus View3DUI_TooltipSet(ulong context, ControlId root_id, ulong key, byte* text_utf8, uint text_length);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_Update(ulong context, ViewportState* viewport);
 
+	[DllImport(Dll)] internal static extern EStatus View3DUI_FocusedControl(ulong context, out ControlId id);
+	[DllImport(Dll)] internal static extern EStatus View3DUI_HitTest(ulong context, float x, float y, ControlId* parents, uint count, out SemanticNode hit);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_EventCount(ulong context, out uint count);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_EventsCopy(ulong context, Event* events, uint capacity, out uint required, byte* payload_blob, uint payload_capacity, out uint payload_required);
 	[DllImport(Dll)] internal static extern EStatus View3DUI_SemanticsCopy(ulong context, SemanticNode* nodes, uint capacity, out uint required, byte* text_blob, uint text_capacity, out uint text_required);
