@@ -29,7 +29,12 @@ def Import(context, path, name):
 	try:
 		# Blender puts single-scene GLBs directly in the active collection.
 		layer.active_layer_collection = layer.layer_collection.children[collection.name]
-		if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(path), import_pack_images=True, import_scene_extras=False):
+		options = {"import_pack_images": True}
+
+		# Blender 4.4 added the option to skip glTF extras. Older importers reject the keyword.
+		if "import_scene_extras" in bpy.ops.import_scene.gltf.get_rna_type().properties:
+			options["import_scene_extras"] = False
+		if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(path), **options):
 			raise ValueError("Blender could not import the downloaded model")
 		layer.update()
 

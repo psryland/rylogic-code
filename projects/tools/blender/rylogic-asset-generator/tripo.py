@@ -68,9 +68,9 @@ def Task(send, folder, name, *, allow_submit=True, **arguments):
 		"tripo_export_model": "Exporting GLB",
 	}[name]
 	print(label, flush=True)
-	if receipt.exists():
-		task_id = receipt.read_text()
-	else:
+	# An interrupted receipt write can leave an empty file. Treat it as missing so the saved key can still recover the task.
+	task_id = receipt.read_text() if receipt.exists() else ""
+	if not task_id:
 		# Retrieval cannot reserve a new intent, even if the original key disappears after the dialog.
 		try:
 			stream = intent.open("x") if allow_submit else None

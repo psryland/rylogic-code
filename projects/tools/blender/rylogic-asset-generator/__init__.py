@@ -200,7 +200,17 @@ def Finish(context, folder):
 	# The job manifest, not the current panel choices, describes the downloaded asset.
 	job = json.loads((folder / "job.json").read_text())
 	name = {"geometry": "Studio Draft", "texture": "Studio Textured"}[job["stage"]]
-	collection, meshes = asset.Import(context, folder / "model.glb", name)
+
+	# The importer scales by the scene's unit scale, but approved snapshots are exported at unit scale 1.
+	# Import texture returns at that scale so an unchanged surface matches the approved coordinates.
+	units = context.scene.unit_settings
+	scale_length = units.scale_length
+	if job["stage"] == "texture":
+		units.scale_length = 1.0
+	try:
+		collection, meshes = asset.Import(context, folder / "model.glb", name)
+	finally:
+		units.scale_length = scale_length
 	bpy.ops.object.select_all(action="DESELECT")
 	for obj in meshes:
 		obj.select_set(True)

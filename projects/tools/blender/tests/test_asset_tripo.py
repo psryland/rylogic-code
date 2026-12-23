@@ -376,6 +376,20 @@ class TripoTests(unittest.TestCase):
 			self.assertEqual(call.call_args_list[1].kwargs["idempotency_key"], call.call_args_list[0].kwargs["idempotency_key"])
 			self.assertEqual(call.call_args.kwargs, dict(task_id="paid"))
 
+	def test_empty_receipt(self):
+		"""An interrupted receipt write must fall back to the saved key instead of polling an empty task ID."""
+		# The key survives, but the receipt was created and never filled.
+		with tempfile.TemporaryDirectory() as directory, patch.object(tripo, "Call") as call:
+			folder = Path(directory)
+			name = "tripo_texture_model"
+			(folder / (name + ".key")).write_text("saved")
+			(folder / (name + ".task")).write_text("")
+			call.side_effect = [{"task": {"task_id": "paid"}}, {"task": {"status": "success"}}]
+			tripo.Task(None, folder, name)
+			self.assertEqual([entry.args[1] for entry in call.call_args_list], ["tripo_get_model_task_by_idempotency_key", "tripo_get_model_task"])
+			self.assertEqual(call.call_args_list[0].kwargs["idempotency_key"], "saved")
+			self.assertEqual((folder / (name + ".task")).read_text(), "paid")
+
 	def test_truncated_download(self):
 		"""An early end of stream must not publish a model that resume would then import."""
 		# The server promises more bytes than it delivers.
