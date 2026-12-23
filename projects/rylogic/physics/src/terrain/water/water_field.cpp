@@ -330,6 +330,16 @@ namespace pr::physics::terrain::water
 		// Element contributions are evaluated in float, matching the GPU, and added to the double still-water level.
 		auto const xy_f = v2{static_cast<float>(xy.x), static_cast<float>(xy.y)};
 		auto const t = LocalTime(time_s);
+		if (!m_bathymetry && !m_wind_sea)
+		{
+			// Uniform deep water uses the authored waves everywhere. No local element buffer or depth correction is needed.
+			auto height = 0.0;
+			auto element = m_elements.data();
+			for (size_t i = 0, count = m_elements.size(); i != count; ++i)
+				height += shared::WaterFieldElementHeight(element[i], xy_f, t);
+
+			return m_level + height;
+		}
 		auto const depth = WaveDepth(xy);
 		// Waves shoal to nothing where there is no water, even allowing for swash, so dry ground has the still level without evaluating any element.
 		if (!(depth > 0.0f))
