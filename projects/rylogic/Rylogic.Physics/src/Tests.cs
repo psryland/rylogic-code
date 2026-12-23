@@ -988,6 +988,53 @@ public sealed class TestPhysics
 		Assert.True(child_shape.IsDisposed);
 	}
 
+	/// <summary>Filtered snapshots must match the enabled subset of a complete copy across changes in slot ownership and motion.</summary>
+	[Test]
+	public void FilteredSnapshots()
+	{
+		// Interleave a static body with two movers so neither a prefix nor a suffix is correct.
+		using var runtime = new Physics();
+		using var engine = runtime.CreateEngine();
+		using var shape = engine.CreateBox(new v4(1, 1, 1, 0));
+		using var first = engine.CreateBody(shape);
+		using var scenery = engine.CreateBody(shape, new BodyOptions { MotionType = EMotionType.Static, ObjectToWorld = m4x4.Translation(4, 0, 0) });
+		using var held = engine.CreateBody(shape, new BodyOptions { ObjectToWorld = m4x4.Translation(8, 0, 0) });
+		engine.ApplyCommands(new[] { BodyCommand.SetMotionType(held.Handle, EMotionType.Kinematic, SpatialVector.Zero) });
+		var all = new BodySnapshot[3];
+		var moving = new BodySnapshot[2];
+		const EMotionMask mask = EMotionMask.Dynamic | EMotionMask.Kinematic;
+
+		// Compare complete records, including transforms, momentum, sleeping flags and handle generations.
+		void Compare()
+		{
+			// Traverse the complete copy in native order, ignoring stale storage past the valid prefix.
+			var count = engine.CopySnapshots(all);
+			var copied = engine.CopySnapshots(mask, moving, out var enabled);
+			Assert.Equal(count, enabled);
+			var expected = all.Take(count).Where(x => x.m_motion_type != EMotionType.Static).ToArray();
+			Assert.Equal(expected.Length, copied);
+			for (var i = 0; i != copied; ++i)
+			{
+				// Compare fields rather than padding.
+				Assert.True(expected[i].Equals(moving[i]));
+			}
+		}
+		Compare();
+		Assert.Equal(0, engine.CopySnapshots(EMotionMask.None, Span<BodySnapshot>.Empty, out var total));
+		Assert.Equal(3, total);
+		ExpectStatus(EStatus.BufferTooSmall, () => engine.CopySnapshots(mask, moving.AsSpan(0, 1), out _));
+
+		// Disabled slots are absent from both counts. Reusing a destroyed slot must return the new generation.
+		engine.ApplyCommands(new[] { BodyCommand.SetEnabled(first.Handle, false) });
+		Compare();
+		engine.ApplyCommands(new[] { BodyCommand.SetEnabled(first.Handle, true), BodyCommand.Wake(first.Handle) });
+		Compare();
+		first.Dispose();
+		using var replacement = engine.CreateBody(shape);
+		Compare();
+		Assert.True(moving.Any(x => x.m_body.Equals(replacement.Handle)));
+	}
+
 	/// <summary>Reject stale/cross-engine handles, invalid lifetime order, insufficient buffers, and split-step misuse.</summary>
 	[Test]
 	public void ValidationAndMisuse()

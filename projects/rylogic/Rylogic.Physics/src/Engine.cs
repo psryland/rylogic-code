@@ -620,6 +620,19 @@ public sealed class Engine :IDisposable
 		}
 	}
 
+	/// <summary>Copy selected enabled bodies in snapshot order and report the total enabled count. On BufferTooSmall the destination is unspecified.</summary>
+	public unsafe int CopySnapshots(EMotionMask motion_mask, Span<BodySnapshot> snapshots, out int enabled_count)
+	{
+		// Pin only for the synchronous copy of the completed state.
+		fixed (BodySnapshot* snapshot_ptr = snapshots)
+		{
+			// Both counts describe the same idle engine state.
+			Native.Check(Native.Physics_SnapshotCopyFiltered(Handle, motion_mask, snapshot_ptr, (uint)snapshots.Length, out var required, out var enabled));
+			enabled_count = checked((int)enabled);
+			return checked((int)required);
+		}
+	}
+
 	/// <summary>
 	/// Outline the collision shapes of the enabled bodies whose motion type is in 'motion_mask' as world-space segments, for debug views only.
 	/// Terrain and articulations are not included. Returns the full segment count. When it is larger than 'lines', the contents of 'lines' are
