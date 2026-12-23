@@ -1580,8 +1580,9 @@ namespace pr::physics::tests
 	PRUnitTestClass(DeferredSweepTests)
 	{
 		// Compare complete pair identities against a geometric oracle, or verify bounded storage and explicit overflow reporting.
-		static void CheckPairs(int sphere_count, bool filtered, bool sleeping, bool disturbed, bool overflow)
+		static void CheckPairs(int sphere_count, bool filtered, bool sleeping, bool disturbed, bool overflow, int outer_children = 0)
 		{
+			// The outer slab starts first, so its interval covers every other body.
 			using namespace pr::compute;
 			auto& gpu = SharedTestGpu();
 			auto& job = gpu.m_job;
@@ -1591,7 +1592,29 @@ namespace pr::physics::tests
 			auto sphere = collision::ShapeSphere{1.25f};
 			auto slab = collision::ShapeBox{v4{2.0f * sphere_count + 2, 1, 1, 0}};
 			auto outer_slab = collision::ShapeBox{v4{2.0f * sphere_count + 4, 1, 1, 0}};
-			auto shapes = std::array{PackShape(sphere), PackShape(slab), PackShape(outer_slab)};
+			auto shapes = std::vector{PackShape(sphere), PackShape(slab)};
+			auto const* outer_shape = &outer_slab.m_base;
+			CompoundShape compound;
+			if (outer_children != 0)
+			{
+				// Only the last child intersects the row. Symmetric off-plane pairs keep the slab centred.
+				PR_EXPECT(outer_children % 2 == 1);
+				auto children = std::vector<ChildBox>{};
+				for (int i = 1; i < outer_children; i += 2)
+				{
+					// Separate the extra boxes from both slabs and the spheres.
+					auto offset = v4::ZAxis() * (2.0f + i);
+					children.push_back({.m_dim = v4{1, 1, 1, 0}, .m_pos = offset});
+					children.push_back({.m_dim = v4{1, 1, 1, 0}, .m_pos = -offset});
+				}
+				children.push_back({.m_dim = v4{2.0f * sphere_count + 4, 1, 1, 0}, .m_pos = v4::Zero()});
+				BuildCompoundBoxes(compound, children);
+				outer_shape = compound.shape();
+			}
+
+			// Use the production leaf layout for both the simple and compound slab.
+			auto vertices = std::vector<v4>{};
+			PackShapeTree(*outer_shape, shapes, vertices);
 			auto bodies = std::vector<GpuRigidBody>{};
 			auto bounds = std::vector<BBox>{};
 			auto endpoints = std::vector<std::pair<float, int>>{};
@@ -1603,7 +1626,7 @@ namespace pr::physics::tests
 				auto fixed = index == sphere_count;
 				auto pose = m4x4::Translation(is_sphere ? 2.0f * index : sphere_count - 1.0f, is_sphere && index % 5 == 0 ? 4.0f : 0.0f, 0);
 				auto body = RigidBody{};
-				body.Shape(is_sphere ? &sphere.m_base : fixed ? &slab.m_base : &outer_slab.m_base, fixed ? std::numeric_limits<float>::infinity() : 1.0f);
+				body.Shape(is_sphere ? &sphere.m_base : fixed ? &slab.m_base : outer_shape, fixed ? std::numeric_limits<float>::infinity() : 1.0f);
 				body.O2W(pose);
 				auto packed = PackDynamics(body, is_sphere ? 0 : fixed ? 1 : 2);
 				auto asleep = sleeping && !fixed && (!is_sphere || index % 3 == 0);
@@ -1698,7 +1721,8 @@ namespace pr::physics::tests
 				{
 					auto first = std::ranges::find(indices, 2 * body);
 					auto last = std::ranges::find(indices, 2 * body + 1);
-					if (bodies[body].shape_id >= 0 && last - first > SweepThreadCount)
+					auto large_outer = body == sphere_count + 1 && outer_children > 32;
+					if (bodies[body].shape_id >= 0 && (large_outer || last - first > SweepThreadCount))
 						++deferred;
 
 					if (last - first == SweepThreadCount + 1)
@@ -1716,14 +1740,27 @@ namespace pr::physics::tests
 				auto identity = std::pair{pair.body_idx_a, pair.body_idx_b};
 				PR_EXPECT(expected.contains(identity));
 				PR_EXPECT(actual.insert(identity).second);
-				PR_EXPECT(pair.shape_idx_a == bodies[pair.body_idx_a].shape_id && pair.shape_idx_b == bodies[pair.body_idx_b].shape_id);
-				PR_EXPECT(pair.child_idx_a == 0 && pair.child_idx_b == 0);
+				auto compound_b = pair.body_idx_b == sphere_count + 1 && outer_children != 0;
+				auto leaf_b = compound_b ? shapes[2].child_offset + outer_children - 1 : bodies[pair.body_idx_b].shape_id;
+				PR_EXPECT(pair.shape_idx_a == bodies[pair.body_idx_a].shape_id && pair.shape_idx_b == leaf_b);
+				PR_EXPECT(pair.child_idx_a == 0 && pair.child_idx_b == (compound_b ? outer_children - 1 : 0));
 				auto expected_position = bodies[pair.body_idx_b].o2w.pos - bodies[pair.body_idx_a].o2w.pos;
 				expected_position.w = 1;
 				PR_EXPECT(FEqlAbsolute(pair.b2a.pos, expected_position, 1e-5f));
 			}
 			if (!overflow)
 				PR_EXPECT(actual == expected);
+		}
+
+		// Short intervals normally finish inline. Large compounds must defer without skipping the first candidate.
+		PRUnitTestMethod(CompoundShortIntervals, Extended)
+		{
+			// Cover both sides of the leaf-mask boundary and a filtered multi-window interval.
+			CheckPairs(12, false, false, false, false, 31);
+			CheckPairs(12, false, false, false, false, 33);
+			CheckPairs(12, true, true, true, false, 113);
+			CheckPairs(150, true, false, false, false, 113);
+			CheckPairs(12, false, false, false, true, 113);
 		}
 
 		// End markers just before, at and after the prefix boundary, plus several cooperative windows.
