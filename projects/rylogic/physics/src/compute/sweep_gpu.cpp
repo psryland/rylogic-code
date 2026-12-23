@@ -273,7 +273,7 @@ namespace pr::physics
 			job.m_barriers.UAV(m_r_deferred_sweeps.get());
 			job.m_barriers.Commit();
 
-			// Whole groups finish the long intervals. Groups beyond the deferred count exit without work.
+			// Whole groups handle large compounds and the tails of long intervals. Groups beyond the deferred count exit without work.
 			bind(filtered ? m_cs_sweep_deferred_filtered : m_cs_sweep_deferred);
 			job.m_cmd_list.Dispatch(deferred_group_count, 1, 1);
 

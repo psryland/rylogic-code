@@ -33,6 +33,9 @@ struct cbSweep
 // Limit serial work per thread; cooperative groups finish longer intervals.
 static const int SweepSerialWalkLength = SweepThreadCount;
 
+// One bit per surviving leaf in StorePair's uint mask.
+static const int SweepLeafChunkSize = 32;
+
 // Optional constants for the filtered entry point. Keeping these in b1 lets the ordinary entry point retain its exact root contract.
 struct cbSweepFilter
 {
@@ -221,11 +224,11 @@ odr bool StorePair(int rbA_idx, int rbB_idx, in_(GpuRigidBody) rb, in_(GpuRigidB
 
 	// Only the intersection of all three conservative bounds can contain a contact.
 	overlap_a = BBox_FromMinMax(lo, hi);
-	for (int chunk = 0; chunk < count_a; chunk += 32)
+	for (int chunk = 0; chunk < count_a; chunk += SweepLeafChunkSize)
 	{
 		// Find the leaves of A in this chunk that reach into the overlap region.
 		uint mask_a = 0;
-		int chunk_count = min(count_a - chunk, 32);
+		int chunk_count = min(count_a - chunk, SweepLeafChunkSize);
 		for (int k = 0; k != chunk_count; ++k)
 		{
 			int shape_idx_a = compound_a ? (root_a.child_offset + chunk + k) : root_idx_a;
@@ -308,9 +311,11 @@ odr void SweepBound(int3 dtid, bool filter_connected)
 	// Get the index value that ends our search
 	int end_idx = g_aabb_idx[idx] | 1;
 
-	// Walk a bounded prefix, checking each encountered start bound for 3D overlap.
+	// For compounds larger than one leaf mask, even a short interval can require several expensive expansions.
+	// Give each candidate its own lane from the first bound instead of serialising those expansions on one thread.
 	int start_bound = idx;
-	int walk_limit = min(bounds_count, idx + 1 + SweepSerialWalkLength);
+	int prefix = g_shapes[rb.shape_id].child_count > SweepLeafChunkSize ? 0 : SweepSerialWalkLength;
+	int walk_limit = min(bounds_count, idx + 1 + prefix);
 	for (++idx; idx != walk_limit && g_aabb_idx[idx] != end_idx; ++idx)
 	{
 		if (!SweepCandidate(rbA_idx, rb, g_aabb_idx[idx], filter_connected))

@@ -8,8 +8,8 @@
 //   1. Choose the primary sort axis (axis with max position variance)
 //   2. Pack 2N AABB endpoints (min + max per body) as float keys
 //   3. GPU merge sort the endpoints
-//   4. GPU sweep: each start bound walks a bounded prefix of its interval.
-//      Cooperative thread groups finish longer intervals, testing cached 3D bounds.
+//   4. GPU sweep: cooperative groups process large compounds from the first candidate.
+//      Other starts walk a bounded prefix and defer any remaining bounds to a group.
 //   5. Emit pairs that overlap on all 3 axes.
 //
 // Full 3-axis AABB filtering with only one GPU sort. The Y/Z tests during
@@ -30,7 +30,7 @@ namespace pr::physics
 		BoundsSorter m_sorter;                  // Sorts float AABB endpoints (keys) with uint32 payloads (body_index << 1 | begin/end).
 		ComputeStep m_cs_sweep;                 // Root signature + PSO for the sweep shader
 		ComputeStep m_cs_sweep_filtered;        // Lazily created sweep shader for connected-body collision exclusions
-		ComputeStep m_cs_sweep_deferred;        // Cooperative completion of long intervals
+		ComputeStep m_cs_sweep_deferred;        // Cooperative processing of deferred intervals
 		ComputeStep m_cs_sweep_deferred_filtered; // Filtered cooperative completion
 		ComputeStep m_cs_calc_dispatch;         // Root signature + PSO for the calculating the dispatch size of the collide shader
 		D3DPtr<ID3D12Resource> m_r_col_pairs;   // GPU buffer: RWStructuredBuffer<GpuCollisionPair> for storing the output pairs from the sweep step.
