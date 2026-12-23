@@ -535,6 +535,45 @@ public sealed class TestUiValueSemantics
 [TestFixture]
 public sealed class TestUiDescriptorSnapshotSemantics
 {
+	/// <summary>Reusing a builder starts fresh byte and item ranges without allocating on repeated changes.</summary>
+	[Test]
+	public void ResetReusesTransactionStorage()
+	{
+		// Seed every descriptor list and a longer text blob than the next transaction needs.
+		var control = new UiControlDesc { Id = new ControlId(2), Type = EControlType.ComboBox, Text = "a longer initial string", Items = new[] { "α", "β" } };
+		var children = new[] { control.Id };
+		var builder = new UiTransactionBuilder().AddResource(new UiResourceDesc()).AddStyle(new UiStyleDesc()).AddTemplate(new UiTemplateDesc()).Upsert(control).Reorder(new ControlId(1), children);
+		builder.Reset();
+		Assert.Equal(0, builder.DebugControls.Count);
+		Assert.Equal(0, builder.DebugResources.Count);
+		Assert.Equal(0, builder.DebugStyles.Count);
+		Assert.Equal(0, builder.DebugTemplates.Count);
+
+		// UTF-8 offsets count bytes, not UTF-16 code units, and start at zero after reset.
+		control.Text = "é🌱";
+		control.Name = "next";
+		builder.Upsert(control);
+		var queued = builder.DebugControls[0];
+		Assert.Equal(0U, queued.m_text_offset);
+		Assert.Equal(6U, queued.m_name_offset);
+		Assert.Equal(0U, queued.m_combo_item_offset);
+		Assert.Equal(control.Text, builder.DebugDecodeBlobText(queued.m_text_offset, queued.m_text_length));
+		Assert.Equal(control.Name, builder.DebugDecodeBlobText(queued.m_name_offset, queued.m_name_length));
+
+#if NET5_0_OR_GREATER
+		// Include interface-backed child and item lists in the warmed allocation window.
+		var parent = new ControlId(1);
+		builder.Reset().Upsert(control).Reorder(parent, children);
+		var before = GC.GetAllocatedBytesForCurrentThread();
+		for (var i = 0; i != 32; ++i)
+			builder.Reset().Upsert(control).Reorder(parent, children);
+
+		// Keep the assertion itself outside the measurement.
+		var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+		Assert.Equal(0L, allocated);
+#endif
+	}
+
 	/// <summary>All three visibility states retain their typed value in a snapshot, with Visible as the default.</summary>
 	[Test]
 	public void VisibilitySnapshotsAreTypedAndValidated()
@@ -858,6 +897,19 @@ public sealed class TestUiContext
 		// No input was ever injected, so a deterministic frame must raise no events.
 		Assert.Equal(0, context.DrainEvents().Length);
 
+		// A smaller transaction must not replay the previous upserts or expose old nodes in the borrowed view.
+		builder.Reset().Remove(button.Id).Apply(context, 1, 2);
+		context.Update(new ViewportState(800, 600, 800, 600, 0, 0, 800, 600, 96f, 1.0));
+		var view = context.CaptureSemanticView();
+		Assert.Equal(1, view.Length);
+		Assert.Equal(root.Id, view[0].Id);
+		Assert.Equal("OkButton", button_semantics.Name);
+
+		// Measure a slice after a longer string so stale bytes would change the width.
+		var width = context.MeasureText(default, "OK").m_x;
+		context.MeasureText(default, "a much longer string");
+		Assert.Equal(width, context.MeasureText(default, "_OK_".AsSpan(1, 2)).m_x);
+
 		context.Dispose();
 		Assert.True(context.IsDisposed);
 		Assert.Throws<ObjectDisposedException>(() => context.GetDiagnostics());
@@ -974,6 +1026,13 @@ public sealed class TestUiContext
 			Assert.Equal(0U, mid_composition.CompositionStart);
 			Assert.Equal(2U, mid_composition.CompositionLength);
 
+			// The input view must see current focus and composition without decoding the committed value.
+			var composing = context.CaptureSemanticView()[1];
+			Assert.Equal(mid_composition.Id, composing.Id);
+			Assert.True((composing.State & ESemanticState.Focused) != 0);
+			Assert.Equal(mid_composition.TextFlags, composing.TextFlags);
+
+			// Committing does not require a new tree revision.
 			context.InjectInputText(NormalizedInput.CompositionCommit(time_ms: 3), "AB");
 
 			// The completed focusing click was drained by the setup helper, so only the committed proposal remains.
@@ -988,6 +1047,7 @@ public sealed class TestUiContext
 			var after_commit = Array.Find(context.CaptureSemantics(), n => n.Id == new ControlId(2));
 			Assert.NotNull(after_commit);
 			Assert.True((after_commit!.TextFlags & ESemanticTextFlag.Composing) == 0);
+			Assert.Equal(after_commit.TextFlags, context.CaptureSemanticView()[1].TextFlags);
 		}
 		finally
 		{

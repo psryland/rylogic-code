@@ -54,6 +54,7 @@ namespace pr::physics
 		D3DPtr<ID3D12Resource> m_r_ranges;
 		D3DPtr<ID3D12Resource> m_r_mobilities;
 		std::vector<GpuArticulationMobilityRange> m_ranges;
+		std::vector<int> m_range_scratch;
 		int m_mobility_count;
 		int m_velocity_delta_count;
 		GpuArticulationMobilityStats m_stats;

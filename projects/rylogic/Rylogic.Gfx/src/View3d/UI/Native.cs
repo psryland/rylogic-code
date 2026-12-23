@@ -308,7 +308,7 @@ internal static unsafe class Native
 
 	// Transaction's array fields borrow caller-owned, pinned memory for the duration of one TransactionApply call; they are
 	// declared as IntPtr (rather than T*) so this struct itself needs no unsafe context, matching how the pointers are supplied
-	// by UiTransactionBuilder.Apply via GCHandle-pinned managed arrays.
+	// by UiTransactionBuilder.Apply via fixed spans.
 	[StructLayout(LayoutKind.Sequential)]
 	internal struct Transaction
 	{
@@ -410,6 +410,31 @@ internal static unsafe class Native
 		internal uint m_caret;
 		internal uint m_selection_start;
 		internal uint m_selection_end;
+	}
+
+	/// <summary>Write UTF-8 at a byte offset, retaining the prefix and growing the buffer as needed. Return the byte count written.</summary>
+	internal static int EncodeUtf8(ReadOnlySpan<char> text, ref byte[] buffer, int offset)
+	{
+		// Empty strings need no storage and may have a null source pointer.
+		if (text.IsEmpty)
+			return 0;
+
+		// The pointer overload accepts slices on .NET Framework as well as modern .NET.
+		fixed (char* chars = text)
+		{
+			// Grow geometrically for successive appends without padding the submitted range.
+			var end = checked(offset + Encoding.UTF8.GetByteCount(chars, text.Length));
+			if (end > buffer.Length)
+			{
+				// Near the array size limit, only request the required extent.
+				var capacity = buffer.Length <= int.MaxValue / 2 ? Math.Max(end, buffer.Length * 2) : end;
+				Array.Resize(ref buffer, capacity);
+			}
+
+			// Encode directly into the final byte range.
+			fixed (byte* bytes = buffer)
+				return Encoding.UTF8.GetBytes(chars, text.Length, bytes + offset, end - offset);
+		}
 	}
 
 	/// <summary>Throw a managed exception containing the native thread-local error message.</summary>

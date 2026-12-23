@@ -271,12 +271,15 @@ namespace pr::compute
 		}
 
 		// Mark the command list as closed and return the D3D12 Close result to the submission owner.
-		HRESULT Close()
+		// A direct list can reuse its already committed barrier batch to restore resource defaults.
+		HRESULT Close(BarrierBatch<ListType>* committed_batch = nullptr)
 		{
+			// Restoration must be recorded by this list's owner before closing the native list.
 			ThrowOnCrossThreadUse();
 			if constexpr (ListType == D3D12_COMMAND_LIST_TYPE_DIRECT)
 			{
-				RestoreResourceStateDefaults(*this);
+				// Other queue types do not restore direct-list defaults.
+				RestoreResourceStateDefaults(*this, committed_batch);
 			}
 			pix::EndEvent(m_list.get());
 			auto result = m_list->Close();
@@ -569,7 +572,7 @@ namespace pr::compute
 		}
 
 		// Restores the resource state of resources used in this command list to their default state
-		friend void RestoreResourceStateDefaults(CmdList<D3D12_COMMAND_LIST_TYPE_DIRECT>& cmd_list);
+		friend void RestoreResourceStateDefaults(CmdList<D3D12_COMMAND_LIST_TYPE_DIRECT>& cmd_list, BarrierBatch<D3D12_COMMAND_LIST_TYPE_DIRECT>* committed_batch);
 
 		// Return the debug name of this list
 		friend char const* DebugName(CmdList<ListType> const& cmd_list)

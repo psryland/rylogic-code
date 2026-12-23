@@ -11,6 +11,10 @@ public sealed unsafe class UiContext :IDisposable
 	private readonly UiRuntime m_runtime;
 	private readonly uint m_owner_thread_id;
 	private ContextSafeHandle? m_handle;
+	private Native.SemanticNode[] m_semantic_nodes = Array.Empty<Native.SemanticNode>();
+	private byte[] m_semantic_text = Array.Empty<byte>();
+	private int m_semantic_count = -1;
+	private byte[] m_measure_text = Array.Empty<byte>();
 
 	/// <summary>Adopt a newly-created native context.</summary>
 	internal UiContext(UiRuntime runtime, ulong handle, uint owner_thread_id)
@@ -174,15 +178,22 @@ public sealed unsafe class UiContext :IDisposable
 	/// </summary>
 	public Vec2 MeasureText(ResourceId fontResourceId, string text)
 	{
-		EnsureOwner();
+		// A null string measures as empty text.
+		return MeasureText(fontResourceId, text.AsSpan());
+	}
 
-		// The native side reads the text as UTF-8 for the duration of the call only.
-		var bytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+	/// <summary>Measure a slice of text in DIPs without materialising a string. See the string overload for font selection.</summary>
+	public Vec2 MeasureText(ResourceId font_resource_id, ReadOnlySpan<char> text)
+	{
+		// TextMeasure reads these bytes synchronously and never retains the source text.
+		EnsureOwner();
+		var length = Native.EncodeUtf8(text, ref m_measure_text, 0);
+
+		// Only the populated prefix belongs to this measurement.
 		var size = default(Vec2);
-		fixed (byte* ptr = bytes)
-		{
-			Native.Check(Native.View3DUI_TextMeasure(Handle, fontResourceId, ptr, checked((uint)bytes.Length), &size));
-		}
+		fixed (byte* ptr = m_measure_text)
+			Native.Check(Native.View3DUI_TextMeasure(Handle, font_resource_id, ptr, (uint)length, &size));
+
 		return size;
 	}
 
@@ -206,7 +217,9 @@ public sealed unsafe class UiContext :IDisposable
 	/// <summary>Advance the context by one frame: resolve style/state transitions, project world roots, and refresh the semantic snapshot.</summary>
 	public void Update(ViewportState viewport)
 	{
+		// Composition and focus can change without changing the tree revision.
 		EnsureOwner();
+		m_semantic_count = -1;
 		Native.Check(Native.View3DUI_Update(Handle, &viewport));
 	}
 
@@ -270,49 +283,74 @@ public sealed unsafe class UiContext :IDisposable
 	/// </summary>
 	public int CaptureSemantics(Span<UiSemanticNode> destination)
 	{
-		EnsureOwner();
-
-		// Probe with zero capacity first, exactly as DrainEvents does for its own two output buffers.
-		var probe_status = Native.View3DUI_SemanticsCopy(Handle, null, 0, out var required, null, 0, out var text_required);
-		if (probe_status != EStatus.Success && probe_status != EStatus.BufferTooSmall)
-			Native.Check(probe_status);
-		if (required == 0)
-			return 0;
+		// Decode only after confirming that the entire snapshot fits.
+		var required = CaptureSemanticView().Length;
 		if (destination.Length < required)
 			throw new View3dUiException(EStatus.BufferTooSmall, $"CaptureSemantics requires a buffer of at least {required} nodes; {destination.Length} were provided.");
 
-		var native_nodes = new Native.SemanticNode[required];
-		var text_blob = new byte[text_required];
-		fixed (Native.SemanticNode* nodes_ptr = native_nodes)
-		fixed (byte* text_ptr = text_blob)
-			Native.Check(Native.View3DUI_SemanticsCopy(Handle, nodes_ptr, required, out required, text_ptr, text_required, out text_required));
-
-		for (var i = 0; i != native_nodes.Length; ++i)
+		// Owned snapshots remain valid after Update reuses the staging arrays.
+		var text_blob = m_semantic_text;
+		for (var i = 0; i != required; ++i)
 		{
-			var native_node = native_nodes[i];
+			// Offsets are relative to this snapshot's UTF-8 blob.
+			ref readonly var native_node = ref m_semantic_nodes[i];
 			var name = DecodeText(text_blob, native_node.m_name_offset, native_node.m_name_length);
 			var description = DecodeText(text_blob, native_node.m_desc_offset, native_node.m_desc_length);
 			var value = DecodeText(text_blob, native_node.m_value_offset, native_node.m_value_length);
 			destination[i] = new UiSemanticNode(native_node.m_id, native_node.m_parent_id, native_node.m_role, name, description, value, (ESemanticState)native_node.m_state_flags, (ESemanticAction)native_node.m_supported_actions, (ESemanticTextFlag)native_node.m_text_flags, native_node.m_caret, native_node.m_selection_start, native_node.m_selection_end, native_node.m_composition_start, native_node.m_composition_length, native_node.m_value_grapheme_count, native_node.m_bounds, native_node.m_accepted_revision, native_node.m_semantic_sequence, native_node.m_progress_value, native_node.m_is_indeterminate != 0, native_node.m_range_minimum, native_node.m_range_maximum, native_node.m_range_step);
 		}
-		return checked((int)native_nodes.Length);
+		return required;
 	}
 
 	/// <summary>Copy the current semantic snapshot into a newly-allocated array, decoding each node's UTF-8 name/description/value text. Not drained: persists until the next Update call.</summary>
 	public UiSemanticNode[] CaptureSemantics()
 	{
-		EnsureOwner();
-
-		// A dedicated count query does not exist natively for semantics, so probe once via a zero-capacity call.
-		var probe_status = Native.View3DUI_SemanticsCopy(Handle, null, 0, out var required, null, 0, out _);
-		if (probe_status != EStatus.Success && probe_status != EStatus.BufferTooSmall)
-			Native.Check(probe_status);
+		// Size the owned result from the same snapshot used for decoding.
+		var required = CaptureSemanticView().Length;
 		if (required == 0)
 			return Array.Empty<UiSemanticNode>();
 
+		// Return independent nodes, not the context's borrowed storage.
 		var nodes = new UiSemanticNode[required];
 		CaptureSemantics(nodes.AsSpan());
 		return nodes;
+	}
+
+	/// <summary>Borrow the latest Update's input and hit-test state until the next Update or disposal. No text is decoded.</summary>
+	public UiSemanticView CaptureSemanticView()
+	{
+		// Native semantics persist unchanged between updates, even when input events are drained.
+		EnsureOwner();
+		if (m_semantic_count < 0)
+		{
+			// Try the retained buffers first. The ABI reports both sizes before rejecting either capacity.
+			var status = CopySemantics(out var count, out var bytes);
+			if (status == EStatus.BufferTooSmall)
+			{
+				// Only growth requires another native copy attempt.
+				if (count > m_semantic_nodes.Length)
+					m_semantic_nodes = new Native.SemanticNode[count];
+
+				// The text extent varies independently of node count.
+				if (bytes > m_semantic_text.Length)
+					m_semantic_text = new byte[bytes];
+
+				// No user code runs between the two calls on the owner thread.
+				status = CopySemantics(out count, out _);
+			}
+			Native.Check(status);
+			m_semantic_count = checked((int)count);
+		}
+		return new UiSemanticView(m_semantic_nodes.AsSpan(0, m_semantic_count));
+	}
+
+	/// <summary>Copy the complete native snapshot or report both required capacities.</summary>
+	private EStatus CopySemantics(out uint count, out uint bytes)
+	{
+		// The native call writes only while both arrays are pinned.
+		fixed (Native.SemanticNode* nodes = m_semantic_nodes)
+		fixed (byte* text = m_semantic_text)
+			return Native.View3DUI_SemanticsCopy(Handle, nodes, (uint)m_semantic_nodes.Length, out count, text, (uint)m_semantic_text.Length, out bytes);
 	}
 
 	/// <summary>Read a point-in-time snapshot of engine-wide bookkeeping counters and the most recent internally-observed failure.</summary>

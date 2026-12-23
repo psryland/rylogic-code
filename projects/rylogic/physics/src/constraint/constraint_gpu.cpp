@@ -103,8 +103,10 @@ namespace pr::physics
 		}
 
 		// Build stable independent islands and deterministic target adjacency for persistent coupled rows.
-		void BuildCoupledTopology(GpuConstraintUpload& upload, BodyRemap const& remap)
+		void BuildCoupledTopology(ConstraintPacking& packing, BodyRemap const& remap)
 		{
+			// Rigid-only frames leave the coupled streams empty.
+			auto& upload = packing.m_upload;
 			if (upload.m_coupled_active_count == 0)
 				return;
 
@@ -124,11 +126,13 @@ namespace pr::physics
 			};
 
 			// Give dynamic rigid bodies and whole articulations distinct graph nodes; fixed endpoints deliberately do not connect islands.
-			auto node_indices = std::unordered_map<uint64_t, int>{};
-			auto parents = std::vector<int>{};
+			auto& node_indices = packing.m_node_indices;
+			auto& parents = packing.m_parents;
+			node_indices.clear();
+			parents.clear();
 			auto node_index = [&](int type, int index)
 			{
-				auto const [iter, inserted] = node_indices.emplace(CoupledKey(type, index), isize(parents));
+				auto const [iter, inserted] = node_indices.try_emplace(CoupledKey(type, index), isize(parents));
 				if (inserted)
 					parents.push_back(iter->second);
 				return iter->second;
@@ -176,8 +180,10 @@ namespace pr::physics
 			}
 
 			// Assign compact islands by first stable-block occurrence so repeat packing produces byte-identical topology.
-			auto island_by_root = std::unordered_map<int, int>{};
-			auto island_counts = std::vector<int>{};
+			auto& island_by_root = packing.m_island_by_root;
+			auto& island_counts = packing.m_island_counts;
+			island_by_root.assign(parents.size(), -1);
+			island_counts.clear();
 			for (size_t slot_idx = 0; slot_idx != upload.m_endpoints.size(); ++slot_idx)
 			{
 				if (!slot_active(slot_idx))
@@ -190,16 +196,21 @@ namespace pr::physics
 					throw std::runtime_error("Coupled constraint has no dynamic or articulation owner");
 
 				auto const root = find_root(node);
-				auto const [iter, inserted] = island_by_root.emplace(root, isize(island_counts));
-				if (inserted)
+				auto& island = island_by_root[root];
+				if (island < 0)
+				{
+					// Roots are dense indices into the parent table.
+					island = isize(island_counts);
 					island_counts.push_back(0);
-				upload.m_coupled_block_topology[slot_idx].island_idx = iter->second;
-				++island_counts[iter->second];
+				}
+				upload.m_coupled_block_topology[slot_idx].island_idx = island;
+				++island_counts[island];
 			}
 
 			// Pack each island's stable block indices contiguously for deterministic reductions without floating-point atomics.
 			upload.m_coupled_islands.resize(island_counts.size());
-			auto island_cursors = std::vector<int>(island_counts.size());
+			auto& island_cursors = packing.m_cursors;
+			island_cursors.resize(island_counts.size());
 			auto block_offset = 0;
 			for (int island_idx = 0; island_idx != isize(island_counts); ++island_idx)
 			{
@@ -227,7 +238,8 @@ namespace pr::physics
 			}
 
 			// Create targets in stable block/endpoint order and count their fixed contribution ranges.
-			auto target_by_key = std::unordered_map<uint64_t, int>{};
+			auto& target_by_key = packing.m_node_indices;
+			target_by_key.clear();
 			auto target_for_endpoint = [&](size_t slot_idx, bool endpoint_b)
 			{
 				auto const& endpoint = upload.m_endpoints[slot_idx];
@@ -240,7 +252,7 @@ namespace pr::physics
 					return -1;
 
 				auto const island_idx = upload.m_coupled_block_topology[slot_idx].island_idx;
-				auto const [iter, inserted] = target_by_key.emplace(CoupledKey(target_type, target_owner), isize(upload.m_coupled_targets));
+				auto const [iter, inserted] = target_by_key.try_emplace(CoupledKey(target_type, target_owner), isize(upload.m_coupled_targets));
 				if (inserted)
 				upload.m_coupled_targets.push_back(GpuCoupledConstraintTarget{
 					.target_type = target_type,
@@ -265,7 +277,8 @@ namespace pr::physics
 
 			// Prefix ranges and replay the same stable scan to fill each target's contribution indices in deterministic order.
 			auto adjacency_count = 0;
-			auto target_cursors = std::vector<int>(upload.m_coupled_targets.size());
+			auto& target_cursors = packing.m_cursors;
+			target_cursors.resize(upload.m_coupled_targets.size());
 			for (size_t target_idx = 0; target_idx != upload.m_coupled_targets.size(); ++target_idx)
 			{
 				auto& target = upload.m_coupled_targets[target_idx];
@@ -300,10 +313,12 @@ namespace pr::physics
 	}
 
 	// Build one deterministic collision-exclusion table from persistent constraints and additional canonical body pairs.
-	GpuCollisionExclusionTable BuildGpuCollisionExclusions(std::span<GpuConstraintEndpoint const> endpoints, std::span<GpuCollisionExclusion const> additional_pairs)
+	static void FillCollisionExclusions(GpuCollisionExclusionTable& table, std::vector<GpuCollisionExclusion>& candidates, std::span<GpuConstraintEndpoint const> endpoints, std::span<GpuCollisionExclusion const> additional_pairs)
 	{
-		auto candidates = std::vector<GpuCollisionExclusion>{};
-		candidates.reserve(endpoints.size() + additional_pairs.size());
+		// Keep capacity proportional to actual pairs, not all world-anchored constraints.
+		table.m_slots.clear();
+		table.m_count = 0;
+		candidates.clear();
 		for (auto const& endpoint : endpoints)
 		{
 			if (!AllSet(endpoint.flags, GpuConstraintEndpointFlags_Enabled) ||
@@ -328,13 +343,11 @@ namespace pr::physics
 			});
 		}
 		if (candidates.empty())
-			return {};
+			return;
 
 		// A half-full open-addressed table keeps expected GPU lookup work constant while duplicate sources collapse into one slot.
 		auto const table_size = std::bit_ceil(std::max<size_t>(2, candidates.size() * 2));
-		auto table = GpuCollisionExclusionTable{
-			.m_slots = std::vector<GpuCollisionExclusion>(table_size),
-		};
+		table.m_slots.resize(table_size);
 		auto const mask = table.Mask();
 		for (auto const& candidate : candidates)
 		{
@@ -353,6 +366,15 @@ namespace pr::physics
 				break;
 			}
 		}
+	}
+
+	// Produce an independently owned exclusion table for a standalone submission.
+	GpuCollisionExclusionTable BuildGpuCollisionExclusions(std::span<GpuConstraintEndpoint const> endpoints, std::span<GpuCollisionExclusion const> additional_pairs)
+	{
+		// Standalone callers own the result rather than borrowing a frame workspace.
+		auto table = GpuCollisionExclusionTable{};
+		auto candidates = std::vector<GpuCollisionExclusion>{};
+		FillCollisionExclusions(table, candidates, endpoints, additional_pairs);
 		return table;
 	}
 
@@ -368,27 +390,25 @@ namespace pr::physics
 	}
 
 	// Wake complete articulation trees referenced by active coupled rows before sleeping trees are omitted from frame packing.
-	void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations)
+	void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations, pr::vector_hash_map<uint64_t, int>& indices)
 	{
-		// Stable-id lookup keeps wake discovery expected O(A + C) without retaining pointers in persistent descriptors.
-		auto articulation_lookup = std::unordered_map<uint64_t, Articulation*>{};
-		articulation_lookup.reserve(articulations.size());
-		for (auto* articulation : articulations)
-		{
-			if (articulation == nullptr)
-				throw std::invalid_argument("Engine articulation inputs cannot contain null pointers");
+		// Stable-id lookup keeps wake discovery expected O(A + C). The pending step already checked every pointer.
+		indices.clear();
+		indices.reserve(articulations.size());
+		for (int i = 0; i != isize(articulations); ++i)
+			indices.try_emplace(articulations[i]->Id().m_value, i);
 
-			articulation_lookup.emplace(articulation->Id().m_value, articulation);
-		}
-
+		// Only submitted link endpoints can wake a tree.
 		auto wake_endpoint = [&](BodyRef const& endpoint)
 		{
+			// Rigid and world endpoints have no articulation owner.
 			if (!endpoint.IsLink())
 				return;
 
-			auto const iter = articulation_lookup.find(endpoint.m_articulation_id.m_value);
-			if (iter != articulation_lookup.end())
-				iter->second->Wake();
+			// Resolve against the unfiltered inputs, not the later packed order.
+			auto const iter = indices.find(endpoint.m_articulation_id.m_value);
+			if (iter != indices.end())
+				articulations[iter->second]->Wake();
 		};
 
 		// Disabled, free-axis, and rigid-only descriptors do not make an articulation participate in this frame.
@@ -405,17 +425,49 @@ namespace pr::physics
 	// Pack persistent descriptors, resolve current endpoints, and merge frame-local collision exclusions.
 	GpuConstraintUpload PackGpuConstraints(ConstraintSet const& constraints, BodyRemap const& remap, std::span<GpuCollisionExclusion const> additional_collision_exclusions)
 	{
-		auto upload = GpuConstraintUpload{
-			.m_source = &constraints,
-			.m_topology_revision = constraints.m_topology_revision,
-			.m_parameter_revision = constraints.m_parameter_revision,
-		};
-		auto const slots = constraints.RangeSlots();
+		// Standalone submissions retain their upload independently of the packing scratch.
+		auto packing = ConstraintPacking{};
+		packing.Build(&constraints, remap, additional_collision_exclusions);
+		return std::move(packing.m_upload);
+	}
+
+	// Rebuild every stream in the current stable slot range.
+	void ConstraintPacking::Build(ConstraintSet const* constraints, BodyRemap const& remap, std::span<GpuCollisionExclusion const> additional_collision_exclusions)
+	{
+		// Clear before resizing so holes never retain flags or descriptor data from a previous occupant.
+		auto& upload = m_upload;
+		upload.m_source = constraints;
+		upload.m_topology_revision = constraints ? constraints->m_topology_revision : 0;
+		upload.m_parameter_revision = constraints ? constraints->m_parameter_revision : 0;
+		upload.m_rigid_active_count = 0;
+		upload.m_coupled_active_count = 0;
+		upload.m_breakable_count = 0;
+		upload.m_endpoints.clear();
+		upload.m_endpoint_identities.clear();
+		upload.m_descriptors.clear();
+		upload.m_coupled_endpoints.clear();
+		upload.m_coupled_articulation_indices.clear();
+		upload.m_coupled_articulation_islands.clear();
+		upload.m_coupled_block_topology.clear();
+		upload.m_coupled_targets.clear();
+		upload.m_coupled_target_adjacency.clear();
+		upload.m_coupled_islands.clear();
+		upload.m_coupled_island_blocks.clear();
+		if (!constraints)
+		{
+			// Ignore pairs and link exclusions are independent of persistent constraints.
+			FillCollisionExclusions(upload.m_collision_exclusions, m_candidates, {}, additional_collision_exclusions);
+			return;
+		}
+
+		// A non-negative mobility entry first marks participation, then holds the packed link offset.
+		auto const slots = constraints->RangeSlots();
 		upload.m_endpoints.resize(slots.size());
 		upload.m_endpoint_identities.resize(slots.size());
 		upload.m_descriptors.resize(slots.size());
-		auto coupled_endpoints = std::vector<GpuCoupledConstraintEndpoint>{};
-		auto participating_articulations = std::vector<uint8_t>(remap.ArticulationCount(), false);
+		auto& coupled_endpoints = upload.m_coupled_endpoints;
+		auto& mobility_offsets = m_mobility_offsets;
+		mobility_offsets.assign(remap.ArticulationCount(), -1);
 
 		// Slot-preserving output lets removed descriptors become disabled tombstones without changing any surviving row or warm-start identity.
 		// Holes past the highest occupied slot are not packed.
@@ -482,25 +534,23 @@ namespace pr::physics
 				{
 					coupled_endpoint.articulation_idx_a = endpoint_a.m_articulation_index;
 					coupled_endpoint.link_idx_a = endpoint_a.m_packed_body_index - remap.BodyCount();
-					participating_articulations[endpoint_a.m_articulation_index] = true;
+					mobility_offsets[endpoint_a.m_articulation_index] = 0;
 				}
 				if (endpoint_b.IsLink())
 				{
 					coupled_endpoint.articulation_idx_b = endpoint_b.m_articulation_index;
 					coupled_endpoint.link_idx_b = endpoint_b.m_packed_body_index - remap.BodyCount();
-					participating_articulations[endpoint_b.m_articulation_index] = true;
+					mobility_offsets[endpoint_b.m_articulation_index] = 0;
 				}
 			}
 		}
 
 		// Canonical articulation order makes compact mobility layout independent of constraint insertion order.
-		upload.m_coupled_endpoints = std::move(coupled_endpoints);
 		for (int articulation_index = 0; articulation_index != remap.ArticulationCount(); ++articulation_index)
-			if (participating_articulations[articulation_index])
+			if (mobility_offsets[articulation_index] >= 0)
 				upload.m_coupled_articulation_indices.push_back(articulation_index);
 
 		// Resolve global link indices into the canonical compact mobility stream once on the CPU so every GPU row remains constant-time.
-		auto mobility_offsets = std::vector<int>(remap.ArticulationCount(), -1);
 		auto mobility_count = 0;
 		for (auto const articulation_index : upload.m_coupled_articulation_indices)
 		{
@@ -522,9 +572,8 @@ namespace pr::physics
 		}
 
 		// Persistent D6 rows can build their topology once on the CPU; transient contact rows will append GPU-built substep topology later.
-		BuildCoupledTopology(upload, remap);
-		upload.m_collision_exclusions = BuildGpuCollisionExclusions(upload.m_endpoints, additional_collision_exclusions);
-		return upload;
+		BuildCoupledTopology(*this, remap);
+		FillCollisionExclusions(upload.m_collision_exclusions, m_candidates, upload.m_endpoints, additional_collision_exclusions);
 	}
 
 	// Rebuild the schedule for enabled, non-coupled slots in 'endpoints'.

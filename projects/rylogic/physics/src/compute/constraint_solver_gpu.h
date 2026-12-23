@@ -89,6 +89,7 @@ namespace pr::physics
 		std::vector<GpuConstraintEndpoint> m_endpoint_shadow;
 		std::vector<ConstraintEndpointIdentity> m_endpoint_identity_shadow;
 		std::vector<GpuD6ConstraintDesc> m_descriptor_shadow;
+		std::vector<std::pair<int, int>> m_runtime_reset_ranges;
 		std::vector<int> m_body_degrees;
 
 		// Empty level offsets mean invalid preparation; a built graph with no tasks has the valid offsets {0}.

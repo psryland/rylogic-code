@@ -6,11 +6,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Rylogic.Common;
 using Rylogic.Extn;
 using Rylogic.Maths;
 using Rylogic.Utility;
 using HObject = System.IntPtr;
+#if PR_UNITTESTS
+using Rylogic.UnitTests;
+#endif
 
 namespace Rylogic.Gfx
 {
@@ -94,8 +98,11 @@ namespace Rylogic.Gfx
 		[DebuggerDisplay("{Description}")]
 		public class Object :IDisposable, INotifyPropertyChanged
 		{
+			/// <summary>Populate the model synchronously. Neither the spans nor out_nugget may be used after the callback returns.</summary>
 			public delegate VICount EditObjectCB(Span<Vertex> verts, Span<ushort> indices, AddNuggetCB out_nugget);
+			/// <summary>Emit one nugget on the editing thread during the current callback only.</summary>
 			public delegate void AddNuggetCB(ref Nugget nugget);
+			private EditCB? m_edit_binding;
 
 			/// <summary>
 			/// Create objects given in an ldr string or file.
@@ -325,9 +332,21 @@ namespace Rylogic.Gfx
 			/// <summary>Create an object via callback</summary>
 			public Object(string name, uint colour, int vcount, int icount, int ncount, EditObjectCB edit_cb, Guid? context_id)
 			{
+				// Creation uses the same synchronous geometry callback as subsequent edits.
 				Owned = true;
 				var ctx = context_id ?? Guid.NewGuid();
-				Handle = View3D_ObjectCreateWithCallback(name, colour, vcount, icount, ncount, new EditCB(edit_cb), ref ctx);
+				var binding = new EditCB { m_edit_cb = edit_cb };
+				try
+				{
+					// The initial model can borrow this binding until creation returns.
+					Handle = View3D_ObjectCreateWithCallback(name, colour, vcount, icount, ncount, binding.m_callback, ref ctx);
+				}
+				finally
+				{
+					// Release the caller even when initial geometry generation fails.
+					binding.m_edit_cb = null;
+					m_edit_binding = binding;
+				}
 				if (Handle == HObject.Zero) throw new Exception($"Failed to create object '{name}' via edit callback");
 			}
 
@@ -486,10 +505,23 @@ namespace Rylogic.Gfx
 				View3D_ObjectUpdate(Handle, ldr_script, flags);
 			}
 
-			/// <summary>Modify the model of this object</summary>
+			/// <summary>Modify the model synchronously. Reuse the caller's delegate for repeated edits.</summary>
 			public void Edit(EditObjectCB edit_cb)
 			{
-				View3D_ObjectEdit(Handle, new EditCB(edit_cb));
+				// Take the binding out of circulation so a nested or concurrent call gets its own output destination.
+				var binding = Interlocked.Exchange(ref m_edit_binding, null) ?? new EditCB();
+				try
+				{
+					// Only the GPU upload is asynchronous; native EditModel finishes invoking this callback before returning.
+					binding.m_edit_cb = edit_cb;
+					View3D_ObjectEdit(Handle, binding.m_callback);
+				}
+				finally
+				{
+					// Keep only the bound adapters, not the caller or its captured state.
+					binding.m_edit_cb = null;
+					Interlocked.Exchange(ref m_edit_binding, binding);
+				}
 			}
 
 			/// <summary>Get/Set the object to parent transform of the root object</summary>
@@ -1196,28 +1228,92 @@ namespace Rylogic.Gfx
 			public static event PropertyChangedEventHandler? ObjectChanged;
 
 			/// <summary>Wrapper for converting EditObjectCB to EditObjectCBInternal</summary>
-			unsafe private class EditCB
+			unsafe private sealed class EditCB
 			{
-				private readonly EditObjectCB m_edit_cb;
-				private readonly EditObjectCBInternal m_callback;
+				public EditObjectCB? m_edit_cb;
+				public readonly EditObjectCBInternal m_callback;
+				private readonly AddNuggetCB m_add_nugget;
+				private AddNuggetCBInternal m_output;
 
-				public EditCB(EditObjectCB edit_cb)
+				/// <summary>Bind both directions of one synchronous edit.</summary>
+				public EditCB()
 				{
-					m_edit_cb = edit_cb;
+					// Bind once without capturing either the caller or a native stack address.
 					m_callback = new EditObjectCBInternal { m_cb = EditObjectCallback };
+					m_add_nugget = AddNugget;
 				}
-				
+
+				/// <summary>Borrow the native geometry and output destination for one edit.</summary>
 				private VICount EditObjectCallback(IntPtr ctx, int vcount, int icount, IntPtr vptr, IntPtr iptr, AddNuggetCBInternal out_nugget)
 				{
 					// Convert IntPtr to a Span<Vertex> (direct memory access)
 					var verts = new Span<Vertex>((Vertex*)vptr, vcount);
 					var indices = new Span<ushort>((ushort*)iptr, icount);
-					void AddNugget(ref Nugget nug) => out_nugget.m_cb(out_nugget.m_ctx, ref nug);
-					return m_edit_cb(verts, indices, AddNugget);
+					try
+					{
+						// The output context points at EditModel's local nugget vector.
+						m_output = out_nugget;
+						return m_edit_cb!(verts, indices, m_add_nugget);
+					}
+					finally
+					{
+						// Never keep a native output function or context after this invocation.
+						m_output = default;
+					}
 				}
 
-				public static implicit operator EditObjectCBInternal(EditCB cb) => cb.m_callback;
+				/// <summary>Forward a nugget to the active edit's destination.</summary>
+				private void AddNugget(ref Nugget nugget)
+				{
+					// Reject calls outside the native callback rather than accessing an expired destination.
+					var output = m_output.m_cb ?? throw new InvalidOperationException("Nuggets can only be submitted during an edit.");
+					output(m_output.m_ctx, ref nugget);
+				}
 			}
+
+#if PR_UNITTESTS
+			/// <summary>Exercise the managed adapter without a renderer or a native exception boundary.</summary>
+			[TestFixture]
+			public sealed class TestEditBinding
+			{
+				/// <summary>A nested failure must not redirect the outer edit or leave a live output callback behind.</summary>
+				[Test]
+				public void OutputIsScopedToInvocation()
+				{
+					// Native output contexts distinguish the two destinations even though the function is shared.
+					var calls = new List<int>();
+					AddNuggetCBInternal.FuncCB write = (IntPtr ctx, ref Nugget _) =>
+					{
+						// Record which native context would receive this nugget.
+						calls.Add(ctx.ToInt32());
+					};
+					var outer = new EditCB();
+					var inner = new EditCB();
+					AddNuggetCB? expired = null;
+					var nugget = default(Nugget);
+					inner.m_edit_cb = (_, _, emit) =>
+					{
+						// Fail after the first write to exercise callback cleanup.
+						expired = emit;
+						emit(ref nugget);
+						throw new InvalidOperationException();
+					};
+					outer.m_edit_cb = (_, _, emit) =>
+					{
+						// An inner failure must not affect the enclosing native destination.
+						emit(ref nugget);
+						Assert.Throws<InvalidOperationException>(() => inner.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(2), m_cb = write }));
+						Assert.Throws<InvalidOperationException>(() => expired!(ref nugget));
+						emit(ref nugget);
+						return default;
+					};
+
+					// Only the two outer writes and the one inner write may reach the native stand-in.
+					outer.m_callback.m_cb(default, 0, 0, default, default, new AddNuggetCBInternal { m_ctx = new IntPtr(1), m_cb = write });
+					Assert.Equal(new[] { 1, 2, 1 }, calls);
+				}
+			}
+#endif
 
 			#region Equals
 			public static bool operator ==(Object? lhs, Object? rhs)

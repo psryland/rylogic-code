@@ -63,8 +63,14 @@ namespace pr::physics
 
 	public:
 
+		// Start with empty identity domains for repeated frame packing.
+		BodyRemap() = default;
+
 		// Build a remap and reject null pointers, invalid identities, or duplicates before submission.
 		explicit BodyRemap(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations = {});
+
+		// Replace both borrowed domains, retaining their index storage.
+		void Build(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations = {});
 
 		// Resolve a stable endpoint to its current object owner and packed proxy index.
 		CompiledConstraintEndpoint ResolveEndpoint(BodyRef body) const;

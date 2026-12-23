@@ -25,6 +25,59 @@ namespace pr::physics::tests
 		}
 	}
 
+	// Check successive submissions through the same engine packing workspace.
+	PRUnitTestClass(ConstraintPackingReuseTests)
+	{
+		// A removed coupled slot cannot affect a reordered rigid-only submission or a later empty step.
+		PRUnitTestMethod(ReplacesCoupledSlotsAndRemapsRigidPairs, Quick)
+		{
+			// Warm all streams with a breakable tree constraint and an excluded rigid pair.
+			auto [tree, child] = MakeConstraintGpuTree();
+			auto trees = std::array{&tree};
+			auto a = RigidBody{};
+			auto b = RigidBody{};
+			auto bodies = std::array{&a, &b};
+			auto desc = D6ConstraintDesc{};
+			desc.m_frame_a.m_body = BodyRef::Link(tree, child);
+			desc.m_frame_b.m_body = BodyRef::World();
+			desc.m_linear[0].m_mode = EConstraintAxisMode::Locked;
+			desc.m_break_force = 5.0f;
+			auto constraints = ConstraintSet{};
+			auto const removed = constraints.Add(desc);
+			desc.m_frame_a.m_body = BodyRef::Rigid(a);
+			desc.m_frame_b.m_body = BodyRef::Rigid(b);
+			desc.m_collide_connected = false;
+			desc.m_break_force = std::numeric_limits<float>::infinity();
+			auto const live = constraints.Add(desc);
+			auto remap = BodyRemap(bodies, trees);
+			auto packing = ConstraintPacking{};
+			auto const& upload = packing.m_upload;
+			packing.Build(&constraints, remap);
+			auto const descriptors = upload.m_descriptors.data();
+			PR_EXPECT(upload.m_coupled_islands.size() == 1 && upload.m_breakable_count == 1);
+			PR_EXPECT(upload.m_collision_exclusions.m_count == 1);
+
+			// Preserve the hole, but drop its participation, reset flags and coupled ownership.
+			constraints.Remove(removed);
+			std::swap(bodies[0], bodies[1]);
+			remap.Build(bodies);
+			packing.Build(&constraints, remap);
+			PR_EXPECT(upload.m_descriptors.data() == descriptors);
+			PR_EXPECT(upload.m_endpoints[removed.m_index].flags == GpuConstraintEndpointFlags_None);
+			PR_EXPECT(upload.m_endpoints[live.m_index].body_idx_a == 1 && upload.m_endpoints[live.m_index].body_idx_b == 0);
+			PR_EXPECT(upload.m_coupled_endpoints.empty() && upload.m_coupled_islands.empty() && upload.m_coupled_targets.empty());
+			PR_EXPECT(upload.m_coupled_active_count == 0 && upload.m_breakable_count == 0 && upload.m_rigid_active_count == 1);
+			PR_EXPECT(upload.m_collision_exclusions.m_count == 1);
+
+			// No set must retire the pair and its source, even if the next frame uses the same objects.
+			packing.Build(nullptr, remap);
+			PR_EXPECT(upload.m_source == nullptr && upload.m_endpoints.empty() && upload.m_descriptors.empty());
+			PR_EXPECT(upload.m_collision_exclusions.m_count == 0 && upload.m_collision_exclusions.m_slots.empty());
+			packing.Build(&constraints, remap);
+			PR_EXPECT(upload.m_descriptors.data() == descriptors && upload.m_collision_exclusions.m_count == 1);
+		}
+	};
+
 	// Focused checks for the persistent frame representation and its validation boundary.
 	PRUnitTestClass(CanonicalConstraintFrameTests)
 	{
