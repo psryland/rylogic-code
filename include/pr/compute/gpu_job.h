@@ -335,7 +335,7 @@ namespace pr::compute
 			// A failed close must never be retried as though the same list were still recording.
 			m_recording = false;
 			m_barriers.Commit();
-			Check(m_cmd_list.Close());
+			Check(m_cmd_list.Close(&m_barriers));
 		}
 
 		// Execute the closed list once and retain its completion state even if signalling or an observer throws.

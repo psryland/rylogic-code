@@ -472,19 +472,43 @@ namespace pr::physics
 		// A repack changes the shape identifiers in the plan keys. Appending a new shape leaves all existing ranges valid.
 		auto const shape_count = shapes.m_shapes.size();
 		auto const separate_boundary = m_surface && m_boundary && m_primary_policy != m_boundary->Policy();
-		auto live = std::unordered_set<uint64_t>{};
-		for (auto const& body : bodies)
+		// Only existing variants can retire. Mark those directly instead of building a second set of all live keys.
+		auto missing_variant = false;
+		for (auto& entry : m_planned)
+			entry.second.m_live = false;
+
+		// Preserve awake input order at the front. The sleeping suffix is sorted below, so it can grow backwards.
+		m_body_order.resize(bodies.size());
+		auto awake_count = size_t{};
+		auto first_sleeper = bodies.size();
+		for (size_t i = 0; i != bodies.size(); ++i)
 		{
+			// Include filtered bodies too: each must receive a clamp range, even if it is empty.
+			auto const& body = bodies[i];
+			auto const sleeping = (body.state_flags & ERigidBodyStateFlags_Sleeping) != 0;
+			m_body_order[sleeping ? --first_sleeper : awake_count++] = s_cast<uint32_t>(i);
+
 			// Retired sizes do not own collision geometry, so shape retirement alone cannot retire their sampling ranges.
 			if (body.os_com_and_invmass.w != 0 && body.shape_id >= 0 && CollisionFilterPasses(body.collision_layer, body.collision_mask, world_layer, world_mask))
-				live.insert(InstancePlanKey(body));
+			{
+				// Newly encountered variants are planned below, after deciding whether to compact.
+				auto iter = m_planned.find(InstancePlanKey(body));
+				if (iter != m_planned.end())
+					iter->second.m_live = true;
+				else
+					missing_variant = true;
+			}
 		}
 
 		// Retired variants leave orphaned patch and range data in the append-only streams, which is harmless because no instance references it.
 		// Compacting on every retirement would replan every live variant whenever any body stops being dynamic, so the streams are repacked only
 		// when shape identities move or the orphans are at least as many as the live variants. Compaction work is therefore amortised over the
 		// retirements.
-		m_retired_variants += std::erase_if(m_planned, [&](auto const& variant) { return !live.contains(variant.first); });
+		m_retired_variants += std::erase_if(m_planned, [](auto const& variant)
+		{
+			// Leave orphaned ranges for amortised compaction.
+			return !variant.second.m_live;
+		});
 		auto const full_replan = shapes.m_layout != m_layout || (m_retired_variants != 0 && m_retired_variants >= m_planned.size());
 		auto upload_plans = full_replan;
 		if (full_replan)
@@ -568,25 +592,18 @@ namespace pr::physics
 		}
 
 		// Build this frame's missing plans in parallel, so the serial planning below only looks them up.
-		PrebuildPlans(bodies, world_layer, world_mask);
+		if (full_replan || missing_variant)
+			PrebuildPlans(bodies, world_layer, world_mask);
 
 		// Emit awake bodies first and sleepers last, grouped by island. Every stage skips the leaves of an undisturbed sleeper, so batches that hold
 		// only sleepers do almost no work, while the awake leaves are packed into as few batches as possible. A disturbed island touches few batches.
-		m_body_order.resize(bodies.size());
-		std::iota(m_body_order.begin(), m_body_order.end(), 0u);
-		auto const is_sleeping = [&](uint32_t i)
+		std::sort(m_body_order.begin() + first_sleeper, m_body_order.end(), [&](uint32_t lhs, uint32_t rhs)
 		{
-			return (bodies[i].state_flags & ERigidBodyStateFlags_Sleeping) != 0;
-		};
-		auto const sleepers_begin = std::stable_partition(m_body_order.begin(), m_body_order.end(), [&](uint32_t i) { return !is_sleeping(i); });
-		std::stable_sort(sleepers_begin, m_body_order.end(), [&](uint32_t lhs, uint32_t rhs)
-		{
-			// Sleepers without an island never take part, so they go last.
+			// Sleepers without an island never take part, so they go last. Break ties by original index to preserve input order within islands.
 			auto const l = static_cast<uint32_t>(bodies[lhs].sleep.island_id);
 			auto const r = static_cast<uint32_t>(bodies[rhs].sleep.island_id);
-			return l < r;
+			return l != r ? l < r : lhs < rhs;
 		});
-		auto const first_sleeper = static_cast<size_t>(sleepers_begin - m_body_order.begin());
 
 		// Skip infinite-mass bodies and bodies whose collision filter rejects the world. Generate missing plans only when a shape first becomes dynamic.
 		m_instances.clear();
@@ -625,12 +642,12 @@ namespace pr::physics
 				auto const extent = surface::BodyExtent(source);
 				auto const first = append(source, m_primary_policy.Request(extent, body.shape_scale));
 				auto const wall = separate_boundary ? append(source, m_boundary->Policy().Request(extent, body.shape_scale)) : first;
-				plan = m_planned.emplace(variant, std::array{first, wall}).first;
+				plan = m_planned.emplace(variant, PlannedVariant{.m_first = {first, wall}}).first;
 				upload_plans = true;
 			}
 			for (int child = 0; child != count; ++child)
 			{
-				if (m_ranges[plan->second[0] + child].m_sample_count != 0)
+				if (m_ranges[plan->second.m_first[0] + child].m_sample_count != 0)
 				{
 					if (m_instances.size() == 65535)
 						throw std::runtime_error("World contacts exceed 65535 convex instance groups");
@@ -641,7 +658,7 @@ namespace pr::physics
 					// leaf that would overflow the budget or the chunk limit starts a new batch that reuses the same storage after the previous batch
 					// is dispatched. Storage therefore stays bounded however many large leaves are awake, and a mode with small plans is not split
 					// into the batches of a mode with large ones.
-					auto instance = Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), {0, 0}, {0, 0}, {plan->second[0] + child, plan->second[1] + child}};
+					auto instance = Instance{i, s_cast<uint32_t>(begin + child), s_cast<uint32_t>(child), {0, 0}, {0, 0}, {plan->second.m_first[0] + child, plan->second.m_first[1] + child}};
 					for (int mode = 0; mode != 2; ++mode)
 					{
 						// A mode without its surface is never dispatched, so its batches and dispatch limits do not apply.

@@ -4,6 +4,11 @@
 //*********************************************
 #pragma once
 #include "pr/physics/forward.h"
+#include "pr/physics/integrator/engine_diagnostics.h"
+#include "pr/physics/constraint/constraint_set.h"
+#include "src/articulation/articulation_gpu_data.h"
+#include "src/articulation/articulation_internal.h"
+#include "src/constraint/constraint_gpu.h"
 #include "src/compute/physics_types.h"
 #include "src/collision/shape_cache.h"
 #include "src/diagnostics/physics_log.h"
@@ -48,6 +53,26 @@ namespace pr::physics
 		// Persists across frames
 		ShapeCache m_shape_cache;
 
+		// One engine has at most one pending step. Keep CPU capacities at the engine's high-water mark;
+		// the command stream references separate upload allocations, never these vectors.
+		struct StepPacking
+		{
+			ArticulationPacking m_forest;
+			ConstraintPacking m_constraints;
+			BodyRemap m_remap;
+			pr::vector_hash_map<RigidBody const*, int> m_ignore_indices;
+			std::vector<GpuCollisionExclusion> m_exclusions;
+			std::vector<int> m_left_islands;
+		} m_packing;
+
+		// Detached results are validated as a group before synchronous publication.
+		struct StepResults
+		{
+			std::vector<detail::ArticulationIntegrationOutput> m_trees;
+			std::vector<ConstraintBreakEvent> m_breaks;
+			std::vector<CoupledConstraintFailureEvent> m_failures;
+		} m_results;
+
 		// Staging buffer for packing body dynamics
 		std::vector<GpuRigidBody> m_rb_dynamics;
 		int m_rigid_body_count;
@@ -62,7 +87,7 @@ namespace pr::physics
 		std::vector<int> m_sleep_island_members;
 		std::vector<std::pair<int, int>> m_sleep_island_member_staging;
 		std::vector<int> m_sleep_gpu_to_cpu_island_id;
-		std::unordered_map<int, int> m_sleep_cpu_to_gpu_island_id;
+		pr::vector_hash_map<int, int> m_sleep_cpu_to_gpu_island_id;
 		int m_next_sleep_island_id;
 		int m_moving_body_count;
 		double m_broadphase_axis_sum[3] = {};

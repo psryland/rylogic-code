@@ -128,7 +128,13 @@ namespace pr::physics
 		std::vector<GpuDriftClampRange> m_clamp_ranges; // Instance range of every uploaded body, indexed by body. Each body's instances are consecutive.
 		std::vector<uint32_t> m_body_order;               // Order in which Upload emits bodies' instances: awake bodies first, then sleepers by island.
 		std::vector<Shape const*> m_sources;
-		std::unordered_map<uint64_t, std::array<uint32_t, 2>> m_planned; // First leaf range per mode, keyed by packed root and instance scale.
+		// First leaf range per mode and a mark for retirement during the next Upload.
+		struct PlannedVariant
+		{
+			std::array<uint32_t, 2> m_first;
+			bool m_live = false;
+		};
+		std::unordered_map<uint64_t, PlannedVariant> m_planned; // Keyed by packed root and instance scale.
 		// One owned content key per distinct prototype leaf; sampling variants reference its ID without copying its geometry.
 		struct GeometryId
 		{

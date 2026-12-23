@@ -48,7 +48,7 @@ namespace pr::physics::terrain::water
 	class WaveSpectrum
 	{
 		WaveSpectrumLayout m_layout;
-		std::vector<WaveComponent> m_components;
+		std::array<WaveComponent, MaxElementCount> m_components;
 
 	public:
 
@@ -78,6 +78,9 @@ namespace pr::physics::terrain::water
 		// sharpness are the largest in the table, so they bound the local values. Steepness is zero; renderers choose their own.
 		// Returns the number of elements written, at most ComponentCount.
 		int Elements(std::span<shared::WindSeaTableRow const> table, float min_wavelength, std::span<WaterFieldElement> elements) const;
+
+		// As for Elements, with tightly packed, potentially unaligned WindSeaTableRow bytes.
+		int ElementsFromBytes(std::span<std::byte const> table, float min_wavelength, std::span<WaterFieldElement> elements) const;
 
 		// Move 'values' towards 'targets' over 'dt' seconds with an exponential time constant of 'time_constant' seconds.
 		static void Relax(std::span<float> values, std::span<float const> targets, float dt, float time_constant);

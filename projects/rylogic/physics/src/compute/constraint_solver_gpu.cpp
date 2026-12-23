@@ -279,12 +279,14 @@ namespace pr::physics
 
 		// A new descriptor storage shape needs a full copy, independently of exact per-slot warm-start invalidation.
 		auto const resized = ResizeBuffers(job, m_slot_count);
-		auto endpoints = upload.m_endpoints;
+		auto const& endpoints = upload.m_endpoints;
+		auto endpoint_upload = job.m_upload.Alloc<GpuConstraintEndpoint>(m_slot_count);
 		auto const full_descriptor_upload = resized || m_descriptor_shadow.size() != upload.m_descriptors.size();
 		auto descriptor_begin = full_descriptor_upload ? 0 : m_slot_count;
 		auto descriptor_end = full_descriptor_upload ? m_slot_count : 0;
 		auto const reset_all = resized || m_source != upload.m_source;
-		auto runtime_reset_ranges = std::vector<std::pair<int, int>>{};
+		auto& runtime_reset_ranges = m_runtime_reset_ranges;
+		runtime_reset_ranges.clear();
 		auto graph_changed = reset_all || m_endpoint_shadow.size() != endpoints.size() || m_colour_schedule.m_level_offsets.empty();
 		auto const graph_flags = GpuConstraintEndpointFlags_Enabled | GpuConstraintEndpointFlags_Coupled;
 
@@ -324,8 +326,14 @@ namespace pr::physics
 				index >= isize(m_endpoint_shadow) ||
 				EndpointChanged(m_endpoint_shadow[index], endpoints[index]) ||
 				endpoint_identity_changed;
+
+			// Write the final value once to upload memory. Reset flags never enter the persistent endpoint shadow.
+			auto endpoint = endpoints[index];
 			if (descriptor_changed || endpoint_changed)
-				endpoints[index].flags |= GpuConstraintEndpointFlags_ResetWarmStart;
+				endpoint.flags |= GpuConstraintEndpointFlags_ResetWarmStart;
+
+			// The upload allocator keeps this range alive through submission.
+			endpoint_upload.ptr<GpuConstraintEndpoint>()[index] = endpoint;
 
 			// A newly active slot must not inherit a break latch or row state from an earlier occupant or an immediately repaired constraint.
 			if (reset_all || (currently_enabled && !previously_enabled))
@@ -383,12 +391,7 @@ namespace pr::physics
 
 		// Keep the full endpoint upload independent of the persistent descriptor envelope.
 		job.m_barriers.Commit();
-		{
-			// Upload the computed semantic flags alongside the current packed-body indices.
-			auto endpoint_upload = job.m_upload.Alloc<GpuConstraintEndpoint>(m_slot_count);
-			memcpy(endpoint_upload.ptr<GpuConstraintEndpoint>(), endpoints.data(), endpoints.size() * sizeof(GpuConstraintEndpoint));
-			job.m_cmd_list.CopyBufferRegion(m_r_endpoints.get(), 0, endpoint_upload);
-		}
+		job.m_cmd_list.CopyBufferRegion(m_r_endpoints.get(), 0, endpoint_upload);
 
 		// Reset both frame-local words once; later preparation and colouring must preserve all previously reported failures.
 		auto state_upload = job.m_upload.Alloc<GpuConstraintSolverState>(1);

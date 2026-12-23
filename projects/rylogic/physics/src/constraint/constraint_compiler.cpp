@@ -178,10 +178,19 @@ namespace pr::physics
 
 	// Build a remap and reject null pointers, invalid identities, or duplicates before submission.
 	BodyRemap::BodyRemap(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
-		: m_bodies()
-		, m_articulations()
-		, m_articulation_link_offsets()
 	{
+		// Use the same identity validation as a subsequent frame.
+		Build(bodies, articulations);
+	}
+
+	// Replace the previous frame's packed order and borrowed owners.
+	void BodyRemap::Build(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations)
+	{
+		// Discard partial domains too, in case a preceding build failed validation.
+		m_bodies.clear();
+		m_articulations.clear();
+		m_articulation_link_offsets.clear();
+
 		// Reserve ordered values and the hash index together, so inserting the submitted bodies does not grow either allocation.
 		m_bodies.reserve(bodies.size());
 		auto duplicate_rigid = false;

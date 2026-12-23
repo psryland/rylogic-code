@@ -61,13 +61,15 @@ namespace pr::physics
 		return std::ranges::all_of(m_solve_valid, [](int valid) { return valid != 0; });
 	}
 
-	// Return canonical compact output ranges for the selected articulation indices.
-	std::vector<GpuArticulationMobilityRange> BuildGpuArticulationMobilityRanges(GpuArticulationUpload const& upload, std::span<int const> articulation_indices)
+	// Replace the selected mobility ranges, reusing validation storage for the canonical index order.
+	static void FillMobilityRanges(GpuArticulationUpload const& upload, std::span<int const> articulation_indices, std::vector<GpuArticulationMobilityRange>& ranges, std::vector<int>& scratch)
 	{
-		ValidateGpuArticulationUpload(upload);
+		// Check all ranges before using the submitted tree indices.
+		ValidateGpuArticulationUpload(upload, scratch);
 
 		// Canonical ascending indices make output layout independent of constraint insertion order.
-		auto canonical_indices = std::vector<int>{articulation_indices.begin(), articulation_indices.end()};
+		auto& canonical_indices = scratch;
+		canonical_indices.assign(articulation_indices.begin(), articulation_indices.end());
 		for (auto articulation_index : canonical_indices)
 		{
 			if (articulation_index < 0 || articulation_index >= isize(upload.m_articulations))
@@ -78,7 +80,7 @@ namespace pr::physics
 		canonical_indices.erase(unique_end, canonical_indices.end());
 
 		// Every selected tree occupies one contiguous output range containing all of its links.
-		auto ranges = std::vector<GpuArticulationMobilityRange>{};
+		ranges.clear();
 		ranges.reserve(canonical_indices.size());
 		auto mobility_offset = 0;
 		auto velocity_delta_offset = 0;
@@ -99,6 +101,15 @@ namespace pr::physics
 			mobility_offset += articulation.link_count;
 			velocity_delta_offset += articulation.velocity_count;
 		}
+	}
+
+	// Return canonical compact output ranges for the selected articulation indices.
+	std::vector<GpuArticulationMobilityRange> BuildGpuArticulationMobilityRanges(GpuArticulationUpload const& upload, std::span<int const> articulation_indices)
+	{
+		// Standalone callers own an independent image.
+		auto ranges = std::vector<GpuArticulationMobilityRange>{};
+		auto scratch = std::vector<int>{};
+		FillMobilityRanges(upload, articulation_indices, ranges, scratch);
 		return ranges;
 	}
 
@@ -166,7 +177,7 @@ namespace pr::physics
 	bool GpuArticulationMobility::Upload(GpuJob& job, GpuArticulationUpload const& upload, std::span<int const> articulation_indices)
 	{
 		m_stats.m_dispatch_count = 0;
-		m_ranges = BuildGpuArticulationMobilityRanges(upload, articulation_indices);
+		FillMobilityRanges(upload, articulation_indices, m_ranges, m_range_scratch);
 		if (m_ranges.empty())
 		{
 			ReleaseBuffers();

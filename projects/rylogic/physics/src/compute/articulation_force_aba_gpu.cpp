@@ -212,7 +212,7 @@ namespace pr::physics
 	// Upload one validated packed forest without submitting or waiting, returning whether work is active.
 	bool GpuArticulationForceAba::Upload(GpuJob& job, GpuArticulationUpload const& upload)
 	{
-		ValidateGpuArticulationUpload(upload);
+		ValidateGpuArticulationUpload(upload, m_validation_scratch);
 		m_stats.m_dispatch_count = 0;
 		if (upload.m_articulations.empty())
 		{

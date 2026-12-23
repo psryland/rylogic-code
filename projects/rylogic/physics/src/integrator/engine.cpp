@@ -268,6 +268,19 @@ namespace pr::physics
 		std::vector<ReadbackAlloc> occupied_colours;
 		bool emit_collisions = true;
 		bool read_collision_events = false;
+
+		// Release completed readback ranges without discarding the per-substep storage.
+		void Clear()
+		{
+			// The pending step owns these allocations until its completion fence has passed.
+			rb_output = {};
+			rb_terrain = {};
+			pix_time_s = 0;
+			pix_resolve_counts.clear();
+			occupied_colours.clear();
+			emit_collisions = true;
+			read_collision_events = false;
+		}
 	};
 
 	// Destroy the owned world surfaces and their kernels where their complete types are available.
@@ -589,7 +602,6 @@ namespace pr::physics
 		, m_articulations()
 		, m_sleep_rollback()
 		, m_articulation_ranges()
-		, m_articulation_range_lookup()
 		, m_constraints()
 		, m_constraint_topology_revision()
 		, m_constraint_parameter_revision()
@@ -603,10 +615,15 @@ namespace pr::physics
 	}
 
 	// Start tracking a begin/complete step pair using stable copies of every caller-owned object pointer.
-	void Engine::PendingStep::Begin(std::span<RigidBody*> bodies, std::span<Articulation*> articulations, ConstraintSet const* constraints, float substep_seconds, float elapsed_seconds, bool sleeping_enabled)
+	void Engine::PendingStep::Begin(std::span<RigidBody*> bodies, std::span<Articulation*> articulations, ConstraintSet const* constraints, float substep_seconds, float elapsed_seconds, bool sleeping_enabled, pr::vector_hash_map<uint64_t, int>& tree_indices)
 	{
+		// A range overload already populated this vector. Do not invalidate its input span before the wake passes finish.
 		if (bodies.data() != m_bodies.data() || bodies.size() != m_bodies.size())
+		{
+			// Leave room for the optional world endpoint without growing again after the copy.
+			m_bodies.reserve(bodies.size() + 1);
 			m_bodies.assign(bodies.begin(), bodies.end());
+		}
 
 		// Validate and retain the original sleeping set before any constraint or configuration rule wakes complete trees.
 		m_sleep_rollback.clear();
@@ -621,8 +638,8 @@ namespace pr::physics
 
 		// Mark the transaction active before wake-up so any subsequent failure restores caller-visible sleep state.
 		m_active = true;
-		if (constraints != nullptr)
-			WakeCoupledConstraintArticulations(*constraints, articulations);
+		if (constraints != nullptr && !articulations.empty())
+			WakeCoupledConstraintArticulations(*constraints, articulations, tree_indices);
 
 		// Sleeping colliders remain discoverable; only wholly shapeless inactive trees can omit all GPU work.
 		m_articulations.clear();
@@ -641,11 +658,9 @@ namespace pr::physics
 		}
 
 		m_articulation_ranges.clear();
-		m_articulation_range_lookup.clear();
 		m_constraints = constraints;
 		m_constraint_topology_revision = constraints != nullptr ? constraints->TopologyRevision() : 0;
 		m_constraint_parameter_revision = constraints != nullptr ? constraints->ParameterRevision() : 0;
-		*m_buffers = {};
 		m_run = {};
 		m_substep_seconds = substep_seconds;
 		m_elapsed_seconds = elapsed_seconds;
@@ -670,11 +685,10 @@ namespace pr::physics
 		m_articulations.clear();
 		m_sleep_rollback.clear();
 		m_articulation_ranges.clear();
-		m_articulation_range_lookup.clear();
 		m_constraints = nullptr;
 		m_constraint_topology_revision = 0;
 		m_constraint_parameter_revision = 0;
-		*m_buffers = {};
+		m_buffers->Clear();
 		m_run = {};
 		m_substep_seconds = 0.0f;
 		m_elapsed_seconds = 0.0f;
@@ -1052,7 +1066,7 @@ namespace pr::physics
 
 		auto const dt = input.m_elapsed_seconds / input.m_substep_count;
 		m_last_feature_stats = {};
-		m_pending_step.Begin(input.m_bodies, input.m_articulations, input.m_constraints, dt, input.m_elapsed_seconds, m_config.sleeping_enabled);
+		m_pending_step.Begin(input.m_bodies, input.m_articulations, input.m_constraints, dt, input.m_elapsed_seconds, m_config.sleeping_enabled, m_cache->m_packing.m_forest.m_indices);
 		m_pending_step.m_buffers->pix_time_s = input.m_time_s;
 		if ((m_world_surfaces_changed || m_water_surfaces_changed) && (!input.m_bodies.empty() || !input.m_articulations.empty()))
 		{
@@ -1153,19 +1167,19 @@ namespace pr::physics
 			}
 
 			// Flatten each independent tree once; all internal substeps retain these immutable topology and force ranges on the GPU.
-			auto articulation_upload = GpuArticulationUpload{};
-			auto extra_collision_exclusions = std::vector<GpuCollisionExclusion>{};
+			auto& packing = m_cache->m_packing;
+			auto& articulation_upload = packing.m_forest.m_upload;
+			auto& extra_collision_exclusions = packing.m_exclusions;
+			extra_collision_exclusions.clear();
 			auto articulation_contacts_active = false;
-			if (!articulations.empty())
 			{
+				// An empty forest also clears the previous lookup and reports zero stream lengths.
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_articulation_pack_ms>(m_last_step_profile);
-				articulation_upload = PackGpuArticulations(articulations);
+				packing.m_forest.Build(articulations);
 				m_pending_step.m_articulation_ranges.reserve(articulation_upload.m_articulations.size());
-				m_pending_step.m_articulation_range_lookup.reserve(articulation_upload.m_articulations.size());
 				for (auto const& articulation : articulation_upload.m_articulations)
 				{
 					auto const identity = static_cast<uint64_t>(articulation.identity_low) | (static_cast<uint64_t>(articulation.identity_high) << 32);
-					auto const range_index = isize(m_pending_step.m_articulation_ranges);
 					m_pending_step.m_articulation_ranges.push_back(PendingStep::ArticulationOutputRange{
 						.m_identity = identity,
 						.m_position_offset = articulation.position_offset,
@@ -1175,11 +1189,10 @@ namespace pr::physics
 						.m_proxy_body_offset = m_cache->RigidBodyCount() + articulation.link_offset,
 						.m_link_count = articulation.link_count,
 					});
-					m_pending_step.m_articulation_range_lookup.emplace(identity, range_index);
 				}
 
 				// Append one hidden body per link so every GPU force producer can target rigid bodies and articulation links through the same accumulator ABI.
-				auto proxy_shape_ids = std::vector<int>{};
+				auto& proxy_shape_ids = packing.m_forest.m_shape_ids;
 				proxy_shape_ids.reserve(articulation_upload.m_links.size());
 				for (auto const* articulation : articulations)
 				{
@@ -1190,8 +1203,8 @@ namespace pr::physics
 						articulation_contacts_active |= link.m_shape != nullptr;
 					}
 				}
-				auto proxies = PackGpuArticulationProxies(articulation_upload, articulations, proxy_shape_ids, m_cache->RigidBodyCount());
-				m_cache->m_rb_dynamics.insert(m_cache->m_rb_dynamics.end(), proxies.begin(), proxies.end());
+				if (!articulations.empty())
+					AppendGpuArticulationProxies(m_cache->m_rb_dynamics, articulation_upload, articulations, proxy_shape_ids, m_cache->RigidBodyCount(), packing.m_forest.m_cursors);
 
 				// Adjacent-link suppression needs one pair per tree edge, while broader same-tree policy remains compactly encoded in each proxy body.
 				extra_collision_exclusions.reserve(articulation_upload.m_links.size());
@@ -1225,10 +1238,12 @@ namespace pr::physics
 			// Caller ignore pairs share the broadphase exclusion table. A pair is skipped when either body is not stepped this frame.
 			if (!input.m_collision_ignore_pairs.empty())
 			{
-				auto body_indices = std::unordered_map<RigidBody const*, int>{};
+				// Pairs can refer to unsubmitted bodies. Compare pointer values without dereferencing them.
+				auto& body_indices = packing.m_ignore_indices;
+				body_indices.clear();
 				body_indices.reserve(bodies.size());
 				for (int i = 0; i != isize(bodies); ++i)
-					body_indices.emplace(bodies[i], i);
+					body_indices.try_emplace(bodies[i], i);
 
 				for (auto const& pair : input.m_collision_ignore_pairs)
 				{
@@ -1246,15 +1261,15 @@ namespace pr::physics
 			}
 
 			// Resolve stable identities before submission and retain only compact transfer data for the GPU upload.
-			auto constraint_upload = GpuConstraintUpload{};
-			if (input.m_constraints != nullptr)
+			auto const& constraint_upload = packing.m_constraints.m_upload;
 			{
+				// Rebuild borrowed identity mappings only for submissions that resolve descriptors.
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_constraint_pack_ms>(m_last_step_profile);
-				constraint_upload = PackGpuConstraints(*input.m_constraints, BodyRemap(bodies, articulations), extra_collision_exclusions);
-			}
-			else
-			{
-				constraint_upload.m_collision_exclusions = BuildGpuCollisionExclusions({}, extra_collision_exclusions);
+				if (input.m_constraints != nullptr)
+					packing.m_remap.Build(bodies, articulations);
+
+				// Exclusions can remain active without a constraint set.
+				packing.m_constraints.Build(input.m_constraints, packing.m_remap, extra_collision_exclusions);
 			}
 			m_constraints_active = constraint_upload.m_rigid_active_count != 0;
 			m_coupled_constraints_active = constraint_upload.m_coupled_active_count != 0;
@@ -1309,7 +1324,8 @@ namespace pr::physics
 			if (m_water_active)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
-				auto hulls = std::vector<GpuWater::Hull>{};
+				auto& hulls = m_gpu_water->m_hull_scratch;
+				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
 				for (int i = 0, iend = isize(bodies); i != iend; ++i)
@@ -1674,9 +1690,11 @@ namespace pr::physics
 			return;
 
 		// Collision-only updates use the same final rigid-body slot for the owned terrain endpoint.
-		auto terrain_bodies = std::vector<RigidBody*>{};
 		if (m_gpu_world_contacts)
 		{
+			// No step is pending. Reuse its pointer storage, including room for the owned endpoint.
+			auto& terrain_bodies = m_pending_step.m_bodies;
+			terrain_bodies.reserve(rigid_bodies.size() + 1);
 			terrain_bodies.assign(rigid_bodies.begin(), rigid_bodies.end());
 			terrain_bodies.push_back(&m_gpu_world_contacts->m_endpoint);
 			rigid_bodies = terrain_bodies;
@@ -1746,7 +1764,8 @@ namespace pr::physics
 	void Engine::WakeLeftSleepIslands(std::span<RigidBody*> rigid_bodies)
 	{
 		// Collect and clear the islands that bodies left. Few bodies change motion type per step, so a linear search is enough.
-		auto left_island_ids = std::vector<int>{};
+		auto& left_island_ids = m_cache->m_packing.m_left_islands;
+		left_island_ids.clear();
 		for (auto* body : rigid_bodies)
 		{
 			// Record each island once
@@ -1839,8 +1858,9 @@ namespace pr::physics
 		if (!m_pending_step.m_active)
 			throw std::logic_error("Articulation link step indices are only available during a pending engine step");
 
-		auto const iter = m_pending_step.m_articulation_range_lookup.find(articulation_id.m_value);
-		if (iter == m_pending_step.m_articulation_range_lookup.end())
+		auto const& indices = m_cache->m_packing.m_forest.m_indices;
+		auto const iter = indices.find(articulation_id.m_value);
+		if (iter == indices.end() || iter->second >= isize(m_pending_step.m_articulation_ranges))
 			return -1;
 
 		auto const range_index = iter->second;
@@ -2265,7 +2285,8 @@ namespace pr::physics
 		}
 
 		// Validate every tree, identity, status, range, and scalar before any collision callback or caller-owned state mutation.
-		auto articulation_outputs = std::vector<detail::ArticulationIntegrationOutput>{};
+		auto& articulation_outputs = m_cache->m_results.m_trees;
+		articulation_outputs.clear();
 		{
 			auto profile_scope = ProfileScope<&Engine::StepProfile::m_articulation_unpack_ms>(m_last_step_profile);
 			auto const output_articulations = GpuFrameOutput::Articulations(buffers.rb_output);
@@ -2352,13 +2373,13 @@ namespace pr::physics
 
 		// Validate every overload latch before any caller-owned body, articulation, or constraint state is changed.
 		auto const constraint_break_states = GpuFrameOutput::ConstraintBreaks(buffers.rb_output);
-		auto constraint_break_events = std::vector<ConstraintBreakEvent>{};
+		auto& constraint_break_events = m_cache->m_results.m_breaks;
+		constraint_break_events.clear();
 		if (!constraint_break_states.empty())
 		{
 			if (constraints == nullptr || constraint_break_states.size() != constraints->SlotRange())
 				throw std::runtime_error("GPU frame output constraint-break slots do not match the pending constraint set");
 
-			constraint_break_events.reserve(constraint_break_states.size());
 			for (auto const [state, slot_index] : with_index(constraint_break_states))
 			{
 				if ((state.flags & ~GpuConstraintBreakFlags_Broken) != 0u)
@@ -2387,9 +2408,9 @@ namespace pr::physics
 		}
 
 		// Validate sparse coupled rejections before publication while retaining them as non-terminal solver diagnostics.
-		auto coupled_failure_events = std::vector<CoupledConstraintFailureEvent>{};
+		auto& coupled_failure_events = m_cache->m_results.m_failures;
+		coupled_failure_events.clear();
 		auto const coupled_failure_states = GpuFrameOutput::CoupledFailures(buffers.rb_output);
-		coupled_failure_events.reserve(coupled_failure_states.size());
 		auto constexpr known_coupled_failure_flags =
 			GpuCoupledConstraintFailure_Preconditioner |
 			GpuCoupledConstraintFailure_NonFinite |
@@ -2450,9 +2471,16 @@ namespace pr::physics
 		auto const event_count = std::min(output_header.event_count, output_header.event_capacity);
 		if (event_count != 0 && buffers.read_collision_events)
 		{
+			// Reuse the completed frame's host contact storage.
 			auto profile_scope = ProfileScope<&Engine::StepProfile::m_collision_events_ms>(m_last_step_profile);
-			m_cache->m_contacts_cpu.resize(0);
-			m_cache->m_contacts_cpu.reserve(event_count);
+			m_cache->m_contacts_cpu.clear();
+
+			// Grow geometrically for small increases, but never reserve beyond this frame's event limit.
+			auto const next_capacity = std::min(static_cast<size_t>(output_header.event_capacity), m_cache->m_contacts_cpu.capacity() * 2);
+			if (static_cast<size_t>(event_count) > m_cache->m_contacts_cpu.capacity())
+				m_cache->m_contacts_cpu.reserve(std::max(static_cast<size_t>(event_count), next_capacity));
+
+			// Only the current event prefix is visible to observers.
 			auto const events = GpuFrameOutput::Events(buffers.rb_output);
 			for (int event_index = 0; event_index != event_count; ++event_index)
 			{

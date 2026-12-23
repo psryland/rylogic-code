@@ -95,6 +95,7 @@ namespace pr::physics
 		D3DPtr<ID3D12Resource> m_r_srv_sentinel;
 		D3DPtr<ID3D12Resource> m_r_uav_sentinel;
 		std::vector<GpuArticulationLevel> m_levels;
+		std::vector<int> m_validation_scratch;
 		int m_articulation_count;
 		int m_link_count;
 		int m_dof_count;

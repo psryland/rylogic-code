@@ -41,7 +41,8 @@ namespace pr::physics::terrain::water
 	class WaterField
 	{
 		double m_level;
-		std::vector<WaterFieldElement> m_elements;
+		// The shader's element limit bounds the owned image even when callers replace the waves every step.
+		pr::vector<WaterFieldElement, MaxElementCount, true> m_elements;
 		double m_amplitude_bound;
 		double m_swash_depth;
 		std::shared_ptr<Bathymetry const> m_bathymetry;

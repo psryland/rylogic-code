@@ -112,8 +112,32 @@ namespace pr::physics
 	// Validate and flatten independent articulation trees into deterministic linear GPU ranges and traversal schedules.
 	GpuArticulationUpload PackGpuArticulations(std::span<Articulation* const> articulations)
 	{
-		auto upload = GpuArticulationUpload{};
-		auto identities = std::unordered_set<uint64_t>{};
+		// Standalone callers own a detached image.
+		auto packing = ArticulationPacking{};
+		packing.Build(articulations);
+		return std::move(packing.m_upload);
+	}
+
+	// Replace the forest while retaining the stream capacities for subsequent submissions.
+	void ArticulationPacking::Build(std::span<Articulation* const> articulations)
+	{
+		// No previous tree or schedule survives a shorter submission.
+		auto& upload = m_upload;
+		upload.m_articulations.clear();
+		upload.m_links.clear();
+		upload.m_dofs.clear();
+		upload.m_positions.clear();
+		upload.m_velocities.clear();
+		upload.m_forces.clear();
+		upload.m_accelerations.clear();
+		upload.m_external_forces.clear();
+		upload.m_world_forces.clear();
+		upload.m_children.clear();
+		upload.m_levels.clear();
+		upload.m_level_links.clear();
+		upload.m_joint_matrix_scratch_count = 0;
+		m_indices.clear();
+		m_shape_ids.clear();
 		auto maximum_depth = 0;
 
 		// Pack every tree in caller order while preserving each tree's parent-before-child link order.
@@ -123,7 +147,7 @@ namespace pr::physics
 				throw std::invalid_argument("GPU articulation submissions cannot contain null pointers");
 
 			auto const identity = articulation->Id().m_value;
-			if (!identities.insert(identity).second)
+			if (!m_indices.try_emplace(identity, isize(upload.m_articulations)).second)
 				throw std::invalid_argument("GPU articulation submissions cannot contain duplicate identities");
 
 			auto const articulation_index = isize(upload.m_articulations);
@@ -266,7 +290,8 @@ namespace pr::physics
 		upload.m_children.resize(child_count);
 
 		// Fill each child range without changing the deterministic topological order inherited from the builder.
-		auto child_cursor = std::vector<int>(upload.m_links.size());
+		auto& child_cursor = m_cursors;
+		child_cursor.resize(upload.m_links.size());
 		for (int link_index = 0; link_index != isize(upload.m_links); ++link_index)
 			child_cursor[link_index] = upload.m_links[link_index].child_offset;
 		for (int link_index = 0; link_index != isize(upload.m_links); ++link_index)
@@ -277,7 +302,8 @@ namespace pr::physics
 		}
 
 		// Count and prefix breadth levels so a deep chain still builds its traversal schedule in linear work.
-		auto level_counts = std::vector<int>(upload.m_links.empty() ? 0 : maximum_depth + 1, 0);
+		auto& level_counts = m_cursors;
+		level_counts.assign(upload.m_links.empty() ? 0 : maximum_depth + 1, 0);
 		for (auto const& link : upload.m_links)
 			++level_counts[link.depth];
 		for (int depth = 0, level_offset = 0; depth != isize(level_counts); ++depth)
@@ -293,19 +319,29 @@ namespace pr::physics
 		upload.m_level_links.resize(upload.m_links.size());
 
 		// Stable per-level cursors preserve caller and builder order among independent links at the same depth.
-		auto level_cursors = std::vector<int>(upload.m_levels.size());
+		auto& level_cursors = m_cursors;
 		for (int depth = 0; depth != isize(upload.m_levels); ++depth)
 			level_cursors[depth] = upload.m_levels[depth].link_offset;
 		for (int link_index = 0; link_index != isize(upload.m_links); ++link_index)
 			upload.m_level_links[level_cursors[upload.m_links[link_index].depth]++] = static_cast<uint32_t>(link_index);
 
-		return upload;
 	}
 
 	// Pack one hidden force/collision proxy per link and assign its contiguous body-buffer index.
 	std::vector<GpuRigidBody> PackGpuArticulationProxies(GpuArticulationUpload& upload, std::span<Articulation* const> articulations, std::span<int const> shape_ids, int first_body_index)
 	{
-		ValidateGpuArticulationUpload(upload);
+		// Standalone callers request just the proxy suffix.
+		auto proxies = std::vector<GpuRigidBody>{};
+		auto scratch = std::vector<int>{};
+		AppendGpuArticulationProxies(proxies, upload, articulations, shape_ids, first_body_index, scratch);
+		return proxies;
+	}
+
+	// Emit the proxy suffix without copying a second body stream into the destination.
+	void AppendGpuArticulationProxies(std::vector<GpuRigidBody>& proxies, GpuArticulationUpload& upload, std::span<Articulation* const> articulations, std::span<int const> shape_ids, int first_body_index, std::vector<int>& scratch)
+	{
+		// Validate all ranges before appending to the rigid prefix.
+		ValidateGpuArticulationUpload(upload, scratch);
 		if (first_body_index < 0)
 			throw std::invalid_argument("GPU articulation proxy body offset must be non-negative");
 		if (shape_ids.size() != upload.m_links.size())
@@ -313,8 +349,8 @@ namespace pr::physics
 		if (articulations.size() != upload.m_articulations.size())
 			throw std::invalid_argument("GPU articulation proxy sources must match the packed articulation count");
 
-		auto proxies = std::vector<GpuRigidBody>{};
-		proxies.reserve(upload.m_links.size());
+		// Size for both the existing prefix and all links.
+		proxies.reserve(proxies.size() + upload.m_links.size());
 
 		// Preserve the forest's deterministic articulation/link order so every proxy index is a direct packed-link offset.
 		for (int articulation_index = 0; articulation_index != isize(articulations); ++articulation_index)
@@ -387,12 +423,20 @@ namespace pr::physics
 				});
 			}
 		}
-		return proxies;
 	}
 
 	// Reject malformed packed ranges and topology before shared replay or GPU kernels can index them.
 	void ValidateGpuArticulationUpload(GpuArticulationUpload const& upload)
 	{
+		// Standalone validation has no persistent owner.
+		auto scratch = std::vector<int>{};
+		ValidateGpuArticulationUpload(upload, scratch);
+	}
+
+	// Validate link schedules and adjacency using one frame-local marker per link.
+	void ValidateGpuArticulationUpload(GpuArticulationUpload const& upload, std::vector<int>& scratch)
+	{
+		// Check parallel stream lengths before indexing any packed link.
 		if (upload.m_velocities.size() != upload.m_forces.size() ||
 			upload.m_velocities.size() != upload.m_accelerations.size())
 			throw std::invalid_argument("GPU articulation generalized velocity, force, and acceleration ranges must match");
@@ -423,7 +467,8 @@ namespace pr::physics
 		}
 
 		// Breadth levels are contiguous, depth ordered, and cover every link exactly once.
-		auto scheduled = std::vector<int>(upload.m_links.size(), 0);
+		auto& scheduled = scratch;
+		scheduled.assign(upload.m_links.size(), 0);
 		auto level_cursor = 0;
 		for (int level_index = 0; level_index != isize(upload.m_levels); ++level_index)
 		{
@@ -496,7 +541,8 @@ namespace pr::physics
 			throw std::invalid_argument("GPU articulation headers do not partition their packed streams");
 
 		// Link ranges preserve topological order, exact compact matrix packing, and complete direct-child adjacency.
-		auto adjacency_seen = std::vector<int>(upload.m_links.size(), 0);
+		auto& adjacency_seen = scratch;
+		adjacency_seen.assign(upload.m_links.size(), 0);
 		auto matrix_cursor = 0;
 		auto child_cursor = 0;
 		auto joint_position_cursor = 0;

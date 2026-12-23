@@ -60,9 +60,9 @@ namespace pr::physics
 		static void Validate(D6ConstraintDesc const& desc, D6ConstraintDesc const* previous = nullptr);
 
 		friend CompiledConstraintSet CompileConstraints(ConstraintSet const& constraints, BodyRemap const& remap);
-		friend GpuConstraintUpload PackGpuConstraints(ConstraintSet const& constraints, BodyRemap const& remap, std::span<GpuCollisionExclusion const> additional_collision_exclusions);
+		friend struct ConstraintPacking;
 		friend bool HasCoupledConstraintWork(ConstraintSet const& constraints);
-		friend void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations);
+		friend void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations, pr::vector_hash_map<uint64_t, int>& indices);
 		friend struct Engine;
 
 	public:

@@ -55,7 +55,6 @@ namespace pr::physics::terrain::water
 		auto const ratio = static_cast<double>(layout.m_max_wavelength) / layout.m_min_wavelength;
 		auto const bands = layout.m_bands;
 		auto const directions = layout.m_directions;
-		m_components.resize(static_cast<size_t>(bands) * directions);
 		for (int b = 0; b != bands; ++b)
 		{
 			// Each band spreads its directions evenly around the full circle, so waves can follow a wind from any direction.
@@ -88,13 +87,13 @@ namespace pr::physics::terrain::water
 	// The number of components.
 	int WaveSpectrum::ComponentCount() const noexcept
 	{
-		return static_cast<int>(m_components.size());
+		return m_layout.m_bands * m_layout.m_directions;
 	}
 
 	// The fixed components, band by band from the shortest to the longest wavelength.
 	std::span<WaveComponent const> WaveSpectrum::Components() const noexcept
 	{
-		return m_components;
+		return std::span{m_components}.first(ComponentCount());
 	}
 
 	// Write the wind-sea table for 'fetch'.
@@ -179,23 +178,36 @@ namespace pr::physics::terrain::water
 	// Write band-tagged Gerstner elements for the selected components.
 	int WaveSpectrum::Elements(std::span<shared::WindSeaTableRow const> table, float min_wavelength, std::span<WaterFieldElement> elements) const
 	{
+		// Both aligned and packed input use the same band validation and selection.
+		return ElementsFromBytes(std::as_bytes(table), min_wavelength, elements);
+	}
+
+	// Read a packed wind table without requiring an aligned copy of the full speed domain.
+	int WaveSpectrum::ElementsFromBytes(std::span<std::byte const> table, float min_wavelength, std::span<WaterFieldElement> elements) const
+	{
+		// Reject partial rows before computing the number of samples in each band.
+		auto constexpr stride = sizeof(shared::WindSeaTableRow);
+		auto const row_count = table.size() / stride;
 		auto const bands = m_layout.m_bands;
 		auto const directions = m_layout.m_directions;
-		if (std::ssize(table) % bands != 0 || std::ssize(table) / bands < 2)
+		if (table.size() % stride != 0 || row_count % bands != 0 || row_count / bands < 2)
 			throw std::invalid_argument(std::format("Wind-sea table must hold at least two rows for each of {} bands", bands));
 		if (!std::isfinite(min_wavelength))
 			throw std::invalid_argument("Minimum wavelength must be finite");
 
 		// Skip components that cannot contribute so consumers loop over as few elements as possible.
-		auto const speed_count = std::ssize(table) / bands;
+		auto const speed_count = row_count / bands;
 		auto count = 0;
 		for (int b = 0; b != bands; ++b)
 		{
 			// The band's largest amplitude and sharpness bound every local value, because local values interpolate between table rows.
 			auto amplitude = 0.0f;
 			auto sharpness = 0.0f;
-			for (auto const& row : table.subspan(b * speed_count, speed_count))
+			for (size_t r = 0; r != speed_count; ++r)
 			{
+				// A packed row need not have the SIMD alignment of its native representation.
+				auto row = shared::WindSeaTableRow{};
+				std::memcpy(&row, table.data() + (b * speed_count + r) * stride, stride);
 				if (!std::isfinite(row.x) || row.x < 0.0f || !std::isfinite(row.y) || row.y < 0.0f || !(row.z >= 0.0f && row.z <= shared::WaterFieldMaxCrestSharpness) || !std::isfinite(row.w) || row.w < 0.0f)
 					throw std::invalid_argument("Wind-sea table rows must be finite and non-negative, with sharpness in range");
 

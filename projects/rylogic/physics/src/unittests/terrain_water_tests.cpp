@@ -14,6 +14,35 @@
 
 namespace pr::physics::terrain::water::tests
 {
+	// Check packed input alignment, component bounds and ownership when replacing a water field.
+	PRUnitTestClass(WaterStagingTests)
+	{
+		// The packed speed table can be longer than the wave limit and need not be SIMD aligned.
+		PRUnitTestMethod(ReadsUnalignedRowsAndReplacesWaves, Quick)
+		{
+			// A short spectrum with a long speed table must not expose unused component capacity.
+			auto const spectrum = WaveSpectrum(WaveSpectrumLayout{.m_bands = 2, .m_directions = 3});
+			PR_EXPECT(spectrum.Components().size() == 6);
+			auto rows = std::array<WindSeaTableRow, 2 * MaxElementCount>{};
+			rows.back() = WindSeaTableRow{0.25f, 0.5f, 0.1f, 1.0f};
+			auto bytes = std::array<std::byte, sizeof(rows) + 1>{};
+			auto packed = std::span{bytes}.subspan(1);
+			std::memcpy(packed.data(), rows.data(), packed.size());
+			auto waves = std::array<WaterFieldElement, MaxElementCount>{};
+			auto const count = spectrum.ElementsFromBytes(packed, 0.0f, waves);
+			PR_EXPECT(count == 3 && waves[0].info.y == 2 && waves[2].wave.x == 0.25f);
+			PR_THROWS(spectrum.ElementsFromBytes(packed.first(packed.size() - 1), 0.0f, waves), std::invalid_argument);
+
+			// The field owns its elements independently of both the caller and later field changes.
+			auto field = WaterField(0.0, std::span{waves}.first(count));
+			auto copy = field;
+			field.Elements({});
+			waves[0] = {};
+			PR_EXPECT(field.IsFlat() && field.Elements().empty());
+			PR_EXPECT(copy.Elements().size() == 3 && copy.Elements()[0].wave.x == 0.25f);
+		}
+	};
+
 	PRUnitTestClass(TerrainWaterFieldTests)
 	{
 		// A still-water field is flat, its bounds equal its level, and every sample returns the level with zero slope and flow.

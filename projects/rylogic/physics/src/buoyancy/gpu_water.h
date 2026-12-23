@@ -97,6 +97,7 @@ namespace pr::physics
 
 			// Scale-relative slack for the host-side dry cull.
 			float m_eps = 0.0f;
+			bool m_live = false; // Marked while selecting the current frame's wet variants.
 		};
 
 		// A shape's data and geometry built from the shape alone, before its geometry is placed in the resident arrays.
@@ -148,6 +149,10 @@ namespace pr::physics
 		ResidentArray<PrimRecord> m_records;
 		ResidentArray<surface::SurfacePatch> m_patches;
 
+		// CPU inputs are borrowed only while BeginFrame stages independent upload ranges.
+		std::vector<Hull> m_hull_scratch;
+		std::vector<Hull const*> m_wet_scratch;
+
 		// This frame's selected hulls and their local water elements.
 		std::vector<ActiveHull> m_active;
 		std::vector<terrain::water::WaterFieldElement> m_elements;
@@ -175,7 +180,7 @@ namespace pr::physics
 		// Diagnostics recorded in the final substep, and the values published by the last completed step.
 		ReadbackAlloc m_pending_readback;
 		std::vector<HullKey> m_pending_keys;
-		std::unordered_map<HullKey, WaterDiagnostics, HullKeyHash> m_diagnostics;
+		pr::vector_hash_map<HullKey, WaterDiagnostics, HullKeyHash> m_diagnostics;
 
 		// GPU timestamps around each substep's water dispatches, and the GPU time they measured in the last completed step (ms).
 		// This is queue time, so it excludes host recording and waiting.

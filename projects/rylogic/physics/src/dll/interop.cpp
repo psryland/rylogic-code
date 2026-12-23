@@ -215,6 +215,13 @@ namespace pr::physics
 			return (std::uint64_t{handle.m_generation} << 32) | handle.m_index;
 		}
 
+		// Library exclusion volumes converted from caller records, with storage for the hull points that the volumes refer to.
+		struct ExclusionVolumes
+		{
+			std::vector<geometry::ExclusionVolume> m_volumes;
+			std::vector<terrain::v3d> m_points;
+		};
+
 		struct EngineRecord
 		{
 			// Guards this engine's state. It is separate from the process-wide registry lock so that a long
@@ -246,6 +253,7 @@ namespace pr::physics
 			std::vector<Articulation*> m_step_articulations;
 			std::vector<Engine::CollisionIgnorePair> m_step_collision_ignore_pairs;
 			std::vector<PhysicsEvent> m_events;
+			ExclusionVolumes m_exclusion_scratch;
 			std::uint64_t m_submitted_step;
 			std::uint64_t m_completed_step;
 
@@ -1133,15 +1141,8 @@ namespace pr::physics
 			return result;
 		}
 
-		// Library exclusion volumes converted from caller records, with storage for the hull points that the volumes refer to.
-		struct ExclusionVolumes
-		{
-			std::vector<geometry::ExclusionVolume> m_volumes;
-			std::vector<terrain::v3d> m_points;
-		};
-
 		// Copy caller exclusion records into library volumes. Each record's header is checked here; shape validation happens where the volumes are applied.
-		ExclusionVolumes ToExclusionVolumes(ExclusionVolumeDesc const* volumes, std::uint32_t count)
+		void ToExclusionVolumes(ExclusionVolumes& result, ExclusionVolumeDesc const* volumes, std::uint32_t count)
 		{
 			// Check the array and every header, and count the hull points so the point storage never reallocates while spans refer to it.
 			if (count != 0 && volumes == nullptr)
@@ -1160,7 +1161,8 @@ namespace pr::physics
 			}
 
 			// Convert each record. Enum values are passed through unchanged so the library reports unknown shapes and masks.
-			auto result = ExclusionVolumes{};
+			result.m_volumes.clear();
+			result.m_points.clear();
 			result.m_volumes.reserve(count);
 			result.m_points.reserve(point_count);
 			for (auto i = std::uint32_t{}; i != count; ++i)
@@ -1187,7 +1189,6 @@ namespace pr::physics
 					.m_hull_points = hull,
 				});
 			}
-			return result;
 		}
 
 		// Copy a blob into a caller buffer, reporting its size first so callers can size their buffer from a failed query.
@@ -3170,7 +3171,8 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Terrain exclusions require an engine terrain");
 
 			// The library reports invalid volumes as invalid_argument; the engine keeps its current terrain when they are rejected.
-			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			auto& native = record.m_exclusion_scratch;
+			pr::physics::ToExclusionVolumes(native, volumes, count);
 			try
 			{
 				record.m_engine->TerrainExclusions(native.m_volumes);
@@ -3234,14 +3236,15 @@ extern "C"
 			{
 				// Invalid values are caller errors, reported without changing the current water.
 				auto const& c = pr::physics::RequireStruct(water);
-				if (c.element_count < 0 || (c.element_count != 0 && c.elements == nullptr))
+				if (c.element_count < 0 || c.element_count > pr::physics::terrain::water::MaxElementCount || (c.element_count != 0 && c.elements == nullptr))
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid water element array");
 
 				auto const policy = pr::physics::ToSamplePolicy(c.surface, pr::physics::buoyancy::DefaultSurfaceSpacing);
 				try
 				{
 					// The ABI element has the same layout but weaker alignment than the shared element, so copy rather than reinterpret.
-					auto elements = std::vector<pr::physics::terrain::water::WaterFieldElement>(static_cast<size_t>(c.element_count));
+					auto storage = std::array<pr::physics::terrain::water::WaterFieldElement, pr::physics::terrain::water::MaxElementCount>{};
+					auto elements = std::span{storage}.first(c.element_count);
 					if (c.element_count != 0)
 						std::memcpy(elements.data(), c.elements, elements.size() * sizeof(pr::physics::WaterElement));
 
@@ -3349,7 +3352,8 @@ extern "C"
 			pr::physics::RequireIdle(record);
 
 			// The engine keeps its current volumes when the replacement is rejected.
-			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			auto& native = record.m_exclusion_scratch;
+			pr::physics::ToExclusionVolumes(native, volumes, count);
 			try
 			{
 				record.m_engine->WaterExclusions(native.m_volumes);
@@ -3372,7 +3376,8 @@ extern "C"
 			pr::physics::RequireIdle(record);
 
 			// The engine keeps its current volumes when the replacement is rejected.
-			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			auto& native = record.m_exclusion_scratch;
+			pr::physics::ToExclusionVolumes(native, volumes, count);
 			try
 			{
 				record.m_engine->DynamicWaterExclusions(native.m_volumes);
@@ -3555,12 +3560,12 @@ extern "C"
 
 			try
 			{
-				// The ABI types have the same layout but weaker alignment than the shared types, so copy in, build locally and copy out.
+				// Read unaligned rows one at a time. Keep output local until the whole table and caller capacity are validated.
 				auto const spectrum = WaveSpectrum{ ToWaveSpectrumLayout(*desc) };
-				auto table = std::vector<WindSeaTableRow>(static_cast<size_t>(row_count));
-				std::memcpy(table.data(), rows, table.size() * sizeof(pr::physics::Vector4));
+				static_assert(sizeof(pr::physics::Vector4) == sizeof(WindSeaTableRow));
+				auto const table = std::as_bytes(std::span{rows, static_cast<size_t>(row_count)});
 				auto built = std::array<WaterFieldElement, MaxElementCount>{};
-				auto const n = spectrum.Elements(table, min_wavelength, built);
+				auto const n = spectrum.ElementsFromBytes(table, min_wavelength, built);
 				if (n > capacity)
 					throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Wave spectrum element output is too small");
 
@@ -3690,7 +3695,8 @@ extern "C"
 				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Source landscape and landscape output are required");
 
 			// Landscapes are immutable, so a landscape with other exclusions is a new landscape.
-			auto const native = pr::physics::ToExclusionVolumes(volumes, count);
+			auto native = pr::physics::ExclusionVolumes{};
+			pr::physics::ToExclusionVolumes(native, volumes, count);
 			try
 			{
 				*landscape = new pr::physics::Landscape{source->m_surface.WithExclusions(native.m_volumes)};

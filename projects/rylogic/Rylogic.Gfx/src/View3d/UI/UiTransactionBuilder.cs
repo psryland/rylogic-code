@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Rylogic.Gfx.UI;
@@ -7,8 +8,8 @@ namespace Rylogic.Gfx.UI;
 /// <summary>
 /// Accumulates one delta transaction's operations, control/resource/style/template upserts, removals, and shared UTF-8 text
 /// blob, then applies them all to a UiContext in exactly one native TransactionApply call (implementation-plan.md section
-/// 5.3). Every Add*/Upsert/Remove* method appends; nothing is ever removed from the builder itself, so reuse one builder
-/// per transaction and discard it after Apply.
+/// 5.3). Every Add*/Upsert/Remove* method appends. Reset before starting a different transaction, not before retrying.
+/// Use one builder per outstanding transaction. Do not modify it during Apply, including from reentrant callbacks.
 /// </summary>
 public sealed unsafe class UiTransactionBuilder
 {
@@ -23,16 +24,36 @@ public sealed unsafe class UiTransactionBuilder
 	private readonly List<ResourceId> m_resource_removals = new();
 	private readonly List<StyleId> m_style_removals = new();
 	private readonly List<TemplateId> m_template_removals = new();
-	private readonly List<byte> m_blob = new();
+	private byte[] m_blob = Array.Empty<byte>();
+	private int m_blob_length;
+
+	/// <summary>Discard all queued data, retaining capacity for another transaction. Return this builder.</summary>
+	public UiTransactionBuilder Reset()
+	{
+		// Offsets in the descriptors refer to the other lists and blob, so restart them all together.
+		m_operations.Clear();
+		m_controls.Clear();
+		m_child_orders.Clear();
+		m_child_ids.Clear();
+		m_resources.Clear();
+		m_styles.Clear();
+		m_templates.Clear();
+		m_combo_box_items.Clear();
+		m_resource_removals.Clear();
+		m_style_removals.Clear();
+		m_template_removals.Clear();
+		m_blob_length = 0;
+		return this;
+	}
 
 	/// <summary>Append 'text' to the shared blob, returning its (offset, length) for a *_offset/*_length pair.</summary>
 	public (uint Offset, uint Length) AddText(string text)
 	{
-		text ??= string.Empty;
-		var bytes = Encoding.UTF8.GetBytes(text);
-		var offset = checked((uint)m_blob.Count);
-		m_blob.AddRange(bytes);
-		return (offset, checked((uint)bytes.Length));
+		// Empty fields still refer to the current byte position.
+		var offset = m_blob_length;
+		var length = Native.EncodeUtf8(text.AsSpan(), ref m_blob, offset);
+		m_blob_length += length;
+		return ((uint)offset, (uint)length);
 	}
 
 	/// <summary>Queue an Upsert of 'control' (create-or-update semantics), packing its Text/Name/Description into the shared blob.</summary>
@@ -96,8 +117,8 @@ public sealed unsafe class UiTransactionBuilder
 			throw new ArgumentNullException(nameof(children));
 
 		var offset = checked((uint)m_child_ids.Count);
-		foreach (var child in children)
-			m_child_ids.Add(child);
+		for (var i = 0; i != children.Count; ++i)
+			m_child_ids.Add(children[i]);
 
 		var index = checked((uint)m_child_orders.Count);
 		m_child_orders.Add(new Native.ChildOrder
@@ -215,28 +236,31 @@ public sealed unsafe class UiTransactionBuilder
 	}
 
 	/// <summary>
-	/// Materialise every accumulated operation/descriptor/removal and the shared blob as one Transaction, pin them for the
+	/// Present every accumulated operation/descriptor/removal and the shared blob as one Transaction, pin them for the
 	/// duration of a single native call, and apply them to 'context'. Safe to call more than once on the same builder (for
 	/// example to retry after a StaleRevision failure with an updated 'revision'); each call re-pins the same accumulated content.
 	/// </summary>
 	public void Apply(UiContext context, ulong base_revision, ulong revision)
 	{
+		// Only the native context owns the accepted tree.
 		if (context == null)
 			throw new ArgumentNullException(nameof(context));
 
-		var operations = m_operations.ToArray();
-		var controls = m_controls.ToArray();
-		var child_orders = m_child_orders.ToArray();
-		var child_ids = m_child_ids.ToArray();
-		var resources = m_resources.ToArray();
-		var styles = m_styles.ToArray();
-		var templates = m_templates.ToArray();
-		var combo_box_items = m_combo_box_items.ToArray();
-		var resource_removals = m_resource_removals.ToArray();
-		var style_removals = m_style_removals.ToArray();
-		var template_removals = m_template_removals.ToArray();
-		var blob = m_blob.ToArray();
+		// TreeModel.Apply consumes the source ranges synchronously. Never expose retained capacity as queued entries.
+		var operations = Entries(m_operations);
+		var controls = Entries(m_controls);
+		var child_orders = Entries(m_child_orders);
+		var child_ids = Entries(m_child_ids);
+		var resources = Entries(m_resources);
+		var styles = Entries(m_styles);
+		var templates = Entries(m_templates);
+		var combo_box_items = Entries(m_combo_box_items);
+		var resource_removals = Entries(m_resource_removals);
+		var style_removals = Entries(m_style_removals);
+		var template_removals = Entries(m_template_removals);
+		var blob = m_blob.AsSpan(0, m_blob_length);
 
+		// Keep all ranges stationary until the single native call returns.
 		fixed (Native.Operation* operations_ptr = operations)
 		fixed (Native.ControlDesc* controls_ptr = controls)
 		fixed (Native.ChildOrder* child_orders_ptr = child_orders)
@@ -250,6 +274,7 @@ public sealed unsafe class UiTransactionBuilder
 		fixed (TemplateId* template_removals_ptr = template_removals)
 		fixed (byte* blob_ptr = blob)
 		{
+			// The native ABI counts entries, except for the UTF-8 blob, which counts bytes.
 			var transaction = new Native.Transaction
 			{
 				m_header = NativeHeader.Create<Native.Transaction>(),
@@ -281,6 +306,17 @@ public sealed unsafe class UiTransactionBuilder
 				m_blob_length = checked((uint)blob.Length),
 			};
 			context.ApplyTransactionCore(&transaction);
+		}
+
+		// Return the populated range for a synchronous submission.
+		static ReadOnlySpan<T> Entries<T>(List<T> list)
+		{
+			// .NET Framework has no supported way to borrow a List's backing array.
+#if NET5_0_OR_GREATER
+			return CollectionsMarshal.AsSpan(list);
+#else
+			return list.ToArray();
+#endif
 		}
 	}
 
@@ -338,7 +374,7 @@ public sealed unsafe class UiTransactionBuilder
 		if (length == 0)
 			return string.Empty;
 
-		return Encoding.UTF8.GetString(m_blob.ToArray(), checked((int)offset), checked((int)length));
+		return Encoding.UTF8.GetString(m_blob, checked((int)offset), checked((int)length));
 	}
 
 	/// <summary>Convert a public control descriptor to its versioned ABI representation, packing its Text/Name/Description/Tooltip into the shared blob.</summary>
@@ -349,9 +385,10 @@ public sealed unsafe class UiTransactionBuilder
 		var (desc_offset, desc_length) = AddText(control.Description);
 		var (tooltip_offset, tooltip_length) = AddText(control.Tooltip);
 		var combo_item_offset = checked((uint)m_combo_box_items.Count);
-		foreach (var item in control.Items)
+		for (var i = 0; i != control.Items.Count; ++i)
 		{
-			var (item_offset, item_length) = AddText(item ?? string.Empty);
+			// Item offsets refer to the same byte range as the control text.
+			var (item_offset, item_length) = AddText(control.Items[i] ?? string.Empty);
 			m_combo_box_items.Add(new Native.ComboBoxItem { m_text_offset = item_offset, m_text_length = item_length });
 		}
 		var combo_item_count = checked((uint)m_combo_box_items.Count - combo_item_offset);

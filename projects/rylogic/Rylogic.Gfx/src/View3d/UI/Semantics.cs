@@ -1,4 +1,55 @@
+using System;
+
 namespace Rylogic.Gfx.UI;
+
+/// <summary>Input and hit-test fields from one semantic node, independent of the context's text storage.</summary>
+public readonly struct UiSemanticState
+{
+	public ControlId Id { get; }
+	public ControlId ParentId { get; }
+	public EControlType Role { get; }
+	public ESemanticState State { get; }
+	public ESemanticTextFlag TextFlags { get; }
+	public Rect Bounds { get; }
+
+	/// <summary>Copy only the fields needed for input routing.</summary>
+	internal UiSemanticState(in Native.SemanticNode node)
+	{
+		// Do not retain any offsets into the context's text buffer.
+		Id = node.m_id;
+		ParentId = node.m_parent_id;
+		Role = node.m_role;
+		State = (ESemanticState)node.m_state_flags;
+		TextFlags = (ESemanticTextFlag)node.m_text_flags;
+		Bounds = node.m_bounds;
+	}
+}
+
+/// <summary>Borrowed semantic nodes in snapshot order. Use on the context owner thread only, before the next Update or disposal.</summary>
+public readonly ref struct UiSemanticView
+{
+	private readonly ReadOnlySpan<Native.SemanticNode> m_nodes;
+
+	/// <summary>Borrow the populated portion of the context's snapshot.</summary>
+	internal UiSemanticView(ReadOnlySpan<Native.SemanticNode> nodes)
+	{
+		// Leave all text in context storage.
+		m_nodes = nodes;
+	}
+
+	/// <summary>Number of nodes in this snapshot.</summary>
+	public int Length => m_nodes.Length;
+
+	/// <summary>Copy the input state of a single node without decoding its text.</summary>
+	public UiSemanticState this[int index]
+	{
+		get
+		{
+			// Only project the fields needed for input routing.
+			return new UiSemanticState(in m_nodes[index]);
+		}
+	}
+}
 
 /// <summary>
 /// One decoded automation-facing semantic node (the 'SemanticNode' EStructId), captured via UiContext.CaptureSemantics. This

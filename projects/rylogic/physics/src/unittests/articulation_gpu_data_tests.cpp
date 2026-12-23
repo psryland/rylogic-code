@@ -88,6 +88,42 @@ namespace pr::physics::tests
 		}
 	}
 
+	// Repacking a smaller forest must replace all schedules without disturbing the rigid prefix.
+	PRUnitTestClass(ArticulationPackingReuseTests)
+	{
+		// Check long, short and empty inputs through the same scratch and validation paths.
+		PRUnitTestMethod(AppendsToRigidPrefixAndRetiresMissingTrees, Quick)
+		{
+			// Two trees with different traversal depths share the same packed schedule.
+			auto fixture = BuildPackedFixture();
+			auto chain = BuildChain(7);
+			auto trees = std::array{&chain, &fixture.m_articulation};
+			auto packing = ArticulationPacking{};
+			packing.Build(trees);
+			auto& upload = packing.m_upload;
+			ValidateGpuArticulationUpload(upload, packing.m_cursors);
+			auto const links = upload.m_links.data();
+			PR_EXPECT(packing.m_indices.at(fixture.m_articulation.Id().m_value) == 1);
+
+			// A single surviving tree moves to the front; its proxies still follow the rigid prefix.
+			packing.Build(std::span{trees}.last(1));
+			PR_EXPECT(upload.m_links.data() == links && upload.m_links.size() == fixture.m_links.size());
+			PR_EXPECT(!packing.m_indices.contains(chain.Id().m_value));
+			PR_EXPECT(packing.m_indices.at(fixture.m_articulation.Id().m_value) == 0);
+			auto bodies = std::vector<GpuRigidBody>(2);
+			bodies[1].shape_id = 123;
+			packing.m_shape_ids.assign(upload.m_links.size(), -1);
+			AppendGpuArticulationProxies(bodies, upload, std::span{trees}.last(1), packing.m_shape_ids, 2, packing.m_cursors);
+			PR_EXPECT(bodies[1].shape_id == 123 && bodies.size() == 2 + upload.m_links.size());
+			PR_EXPECT(upload.m_links.front().proxy_body_index == 2 && upload.m_links.back().proxy_body_index == isize(bodies) - 1);
+
+			// The empty forest must carry no latent child, level, or joint-matrix ranges.
+			packing.Build({});
+			ValidateGpuArticulationUpload(upload, packing.m_cursors);
+			PR_EXPECT(packing.m_indices.empty() && upload.m_articulations.empty());
+		}
+	};
+
 	PRUnitTestClass(ArticulationGpuDataTests)
 	{
 		// Preserve topology, generalized state, link wrenches, frames, axes, and compact inertias in the shared GPU ABI.

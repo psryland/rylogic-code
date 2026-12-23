@@ -54,11 +54,27 @@ namespace pr::physics
 		uint64_t m_parameter_revision = 0;
 	};
 
+	// Frame-local CPU packing storage. Only the upload image is consumed by the GPU recording code.
+	struct ConstraintPacking
+	{
+		GpuConstraintUpload m_upload;
+		std::vector<GpuCollisionExclusion> m_candidates;
+		std::vector<int> m_mobility_offsets;
+		pr::vector_hash_map<uint64_t, int> m_node_indices;
+		std::vector<int> m_parents;
+		std::vector<int> m_island_by_root;
+		std::vector<int> m_island_counts;
+		std::vector<int> m_cursors;
+
+		// Replace all streams, including an exclusions-only frame when no constraint set is supplied.
+		void Build(ConstraintSet const* constraints, BodyRemap const& remap, std::span<GpuCollisionExclusion const> additional_pairs = {});
+	};
+
 	// True when an enabled descriptor with solver rows touches at least one articulation link.
 	bool HasCoupledConstraintWork(ConstraintSet const& constraints);
 
 	// Wake complete articulation trees referenced by active coupled rows before sleeping trees are omitted from frame packing.
-	void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations);
+	void WakeCoupledConstraintArticulations(ConstraintSet const& constraints, std::span<Articulation*> articulations, pr::vector_hash_map<uint64_t, int>& indices);
 
 	// Pack persistent descriptors, resolve current endpoints, and merge frame-local collision exclusions.
 	GpuConstraintUpload PackGpuConstraints(ConstraintSet const& constraints, BodyRemap const& remap, std::span<GpuCollisionExclusion const> additional_collision_exclusions = {});

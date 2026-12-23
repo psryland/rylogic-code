@@ -22,6 +22,7 @@
 #include <cstring>
 
 #include "pr/common/assert.h"
+#include "pr/container/vector.h"
 #include "pr/math/math.h"
 #include "pr/collision/shape.h"
 #include "pr/geometry/convex_hull.h"

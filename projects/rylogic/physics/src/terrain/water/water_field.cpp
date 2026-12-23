@@ -181,7 +181,7 @@ namespace pr::physics::terrain::water
 	// The active elements, in upload order.
 	std::span<WaterFieldElement const> WaterField::Elements() const noexcept
 	{
-		return m_elements;
+		return {m_elements.data(), m_elements.size()};
 	}
 	void WaterField::Elements(std::span<WaterFieldElement const> elements)
 	{
@@ -205,7 +205,7 @@ namespace pr::physics::terrain::water
 	void WaterField::WindSea(std::shared_ptr<water::WindSea const> wind_sea)
 	{
 		// Validate against the current elements before replacing the wind sea so a failed update leaves the field unchanged.
-		ValidateBands(m_elements, wind_sea.get());
+		ValidateBands(Elements(), wind_sea.get());
 		m_wind_sea = std::move(wind_sea);
 		UpdateBounds();
 	}
@@ -467,7 +467,7 @@ namespace pr::physics::terrain::water
 	{
 		// Without a wind sea every element keeps its own values.
 		if (m_wind_sea == nullptr)
-			return m_elements;
+			return Elements();
 
 		// Find each band's local state once, then apply it to the band's elements. Elements that are calm here add nothing to any sample,
 		// so 'compact' drops them to save their evaluation.

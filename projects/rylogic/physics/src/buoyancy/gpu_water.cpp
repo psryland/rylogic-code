@@ -351,7 +351,8 @@ namespace pr::physics
 
 		// Select the wet hulls, and cache their shapes in one batch so new shapes are built in parallel.
 		auto const& field = m_config.m_field;
-		auto wet = std::vector<Hull const*>{};
+		auto& wet = m_wet_scratch;
+		wet.clear();
 		for (auto const& hull : hulls)
 		{
 			// A cheap conservative test first, so hulls far from the water cost nothing more.
@@ -399,6 +400,8 @@ namespace pr::physics
 			});
 			m_elements.insert(m_elements.end(), elements.begin(), elements.end());
 		}
+		// No borrowed hull pointer is needed by a later substep.
+		wet.clear();
 		if (m_active.empty())
 			return;
 
@@ -794,17 +797,35 @@ namespace pr::physics
 	// Keep the sampling lattices of the potentially wet hulls, reusing equal grids across scales where possible.
 	void GpuWater::CacheShapes(std::span<Hull const* const> hulls)
 	{
-		// Collect each active shape/scale pair and retain first-use order for new plan descriptors.
+		// Mark resident variants in place. Only cache misses need a separate first-use list.
+		for (auto& entry : m_shapes)
+			entry.second.m_live = false;
+
+		// Keep new plans separate until all parallel preparation succeeds.
 		auto missing = std::vector<PlanKey>{};
-		auto seen = std::set<PlanKey>{};
+		auto queued = std::optional<std::set<PlanKey>>{};
+		auto retained = size_t{};
 		for (auto hull : hulls)
 		{
 			// Each uncached shape is prepared once, however many hulls use it.
 			auto const key = PlanKey{hull->m_shape, hull->m_shape_scale};
-			if (seen.insert(key).second && !m_shapes.contains(key))
+			auto iter = m_shapes.find(key);
+			if (iter != m_shapes.end())
+			{
+				// Many bodies can share a single sampling variant.
+				if (!std::exchange(iter->second.m_live, true))
+					++retained;
+
+				continue;
+			}
+			if (!queued)
+				queued.emplace();
+
+			// Append each new lattice once, preserving hull order.
+			if (queued->insert(key).second)
 				missing.push_back(key);
 		}
-		if (missing.empty() && seen.size() == m_shapes.size())
+		if (missing.empty() && retained == m_shapes.size())
 			return;
 
 		// Each shape's data depends only on the shape and the sampling policy, so preparing them in parallel gives the same data as preparing them in turn.
@@ -822,6 +843,7 @@ namespace pr::physics
 			auto& shape = prepared[i];
 			auto const& key = missing[i];
 			auto& data = shape.m_data;
+			data.m_live = true;
 			data.m_prim_count = isize(shape.m_plans);
 
 			// Nearby scales often quantise to the same grid. Reuse an adjacent variant's records only when every patch and mask matches exactly:
@@ -883,7 +905,11 @@ namespace pr::physics
 		}
 
 		// New hulls may reuse a retiring hull's lattice. Remove stale references only after resolving replacements, then compact the three streams once.
-		if (m_shapes.size() != seen.size() && std::erase_if(m_shapes, [&](auto const& entry) { return !seen.contains(entry.first); }) != 0)
+		if (m_shapes.size() != retained + missing.size() && std::erase_if(m_shapes, [](auto const& entry)
+			{
+				// Only this frame's selected variants retain geometry.
+				return !entry.second.m_live;
+			}) != 0)
 			CompactPlans();
 	}
 

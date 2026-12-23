@@ -162,6 +162,60 @@ namespace pr::physics::tests
 		}
 	};
 
+	// Verify stable per-frame ordering and variant retirement on the production upload path.
+	PRUnitTestClass(WorldContactStagingTests)
+	{
+		// Shared variants survive a partial filter change but must retire when the last instance disappears.
+		PRUnitTestMethod(PreservesIslandOrderAcrossFilterChanges, Extended)
+		{
+			// Interleave awake bodies, equal-island sleepers, and one sleeper without an island.
+			auto& gpu = SharedTestGpu();
+			auto shape = collision::ShapeSphere(0.5f);
+			auto cache = ShapeCache{};
+			auto body = RigidBody(&shape, m4x4::Translation(0, 0, 20), Inertia::Sphere(0.5f, 1));
+			auto bodies = std::array<GpuRigidBody, 6>{};
+			bodies.fill(PackDynamics(body, cache.GetOrAdd(shape)));
+			auto const islands = std::array{2, -1, 1, 2, -1, -1};
+			for (int i = 0; i != isize(bodies); ++i)
+			{
+				// Bodies one and four remain awake in their original order.
+				if (i != 1 && i != 4)
+					bodies[i].state_flags |= ERigidBodyStateFlags_Sleeping;
+
+				// Negative island IDs sort after every assigned sleeper.
+				bodies[i].sleep.island_id = islands[i];
+			}
+
+			// A single two-substep frame owns both the body order and the sampling ranges.
+			auto pipeline = GpuWorldContactPipeline(gpu, &SharedTestShaderCache());
+			auto world = GpuWorldContacts(gpu, pipeline, FlatTerrain(), surface::SamplePolicy{});
+			auto upload = [&]
+			{
+				// Do not reuse any upload range until the job has completed.
+				world.Upload(gpu.m_job, cache, bodies, 2, DefaultCollisionLayer, DefaultCollisionMask);
+				gpu.m_job.Run();
+			};
+			upload();
+			auto const expected = std::array{1u, 4u, 2u, 0u, 3u, 5u};
+			PR_EXPECT(std::ranges::equal(world.m_body_order, expected));
+			auto const generation = world.m_plan_generation;
+			bodies[1].collision_mask = 0;
+			upload();
+			PR_EXPECT(world.m_instances.size() == 5 && world.m_plan_generation == generation);
+
+			// Re-enable just one body after retiring the shared variant.
+			for (auto& item : bodies)
+				item.collision_mask = 0;
+
+			// The reactivated body must receive a fresh, valid plan.
+			upload();
+			PR_EXPECT(world.m_instances.empty() && world.m_planned.empty());
+			bodies[4].collision_mask = DefaultCollisionMask;
+			upload();
+			PR_EXPECT(world.m_instances.size() == 1 && world.m_planned.size() == 1);
+		}
+	};
+
 	// Verify the infinite cylindrical world boundary through the production GPU solver and transactional readback.
 	PRUnitTestClass(CylindricalBoundaryTests)
 	{

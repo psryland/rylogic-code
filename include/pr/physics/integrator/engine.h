@@ -164,7 +164,6 @@ namespace pr::physics
 			std::vector<Articulation*> m_articulations;
 			std::vector<Articulation*> m_sleep_rollback;
 			std::vector<ArticulationOutputRange> m_articulation_ranges;
-			std::unordered_map<uint64_t, int> m_articulation_range_lookup;
 			ConstraintSet const* m_constraints;
 			uint64_t m_constraint_topology_revision;
 			uint64_t m_constraint_parameter_revision;
@@ -181,13 +180,13 @@ namespace pr::physics
 			void AssignBodies(RigidBodyRange auto&& bodies)
 			{
 				m_bodies.clear();
-				m_bodies.reserve(static_cast<std::size_t>(std::ranges::distance(bodies)));
+				m_bodies.reserve(static_cast<std::size_t>(std::ranges::distance(bodies)) + 1);
 				for (auto& body : bodies)
 					m_bodies.push_back(&body);
 			}
 
 			// Start tracking a begin/complete step pair using stable copies of every caller-owned object pointer.
-			void Begin(std::span<RigidBody*> bodies, std::span<Articulation*> articulations, ConstraintSet const* constraints, float substep_seconds, float elapsed_seconds, bool sleeping_enabled);
+			void Begin(std::span<RigidBody*> bodies, std::span<Articulation*> articulations, ConstraintSet const* constraints, float substep_seconds, float elapsed_seconds, bool sleeping_enabled, pr::vector_hash_map<uint64_t, int>& tree_indices);
 
 			// Restore trees that were asleep before a frame whose CPU-visible result is rejected.
 			void RestoreRejectedSleepState();
@@ -528,7 +527,7 @@ namespace pr::physics
 	private:
 
 		// Wake the sleeping islands that bodies left when their motion type changed, and clear the record of them.
-		static void WakeLeftSleepIslands(std::span<RigidBody*> rigid_bodies);
+		void WakeLeftSleepIslands(std::span<RigidBody*> rigid_bodies);
 
 		// Pack the body data into GPU buffers for the current frame.
 		void Pack(std::span<RigidBody*> rigid_bodies);

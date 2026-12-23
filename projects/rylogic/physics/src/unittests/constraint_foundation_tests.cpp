@@ -315,7 +315,7 @@ namespace pr::physics::tests
 		PRUnitTestMethod(RejectsInvalidInputsAndEndpoints, Quick)
 		{
 			// Empty domains admit only the identity-free world endpoint and no indexed body access.
-			auto empty = BodyRemap({});
+			auto empty = BodyRemap{};
 			PR_EXPECT(empty.BodyCount() == 0 && empty.ArticulationCount() == 0);
 			PR_EXPECT(empty.Resolve(BodyRef::World()) == -1);
 			PR_THROWS(empty.Body(0), std::out_of_range);
