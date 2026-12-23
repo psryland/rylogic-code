@@ -63,8 +63,7 @@ namespace pr::physics
 		, m_r_metrics()
 		, m_work_sets()
 		, m_body_capacity()
-		, m_max_pairs()
-		, m_max_contacts()
+		, m_capacity()
 	{
 		auto compile = [&](ComputeStep& step, shader_code::ByteCode const& bytecode, char const* sig_name, char const* pso_name, RootSig& root_sig)
 		{
@@ -155,43 +154,42 @@ namespace pr::physics
 		Check(m_gpu->CreateCommandSignature(&desc, nullptr, __uuidof(ID3D12CommandSignature), (void**)m_cmd_sig.address_of()));
 	}
 
-	void GpuSelectiveRefresher::ResizeBuffers(GpuJob& job, int body_count, int max_pairs, int max_contacts)
+	// Reserve scratch for the scene and the configured compact pair budget.
+	void GpuSelectiveRefresher::Prepare(GpuJob& job, int body_count, int capacity)
 	{
-		body_count = std::max(1, body_count);
-		max_pairs = std::max(1, max_pairs);
-		max_contacts = std::max(1, max_contacts);
+		// Only eligible scenes need scratch.
+		assert(body_count > 0 && capacity > 0);
 
+		// Body growth is independent of changes to the compact pair budget.
 		if (m_r_problem_bodies == nullptr || m_body_capacity < body_count)
 		{
 			// Grow geometrically so that bodies added one at a time rarely reallocate.
-			m_body_capacity = GrowCapacity(body_count, m_body_capacity);
-			m_r_problem_bodies = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(m_body_capacity, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveProblemBodies");
+			auto const count = GrowCapacity(body_count, m_body_capacity);
+			m_r_problem_bodies = m_gpu.CreateResource(ResDesc::Buf<uint32_t>(count, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveProblemBodies");
+			m_body_capacity = count;
 		}
+		if (capacity <= m_capacity)
+			return;
+
+		// Counters and indirect dispatch records have fixed size.
 		if (m_r_metrics == nullptr)
-		{
 			m_r_metrics = m_gpu.CreateResource(ResDesc::Buf<GpuSelectiveRefreshMetrics>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveMetrics");
-		}
-		if (m_max_pairs < max_pairs || m_max_contacts < max_contacts)
+
+		// Both passes need room for one contact per compact pair.
+		for (auto& work_set : m_work_sets)
 		{
-			for (auto& work_set : m_work_sets)
+			// Allocate the fixed records only on the first upload.
+			if (m_capacity == 0)
 			{
-				if (work_set.m_counters == nullptr || work_set.m_max_pairs < max_pairs)
-				{
-					work_set.m_counters = m_gpu.CreateResource(ResDesc::Buf<GpuCollisionCounters>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveCounters");
-					work_set.m_pairs = m_gpu.CreateResource(ResDesc::Buf<GpuCollisionPair>(max_pairs, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectivePairs");
-					work_set.m_cd_dispatch = m_gpu.CreateResource(ResDesc::Buf<D3D12_DISPATCH_ARGUMENTS>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveCDDispatch");
-					work_set.m_max_pairs = max_pairs;
-				}
-				if (work_set.m_contacts == nullptr || work_set.m_max_contacts < max_contacts)
-				{
-					work_set.m_contacts = m_gpu.CreateResource(ResDesc::Buf<GpuResolveContact>(max_contacts, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveContacts");
-					work_set.m_resolve_dispatch = m_gpu.CreateResource(ResDesc::Buf<D3D12_DISPATCH_ARGUMENTS>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveResolveDispatch");
-					work_set.m_max_contacts = max_contacts;
-				}
+				// Each pass has its own output count and dispatch sizes.
+				work_set.m_counters = m_gpu.CreateResource(ResDesc::Buf<GpuCollisionCounters>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveCounters");
+				work_set.m_cd_dispatch = m_gpu.CreateResource(ResDesc::Buf<D3D12_DISPATCH_ARGUMENTS>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveCDDispatch");
+				work_set.m_resolve_dispatch = m_gpu.CreateResource(ResDesc::Buf<D3D12_DISPATCH_ARGUMENTS>(1, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveResolveDispatch");
 			}
-			m_max_pairs = std::max(m_max_pairs, max_pairs);
-			m_max_contacts = std::max(m_max_contacts, max_contacts);
+			work_set.m_pairs = m_gpu.CreateResource(ResDesc::Buf<GpuCollisionPair>(capacity, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectivePairs");
+			work_set.m_contacts = m_gpu.CreateResource(ResDesc::Buf<GpuResolveContact>(capacity, {}).usage(EUsage::UnorderedAccess), job, "Physics:SelectiveContacts");
 		}
+		m_capacity = capacity;
 	}
 
 	// Read only the solved contacts and write one sticky bit into the frame's existing output header.
@@ -231,7 +229,6 @@ namespace pr::physics
 		int pass_index,
 		int body_count,
 		int max_pairs,
-		int max_contacts,
 		int source_max_contacts,
 		int full_max_pairs,
 		D3DPtr<ID3D12Resource> source_counters,
@@ -242,9 +239,11 @@ namespace pr::physics
 		D3DPtr<ID3D12Resource> full_pairs,
 		D3DPtr<ID3D12Resource> bodies)
 	{
+		// Keep the previous pass available as input while writing the other set.
 		auto& work_set = m_work_sets[pass_index & 1];
-		ResizeBuffers(job, body_count, max_pairs, max_contacts);
+		assert(body_count <= m_body_capacity && max_pairs <= m_capacity);
 
+		// The configured limit can be smaller than the retained buffers.
 		cbSelectiveRefresh cb_selective = {
 			.g_max_pairs = max_pairs,
 			.g_max_contacts = source_max_contacts,

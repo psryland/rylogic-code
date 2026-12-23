@@ -39,6 +39,17 @@ namespace pr::physics
 	{
 		using Clock = std::chrono::steady_clock;
 
+		// Contact density gates individual passes, not the scene's ability to need a refresh later.
+		int SelectiveCapacity(EngineConfig const& config, int body_count)
+		{
+			// Only rigid bodies contribute to selective work.
+			if (config.selective_refresh_passes <= 0 || body_count == 0 || (config.selective_refresh_body_limit > 0 && body_count > config.selective_refresh_body_limit))
+				return 0;
+
+			// Each compact pair has one contact slot.
+			return Clamp(config.selective_refresh_max_pairs, 1, config.max_collision_pairs);
+		}
+
 		// Choose the contact colour-sweep form for an expected contact count. Both forms give the same results; see EngineConfig::fused_colour_sweep_limit.
 		EColourSweep ColourSweepFor(EngineConfig const& config, int expected_contacts)
 		{
@@ -1404,10 +1415,20 @@ namespace pr::physics
 				trace->Begin(m_gpu->m_job, input.m_substep_count);
 
 			// Upload -> transfers staged body dynamics and resets GPU counters
+			auto const selective_capacity = SelectiveCapacity(m_config, m_cache->RigidBodyCount());
 			if (m_cache->BodyCount() != 0)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_upload_ms>(m_last_step_profile);
 				Upload(input.m_substep_count > 1);
+
+				// Prepare both sides of the compact solve before a residual contact can trigger the first pass.
+				auto const body_count = m_cache->RigidBodyCount();
+				if (selective_capacity != 0)
+				{
+					// Keep the compact streams independent of full broadphase capacity.
+					m_gpu_selective_refresher->Prepare(m_gpu->m_job, body_count, selective_capacity);
+					m_gpu_selective_resolver->Prepare(m_gpu->m_job, body_count, selective_capacity, isize(m_materials->span()));
+				}
 			}
 
 			// Select the bodies that may touch the water this frame; dry frames record no water work in any substep.
@@ -1629,16 +1650,13 @@ namespace pr::physics
 							trace->Stamp(m_gpu->m_job);
 
 						// The final normal solve supplies next frame's admission without adding a CPU-visible GPU wait.
-						if (m_config.selective_refresh_passes > 0 && substep_index == input.m_substep_count - 1)
+						if (substep_index == input.m_substep_count - 1 && selective_capacity != 0)
 						{
-							auto const body_count = m_cache->RigidBodyCount();
-							if (m_config.selective_refresh_body_limit <= 0 || body_count <= m_config.selective_refresh_body_limit)
-							{
-								m_gpu_selective_refresher->DetectNeed(m_gpu->m_job, body_count, m_config.max_collision_pairs, m_config.selective_refresh_contact_limit,
-									m_gpu_integrator->Counters().get(), m_gpu_collision_detector->Contacts().get(),
-									m_gpu_collision_detector->ResolveDispatchArgs().get(), m_gpu_integrator->Bodies().get(),
-									m_gpu_frame_output->OutputResource());
-							}
+							// Score the final contacts against the corrected poses.
+							m_gpu_selective_refresher->DetectNeed(m_gpu->m_job, m_cache->RigidBodyCount(), m_config.max_collision_pairs, m_config.selective_refresh_contact_limit,
+								m_gpu_integrator->Counters().get(), m_gpu_collision_detector->Contacts().get(),
+								m_gpu_collision_detector->ResolveDispatchArgs().get(), m_gpu_integrator->Bodies().get(),
+								m_gpu_frame_output->OutputResource());
 						}
 
 						// Publish the main coupled solve before selective passes recompile rows against the corrected articulation configuration.
@@ -1646,8 +1664,8 @@ namespace pr::physics
 							m_gpu_articulation_link_proxies->Refresh(m_gpu->m_job, *m_gpu_integrator, m_cache->BroadphaseSortAxis());
 						{
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_selective_ms>(m_last_step_profile);
-							if (!bodies.empty())
-								SelectiveRefresh(dt, substep_index);
+							if (selective_capacity != 0 && m_selective_refresh_hold_steps != 0)
+								SelectiveRefresh(dt, substep_index, selective_capacity);
 						}
 						{
 							auto profile_scope = ProfileScope<&Engine::StepProfile::m_sleepupdate_ms>(m_last_step_profile);
@@ -2125,25 +2143,18 @@ namespace pr::physics
 	}
 
 	// Extra narrowphase/resolve passes over problematic contacts.
-	void Engine::SelectiveRefresh(float dt, int substep_index)
+	void Engine::SelectiveRefresh(float dt, int substep_index, int capacity)
 	{
-		auto const pass_count = std::max(0, m_config.selective_refresh_passes);
-		if (pass_count == 0 || m_selective_refresh_hold_steps == 0)
-			return;
-
-		auto const body_count = m_cache->RigidBodyCount();
-
 		// The selective pass is intended for local residual stack cleanup. Large body counts or dense contact graphs usually mean the compact
 		// set is broad enough that a full substep is the right tool, so avoid paying the extra GPU passes by default. Contact stats are from
 		// the previous frame because the current counters stay GPU-resident until readback.
-		if (m_config.selective_refresh_body_limit > 0 && body_count > m_config.selective_refresh_body_limit)
-			return;
 		if (m_config.selective_refresh_contact_limit > 0 && m_selective_refresh_previous_contact_count > m_config.selective_refresh_contact_limit)
 			return;
 
+		// Seed the first pass with the full solve's contacts.
+		auto const body_count = m_cache->RigidBodyCount();
+		auto const pass_count = m_config.selective_refresh_passes;
 		auto const full_max_pairs = m_config.max_collision_pairs;
-		auto const max_pairs = Clamp(m_config.selective_refresh_max_pairs, 1, full_max_pairs);
-		auto const max_contacts = max_pairs;
 		auto full_counters = m_gpu_integrator->Counters();
 		auto full_pairs = m_gpu_sort_and_sweep->CollisionPairs();
 		auto full_pair_dispatch = m_gpu_sort_and_sweep->CDDispatchArgs();
@@ -2167,8 +2178,7 @@ namespace pr::physics
 				m_gpu->m_job,
 				pass,
 				body_count,
-				max_pairs,
-				max_contacts,
+				capacity,
 				source_max_contacts,
 				full_max_pairs,
 				source_counters,
@@ -2179,12 +2189,12 @@ namespace pr::physics
 				full_pairs,
 				bodies);
 
-			// The work set holds at most max_contacts of the previous step's contacts, so the smaller bound estimates its size.
-			m_gpu_selective_resolver->m_colour_sweep = ColourSweepFor(m_config, std::min(work_set.m_max_contacts, m_colour_sweep_contact_estimate));
+			// Keep the active bound independent of larger buffers retained from a previous configuration.
+			m_gpu_selective_resolver->m_colour_sweep = ColourSweepFor(m_config, std::min(capacity, m_colour_sweep_contact_estimate));
 			m_gpu_collision_detector->DetectCollisions(
 				m_gpu->m_job,
-				work_set.m_max_contacts,
-				work_set.m_max_pairs,
+				capacity,
+				capacity,
 				work_set.m_cd_dispatch,
 				work_set.m_pairs,
 				work_set.m_counters,
@@ -2197,7 +2207,7 @@ namespace pr::physics
 				dt,
 				body_count,
 				body_count,
-				work_set.m_max_contacts,
+				capacity,
 				work_set.m_resolve_dispatch,
 				work_set.m_counters,
 				work_set.m_contacts,
@@ -2223,7 +2233,7 @@ namespace pr::physics
 			source_counters = work_set.m_counters;
 			source_contacts = work_set.m_contacts;
 			source_dispatch = work_set.m_resolve_dispatch;
-			source_max_contacts = work_set.m_max_contacts;
+			source_max_contacts = capacity;
 		}
 	}
 

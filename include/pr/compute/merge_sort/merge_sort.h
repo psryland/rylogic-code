@@ -163,6 +163,18 @@ namespace pr::compute::gpu_merge_sort
 			m_size = size;
 		}
 
+		// Bind streams under the same contract as Bind and prepare a GPU-counted sort without recording dispatches.
+		void BindIndirect(Job& job, int64_t capacity, D3DPtr<ID3D12Resource> keys, D3DPtr<ID3D12Resource> payload)
+		{
+			// Revalidate only when the streams or their active range change.
+			if (capacity != m_size || keys.get() != m_sort[0].get() || payload.get() != m_payload[0].get())
+				Bind(job, capacity, keys, payload);
+
+			// Keep empty ranges free of scratch and pipeline costs.
+			if (capacity != 0)
+				EnsureIndirectResources(job);
+		}
+
 		// Release every buffer while retaining compiled pipeline state for later reuse.
 		void ReleaseBuffers()
 		{
@@ -212,7 +224,7 @@ namespace pr::compute::gpu_merge_sort
 		// Sort min(counter, capacity / count_multiplier) * count_multiplier keys, preserving equal-key payload order and the inactive suffix.
 		// The counter is a uint32 at a four-byte-aligned offset in a shader-readable buffer; count_multiplier must be nonzero.
 		// The counter's tracked resource state is restored. Streams must already be in UAV state, as for the CPU-known overload.
-		// The first nonempty-capacity call creates the GPU-counted pipeline state and argument buffer; subsequent calls reuse them.
+		// The first nonempty-capacity call creates the GPU-counted pipeline state and argument buffer unless prepared by BindIndirect.
 		// Record reuse on one ordered GPU queue. Keep resources alive and fence before rebinding or releasing scratch used by unfinished work.
 		void Sort(Job& job, ID3D12Resource* counter, uint64_t counter_offset = 0, uint32_t count_multiplier = 1, char const* purpose = "Gpu Merge Sort")
 		{
