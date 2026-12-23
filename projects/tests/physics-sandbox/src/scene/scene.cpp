@@ -1353,8 +1353,7 @@ namespace physics_sandbox
 		ConfigureBuoyancy(scene_desc);
 		m_last_load_profile.m_buoyancy_ms = ElapsedMs(buoyancy_beg, Clock::now());
 
-		// Create the scene-owned atmosphere solver on the physics engine's device. A second standalone device is not possible here because
-		// creating one enables the D3D debug layer, and D3D12 removes every existing device when that happens after device creation.
+		// Create the scene-owned atmosphere solver on the physics engine's device, so its work runs on the device the physics already uses.
 		if (scene_desc.atmosphere && m_rdr != nullptr)
 		{
 			// Establish scene ownership before initialization submits GPU work.
@@ -2223,7 +2222,7 @@ namespace physics_sandbox::tests
 				}
 			)";
 			auto const bytecode = ShaderCompiler{}.Source(shader).Includes(resolver).EntryPoint(L"main").ShaderModel(L"cs_6_0").Optimise(false).DebugInfo().Arg(L"-Gfp").Compile();
-			auto gpu = ComGpu(TestGpuOptions);
+			auto gpu = ComGpu();
 			auto signature = RootSig(ERootSigFlags::ComputeOnly).UAV(hlsl::EUAVReg::u0).Create(gpu, "Population tint");
 			auto pipeline = ComputePSO(signature.get(), bytecode).Create(gpu, "Population tint");
 			auto job = ComputeJob(gpu, "Population tint", 0xFF808080);

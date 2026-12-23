@@ -11,15 +11,11 @@ namespace pr::rdr12
 	/// <summary>Options</summary>
 	enum class ERdrOptions
 	{
-		None              = 0,
-		DeviceDebug       = 1 << 0,
-		DeviceGPUDebug    = 1 << 1 | DeviceDebug,
-		BreakOnErrors     = 1 << 2 | DeviceDebug,
-		BGRASupport       = 1 << 3,
-		D2D1_DebugInfo    = 1 << 4,
-		RayTracingSupport = 1 << 5,
-		AllowSoftwareAdapter = 1 << 6,
-		DeviceRemovedDiagnostics = 1 << 7,
+		None                 = 0,
+		BGRASupport          = 1 << 0,
+		D2D1_DebugInfo       = 1 << 1,
+		RayTracingSupport    = 1 << 2,
+		AllowSoftwareAdapter = 1 << 3,
 
 		_flags_enum = 0,
 	};
@@ -52,28 +48,10 @@ namespace pr::rdr12
 			,m_adapter()
 		{}
 
-		// Enable the debug layer
-		RdrSettings& DebugLayer(bool enable = true, bool gpu_debug = false, bool break_on_errors = true)
-		{
-			if (m_adapter.ptr != nullptr) Check(false, "DebugLayer must be enabled before setting the adapter (technically before creating the DXGI factory)");
-			m_options = SetBits(m_options, ERdrOptions::DeviceDebug, enable);
-			m_options = SetBits(m_options, ERdrOptions::DeviceGPUDebug, enable && gpu_debug);
-			m_options = SetBits(m_options, ERdrOptions::BreakOnErrors, enable && break_on_errors);
-			return *this;
-		}
-
 		// Request DirectX Raytracing support.
 		RdrSettings& RayTracingSupport(bool enable = true)
 		{
 			m_options = SetBits(m_options, ERdrOptions::RayTracingSupport, enable);
-			return *this;
-		}
-
-		// Record device removed diagnostics (DRED breadcrumbs and page fault data), so a GPU fault can be traced to the command and resource that caused it.
-		// This is cheap compared with the debug layer, which always enables it too.
-		RdrSettings& DeviceRemovedDiagnostics(bool enable = true)
-		{
-			m_options = SetBits(m_options, ERdrOptions::DeviceRemovedDiagnostics, enable);
 			return *this;
 		}
 
@@ -87,10 +65,11 @@ namespace pr::rdr12
 			return *this;
 		}
 
-		// Select the default adaptor (Call after setting the debug layer)
+		// Select the default adaptor.
+		// The D3D12 diagnostics must be configured before this (see compute::ConfigureD3D12Diagnostics), because the DXGI factory follows them.
 		RdrSettings& DefaultAdapter()
 		{
-			SystemConfig cfg(AllSet(m_options, ERdrOptions::DeviceDebug));
+			SystemConfig cfg(AllSet(compute::D3D12Diagnostics(), compute::ED3D12Diagnostics::DebugLayer));
 
 			// Default behaviour: use the first enumerated adapter
 			if (!cfg.adapters.empty())

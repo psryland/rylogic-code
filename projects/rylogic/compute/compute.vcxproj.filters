@@ -114,6 +114,9 @@
     <ClCompile Include="src\utility\cmd_list.cpp">
       <Filter>src\utility</Filter>
     </ClCompile>
+    <ClCompile Include="src\utility\diagnostics.cpp">
+      <Filter>src\utility</Filter>
+    </ClCompile>
     <ClCompile Include="src\utility\pix.cpp">
       <Filter>src\utility</Filter>
     </ClCompile>
@@ -216,6 +219,9 @@
       <Filter>pr\compute\utility</Filter>
     </ClInclude>
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\cmd_list.h">
+      <Filter>pr\compute\utility</Filter>
+    </ClInclude>
+    <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\diagnostics.h">
       <Filter>pr\compute\utility</Filter>
     </ClInclude>
     <ClInclude Include="$(RylogicRoot)include\pr\compute\utility\gpu_sync.h">

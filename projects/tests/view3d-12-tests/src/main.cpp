@@ -6,10 +6,8 @@
 // With '--interactive', shows the interactive demos. '--demo <name>' selects the initial demo. Otherwise, runs the unit tests using the same
 // '-verbose'/'-exclude:'/'-flags:'/positional-filter command line contract as 'projects\tests\unittests\src\main.cpp'.
 #include "pr/common/unittests.h"
+#include "pr/compute/utility/diagnostics.h"
 #include "interactive/interactive.h"
-#include <windows.h>
-#include <d3d12.h>
-#include <wrl/client.h>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -36,17 +34,9 @@ int main(int argc, char* argv[])
 	if (!pr::unittests::TryParseUnitTestCommandLine(std::span{argv + 1, static_cast<std::size_t>(argc - 1)}, options, std::cerr))
 		return 2;
 
-	// The renderer tests check for D3D12 validation messages, which needs the debug layer enabled before any device exists.
-	// A caller-provided value takes precedence.
-	SetLastError(ERROR_SUCCESS);
-	if (GetEnvironmentVariableW(L"VIEW3D_DEVICE_DEBUG", nullptr, 0) == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
-		SetEnvironmentVariableW(L"VIEW3D_DEVICE_DEBUG", L"1");
-
-	// Enable the D3D12 debug layer for the whole process before any test creates a device. Enabling it later removes every device
-	// that already exists, and tests run in parallel, so a test that enables it would break the devices of other running tests.
-	// Once it is on, the later 'EnableDebugLayer' calls made by renderers do nothing.
-	if (Microsoft::WRL::ComPtr<ID3D12Debug> debug; SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-		debug->EnableDebugLayer();
+	// The renderer tests check for D3D12 validation messages, so the whole process uses the debug layer. This must be configured before
+	// any test creates a device, because the tests run in parallel and the diagnostics cannot change once a device exists.
+	pr::compute::ConfigureD3D12Diagnostics(pr::compute::ED3D12Diagnostics::BreakOnErrors);
 
 	return pr::unittests::RunAllTests(options);
 }

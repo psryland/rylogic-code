@@ -67,6 +67,10 @@ namespace physics_sandbox
 				pr::unittests::TestFramework::ostream = &unittest_log;
 		}
 
+		// Set the process D3D12 diagnostics before any test creates a device, because tests run in parallel and the diagnostics cannot change
+		// once a device exists. Debug builds validate GPU usage and stop at the first D3D12 error.
+		pr::compute::ConfigureD3D12Diagnostics(pr::compute::IsDebug ? pr::compute::ED3D12Diagnostics::BreakOnErrors : pr::compute::ED3D12Diagnostics::None);
+
 		// The PR_UNITTESTS framework collects tests via static initialisation.
 		// RunAllTests() executes them and prints results.
 		auto failed = pr::unittests::RunAllTests({ .wordy = true, .filters = { filter.begin(), filter.end() } });

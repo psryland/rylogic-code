@@ -134,10 +134,20 @@ namespace pr::unittests
 }
 
 // Export a function for executing the tests
+namespace
+{
+	// Set the process D3D12 diagnostics for a test run. Tests run in parallel and each may create a device, so this must happen before any test runs.
+	// Debug builds validate GPU usage and stop at the first D3D12 error.
+	void ConfigureTestDiagnostics()
+	{
+		pr::compute::ConfigureD3D12Diagnostics(pr::compute::IsDebug ? pr::compute::ED3D12Diagnostics::BreakOnErrors : pr::compute::ED3D12Diagnostics::None);
+	}
+}
 extern "C"
 {
 	__declspec(dllexport) int __stdcall RunAllTests(int wordy)
 	{
+		ConfigureTestDiagnostics();
 		return pr::unittests::RunAllTests({ .wordy = wordy != 0 });
 	}
 }
@@ -148,5 +158,6 @@ int main(int argc, char* argv[])
 	if (!pr::unittests::TryParseUnitTestCommandLine(std::span{argv + 1, static_cast<std::size_t>(argc - 1)}, options, std::cerr))
 		return 2;
 
+	ConfigureTestDiagnostics();
 	return pr::unittests::RunAllTests(options);
 }

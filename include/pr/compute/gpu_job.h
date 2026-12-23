@@ -625,10 +625,10 @@ namespace pr::compute::tests
 		// D3D12's failed Close result must stop submission before any queue execution.
 		PRUnitTestMethod(FailedNativeCloseNeverExecutes, Quick | Serial)
 		{
-			// Keep D3D validation but not its process-breaking error policy: this test deliberately closes an already closed native list.
-			ComGpu gpu(IsDebug ? EGpuOptions::DeviceDebug : EGpuOptions::None);
+			// This test deliberately closes an already closed native list, which the D3D12 debug layer reports as an error.
+			ComGpu gpu;
 
-			// D3D12 shares one device per adapter, so a break-on-error policy set by any other live user of the device applies here too.
+			// D3D12 shares one device per adapter, so the process break-on-error policy (see diagnostics.h) applies to this device too.
 			// Run serially and suspend that policy for this test only, restoring it afterwards.
 			D3DPtr<ID3D12InfoQueue> info;
 			auto const has_info = SUCCEEDED(gpu.device()->QueryInterface(IID_PPV_ARGS(info.address_of())));
@@ -655,7 +655,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(FailedSignalRetainsWorkWithoutReplay, Quick)
 		{
 			// Keep the proxy, allocations and job alive until the explicit cleanup guard succeeds.
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ForwardingQueue proxy(gpu.queue());
 			ComputeJob job(gpu.device(), &proxy, "SignalFailure", 0);
 			auto allocation = job.m_upload.Alloc<int>(4);
@@ -687,7 +687,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(TimeoutAndWaitFailureRetainFlushedWork, Quick)
 		{
 			// Gate a real queue, then inject failure only into the host-side fence event registration.
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "WaitFailure", 0);
 			auto real_fence = job.m_gsync.m_fence;
 			ForwardingFence proxy(real_fence.get());
@@ -727,7 +727,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(SubmissionObserverFailureKeepsTheSuccessfulFence, Quick)
 		{
 			// The observer throws after GpuSync has published its successful signal.
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ForwardingQueue proxy(gpu.queue());
 			ComputeJob job(gpu.device(), &proxy, "SubmissionObserver", 0);
 			AutoSub sub = job.m_gsync.SyncPointAdded += [](GpuSync&, EmptyArgs const&)
@@ -745,7 +745,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(CompletionObserverFailureConsumesTheHandle, Quick)
 		{
 			// Record exactly one completion notification.
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "CompletionObserver", 0);
 			auto notifications = 0;
 			AutoSub sub = job.m_gsync.SyncPointCompleted += [&](GpuSync&, EmptyArgs const&)
@@ -766,7 +766,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(SubmissionObserverClosureStopsTheOuterCall, Quick)
 		{
 			// The callback closes an already signalled submission without recursively invoking itself.
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "ReentrantClosure", 0);
 			AutoSub sub = job.m_gsync.SyncPointAdded += [&](GpuSync&, EmptyArgs const&)
 			{
@@ -797,7 +797,7 @@ namespace pr::compute::tests
 			// Confirm the test values really collide, otherwise the test proves nothing
 			PR_EXPECT(hash::HashBytes32(&CollisionA, &CollisionA + 1) == hash::HashBytes32(&CollisionB, &CollisionB + 1));
 
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "UploadBufferReuse", 0xFF000000);
 			auto addr_a = job.m_upload.Add(CollisionA, 8, true).VirtualAddress();
 			auto addr_b = job.m_upload.Add(CollisionB, 8, true).VirtualAddress();
@@ -827,7 +827,7 @@ namespace pr::compute::tests
 		// The view heap must not share a GPU block between descriptor tables for different descriptor-store slot generations.
 		PRUnitTestMethod(ViewHeapReusesOnlyIdenticalTables, Extended)
 		{
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "ViewHeapReuse", 0xFF000000, 8);
 
 			// Create two null SRVs in a CPU-only heap to act as descriptor sources
@@ -895,7 +895,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(DescriptorHeapHoldsCapacityDescriptors, Extended)
 		{
 			// One null SRV fits, and a second overflows
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "DescriptorHeapCapacity", 0xFF000000, 1);
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
 				.Format = DXGI_FORMAT_R32_UINT,
@@ -911,7 +911,7 @@ namespace pr::compute::tests
 		// Setting the default state back to COMMON must replace a previously stored state.
 		PRUnitTestMethod(DefaultResStateCanBeSetToCommon, Extended)
 		{
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "DefaultResState", 0xFF000000);
 			auto buf = gpu.CreateResource(ResDesc::Buf<int>(4, {}), job, "DefaultState");
 			DefaultResState(buf.get(), D3D12_RESOURCE_STATE_COPY_DEST);
@@ -925,7 +925,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(UpdateSubresourceStagesAllMips, Extended)
 		{
 			// A 5x3 texture with two mips needs an aligned offset before mip 1
-			GfxGpu gpu(TestGpuOptions);
+			GfxGpu gpu;
 			GraphicsJob job(gpu, "UpdateSubresourceMips", 0xFF000000);
 			auto tex = gpu.CreateResource(ResDesc::Tex2D(Image(5, 3, nullptr, DXGI_FORMAT_R32_FLOAT), 2), job, "Mips");
 			GfxUpdateSubresourceScope update(job.m_cmd_list, job.m_upload, tex.get(), 0, 0, 2, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
@@ -949,7 +949,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(UpdateSubresourceCopiesPartialBox, Extended)
 		{
 			// Update a 3x2 box at (1,1) of a zero-initialised 5x3 texture
-			GfxGpu gpu(TestGpuOptions);
+			GfxGpu gpu;
 			GraphicsJob job(gpu, "UpdateSubresourceBox", 0xFF000000);
 			auto tex = gpu.CreateResource(ResDesc::Tex2D(Image(5, 3, nullptr, DXGI_FORMAT_R32_FLOAT), 1), job, "Box");
 			float const box[] = { 1, 2, 3, 4, 5, 6 };
@@ -975,7 +975,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(UpdateSubresourceClippedAwayHasNoStaging, Extended)
 		{
 			// Update a box that starts outside a 4x4 texture
-			GfxGpu gpu(TestGpuOptions);
+			GfxGpu gpu;
 			GraphicsJob job(gpu, "UpdateSubresourceClipped", 0xFF000000);
 			auto tex = gpu.CreateResource(ResDesc::Tex2D(Image(4, 4, nullptr, DXGI_FORMAT_R32_FLOAT), 1), job, "Clipped");
 			GfxUpdateSubresourceScope update(job.m_cmd_list, job.m_upload, tex.get(), 0, 0, 1, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, { 4, 0, 0 }, { 2, 2, 1 });
@@ -994,7 +994,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(UpdateSubresourceRestoresSliceState, Extended)
 		{
 			// Put slice 1 of a two-slice array in a different state from slice 0
-			GfxGpu gpu(TestGpuOptions);
+			GfxGpu gpu;
 			GraphicsJob job(gpu, "UpdateSubresourceRestore", 0xFF000000);
 			auto desc = ResDesc::Tex2D(Image(4, 4, nullptr, DXGI_FORMAT_R32_FLOAT), 1);
 			desc.DepthOrArraySize = 2;
@@ -1019,7 +1019,7 @@ namespace pr::compute::tests
 		PRUnitTestMethod(CreateResourceStagesInitialDataInJob, Extended)
 		{
 			// Create a buffer with initial data and read it back in the same job
-			ComGpu gpu(TestGpuOptions);
+			ComGpu gpu;
 			ComputeJob job(gpu, "CreateResourceInitData", 0xFF000000);
 			int const data[] = { 3, 1, 4, 1, 5 };
 			auto buf = gpu.CreateResource(ResDesc::Buf<int>(_countof(data), data).def_state(D3D12_RESOURCE_STATE_COPY_SOURCE), job, "InitData");
