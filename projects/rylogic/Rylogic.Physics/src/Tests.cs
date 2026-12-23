@@ -389,19 +389,37 @@ public sealed class TestPhysics
 			engine.Step(1f / 60, substep_count: 4);
 			Assert.True(cargo.GetState().m_velocity.m_linear.z < 0);
 
+			// Reverse packed order along the sweep axis. The only shelter is still the offset pocket, not either shape.
+			using var distant = engine.CreateBody(sphere, new BodyOptions { MotionType = EMotionType.Static, ObjectToWorld = m4x4.Translation(-20, 0, -1) });
+			distant.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), 0.5)]);
+			using var tied = engine.CreateBody(sphere, new BodyOptions { MotionType = EMotionType.Static, ObjectToWorld = m4x4.Translation(3, 2, -1) });
+			tied.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(0, 0, 0), 0.5)]);
+			var falling = cargo.GetState().m_velocity.m_linear.z;
+			engine.Step(1f / 60, 1.0 / 60, substep_count: 4);
+			Assert.True(cargo.GetState().m_velocity.m_linear.z < falling);
+
 			// A same-size replacement changes both the CPU query and the next GPU dispatch.
 			owner.SetWaterExclusions([ExclusionVolume.Sphere((uint)EExclusionMask.Water, new Vector3d(-2, 0, 0), 0.5)]);
 			engine.WaterExcluded(points, excluded);
 			Assert.Equal(new[] { false, true }, excluded);
-			for (var i = 1; i != 6; ++i)
+			for (var i = 2; i != 7; ++i)
 				engine.Step(1f / 60, i / 60.0, substep_count: 4);
 
 			Assert.True(cargo.GetState().m_velocity.m_linear.z > 0);
+
+			// With no buoyancy targets, the owners remain available to point queries without a water dispatch.
+			cargo.Dispose();
+			engine.Step(1f / 60, 7.0 / 60, substep_count: 4);
+			engine.WaterExcluded(points, excluded);
+			Assert.Equal(new[] { false, true }, excluded);
 		}
 
 		// The registered owner no longer exists.
 		engine.WaterExcluded(points, excluded);
 		Assert.Equal(new[] { false, false }, excluded);
+		using var exposed = engine.CreateBody(sphere, new BodyOptions { ObjectToWorld = m4x4.Translation(0, 0, -1), MassOrDensity = 250 });
+		engine.Step(1f / 60, 8.0 / 60, substep_count: 4);
+		Assert.True(exposed.GetState().m_velocity.m_linear.z > 0);
 	}
 
 	/// <summary>A wind-sea table marshals as elements, and applies with terrain heights and local winds through the engine.</summary>

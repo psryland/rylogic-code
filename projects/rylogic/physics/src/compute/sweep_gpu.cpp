@@ -162,12 +162,18 @@ namespace pr::physics
 		}
 	}
 	
-	// Sort the body index list based on the bounding box bounds
-	void GpuSortAndSweep::Sort(GpuJob& job, int body_count, D3DPtr<ID3D12Resource> aabb, D3DPtr<ID3D12Resource> aabb_idx)
+	// Order broadphase projections without changing body storage.
+	void GpuSortAndSweep::SortProjections(GpuJob& job, int count, D3DPtr<ID3D12Resource> positions, D3DPtr<ID3D12Resource> indices)
 	{
-		// Defer sorting to the merge sorter. This sorts the "payload" in 'aabb_idx' based on the "keys" in 'aabb'
-		m_sorter.Bind(job, 2*body_count, aabb, aabb_idx);
-		m_sorter.Sort("Physics::SortBroadphaseEndpoints", job.m_cmd_list);
+		// Reserve scratch for the whole endpoint stream before recording a smaller prefix sort. A later collision sort
+		// on the same command list must not replace scratch still referenced by the earlier dispatch.
+		auto const capacity = positions->GetDesc().Width / sizeof(float);
+		if (capacity > static_cast<uint64_t>(count))
+			m_sorter.Bind(job, static_cast<int64_t>(capacity), positions, indices);
+
+		// Only the populated prefix participates in this sort.
+		m_sorter.Bind(job, count, positions, indices);
+		m_sorter.Sort("Physics::SortBroadphaseProjections", job.m_cmd_list);
 	}
 
 	// Enumerate overlapping pairs using pre-computed world-space AABBs from the GPU integrate step.
@@ -451,7 +457,7 @@ namespace pr::physics
 		}
 
 		// Run the sort step
-		Sort(job, body_count, r_aabb_sort, r_aabb_idx);
+		SortProjections(job, 2 * body_count, r_aabb_sort, r_aabb_idx);
 
 		// Run the sweep step
 		Sweep(job, body_count, pair_count, r_counters, r_aabb_idx, r_aabb_box, r_bodies, r_shapes, 0, r_sleep_islands, m_config.sleeping_enabled);

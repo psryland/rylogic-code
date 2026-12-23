@@ -1373,7 +1373,8 @@ namespace pr::physics
 			if (m_water_active)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
-				auto hulls = std::vector<GpuWater::Hull>{};
+				auto& hulls = m_gpu_water->m_hulls;
+				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
 				for (int i = 0, iend = isize(bodies); i != iend; ++i)
@@ -1397,8 +1398,9 @@ namespace pr::physics
 					}
 				}
 				// An owner can be static or ignore water itself, so use the complete packed list, not just buoyancy candidates.
-				auto local = std::vector<GpuWater::BodyMask>{};
-				if (!m_body_water_exclusions.empty())
+				auto& local = m_gpu_water->m_owners;
+				local.clear();
+				if (!hulls.empty() && !m_body_water_exclusions.empty())
 				{
 					// Packed indices can change whenever bodies are added or removed.
 					local.reserve(m_body_water_exclusions.size());
@@ -1527,7 +1529,7 @@ namespace pr::physics
 
 						// Water goes last because its implicit response treats the other accumulated forces as part of the body's load.
 						if (m_water_active)
-							m_gpu_water->Apply(m_gpu->m_job, m_gpu_integrator->Bodies().get(), m_gpu_collision_detector->Shapes().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
+							m_gpu_water->Apply(m_gpu->m_job, *m_gpu_integrator, *m_gpu_sort_and_sweep, m_cache->BroadphaseSortAxis(), m_gpu_collision_detector->Shapes().get(), dt, substep_time_s, substep_index + 1 == input.m_substep_count);
 					}
 
 					// Advance both independent prediction lanes before any shared collision or constraint work so every broadphase consumer sees current-substep poses.
@@ -1978,7 +1980,7 @@ namespace pr::physics
 		auto sleep_island_count = m_cache->SleepIslandCount();
 		auto shapes = m_gpu_collision_detector->Shapes();
 		if (body_count != 0)
-			m_gpu_sort_and_sweep->Sort(m_gpu->m_job, body_count, aabb_sort, aabb_idx);
+			m_gpu_sort_and_sweep->SortProjections(m_gpu->m_job, 2 * body_count, aabb_sort, aabb_idx);
 		m_gpu_sort_and_sweep->Sweep(m_gpu->m_job, body_count, m_config.max_collision_pairs, counters, aabb_idx, aabb_box, bodies, shapes, sleep_island_count, sleep_islands, sleeping_enabled, collision_exclusions);
 
 		if constexpr (PR_PHYSICS_DIAGNOSTICS)
