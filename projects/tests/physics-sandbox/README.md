@@ -202,6 +202,13 @@ so overlapping children count their shared volume twice. `scenes\floater.json` i
 For `"line"` shapes, `"thickness"` is the capsule radius.
 `"cylinder"` shapes are flat-ended solid cylinders along body Z, with full `"length"` between the caps and side `"radius"`.
 
+**Buoyancy > Wooden Cart** (`-demo wooden-cart`) releases a timber chassis and two independently hinged wheels into calm water.
+The narrow drawbar overlaps the underside of the deck. The cart should dip, resurface and settle upright. To trace the chassis for four seconds:
+
+```powershell
+physics-sandbox.exe -scenediag -demo wooden-cart -steps 240 -dt 0.016666666666666666 -body 0 -trace_start 1 -trace_end 240 -quiet
+```
+
 ## Rigid-body display
 
 Thick lines are rendered as capsules with a cylindrical segment and hemispherical ends. The renderer reuses one exact mesh for each distinct

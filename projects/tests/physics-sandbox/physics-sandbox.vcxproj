@@ -227,6 +227,7 @@
     <None Include="scenes\brick_wall_2000.json" />
     <None Include="scenes\buoyancy_boats.json" />
     <None Include="scenes\buoyancy_stress_1000.json" />
+    <None Include="scenes\wooden_cart.json" />
     <None Include="scenes\constraint_pendulum.json" />
     <None Include="scenes\constraint_four_bar.json" />
     <None Include="scenes\constraint_pathologies.json" />

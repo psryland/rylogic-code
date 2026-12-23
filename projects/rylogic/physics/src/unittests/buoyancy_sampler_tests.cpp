@@ -57,6 +57,31 @@ namespace pr::physics::tests
 	// Pressure integration over adjoining convex solids.
 	PRUnitTestClass(BuoyancySeamTests)
 	{
+		// A narrow rib must displace only its actual overlap with a thin plate, whichever face is uppermost.
+		PRUnitTestMethod(NarrowBoxOverlap, Quick)
+		{
+			// The rib intersects the bottom 18 mm of the plate. Its width is much less than one default surface cell.
+			ShapeBuilder builder;
+			builder.AddShape(ShapeBox(v4{0.653f, 0.752f, 0.020f, 0}));
+			builder.AddShape(ShapeBox(v4{0.028f, 1.096f, 0.028f, 0}, m4x4::Translation(0.008f, 0.186f, -0.006f)));
+			byte_data<16> data;
+			MassProperties mp;
+			v4 model_to_com;
+			auto const* hull = builder.BuildShape(data, mp, model_to_com);
+			auto const volume = 0.653f * 0.752f * 0.020f + 0.028f * (1.096f * 0.028f - 0.738f * 0.018f);
+
+			// With unit weight per cubic metre, the lift equals the submerged union volume for either gravity direction.
+			for (auto up : {v4::ZAxis(), -v4::ZAxis()})
+			{
+				// A constant head must not amplify any pressure imbalance.
+				auto const frame = WaterFrame::FromUp(up, v4::Origin());
+				auto const result = SampleHull(*hull, BodyState{}, frame, TestField{.m_level = 1}, SamplerConfig{.m_fluid_density = 1, .m_gravity = 1});
+				PR_EXPECT(result.m_valid);
+				PR_EXPECT(FEqlAbsolute(result.m_volume_m3, volume, 1e-6f));
+				PR_EXPECT(FEqlAbsolute(result.m_buoyancy_force_ws, up * volume, 1e-6f));
+			}
+		}
+
 		// Joining two tetrahedra must hide their shared base without losing pressure around its perimeter.
 		PRUnitTestMethod(SharedTriangle, Quick)
 		{
@@ -1025,7 +1050,18 @@ namespace pr::physics::tests
 			{
 				// Check each primitive's plans sample by sample.
 				auto const& p = plans[k];
-				PR_EXPECT(p.m_plan.m_count + p.m_hidden.m_count == surface::BuildPlan(*prims[k], surface::SampleRequest::Fixed(DefaultSurfaceSpacing)).m_count);
+				// Face cuts change the number of samples, not the total area before culling.
+				auto const area = [](surface::Plan const& plan)
+				{
+					// Include the hidden patches when comparing against the uncut primitive.
+					auto sum = 0.0;
+					for (auto i = 0u; i != plan.m_count; ++i)
+						sum += surface::EmitSurfaceSample(plan, i).m_darea;
+
+					return sum;
+				};
+				auto const plain = surface::BuildPlan(*prims[k], surface::SampleRequest::Fixed(DefaultSurfaceSpacing));
+				PR_EXPECT(std::abs(area(p.m_plan) + area(p.m_hidden) - area(plain)) < 1e-5);
 				PR_EXPECT(p.m_visible.size() == (p.m_plan.m_count + 31) / 32);
 				auto culled = [&](surface::Plan const& plan, uint32_t i)
 				{
