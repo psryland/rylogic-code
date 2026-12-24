@@ -302,6 +302,7 @@ PSIn VSTerrain(VSIn In)
 	Out.ws_vert = world_pos;
 	Out.ws_norm = float4(n, 0);
 	Out.ss_vert = mul(world_pos, g_frame.cam.w2s);
+	Out.clip_distance = dot(world_pos, g_frame.clip_plane);
 	Out.diff = float4(0, 0, 0, 1);
 	Out.tex0 = In.tex0;
 	Out.idx0 = In.idx0;

@@ -4067,7 +4067,7 @@ VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmosphereCreate(void* d3d
 		auto object = std::unique_ptr<AtmosphereRecord>{};
 		try
 		{
-			object = std::make_unique<AtmosphereRecord>(device4.get(), ToAtmosphereConfig(d), ToAtmosphereTracerConfig(d), cache.get());
+			object = std::make_unique<AtmosphereRecord>(device4.get(), ToAtmosphereConfig(d), ToAtmosphereTracerConfig(d), cache.get(), d.m_publish_wind_buffer != 0);
 		}
 		catch (std::invalid_argument const& ex)
 		{
@@ -4126,6 +4126,40 @@ VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmospherePollStep(view3d:
 		auto& object = RequireAtmosphere(atmosphere);
 		auto& out = RequirePtr(idle, "Atmosphere idle output pointer is null");
 		out = object.PollStep() ? 1 : 0;
+	});
+}
+// Borrow the completed wind field without polling the step in flight.
+VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmosphereWindBuffer(view3d::Atmosphere atmosphere, void** buffer)
+{
+	// Keep validation and solver failures inside the atmosphere ABI.
+	using namespace pr::view3d::atmosphere_abi;
+	return ApiCall([&]
+	{
+		// The record owns the resource; borrowing does not add a COM reference.
+		auto& out = RequirePtr(buffer, "Atmosphere wind buffer output pointer is null");
+		out = RequireAtmosphere(atmosphere).WindBuffer();
+	});
+}
+// Save the idle field to caller-owned storage.
+VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmosphereExportField(view3d::Atmosphere atmosphere, float* field, int32_t count)
+{
+	// Translate solver failures to atmosphere status codes.
+	using namespace pr::view3d::atmosphere_abi;
+	return ApiCall([&]
+	{
+		// The record checks ownership and validates the buffer before readback.
+		RequireAtmosphere(atmosphere).ExportField(field, count);
+	});
+}
+// Restore the idle field from caller-owned storage.
+VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmosphereImportField(view3d::Atmosphere atmosphere, float const* field, int32_t count)
+{
+	// Translate solver failures to atmosphere status codes.
+	using namespace pr::view3d::atmosphere_abi;
+	return ApiCall([&]
+	{
+		// The record waits for the restored field and optional wind snapshot.
+		RequireAtmosphere(atmosphere).ImportField(field, count);
 	});
 }
 VIEW3D_API view3d::EAtmosphereStatus __stdcall View3D_AtmosphereProbesCopy(view3d::Atmosphere atmosphere, view3d::AtmosphereProbeSample* samples, uint32_t capacity, uint32_t* required)

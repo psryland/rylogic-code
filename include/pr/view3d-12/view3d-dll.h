@@ -1335,6 +1335,7 @@ namespace pr
 			int32_t m_cell_count[4];
 			Vec4 m_origin;
 			float m_dx, m_lid_z, m_first_layer_thickness;
+			int32_t m_publish_wind_buffer; // Non-zero enables GPU snapshots for View3D_AtmosphereWindBuffer.
 			float const* m_floor_heights;
 			uint8_t const* m_active_columns;
 			EAtmosphereBoundary m_boundaries[6];
@@ -1378,7 +1379,7 @@ namespace pr
 		};
 		static_assert(sizeof(AtmosphereProbeSample) == 24);
 
-		// The inputs to one atmosphere step of 'm_dt' seconds; the heat sources are copied and apply to this step only. At most 64 heat sources.
+		// The inputs to one atmosphere step of 'm_dt' seconds; the heat sources are copied and apply to this step only.
 		// The air is sampled at the 'm_probe_count' world-space probe points (m, w = 1; at most 64) once the step has updated it; read the samples with
 		// View3D_AtmosphereProbesCopy. When 'm_surface_wind_height' is positive, the horizontal wind at that height (m) above the floor of every column
 		// is also sampled once the step has updated it; read it with View3D_AtmosphereSurfaceWindCopy. Zero skips the surface wind.
@@ -2626,6 +2627,18 @@ extern "C"
 	// With one pressure V-cycle, a step has up to four parts (the V-cycle's restriction, coarse solve, and correction, then the tracer, probe, and surface
 	// wind work), so it finishes no sooner than the fourth poll after BeginStep.
 	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmospherePollStep(pr::view3d::Atmosphere atmosphere, int32_t* idle);
+
+	// Borrow the last completed step or import's ID3D12Resource*, or null when disabled or before first publication. Each float4 at x + nx*(y + ny*z)
+	// holds world velocity (m/s) and centre Z (m). Read only as a NON_PIXEL_SHADER_RESOURCE on the same device. Finish all GPU reads before
+	// polling, completing a step, importing or destroying the atmosphere. Do not release the pointer. This call never waits or advances the step.
+	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereWindBuffer(pr::view3d::Atmosphere atmosphere, void** buffer);
+
+	// Save the idle field on its creating thread. Supply exactly ceil(nx/2)*ceil(ny/2)*nz*4 floats, x fastest then y then z.
+	// Each 2x2 air tile per layer averages world velocity xyz (m/s) and temperature (K). Empty tiles hold zero wind and reference temperature.
+	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereExportField(pr::view3d::Atmosphere atmosphere, float* field, int32_t count);
+
+	// Restore finite ExportField samples on the idle atmosphere's creating thread. Resets pressure and publishes enabled wind before returning.
+	VIEW3D_API pr::view3d::EAtmosphereStatus __stdcall View3D_AtmosphereImportField(pr::view3d::Atmosphere atmosphere, float const* field, int32_t count);
 
 	// Copy the probe samples of the last finished step, in the order of its probes. 'required' is the sample count, which is zero before the
 	// first finished step and after a step without probes. Does not wait, and may be called while a step is in flight.

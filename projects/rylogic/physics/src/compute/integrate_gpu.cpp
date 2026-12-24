@@ -183,9 +183,13 @@ namespace pr::physics
 				auto frame_forces = upload_forces.template ptr<GpuFrameForce>();
 				for (int body_index = 0; body_index != body_count; ++body_index)
 				{
+					// Sleepers are packed without gravity. Mark their seed (force_lin.w = 1) so CSSeedWorkingForces can correct gravity if the sleep state changes mid-frame.
+					auto const& body = bodies[body_index];
+					auto force_lin = body.force_lin;
+					force_lin.w = (body.state_flags & ERigidBodyStateFlags_Sleeping) != 0 ? 1.0f : 0.0f;
 					frame_forces[body_index] = GpuFrameForce{
-						.force_ang = bodies[body_index].force_ang,
-						.force_lin = bodies[body_index].force_lin,
+						.force_ang = body.force_ang,
+						.force_lin = force_lin,
 					};
 				}
 				job.m_cmd_list.CopyBufferRegion(m_r_frame_forces.get(), 0, upload_forces);

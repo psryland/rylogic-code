@@ -11,11 +11,11 @@ namespace pr::game_systems::atmosphere
 
 	namespace
 	{
-		// Every atmosphere kernel entry point, including the tracer, probe and surface-wind kernels.
+		// Every atmosphere kernel entry point, including the tracer, probe and wind kernels.
 		constexpr wchar_t const* AtmosphereEntryPoints[] = {
 			L"CSInitialise", L"CSAdvect", L"CSVorticity", L"CSForcesHeat", L"CSDivergence", L"CSMgSmooth", L"CSMgSmallLevels", L"CSMgResidual",
 			L"CSMgRestrict", L"CSMgProlongate", L"CSNormalisePressure", L"CSProject", L"CSInitialiseTracers", L"CSAdvectTracers", L"CSSampleProbes",
-			L"CSSampleSurfaceWind", L"CSBuildColumnGeometry",
+			L"CSSampleSurfaceWind", L"CSBuildColumnGeometry", L"CSPackWind",
 		};
 
 		// Compile one atmosphere kernel. Constructors and precompilation share this so their cache keys match.
@@ -41,7 +41,6 @@ namespace pr::game_systems::atmosphere
 
 		// Largest supported layer count. Must match ATMOSPHERE_MAX_LAYERS in atmosphere.hlsl, which sizes the per-thread vertical solve arrays.
 		constexpr auto MaxLayers = 32;
-		constexpr auto MaxHeatSources = 64;
 		constexpr auto AtmosphereTracerThreadGroup = 64;
 
 		// Root constants shared by every atmosphere kernel. Must match CBufAtmosphere in atmosphere.hlsl, which documents each field.
@@ -1564,8 +1563,8 @@ namespace pr::game_systems::atmosphere
 			throw std::logic_error("The previous atmosphere step still has parts to record");
 		if (!std::isfinite(dt) || dt < 0.0f)
 			return { "Atmosphere step dt must be finite and non-negative" };
-		if (isize(heat_sources) > MaxHeatSources)
-			return { "Atmosphere heat-source count exceeds the per-step limit" };
+		if (heat_sources.size() > std::numeric_limits<int>::max() / sizeof(GpuHeatSource))
+			return { "Atmosphere heat sources exceed the upload byte range" };
 		for (auto const& src : heat_sources)
 		{
 			// Radii and relaxation rates are magnitudes, so they must not be negative.
@@ -1682,6 +1681,154 @@ namespace pr::game_systems::atmosphere
 		state.m_temperature.assign(temperature_readback.ptr<float>(), temperature_readback.ptr<float>() + grid.CellCount());
 		state.m_pressure.assign(pressure_readback.ptr<float>(), pressure_readback.ptr<float>() + grid.CellCount());
 		return state;
+	}
+
+	namespace
+	{
+		// Packed horizontal tiles, with one velocity and temperature sample per tile per layer.
+		struct FieldLayout
+		{
+			size_t m_width;
+			size_t m_height;
+			size_t m_length;
+
+			// Include partial tiles at the high edges.
+			explicit FieldLayout(iv3 size)
+				: m_width((size.x + 1u) / 2)
+				, m_height((size.y + 1u) / 2)
+				, m_length(m_width * m_height * size.z * 4)
+			{}
+
+			// Return the first float of the tile containing a full-resolution cell.
+			size_t Offset(int x, int y, int z) const
+			{
+				// The vertical resolution is unchanged.
+				return 4 * (x / 2 + m_width * (y / 2 + m_height * z));
+			}
+		};
+	}
+
+	// Save the horizontal tile averages of an idle field.
+	AtmosphereInputCheck AtmosphereSolver::ExportField(GpuJob& job, std::span<float> field)
+	{
+		// Reject sizing errors before submitting any GPU work.
+		auto const& grid = Config().m_grid;
+		auto const size = grid.m_cell_count;
+		auto const layout = FieldLayout(size);
+		if (field.size() != layout.m_length)
+			return { "Atmosphere field length does not match the grid" };
+
+		// Use the same terrain-following floor velocity as the diagnostic cell samples.
+		auto const cells = CellStates(ReadBack(job));
+		for (int z = 0; z != size.z; ++z)
+		for (int y = 0; y < size.y; y += 2)
+		for (int x = 0; x < size.x; x += 2)
+		{
+			// Count only real air samples. Wider sums avoid overflow from adding finite floats.
+			double sum[4] = {};
+			int count = 0;
+			for (int j = y; j < y + 2 && j < size.y; ++j)
+			for (int i = x; i < x + 2 && i < size.x; ++i)
+			{
+				// Inactive columns represent outside air and solid ones have no layer geometry.
+				auto const cell = iv3{ i, j, z };
+				if (!grid.ColumnActive(cell.xy) || grid.ColumnSolid(cell.xy))
+					continue;
+
+				// All air cells have equal weight, even across a change of terrain height.
+				auto const& sample = cells[grid.CellIndex(cell)];
+				sum[0] += sample.m_velocity.x;
+				sum[1] += sample.m_velocity.y;
+				sum[2] += sample.m_velocity.z;
+				sum[3] += sample.m_temperature;
+				++count;
+			}
+
+			// An empty tile has no physical centre height. Store a finite, neutral value without consulting its floors.
+			if (count == 0)
+			{
+				// Reference air at rest is also a valid sample if the mask later changes.
+				sum[3] = Config().m_reference.m_temperature_at_origin;
+				count = 1;
+			}
+			auto const offset = layout.Offset(x, y, z);
+			for (int k = 0; k != 4; ++k)
+			{
+				// A non-finite solver result is a failure, not a caller input rejection after readback.
+				auto const value = static_cast<float>(sum[k] / count);
+				if (!std::isfinite(value))
+					throw std::runtime_error("Cannot export a non-finite atmosphere field");
+
+				field[offset + k] = value;
+			}
+		}
+		return {};
+	}
+
+	// Restore staggered velocities and cell temperatures on the current terrain.
+	AtmosphereInputCheck AtmosphereSolver::ImportField(GpuJob& job, std::span<float const> field)
+	{
+		// Validate the whole payload, including unused tiles, before changing the solver.
+		auto const& grid = Config().m_grid;
+		auto const size = grid.m_cell_count;
+		auto const layout = FieldLayout(size);
+		if (field.size() != layout.m_length)
+			return { "Atmosphere field length does not match the grid" };
+
+		for (auto value : field)
+		{
+			// Reject corrupt input without recording a partial upload.
+			if (!std::isfinite(value))
+				return { "Atmosphere field samples must be finite" };
+		}
+
+		// No flow through walls or the lid. LoadW derives floor velocity from the restored horizontal faces and terrain slope.
+		auto const& sides = Config().m_boundaries;
+		auto state = AtmosphereState{};
+		state.m_u_faces.resize(grid.UFaceCount());
+		state.m_v_faces.resize(grid.VFaceCount());
+		state.m_w_faces.resize(grid.WFaceCount());
+		state.m_temperature.resize(grid.CellCount(), Config().m_reference.m_temperature_at_origin);
+		for (int y = 0; y != size.y; ++y)
+		for (int x = 0; x != size.x; ++x)
+		{
+			// Only air cells contribute to shared faces.
+			auto const column = iv2{ x, y };
+			if (!grid.ColumnActive(column) || grid.ColumnSolid(column))
+				continue;
+
+			// Each air neighbour supplies half the velocity on a shared face. At open edges only the interior cell contributes.
+			auto weight = [&](iv2 neighbour, bool edge, EAtmosphereBoundary boundary) -> float
+			{
+				// Mask holes are open, whereas columns reaching the lid are walls.
+				if (edge)
+					return BoundaryValue(boundary) ? 1.0f : 0.0f;
+
+				return !grid.ColumnActive(neighbour) ? 1.0f : grid.ColumnSolid(neighbour) ? 0.0f : 0.5f;
+			};
+			auto const left = weight(iv2{ x - 1, y }, x == 0, sides.m_x_min);
+			auto const right = weight(iv2{ x + 1, y }, x + 1 == size.x, sides.m_x_max);
+			auto const low = weight(iv2{ x, y - 1 }, y == 0, sides.m_y_min);
+			auto const high = weight(iv2{ x, y + 1 }, y + 1 == size.y, sides.m_y_max);
+			for (int z = 0; z != size.z; ++z)
+			{
+				// Expand each tile uniformly, averaging across tile and layer boundaries at the staggered faces.
+				auto const offset = layout.Offset(x, y, z);
+				auto const cell = iv3{ x, y, z };
+				state.m_temperature[grid.CellIndex(cell)] = field[offset + 3];
+				state.m_u_faces[grid.UFaceIndex(cell)] += left * field[offset];
+				state.m_u_faces[grid.UFaceIndex(iv3{ x + 1, y, z })] += right * field[offset];
+				state.m_v_faces[grid.VFaceIndex(cell)] += low * field[offset + 1];
+				state.m_v_faces[grid.VFaceIndex(iv3{ x, y + 1, z })] += high * field[offset + 1];
+				if (z != 0)
+					state.m_w_faces[grid.WFaceIndex(cell)] = 0.5f * field[offset + 2] + 0.5f * field[layout.Offset(x, y, z - 1) + 2];
+			}
+		}
+
+		// An immediate wind snapshot also needs the latest outside air for inactive columns. Empty pressure resets the warm start.
+		m_impl->UploadPending(job);
+		UploadState(job, state);
+		return {};
 	}
 
 	// Return cell-centred convenience samples from a staggered field.
@@ -2217,6 +2364,61 @@ namespace pr::game_systems::atmosphere
 		impl.m_pending_readback = {};
 		impl.m_pending_count = 0;
 		return samples;
+	}
+
+	// Allocate both wind snapshots on the solver's device.
+	AtmosphereWindField::AtmosphereWindField(AtmosphereSolver& solver, Gpu& gpu, IShaderCache* shader_cache)
+		: m_solver(solver)
+		, m_pack()
+		, m_slots()
+	{
+		// Read only the projected faces, terrain geometry and prescribed outside air.
+		auto code = CompileAtmosphereKernel(L"CSPackWind", shader_cache);
+		m_pack.m_sig = RootSig(ERootSigFlags::ComputeOnly)
+			.U32<CBufAtmosphere>(hlsl::ECBufReg::b0)
+			.UAV(hlsl::EUAVReg::u11)
+			.SRV(hlsl::ESRVReg::t0).SRV(hlsl::ESRVReg::t1).SRV(hlsl::ESRVReg::t2).SRV(hlsl::ESRVReg::t6).SRV(hlsl::ESRVReg::t7)
+			.Create(gpu, "GameSystems.Atmosphere.WindField.RootSig");
+		m_pack.m_pso = ComputePSO(m_pack.m_sig.get(), code).Cache(shader_cache).Create(gpu, "GameSystems.Atmosphere.WindField.PSO");
+
+		// The job restores default states on submission, so snapshots must default to the consumer's read state.
+		auto desc = ResDesc::Buf<v4>(solver.Config().m_grid.CellCount(), {}).usage(EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		m_slots[0] = gpu.CreateResource(desc, gpu.m_job, "Atmosphere:Wind0");
+		m_slots[1] = gpu.CreateResource(desc, gpu.m_job, "Atmosphere:Wind1");
+	}
+
+	// Pack the solver's projected wind into the next slot without touching the previous snapshot.
+	ID3D12Resource* AtmosphereWindField::Record(GpuJob& job)
+	{
+		// The input transitions order the projection writes before the face reads.
+		auto& solver = *m_solver.m_impl;
+		auto const current = solver.m_current;
+		auto& dst = m_slots[m_next];
+		job.m_barriers
+			.Transition(dst.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+			.Transition(solver.m_u[current].get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			.Transition(solver.m_v[current].get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			.Transition(solver.m_w[current].get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			.Commit();
+
+		// Only real cells have output entries; the staggered faces extend one sample further.
+		auto const dispatch = DispatchCount(m_solver.Config().m_grid.m_cell_count, AtmosphereThreadGroup);
+		auto const cb = solver.Constants(0.0f, 0, 0);
+		job.m_cmd_list.SetPipelineState(m_pack.m_pso.get());
+		job.m_cmd_list.SetComputeRootSignature(m_pack.m_sig.get());
+		job.m_cmd_list.AddComputeRoot32BitConstants(cb);
+		job.m_cmd_list.AddComputeRootUnorderedAccessView(dst);
+		job.m_cmd_list.AddComputeRootShaderResourceView(solver.m_u[current]);
+		job.m_cmd_list.AddComputeRootShaderResourceView(solver.m_v[current]);
+		job.m_cmd_list.AddComputeRootShaderResourceView(solver.m_w[current]);
+		job.m_cmd_list.AddComputeRootShaderResourceView(solver.m_floor_height);
+		job.m_cmd_list.AddComputeRootShaderResourceView(solver.m_outside_air);
+		job.m_cmd_list.Dispatch(dispatch.x, dispatch.y, dispatch.z);
+
+		// The caller publishes the borrowed pointer only after the job's fence completes.
+		job.m_barriers.Transition(dst.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE).Commit();
+		m_next = 1 - m_next;
+		return dst.get();
 	}
 
 	// Private implementation for GPU surface wind samples.

@@ -1399,7 +1399,7 @@ namespace pr::physics
 			}
 
 			// Persistent constraints may wake sleeping bodies, while active articulations always require their independent pure-tree dispatch.
-			if (m_config.sleeping_enabled && m_cache->MovingBodyCount() == 0 && !m_constraints_active && !m_coupled_constraints_active && articulations.empty() &&
+			if (!(m_water_active && m_wind_field.m_resource) && m_config.sleeping_enabled && m_cache->MovingBodyCount() == 0 && !m_constraints_active && !m_coupled_constraints_active && articulations.empty() &&
 				!(m_gpu_world_contacts && m_gpu_world_contacts->m_boundary))
 			{
 				if (m_gpu_articulation_midpoint != nullptr)
@@ -1431,17 +1431,19 @@ namespace pr::physics
 				}
 			}
 
-			// Select the bodies that may touch the water this frame; dry frames record no water work in any substep.
+			// Dry bodies still need the local air speed. The integrator tests the wind impulse against its normal sleep thresholds.
 			if (m_water_active)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
 				auto& hulls = m_gpu_water->m_hulls;
+				m_gpu_water->m_wind = m_wind_field;
+				m_gpu_water->m_wake_speed = m_config.sleep_velocity_threshold_lin;
 				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
 				for (int i = 0, iend = isize(bodies); i != iend; ++i)
 				{
-					if (GpuWater::MakeHull(*bodies[i], i, hull))
+					if (GpuWater::MakeHull(*bodies[i], i, hull, m_wind_field.m_resource != nullptr))
 						hulls.push_back(hull);
 				}
 
@@ -1459,6 +1461,26 @@ namespace pr::physics
 							hulls.push_back(hull);
 					}
 				}
+
+				// A sleeping tree skips the midpoint pass, so its links can only test whether the wind should wake it (see 'GpuWater::Hull').
+				// These wake probes must be the last hulls.
+				if (m_wind_field.m_resource != nullptr)
+				{
+					for (int a = 0, aend = isize(articulations); a != aend; ++a)
+					{
+						auto const& articulation = *articulations[a];
+						if (!articulation.Sleeping())
+							continue;
+
+						auto const proxy_base = m_cache->RigidBodyCount() + articulation_upload.m_articulations[a].link_offset;
+						for (int link_index = 0; link_index != articulation.LinkCount(); ++link_index)
+						{
+							if (GpuWater::MakeHull(articulation, articulation.LinkAt(link_index), proxy_base + link_index, hull))
+								hulls.push_back(hull);
+						}
+					}
+				}
+
 				// An owner can be static or ignore water itself, so use the complete packed list, not just buoyancy candidates.
 				auto& local = m_gpu_water->m_owners;
 				local.clear();
@@ -1471,7 +1493,7 @@ namespace pr::physics
 						// All masks on one body share one local spatial index.
 						auto found = m_body_water_exclusions.find(bodies[i]);
 						if (found != m_body_water_exclusions.end())
-							local.push_back({i, found->second.m_blob, found->second.m_revision});
+							local.push_back({i, found->second.m_blob, found->second.m_revision, bodies[i]->O2W().pos});
 					}
 				}
 				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count, m_water_exclusions_static.m_blob, m_water_exclusions_dynamic.m_blob, local);
@@ -1752,6 +1774,17 @@ namespace pr::physics
 			);
 			auto const& header = GpuFrameOutput::Header(m_pending_step.m_buffers->rb_output);
 			m_selective_refresh_hold_steps = header.selective_refresh_needed != 0 ? 4 : std::max(0, m_selective_refresh_hold_steps - 1);
+
+			// Wake the sleeping trees that the wind pushed beyond the sleep threshold. The next frame packs them awake, with gravity.
+			if (m_gpu_water)
+			{
+				auto const woken = m_gpu_water->WindWakes();
+				for (auto* articulation : m_pending_step.m_articulations)
+				{
+					if (articulation->Sleeping() && std::ranges::find(woken, articulation) != woken.end())
+						articulation->Wake();
+				}
+			}
 		}
 		catch (...)
 		{
