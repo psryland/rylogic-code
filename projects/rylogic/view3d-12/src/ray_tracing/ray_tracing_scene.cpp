@@ -142,6 +142,7 @@ namespace pr::rdr12
 		D3DPtr<ID3D12Resource> m_instances;
 		D3DPtr<ID3D12Resource> m_materials;
 		vector<Texture2DPtr, 1024> m_material_textures;
+		vector<SamplerPtr, 16> m_material_samplers;
 		D3DPtr<ID3D12Resource> m_shading_vertices;
 		D3DPtr<ID3D12Resource> m_shading_indices16;
 		D3DPtr<ID3D12Resource> m_shading_indices32;
@@ -166,6 +167,7 @@ namespace pr::rdr12
 			, m_instances()
 			, m_materials()
 			, m_material_textures()
+			, m_material_samplers()
 			, m_shading_vertices()
 			, m_shading_indices16()
 			, m_shading_indices32()
@@ -211,6 +213,7 @@ namespace pr::rdr12
 			vector<SkinnedBlasKey, 32> m_used_skinned_blas;
 			vector<shaders::rt::RayTracingMaterial, 256> m_materials; // Materials are large; a smaller local capacity keeps this struct within the thread stack
 			vector<Texture2DPtr, 1024> m_material_textures;
+			vector<SamplerPtr, 16> m_material_samplers;
 			vector<shaders::rt::RayTracingGeometry, 1024> m_shading_geometry;
 			vector<BufferCopy, 1024> m_vertex_copies;
 			vector<BufferCopy, 1024> m_index16_copies;
@@ -232,6 +235,7 @@ namespace pr::rdr12
 				, m_used_skinned_blas()
 				, m_materials()
 				, m_material_textures()
+				, m_material_samplers()
 				, m_shading_geometry()
 				, m_vertex_copies()
 				, m_index16_copies()
@@ -261,6 +265,7 @@ namespace pr::rdr12
 		{
 			rdr.DeferRelease(data.m_materials);
 			data.m_material_textures.clear();
+			data.m_material_samplers.clear();
 			data.m_material_count = 0;
 			data.m_material_signature = hash::FNV_offset_basis64;
 		}
@@ -348,6 +353,23 @@ namespace pr::rdr12
 			result.m_material_textures.push_back(slot.m_texture);
 			AddSignature(result.m_material_signature, reinterpret_cast<uintptr_t>(slot.m_texture.get()));
 			return texture_index;
+		}
+
+		// Append a texture slot's sampler and return its RT sampler-table index. A null sampler keeps a null entry, which the dispatch binds as the stock linear/wrap sampler.
+		uint32_t AppendMaterialSampler(InstanceBuildInput& result, materials::TextureSlot const& slot)
+		{
+			// Samplers are shared between slots, so reuse an existing table entry.
+			auto const existing = std::find(begin(result.m_material_samplers), end(result.m_material_samplers), slot.m_sampler);
+			if (existing != end(result.m_material_samplers))
+				return s_cast<uint32_t>(std::distance(begin(result.m_material_samplers), existing));
+
+			if (result.m_material_samplers.size() >= shaders::rt::RayTracingMaterialSamplerLimit)
+				throw std::runtime_error("Ray tracing material sampler table exceeds the shader limit");
+
+			auto const sampler_index = s_cast<uint32_t>(result.m_material_samplers.size());
+			result.m_material_samplers.push_back(slot.m_sampler);
+			AddSignature(result.m_material_signature, reinterpret_cast<uintptr_t>(slot.m_sampler.get()));
+			return sampler_index;
 		}
 
 		// Return the material used to shade 'nugget' when it is drawn by 'inst'. An instance-level material override takes precedence over the nugget material.
@@ -514,6 +536,12 @@ namespace pr::rdr12
 				return slot != nullptr ? s_cast<uint32_t>(slot->m_texcoord) : 0U;
 			};
 
+			// Sample each texture with its slot's sampler so addressing and filtering match raster shading.
+			auto const sampler_index = [&result](materials::TextureSlot const* slot)
+			{
+				return slot != nullptr ? AppendMaterialSampler(result, *slot) : 0U;
+			};
+
 			// Create the material payload.
 			shaders::rt::RayTracingMaterial material = {};
 			material.diffuse = tint.rgba;
@@ -534,7 +562,7 @@ namespace pr::rdr12
 				(emissive_texture_srgb ? RayTracingMaterialFlag_EmissiveTextureSrgb : 0U) |
 				(has_colour_blend_mask ? RayTracingMaterialFlag_ColourBlendMask : 0U),
 				texcoord_channel(sampled.m_base) | (texcoord_channel(sampled.m_emissive) << 8) | (texcoord_channel(sampled.m_mask) << 16),
-				0,
+				sampler_index(sampled.m_base) | (sampler_index(sampled.m_emissive) << 8) | (sampler_index(sampled.m_mask) << 16),
 				0,
 			};
 			material.textures = pr::hlsl::int4{ base_texture_index, emissive_texture_index, colour_blend_mask_index, 0 };
@@ -562,6 +590,7 @@ namespace pr::rdr12
 			}
 			AddSignature(result.m_material_signature, result.m_materials.size());
 			AddSignature(result.m_material_signature, result.m_material_textures.size());
+			AddSignature(result.m_material_signature, result.m_material_samplers.size());
 			return s_cast<UINT>(material_base);
 		}
 
@@ -692,7 +721,7 @@ namespace pr::rdr12
 		}
 
 		// Create or refresh the material buffer consumed by reflection closest-hit shaders.
-		void EnsureMaterialBuffer(Renderer& rdr, GfxCmdList& cmd_list, GpuUploadBuffer& upload, RayTracingScene::Data& data, std::span<shaders::rt::RayTracingMaterial const> materials, std::span<Texture2DPtr const> material_textures, uint64_t material_signature)
+		void EnsureMaterialBuffer(Renderer& rdr, GfxCmdList& cmd_list, GpuUploadBuffer& upload, RayTracingScene::Data& data, std::span<shaders::rt::RayTracingMaterial const> materials, std::span<Texture2DPtr const> material_textures, std::span<SamplerPtr const> material_samplers, uint64_t material_signature)
 		{
 			// Unchanged shading data needs neither a GPU upload nor a resource transition.
 			if (data.m_materials != nullptr && data.m_material_count == isize(materials) && data.m_material_signature == material_signature)
@@ -723,6 +752,7 @@ namespace pr::rdr12
 				data.m_materials = CreateRayTracingResource(rdr, cmd_list, upload, desc, "RayTracing:materials");
 			}
 			data.m_material_textures.assign(begin(material_textures), end(material_textures));
+			data.m_material_samplers.assign(begin(material_samplers), end(material_samplers));
 			data.m_material_count = isize(materials);
 			data.m_material_signature = material_signature;
 		}
@@ -1187,6 +1217,14 @@ namespace pr::rdr12
 			: std::span<Texture2DPtr const>{};
 	}
 
+	// Return the samplers referenced by material records.
+	std::span<SamplerPtr const> RayTracingScene::MaterialSamplers() const
+	{
+		return m_data != nullptr
+			? std::span<SamplerPtr const>(m_data->m_material_samplers.data(), m_data->m_material_samplers.size())
+			: std::span<SamplerPtr const>{};
+	}
+
 	// Return the packed vertex buffer used by RT closest-hit shading.
 	ID3D12Resource* RayTracingScene::ShadingVertexBuffer() const
 	{
@@ -1334,6 +1372,7 @@ namespace pr::rdr12
 			*m_data,
 			std::span<shaders::rt::RayTracingMaterial const>(input.m_materials.data(), input.m_materials.size()),
 			std::span<Texture2DPtr const>(input.m_material_textures.data(), input.m_material_textures.size()),
+			std::span<SamplerPtr const>(input.m_material_samplers.data(), input.m_material_samplers.size()),
 			input.m_material_signature);
 		EnsureShadingGeometryBuffers(rdr, cmd_list, upload, *m_data, input);
 

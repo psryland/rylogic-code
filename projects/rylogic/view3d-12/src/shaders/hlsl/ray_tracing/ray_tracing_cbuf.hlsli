@@ -38,6 +38,9 @@ static const int RayTracingMaterialFlag_ColourBlendMask = 0x80;
 
 static const int RayTracingMaterialTextureLimit = 4096;
 
+// Distinct texture-slot samplers referenced by RT materials. Each index must fit the 8-bit lanes of 'RayTracingMaterial.flags.z'.
+static const int RayTracingMaterialSamplerLimit = 64;
+
 // Source texture-coordinate channels must fit the 32-bit 'RayTracingGeometry.flags.w' channel mask.
 static const int RayTracingTexCoordChannelLimit = 32;
 
@@ -52,7 +55,8 @@ struct RayTracingMaterial
 	float4 optics;
 
 	// x = RayTracingMaterialFlag_*,
-	// y = source texture-coordinate channel per texture (bits 0-7 base colour, 8-15 emissive, 16-23 colour-blend mask), zw = reserved
+	// y = source texture-coordinate channel per texture (bits 0-7 base colour, 8-15 emissive, 16-23 colour-blend mask),
+	// z = RT sampler-table index per texture, packed the same way as 'y', w = reserved
 	uint4 flags;
 
 	// x = base-colour texture index, y = emissive texture index, z = linear colour-blend mask texture index, w = reserved

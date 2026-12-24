@@ -109,7 +109,7 @@ namespace pr::rdr12
 
 		// Reflections and caustics update the K-buffer's opaque base in the post-resolve stage. This keeps RT lighting between
 		// AlphaKBuffer::CopyOpaqueBuffer and AlphaKBuffer::ResolveAlpha, so existing sorted alpha layers still composite over it.
-		auto heaps = { wnd().m_heap_view.get() };
+		auto heaps = { wnd().m_heap_view.get(), wnd().m_heap_samp.get() };
 		if (pass == ERayTracingScreenPass::Reflections || pass == ERayTracingScreenPass::Caustics || pass == ERayTracingScreenPass::ReflectionsAndCaustics)
 		{
 			auto const use_reflections = pass == ERayTracingScreenPass::Reflections || pass == ERayTracingScreenPass::ReflectionsAndCaustics;

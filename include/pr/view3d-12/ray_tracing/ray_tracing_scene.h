@@ -75,6 +75,9 @@ namespace pr::rdr12
 		// Return the textures referenced by material records.
 		std::span<Texture2DPtr const> MaterialTextures() const;
 
+		// Return the samplers referenced by material records. Null entries mean the slot has no sampler.
+		std::span<SamplerPtr const> MaterialSamplers() const;
+
 		// Return the packed vertex buffer used by RT closest-hit shading.
 		ID3D12Resource* ShadingVertexBuffer() const;
 

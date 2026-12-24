@@ -38,7 +38,7 @@ StructuredBuffer<float2> g_texcoords : register(t4107); // Packed texture-coordi
 RWTexture2D<float4> g_output : register(u0);
 RWTexture2D<uint4> g_alpha_colour : register(u1);
 RWTexture2D<uint4> g_alpha_depth : register(u2);
-SamplerState g_material_sampler : register(s0);
+SamplerState g_material_samplers[RayTracingMaterialSamplerLimit] : register(s0); // The texture-slot samplers. See 'RayTracingMaterial.flags.z'.
 
 static const uint RayPayloadMode_Diagnostic = 0;
 static const uint RayPayloadMode_Primary = 1;
@@ -607,13 +607,20 @@ bool MaterialTextureIndexValid(int texture_index)
 	return texture_index >= 0 && texture_index < RayTracingMaterialTextureLimit;
 }
 
-// Sample one material texture using explicit LOD because RT closest-hit shaders have no screen-space derivatives.
-float4 MaterialTexture(int texture_index, bool srgb, float2 uv, float4 fallback)
+// Return the RT sampler-table index of a material texture. 'lane' is 0 for base colour, 1 for emissive, and 2 for the colour-blend mask.
+uint MaterialSamplerIndex(RayTracingMaterial material, uint lane)
+{
+	return (material.flags.z >> (lane * 8)) & 0xFF;
+}
+
+// Sample one material texture with its slot's sampler, using explicit LOD because RT closest-hit shaders have no screen-space derivatives.
+float4 MaterialTexture(int texture_index, uint sampler_index, bool srgb, float2 uv, float4 fallback)
 {
 	if (!MaterialTextureIndexValid(texture_index))
 		return fallback;
 
-	float4 tex_colour = g_material_textures[NonUniformResourceIndex(uint(texture_index))].SampleLevel(g_material_sampler, uv, 0.0f);
+	SamplerState sam = g_material_samplers[NonUniformResourceIndex(sampler_index)];
+	float4 tex_colour = g_material_textures[NonUniformResourceIndex(uint(texture_index))].SampleLevel(sam, uv, 0.0f);
 	if (srgb)
 		tex_colour = SrgbToLinear(tex_colour);
 
@@ -633,6 +640,7 @@ float4 MaterialBaseTexture(RayTracingMaterial material, MaterialUVs uvs)
 {
 	return MaterialTexture(
 		(material.flags.x & RayTracingMaterialFlag_BaseTexture) != 0 ? material.textures.x : -1,
+		MaterialSamplerIndex(material, 0),
 		(material.flags.x & RayTracingMaterialFlag_BaseTextureSrgb) != 0,
 		uvs.base,
 		1.0f);
@@ -646,7 +654,7 @@ float4 MaterialColourBlend(RayTracingMaterial material, MaterialUVs uvs)
 	if ((material.flags.x & RayTracingMaterialFlag_ColourBlendMask) != 0)
 	{
 		// Mask bytes are linear coverage, never sRGB colour.
-		blend.w *= MaterialTexture(material.textures.z, false, uvs.mask, 0.0f).r;
+		blend.w *= MaterialTexture(material.textures.z, MaterialSamplerIndex(material, 2), false, uvs.mask, 0.0f).r;
 	}
 	return blend;
 }
@@ -663,6 +671,7 @@ float4 MaterialEmissiveTexture(RayTracingMaterial material, MaterialUVs uvs)
 {
 	return MaterialTexture(
 		(material.flags.x & RayTracingMaterialFlag_EmissiveTexture) != 0 ? material.textures.y : -1,
+		MaterialSamplerIndex(material, 1),
 		(material.flags.x & RayTracingMaterialFlag_EmissiveTextureSrgb) != 0,
 		uvs.emissive,
 		1.0f);

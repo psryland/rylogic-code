@@ -224,6 +224,34 @@ namespace render_tests
 				View3D_ObjectNuggetTintMaskSet(reflected, nullptr, nullptr, nullptr, 0);
 				View3D_ObjectSetTexture(reflected, nullptr, nullptr);
 			}
+
+			// Secondary hits must sample a mask with its slot's sampler. Texture coordinates on the edge of a black|white mask give coverage 0 (u = 0) or 1 (u = 1)
+			// under CLAMP addressing, but a wrapping sampler blends the opposite edge texel in, giving half coverage at either edge.
+			{
+				// Each case renders the same unlit target, so the reflected green channel is the mask coverage times the full blend target.
+				std::array<unsigned, 2> edge_pixels{0xFF000000U, 0xFFFFFFFFU};
+				auto edge_mask = api::TexturePtr(View3D_TextureCreate(2, 1, edge_pixels.data(), sizeof(edge_pixels), mask_options));
+				auto wrap_sampler = api::SamplerPtr(View3D_SamplerCreate(api::SamplerOptions{D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, "ColourBlendMaskWrap"}));
+				auto far_edge_options = texture_options;
+				far_edge_options.m_t2s = {{-1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {1,0,0,1}};
+				unsigned white_pixel = 0xFFFFFFFF;
+				auto far_edge_base = api::TexturePtr(View3D_TextureCreate(1, 1, &white_pixel, sizeof(white_pixel), far_edge_options));
+				Require(edge_mask != nullptr && wrap_sampler != nullptr && far_edge_base != nullptr, "Edge colour-blend mask resources were not created");
+				View3D_ObjectColourBlendSet(reflected, 0xFF008000U, nullptr);
+
+				// The quad's UVs are (0,0), so the near edge reads only the black texel when clamped.
+				View3D_ObjectNuggetTintMaskSet(reflected, edge_mask.get(), mask_sampler.get(), nullptr, 0);
+				Expect(fixture.Image(), 0, 0, 0);
+				View3D_ObjectNuggetTintMaskSet(reflected, edge_mask.get(), wrap_sampler.get(), nullptr, 0);
+				Expect(fixture.Image(), 0, Linear(128) * 0.5f, 0);
+
+				// The base texture's transform maps u to 1 - u, so the far edge reads only the white texel when clamped.
+				View3D_ObjectSetTexture(reflected, far_edge_base.get(), nullptr);
+				View3D_ObjectNuggetTintMaskSet(reflected, edge_mask.get(), mask_sampler.get(), nullptr, 0);
+				Expect(fixture.Image(), 0, Linear(128), 0);
+				View3D_ObjectNuggetTintMaskSet(reflected, nullptr, nullptr, nullptr, 0);
+				View3D_ObjectSetTexture(reflected, nullptr, nullptr);
+			}
 			View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);
 		}
 		else
