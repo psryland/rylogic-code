@@ -518,6 +518,7 @@ internal static unsafe partial class Native
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterSet(ulong engine, WaterDesc* water);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterBathymetrySet(ulong engine, WaterBathymetryDesc* bathymetry);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterWindSeaSet(ulong engine, IntPtr wind_sea);
+	[DllImport(Dll)] internal static extern EStatus Physics_EngineWindFieldSet(ulong engine, IntPtr resource, int nx, int ny, int nz, float origin_x, float origin_y, float cell_size);
 	[DllImport(Dll)] internal static extern EStatus Physics_WindSeaCreate(WindSeaDesc* desc, out IntPtr wind_sea);
 	[DllImport(Dll)] internal static extern void Physics_WindSeaDestroy(IntPtr wind_sea);
 	[DllImport(Dll)] internal static extern EStatus Physics_EngineWaterHeights(ulong engine, double time_s, Vector2d* xy, double* heights, int count);

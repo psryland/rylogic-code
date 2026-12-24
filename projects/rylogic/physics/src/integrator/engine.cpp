@@ -1399,7 +1399,7 @@ namespace pr::physics
 			}
 
 			// Persistent constraints may wake sleeping bodies, while active articulations always require their independent pure-tree dispatch.
-			if (m_config.sleeping_enabled && m_cache->MovingBodyCount() == 0 && !m_constraints_active && !m_coupled_constraints_active && articulations.empty() &&
+			if (!(m_water_active && m_wind_field.m_resource) && m_config.sleeping_enabled && m_cache->MovingBodyCount() == 0 && !m_constraints_active && !m_coupled_constraints_active && articulations.empty() &&
 				!(m_gpu_world_contacts && m_gpu_world_contacts->m_boundary))
 			{
 				if (m_gpu_articulation_midpoint != nullptr)
@@ -1431,17 +1431,18 @@ namespace pr::physics
 				}
 			}
 
-			// Select the bodies that may touch the water this frame; dry frames record no water work in any substep.
+			// Dry bodies still need the local air speed. The integrator tests the wind impulse against its normal sleep thresholds.
 			if (m_water_active)
 			{
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
 				auto& hulls = m_gpu_water->m_hulls;
+				m_gpu_water->m_wind = m_wind_field;
 				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
 				for (int i = 0, iend = isize(bodies); i != iend; ++i)
 				{
-					if (GpuWater::MakeHull(*bodies[i], i, hull))
+					if (GpuWater::MakeHull(*bodies[i], i, hull, m_wind_field.m_resource != nullptr))
 						hulls.push_back(hull);
 				}
 

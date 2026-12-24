@@ -45,6 +45,10 @@ namespace pr::physics
 			float m_gravity;
 			int m_axis;
 			float m_mask_reach;
+			int m_wind_count;
+			int m_nx, m_ny, m_nz;
+			int m_sample_wind;
+			float m_origin_x, m_origin_y, m_cell_size;
 		};
 		static_assert(sizeof(CBufWater) % sizeof(uint32_t) == 0);
 
@@ -82,8 +86,9 @@ namespace pr::physics
 			float m_water_max_height;
 			int m_group_base;
 			int m_group_count;
+			int m_wind_index;
 		};
-		static_assert(sizeof(GpuWaterHeader) == 36);
+		static_assert(sizeof(GpuWaterHeader) == 40);
 
 		// Compile one water kernel. The constructor and precompilation share this so their cache keys match.
 		std::vector<uint8_t> CompileWaterKernel(wchar_t const* entry_point, IShaderCache* shader_cache)
@@ -99,6 +104,12 @@ namespace pr::physics
 				.ShaderModel(L"cs_6_6")
 				.EntryPoint(entry_point)
 				.Compile();
+		}
+		// Sample the wind and apply drag to bodies outside the surface pass.
+		std::vector<uint8_t> CompileWindKernel(IShaderCache* shader_cache)
+		{
+			// Share the normal water shader cache.
+			return CompileWaterKernel(L"CSWind", shader_cache);
 		}
 		// Project moving owners before the broadphase sorts them.
 		std::vector<uint8_t> CompileProjectionKernel(IShaderCache* shader_cache)
@@ -180,6 +191,7 @@ namespace pr::physics
 	void AppendWaterShaderRecipes(std::vector<ShaderRecipe>& recipes)
 	{
 		// The kernels do not depend on the water configuration.
+		recipes.push_back({ .m_name = "Water.CSWind", .m_compile = CompileWindKernel });
 		recipes.push_back({ .m_name = "Water.CSProjectOwners", .m_compile = CompileProjectionKernel });
 		recipes.push_back({ .m_name = "Water.CSBuoyancySurfaceSamples", .m_compile = CompileSampleKernel });
 		recipes.push_back({ .m_name = "Water.CSBuoyancySurfaceReduce", .m_compile = CompileReduceKernel });
@@ -224,6 +236,14 @@ namespace pr::physics
 		// The sample pass reads the bodies, water elements, primitives, sample visibility masks, headers, patches, primitive records,
 		// the hull of each group, and the static and dynamic water exclusions, and writes one partial sum per thread group. Root parameter order must match the binding order in Apply.
 		m_config.Validate();
+		m_wind_step.m_sig = RootSig(ERootSigFlags::ComputeOnly)
+			.U32<CBufWater>(hlsl::ECBufReg::b0)
+			.UAV(hlsl::EUAVReg::u0)
+			.SRV(hlsl::ESRVReg::t0)
+			.SRV(hlsl::ESRVReg::t7)
+			.UAV(hlsl::EUAVReg::u5)
+			.Create(gpu, "Physics.Water.Wind.RootSig");
+		m_wind_step.m_pso = ComputePSO(m_wind_step.m_sig.get(), CompileWindKernel(shader_cache)).Cache(shader_cache).Create(gpu, "Physics.Water.Wind.PSO");
 		m_project_step.m_sig = RootSig(ERootSigFlags::ComputeOnly)
 			.U32<CBufWater>(hlsl::ECBufReg::b0)
 			.UAV(hlsl::EUAVReg::u0)
@@ -247,6 +267,7 @@ namespace pr::physics
 			.SRV(hlsl::ESRVReg::t5)
 			.SRV(hlsl::ESRVReg::t13)
 			.SRV(hlsl::ESRVReg::t14)
+			.UAV(hlsl::EUAVReg::u5)
 			.UAV(hlsl::EUAVReg::u1)
 			.Create(gpu, "Physics.Water.Samples.RootSig");
 		m_surface_step.m_pso = ComputePSO(m_surface_step.m_sig.get(), CompileSampleKernel(shader_cache)).Cache(shader_cache).Create(gpu, "Physics.Water.Samples.PSO");
@@ -395,7 +416,7 @@ namespace pr::physics
 		for (auto const& hull : hulls)
 		{
 			// A cheap conservative test first, so hulls far from the water cost nothing more.
-			if (!MayBeWet(hull, field, elapsed_s))
+			if (hull.m_ignore_water || !MayBeWet(hull, field, elapsed_s))
 				continue;
 
 			wet.push_back(&hull);
@@ -436,8 +457,34 @@ namespace pr::physics
 				.m_group_base = 0,
 				.m_group_count = 0,
 				.m_key = hull.m_key,
+				.m_wind_index = static_cast<int>(wet_hull - hulls.data()),
 			});
 			m_elements.insert(m_elements.end(), elements.begin(), elements.end());
+		}
+		// Negative entries identify bodies whose dry cells are handled by the surface pass. Keep the compact hull order across substeps.
+		m_wind_count = m_wind.m_resource && m_config.m_air.m_density > 0 && m_config.m_quadratic_drag_coefficient > 0 ? isize(hulls) : 0;
+		m_sample_wind = m_wind_count != 0;
+		if (m_sample_wind)
+		{
+			// One upload word per body, including links whose packed indices may not be contiguous.
+			auto upload = job.m_upload.Alloc<int>(m_wind_count);
+			auto indices = upload.ptr<int>();
+			for (int i = 0; i != m_wind_count; ++i)
+				indices[i] = hulls[i].m_step_index;
+
+			// Complementing also marks packed body zero.
+			for (auto const& active : m_active)
+				indices[active.m_wind_index] = ~active.m_step_index;
+
+			// Retain the sampled velocities across the frame's substeps.
+			m_wind_indices = upload;
+			if (m_wind_capacity < m_wind_count)
+			{
+				// Grow geometrically as bodies join the world.
+				m_wind_capacity = std::max(m_wind_count, 2 * m_wind_capacity);
+				m_body_wind = CreateUavBuffer<v4>(m_gpu, m_wind_capacity, "Physics.Water.BodyWind");
+			}
+			job.m_barriers.Transition(m_body_wind.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS).Commit();
 		}
 		if (m_active.empty())
 			return;
@@ -503,6 +550,7 @@ namespace pr::physics
 				.m_water_max_height = active.m_water_max_height,
 				.m_group_base = active.m_group_base,
 				.m_group_count = active.m_group_count,
+				.m_wind_index = active.m_wind_index,
 			};
 		}
 
@@ -631,8 +679,8 @@ namespace pr::physics
 	// Record one substep's sampled water forces.
 	void GpuWater::Apply(GpuJob& job, GpuIntegrator& integrator, GpuSortAndSweep& broadphase, int axis, ID3D12Resource* shapes, float dt, double time_s, bool final_substep)
 	{
-		// Dry frames and zero-length substeps record nothing.
-		if (m_active.empty() || !(dt > 0.0f))
+		// Dry frames without a field have no work.
+		if ((m_active.empty() && !m_wind_count) || !(dt > 0.0f))
 			return;
 
 		// Volume drag acts on the wet water columns with rho/tau coefficients; a non-positive time-constant disables its term.
@@ -658,13 +706,36 @@ namespace pr::physics
 			.m_gravity = config.m_gravity,
 			.m_axis = axis,
 			.m_mask_reach = m_mask_reach,
+			.m_wind_count = m_wind_count,
+			.m_nx = m_wind.m_nx, .m_ny = m_wind.m_ny, .m_nz = m_wind.m_nz,
+			.m_sample_wind = m_sample_wind,
+			.m_origin_x = m_wind.m_origin_x, .m_origin_y = m_wind.m_origin_y, .m_cell_size = m_wind.m_cell_size,
 		};
+
+		// Only the first substep reads the climate. Subsequent substeps update drag against the current body velocity.
+		auto& cmd_list = job.m_cmd_list;
+		if (m_wind_count)
+		{
+			// The producer publishes a completed shader-readable snapshot before the step.
+			cmd_list.SetPipelineState(m_wind_step.m_pso.get());
+			cmd_list.SetComputeRootSignature(m_wind_step.m_sig.get());
+			cmd_list.AddComputeRoot32BitConstants(cb);
+			cmd_list.AddComputeRootUnorderedAccessView(bodies);
+			cmd_list.AddComputeRootShaderResourceView(m_wind.m_resource);
+			cmd_list.AddComputeRootShaderResourceView(m_wind_indices);
+			cmd_list.AddComputeRootUnorderedAccessView(m_body_wind.get());
+			cmd_list.Dispatch((m_wind_count + 63) / 64, 1, 1);
+			job.m_barriers.UAV(bodies);
+			job.m_barriers.UAV(m_body_wind.get()).Commit();
+			m_sample_wind = false;
+		}
+		if (m_active.empty())
+			return;
 
 		// Bracket this substep's water work with timestamps so other GPU stages are not counted.
 		if (m_query_count + 2 > m_query_capacity)
 			throw std::runtime_error("Water timestamp capacity exceeded");
 
-		auto& cmd_list = job.m_cmd_list;
 		cmd_list.get()->EndQuery(m_queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, m_query_count++);
 
 		// Borrow the collision endpoint streams before integration overwrites them. No pose leaves the GPU.
@@ -713,6 +784,7 @@ namespace pr::physics
 		cmd_list.AddComputeRootShaderResourceView(m_body_masks.m_res.get());
 		cmd_list.AddComputeRootShaderResourceView(count > 1 ? positions.get() : m_body_masks.m_res.get());
 		cmd_list.AddComputeRootShaderResourceView(count > 1 ? indices.get() : m_body_masks.m_res.get());
+		cmd_list.AddComputeRootUnorderedAccessView(m_wind_count ? m_body_wind.get() : m_r_diagnostics.get());
 		cmd_list.AddComputeRootUnorderedAccessView(m_r_partials.get());
 		cmd_list.Dispatch(m_dispatch_width, (m_group_count + m_dispatch_width - 1) / m_dispatch_width, 1);
 		job.m_barriers.UAV(m_r_partials.get()).Commit();
@@ -863,10 +935,10 @@ namespace pr::physics
 	}
 
 	// Make the water hull of a rigid body.
-	bool GpuWater::MakeHull(RigidBody const& body, int step_index, Hull& hull)
+	bool GpuWater::MakeHull(RigidBody const& body, int step_index, Hull& hull, bool wind)
 	{
 		// Static bodies do not move, sleeping bodies are woken by WakeInSurfaceBand when the water can reach them, and some bodies ignore water.
-		if (body.InvMass() == 0.0f || body.Sleeping() || !body.HasShape() || body.IgnoreWater())
+		if (body.InvMass() == 0.0f || !body.HasShape() || (!wind && (body.Sleeping() || body.IgnoreWater())))
 			return false;
 
 		// The centre of mass moves at the linear momentum over the mass, which avoids forming the world-space inverse inertia.
@@ -879,6 +951,7 @@ namespace pr::physics
 			.m_fall_acceleration = Length(body.GravityWS().w0()),
 			.m_step_index = step_index,
 			.m_key = HullKey{ &body, -1 },
+			.m_ignore_water = body.IgnoreWater(),
 		};
 		return true;
 	}
@@ -918,7 +991,7 @@ namespace pr::physics
 		// Allow for the current velocity plus twice the body's own gravity displacement over the frame, to cover other bounded forces.
 		auto const drop = hull.m_speed * elapsed_s + hull.m_fall_acceleration * elapsed_s * elapsed_s;
 
-		// The highest surface over the area the hull can cover this frame. Over dry land this is the still-water level, so land bodies cost no GPU work.
+		// The highest surface over the area the hull can cover this frame. Bodies clear of that surface need no water samples.
 		auto const range = static_cast<double>(reach + drop);
 		auto const lo = terrain::v2d{hull.m_com_ws.x - range, hull.m_com_ws.y - range};
 		auto const hi = terrain::v2d{hull.m_com_ws.x + range, hull.m_com_ws.y + range};

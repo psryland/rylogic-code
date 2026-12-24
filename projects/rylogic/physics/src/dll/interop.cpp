@@ -3525,6 +3525,54 @@ extern "C"
 		});
 	}
 
+	// Bind a same-device wind grid for air drag, or clear it with a null resource.
+	PhysicsStatus __stdcall Physics_EngineWindFieldSet(PhysicsEngineHandle engine, void* resource, std::int32_t nx, std::int32_t ny, std::int32_t nz, float origin_x, float origin_y, float cell_size)
+	{
+		// Translate failures without changing the previous binding.
+		return pr::physics::ApiCall([&]
+		{
+			// A pending step may still read the current buffer.
+			auto scope = pr::physics::EngineScope(engine);
+			auto& record = *scope;
+			pr::physics::RequireOwner(record);
+			pr::physics::RequireIdle(record);
+			if (resource == nullptr)
+			{
+				// Clearing ignores all grid metadata.
+				record.m_engine->SetWindField({});
+				return;
+			}
+
+			// Each XY column has positive spacing and at least one vertical sample.
+			if (nx <= 0 || ny <= 0 || nz <= 0 || !std::isfinite(origin_x) || !std::isfinite(origin_y) || !std::isfinite(cell_size) || cell_size <= 0)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Invalid wind field dimensions, origin or spacing");
+
+			// Divide capacity by depth so the three-dimensional cell count cannot overflow.
+			auto buffer = static_cast<ID3D12Resource*>(resource);
+			auto desc = buffer->GetDesc();
+			auto columns = static_cast<std::uint64_t>(nx) * ny;
+			if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0 || columns > desc.Width / (4 * sizeof(float)) / nz)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Wind field requires a shader-readable buffer large enough for the grid");
+
+			// Only IUnknown identifies the same COM object across different device interfaces.
+			auto buffer_device = D3DPtr<IUnknown>();
+			auto engine_device = D3DPtr<IUnknown>();
+			if (FAILED(buffer->GetDevice(IID_PPV_ARGS(buffer_device.address_of()))) || FAILED(record.m_engine->Device()->QueryInterface(IID_PPV_ARGS(engine_device.address_of()))) || buffer_device != engine_device)
+				throw pr::physics::ApiException(PhysicsStatus::InvalidArgument, "Wind field must use the engine's D3D12 device");
+
+			// Retain the validated resource without copying the grid.
+			record.m_engine->SetWindField({
+				.m_resource = buffer,
+				.m_nx = nx,
+				.m_ny = ny,
+				.m_nz = nz,
+				.m_origin_x = origin_x,
+				.m_origin_y = origin_y,
+				.m_cell_size = cell_size,
+			});
+		});
+	}
+
 	// Create a validated, engine-independent wind sea owned by the caller.
 	PhysicsStatus __stdcall Physics_WindSeaCreate(pr::physics::WindSeaDesc const* desc, pr::physics::WindSeaHandle* wind_sea)
 	{

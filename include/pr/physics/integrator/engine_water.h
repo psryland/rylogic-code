@@ -10,6 +10,19 @@
 
 namespace pr::physics
 {
+	// An X-fastest structured float4 buffer on the engine device: XYZ is world velocity (m/s), W is cell centre height (m).
+	// The origin is the centre of the first XY column and cell size is the horizontal spacing (m). Null disables the field.
+	struct WindField
+	{
+		ID3D12Resource* m_resource = nullptr;
+		int m_nx = 0;
+		int m_ny = 0;
+		int m_nz = 0;
+		float m_origin_x = 0;
+		float m_origin_y = 0;
+		float m_cell_size = 0;
+	};
+
 	// A water environment that applies buoyancy, drag, added mass, and wave damping to every dynamic shaped rigid body and articulation link in the engine.
 	// The water surface is a height field over world XY with +Z up. A point is wet when it is below the sampled water surface.
 	// The water has its own gravity (see m_gravity), which acts along -Z. The gravity of each body only moves that body; it does not change the
@@ -87,7 +100,8 @@ namespace pr::physics
 		// buoyancy::BuildHullSurfacePlans). Smaller spacings cost more GPU work per body.
 		surface::SamplePolicy m_surface = surface::SamplePolicy::Fixed(buoyancy::DefaultSurfaceSpacing);
 
-		// The air above the water. Only bodies that touch the water feel air drag from this model; bodies flying clear of the water feel none.
+		// Without a wind field only surface candidates feel still-air drag. A bound field also drives bodies clear of the water,
+		// using the projected area of their oriented collision bounds and applying the force at the centre of mass.
 		Air m_air;
 
 		// Read back per-body force, torque, volume, and centre-of-buoyancy diagnostics (see Engine::WaterDiagnosticsFor).

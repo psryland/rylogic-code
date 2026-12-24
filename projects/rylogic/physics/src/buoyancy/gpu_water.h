@@ -14,7 +14,7 @@ namespace pr::physics
 	// Water reads the engine's resident collision shapes. Only sampling plans and visibility masks are water-specific.
 	// Once per frame the host selects the hulls that may touch the water and stages their headers and local water elements. Each internal
 	// substep then evaluates every selected hull's surface cells on the GPU from the hull's current pose, so the forces follow the body between
-	// substeps. Frames without wet hulls record no GPU work.
+	// substeps. A bound wind field adds a single velocity lookup per body per frame, including dry bodies.
 	struct GpuWater
 	{
 		// Identifies a body or articulation link for diagnostics: the rigid body with link -1, or the articulation and link index.
@@ -55,6 +55,7 @@ namespace pr::physics
 			int m_step_index;
 
 			HullKey m_key;
+			bool m_ignore_water = false;
 		};
 
 		// Per-primitive cumulative surface counts, compact patch range, half of the largest cell height (for the dry early-out), and the first word of the
@@ -125,6 +126,7 @@ namespace pr::physics
 			int m_group_base;
 			int m_group_count;
 			HullKey m_key;
+			int m_wind_index;
 		};
 
 		Gpu& m_gpu;
@@ -136,6 +138,13 @@ namespace pr::physics
 		double m_level_sweep_hi;
 
 		ComputeStep m_project_step;
+		ComputeStep m_wind_step;
+		WindField m_wind = {};
+		GpuAddress m_wind_indices = nullptr;
+		D3DPtr<ID3D12Resource> m_body_wind;
+		int m_wind_capacity = 0;
+		int m_wind_count = 0;
+		bool m_sample_wind = false;
 		ComputeStep m_surface_step;
 		ComputeStep m_reduce_step;
 
@@ -236,7 +245,7 @@ namespace pr::physics
 		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic, std::span<BodyMask const> masks);
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,
-		// because the implicit response treats them as part of the body's load. Records nothing when the frame has no wet hulls.
+		// because the implicit response treats them as part of the body's load. Dry frames need only the optional wind pass.
 		void Apply(GpuJob& job, GpuIntegrator& integrator, GpuSortAndSweep& broadphase, int axis, ID3D12Resource* shapes, float dt, double time_s, bool final_substep);
 
 		// Publish the diagnostics and GPU time read back by the completed step.
@@ -256,7 +265,7 @@ namespace pr::physics
 		void WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
 
 		// Make the water hull of a rigid body. Returns false when the body cannot receive water forces (static, asleep, or shapeless).
-		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull);
+		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull, bool wind = false);
 
 		// Make the water hull of an articulation link. Returns false when the link has no shape.
 		static bool MakeHull(Articulation const& articulation, LinkHandle link, int step_index, Hull& hull);

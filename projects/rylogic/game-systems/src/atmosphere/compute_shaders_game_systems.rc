@@ -3,5 +3,5 @@
 //
 // Touch this comment any time an .hlsl/.hlsli file referenced below is edited so MSBuild
 // invalidates compute_shaders_game_systems.res — RC dependency tracking does not follow .hlsl edits.
-// Touched: 2026-11-29 (terrain pressure relaxation)
+// Touched: 2026-12-24 (cell-centred wind publication)
 src/atmosphere/atmosphere.hlsl TEXT DISCARDABLE "src/atmosphere/atmosphere.hlsl"

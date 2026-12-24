@@ -218,6 +218,7 @@ struct CBufAtmosphereSurfaceWind
 RWStructuredBuffer<float2> resource(g_surface_wind_out, u9);        // output horizontal wind, one per column, m/s
 
 RWStructuredBuffer<float> resource(g_column_geometry_out, u10);     // the floor and column-record buffer that g_floor_height reads, while the records are built
+RWStructuredBuffer<float4> resource(g_wind_out, u11);               // cell-centred world velocity (m/s) and centre Z (m)
 
 ConstantBuffer<CBufAtmosphere> resource(g, b0);                   // per-dispatch constants
 ConstantBuffer<CBufAtmosphereTracers> resource(gt, b1);             // per-dispatch tracer constants
@@ -2284,6 +2285,33 @@ void CSSampleProbes(uint3 dtid : SV_DispatchThreadID)
 		sample.inside = 1u;
 	}
 	g_probes_out[probe_index] = sample;
+}
+
+// Pack the projected face velocities into a world-space wind sample per fine-grid cell.
+numthreads(CSPackWind, ATMOSPHERE_THREAD_X, ATMOSPHERE_THREAD_Y, ATMOSPHERE_THREAD_Z)
+void CSPackWind(uint3 dtid : SV_DispatchThreadID)
+{
+	// Dispatch padding has no corresponding output cell.
+	int3 c = int3(dtid);
+	if (!InCells(c))
+		return;
+
+	// Use the same outside-air and solid-column conventions as CSSampleSurfaceWind.
+	float3 wind = float3(0.0f, 0.0f, 0.0f);
+	if (ColumnInactive(c.xy))
+	{
+		// Outside air has no vertical component.
+		wind.xy = g_outside_air[ColumnIndex(c.xy)].wind;
+	}
+	else if (ColumnAir(c.xy))
+	{
+		// CSProject already zeroes blocked faces. Only the floor needs a reconstructed velocity (see FloorW).
+		wind.x = 0.5f * (g_u_in[UIndex(c)] + g_u_in[UIndex(c + int3(1, 0, 0))]);
+		wind.y = 0.5f * (g_v_in[VIndex(c)] + g_v_in[VIndex(c + int3(0, 1, 0))]);
+		float low = c.z == 0 ? dot(wind.xy, FloorSlope(c.xy)) : g_w_in[WIndex(c)];
+		wind.z = 0.5f * (low + g_w_in[WIndex(c + int3(0, 0, 1))]);
+	}
+	g_wind_out[CellIndex(c)] = float4(wind, CellZ(c.xy, c.z));
 }
 
 // Sample the horizontal wind at a fixed height above the floor of every column.

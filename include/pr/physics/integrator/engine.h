@@ -201,6 +201,10 @@ namespace pr::physics
 		// Optional caller-owned cache of compiled kernels for lazily created pipelines. It must outlive the engine.
 		IShaderCache* m_shader_cache;
 
+		// Keep the bound buffer alive through GPU queue teardown, even with an outstanding step.
+		D3DPtr<ID3D12Resource> m_wind_resource;
+		WindField m_wind_field;
+
 		// GPU device and command queue wrapper, shared by the integrator and collision detector.
 		GpuPtr m_gpu;
 
@@ -359,6 +363,14 @@ namespace pr::physics
 
 		// Return the active water environment, or null when there is none.
 		WaterConfig const* Water() const;
+
+		// Bind or clear wind between completed frames. Configured water applies air drag even to fully dry bodies; without water there is no air pass.
+		void SetWindField(WindField const& field)
+		{
+			// Retain the new resource before releasing the previous binding, which may refer to the same buffer.
+			m_wind_resource = D3DPtr<ID3D12Resource>(field.m_resource, true);
+			m_wind_field = field;
+		}
 
 		// Replace the static water exclusion volumes between completed frames. Only volumes whose mask includes terrain::shared::ExclusionMaskWater are kept.
 		// Water inside a volume is absent: body surface cells there are dry, so they get no buoyancy, water drag or added mass (air drag still acts).

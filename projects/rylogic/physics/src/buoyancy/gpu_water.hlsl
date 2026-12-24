@@ -33,10 +33,14 @@ struct CBufGpuWater
 	float time_step_s;
 	int enable_diagnostics;
 	float wave_resistance;          // scale of the steady wave-making resistance applied by the implicit solve
-	float air_density;              // density of the still air acting on the dry part of each cell
+	float air_density;              // density of the air acting on the dry part of each cell
 	float gravity;                  // magnitude of the gravity acting on the water (m/s^2), along -WaterUp
 	int axis;
 	float mask_reach;
+	int wind_count;
+	int nx, ny, nz;
+	int sample_wind;
+	float origin_x, origin_y, cell_size;
 };
 
 // The water surface is a height field over world XY, so the water's up is always world +Z, whatever gravity each body feels.
@@ -134,6 +138,7 @@ struct BuoySurfHeader
 	float water_max_height;     // conservative upper bound of the water surface the hull can reach this frame
 	int group_base;             // first of this hull's sample groups, and of its partials in g_partials
 	int group_count;            // number of sample groups (and partials) of this hull
+	int wind_index;
 };
 
 // Per-primitive cumulative counts and compact patch ranges, in collision leaf order. 'half_cell_height' is half the largest surface cell
@@ -163,6 +168,70 @@ RWStructuredBuffer<float> resource(g_positions_out, u3);
 RWStructuredBuffer<uint> resource(g_indices_out, u4);
 StructuredBuffer<float> resource(g_positions, t13);
 StructuredBuffer<uint> resource(g_indices, t14);
+StructuredBuffer<float4> resource(g_wind, t0);
+StructuredBuffer<int> resource(g_wind_indices, t7);
+RWStructuredBuffer<float4> resource(g_body_wind, u5);
+groupshared float3 s_air_velocity;
+
+// Sample the nearest column at the body's centre of mass. Layer heights vary with terrain; interpolate only between adjacent centres.
+float3 LocalWind(float3 p)
+{
+	// Clamp to the edge values outside the published grid. Most bodies use just the lowest cell.
+	int2 xy = int2(clamp(floor((p.xy - float2(g.origin_x, g.origin_y)) / g.cell_size + 0.5f), 0.0f, float2(g.nx - 1, g.ny - 1)));
+	int index = xy.x + g.nx * xy.y;
+	float4 lower = g_wind[index];
+	for (int z = 1; z < g.nz && p.z > lower.w; ++z)
+	{
+		// The atmosphere supplies increasing world heights within each column.
+		index += g.nx * g.ny;
+		float4 upper = g_wind[index];
+		if (p.z <= upper.w)
+			return lerp(lower.xyz, upper.xyz, (p.z - lower.w) / (upper.w - lower.w));
+
+		lower = upper;
+	}
+	return lower.xyz;
+}
+
+// Give each dynamic body one local air velocity per frame. Wet candidates use it in the surface integral instead of receiving a second force.
+numthreads(CSWind, 64, 1, 1)
+void CSWind(uint3 DTID(dtid))
+{
+	// The compact list stores complemented indices for surface candidates.
+	int i = int(dtid.x);
+	if (i >= g.wind_count)
+		return;
+
+	int entry = g_wind_indices[i];
+	int idx = entry < 0 ? ~entry : entry;
+	GpuRigidBody body = g_bodies[idx];
+	float3 air;
+	if (g.sample_wind)
+	{
+		// Keep the sample fixed across the substeps, not the drag force.
+		air = LocalWind(mul(float4(body.os_com_and_invmass.xyz, 1), body.o2w).xyz);
+		g_body_wind[i] = float4(air, 0);
+	}
+	else
+	{
+		// Only dry bodies need a second calculation here.
+		air = g_body_wind[i].xyz;
+	}
+	if (entry < 0 || body.os_com_and_invmass.w <= 0)
+		return;
+
+	// The projected area of the oriented collision box is the sum of its three visible face projections. Using the unnormalised
+	// relative velocity folds speed into that sum. The box overestimates rounded and sparse shapes, but needs no surface mesh.
+	float inv_mass = body.os_com_and_invmass.w;
+	float3 relative = air - inv_mass * body.momentum_lin.xyz;
+	float3 size = 2 * body.os_bbox.radius.xyz;
+	float area_speed = dot(size.yzx * size.zxy, abs(mul((float3x3)body.o2w, relative)));
+	float drag = 0.5f * g.air_density * g.quadratic_drag_coefficient * area_speed;
+
+	// Hold the drag coefficient fixed over this substep and solve for the end velocity so light objects cannot overshoot the air speed.
+	body.force_lin.xyz += relative * (drag / (1 + drag * inv_mass * g.time_step_s));
+	g_bodies[idx] = body;
+}
 
 // Supply the shared broadphase with the current substep's projected owner origins.
 numthreads(CSProjectOwners, 64, 1, 1)
@@ -588,7 +657,7 @@ BuoyancySums ReduceGroup(BuoyancySums sums, uint thread_index, uint thread_count
 //     wave's lateral dynamic pressure, linear and angular volume damping, and the diagnostic wet volume,
 //   - the waterline stiffness, predictor and heave rate used by the implicit solve,
 //   - quadratic form drag on windward cells and tangential skin drag.
-// The dry part of each cell feels the same form drag from the still air.
+// The dry part of each cell feels the same form drag relative to the local air.
 // The math mirrors the CPU oracle SampleHull (include/pr/physics/buoyancy/buoyancy_sampler.h).
 //
 // Sample indexing: each hull owns a contiguous range of 'header.group_count' groups starting at 'header.group_base', sized for its own
@@ -625,6 +694,10 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 		if (hull_index < g.hull_count)
 		{
 			BuoySurfHeader header = g_surf_headers[hull_index];
+			s_air_velocity = 0;
+			if (g.wind_count != 0)
+				s_air_velocity = g_body_wind[header.wind_index].xyz;
+
 			GpuRigidBody body = g_bodies[header.body_index];
 			float inv_mass = body.os_com_and_invmass.w;
 			if ((body.state_flags & ERigidBodyStateFlags_Static) == 0 && inv_mass > 0.0f)
@@ -717,7 +790,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 						fully_dry = BuoySupportAlongUp(prim, s2w, WaterUp, lo, hi) && lo >= header.water_max_height + half_cell_height;
 					}
 
-					if (!fully_dry)
+					// A dry primitive above a wet keel still catches the wind.
+					if (!fully_dry || g.wind_count != 0)
 					{
 						// Emit a surface sample (point + outward normal) in shape-local space, then lift to
 						// COM-root and world. The normal is rotated by s2rb (w=0) and renormalised.
@@ -778,8 +852,8 @@ void CSBuoyancySurfaceSamples(uint3 GID(group_id), uint3 GTID(group_thread_id))
 						float3 v_point = s_body_linear_velocity_ws + cross(s_body_angular_velocity_ws, r);
 
 						// Air form drag on the dry part of the cell, which matters for light bodies with a large area above the water.
-						// It uses the water's windward model and coefficient, relative to still air.
-						float v_n_air = dot(v_point, normal_ws);
+						// It uses the water's windward model and coefficient, relative to the air at the centre of mass.
+						float v_n_air = dot(v_point - s_air_velocity, normal_ws);
 						if (c_quad > 0.0f && g.air_density > 0.0f && dry_weight > 0.0f && v_n_air > 0.0f)
 						{
 							float d_air = 0.5f * g.air_density * c_quad * dry_weight * v_n_air;

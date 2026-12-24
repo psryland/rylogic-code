@@ -69,6 +69,11 @@ namespace pr::game_systems::atmosphere
 		atmosphere::AtmosphereProbes m_probes;
 		atmosphere::AtmosphereSurfaceWind m_surface_wind;
 
+		// The next snapshot stays private until the final submission completes. Both pointers borrow slots from the optional field.
+		std::optional<atmosphere::AtmosphereWindField> m_wind_field;
+		ID3D12Resource* m_pending_wind = nullptr;
+		ID3D12Resource* m_published_wind = nullptr;
+
 		// The tracer slot holding the particles from the last finished step, or from creation. A step in flight writes a different slot.
 		int m_published_slot;
 
@@ -92,8 +97,8 @@ namespace pr::game_systems::atmosphere
 		// True once work may be partly done; only explicit closure remains available.
 		bool m_failed;
 
-		// Create the solver and, when 'tracers' has particles, the tracers. Throws std::invalid_argument for an invalid configuration.
-		AtmosphereRecord(ID3D12Device4* device, atmosphere::AtmosphereConfig config, atmosphere::AtmosphereTracerConfig const& tracers, IShaderCache* shader_cache);
+		// Create the solver and optional tracers and wind snapshots. Throws std::invalid_argument for an invalid configuration.
+		AtmosphereRecord(ID3D12Device4* device, atmosphere::AtmosphereConfig config, atmosphere::AtmosphereTracerConfig const& tracers, IShaderCache* shader_cache, bool publish_wind_buffer = false);
 		AtmosphereRecord(AtmosphereRecord&&) = delete;
 		AtmosphereRecord(AtmosphereRecord const&) = delete;
 		AtmosphereRecord& operator=(AtmosphereRecord&&) = delete;
@@ -115,6 +120,15 @@ namespace pr::game_systems::atmosphere
 		// Submit the next part of the step in flight once the GPU has executed the previous part, or finish the step after its last part.
 		// Never waits. Returns true when no step is in flight. Each call submits at most one part, so the GPU runs the step in short pieces.
 		bool PollStep();
+
+		// Borrow the last finished wind snapshot, or null before the first publication.
+		ID3D12Resource* WindBuffer();
+
+		// Save or restore the idle solver on its creating thread. Count is in floats, not bytes. See AtmosphereSolver::ExportField.
+		void ExportField(float* field, std::int32_t count);
+
+		// Publish the imported wind snapshot, when enabled, before returning.
+		void ImportField(float const* field, std::int32_t count);
 
 		// Submit every remaining part of the step in flight, then wait for and finish it.
 		// Throws AtmosphereException with EStatus::NoStepPending when there is none.
@@ -149,13 +163,19 @@ namespace pr::game_systems::atmosphere
 
 	private:
 
+		// Field transfers are synchronous owner operations, independent of the step polling thread.
+		DWORD const m_owner_thread = GetCurrentThreadId();
+
+		// Check the field transfer before constructing a span or recording GPU work.
+		ApiRejection CheckFieldTransfer(float const* field, std::int32_t count) const;
+
 		// True while a submitted step has not been finished.
 		bool Pending() const;
 
-		// Record the next part of the step in flight into the job: the next solver part while any remain, then the tracer, probe, and surface wind work.
+		// Record the next part of the step in flight into the job: the next solver part while any remain, then the tracer, probe, and wind work.
 		void RecordNextPart();
 
-		// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
+		// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and wind it wrote.
 		void FinishStep();
 
 		// Run 'op' as one ABI call. 'op' returns its own rejection, which is thrown as an AtmosphereException and leaves the atmosphere usable.
