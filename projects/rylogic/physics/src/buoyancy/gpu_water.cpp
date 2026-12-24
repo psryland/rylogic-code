@@ -416,7 +416,7 @@ namespace pr::physics
 		for (auto const& hull : hulls)
 		{
 			// A cheap conservative test first, so hulls far from the water cost nothing more.
-			if (hull.m_ignore_water || !MayBeWet(hull, field, elapsed_s))
+			if (hull.m_ignore_water || hull.m_sleeping || !MayBeWet(hull, field, elapsed_s))
 				continue;
 
 			wet.push_back(&hull);
@@ -952,6 +952,7 @@ namespace pr::physics
 			.m_step_index = step_index,
 			.m_key = HullKey{ &body, -1 },
 			.m_ignore_water = body.IgnoreWater(),
+			.m_sleeping = body.Sleeping(),
 		};
 		return true;
 	}

@@ -55,7 +55,11 @@ namespace pr::physics
 			int m_step_index;
 
 			HullKey m_key;
+
+			// Wind-only hulls: they receive air drag but never water samples. Sleepers stay out of the water because 'WakeInSurfaceBand'
+			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity.
 			bool m_ignore_water = false;
+			bool m_sleeping = false;
 		};
 
 		// Per-primitive cumulative surface counts, compact patch range, half of the largest cell height (for the dry early-out), and the first word of the

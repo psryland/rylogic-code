@@ -229,7 +229,8 @@ void CSWind(uint3 DTID(dtid))
 	float drag = 0.5f * g.air_density * g.quadratic_drag_coefficient * area_speed;
 
 	// Hold the drag coefficient fixed over this substep and solve for the end velocity so light objects cannot overshoot the air speed.
-	body.force_lin.xyz += relative * (drag / (1 + drag * inv_mass * g.time_step_s));
+	// The solve includes the accumulated force (gravity etc.) so that the force balance, and therefore the terminal speed, does not depend on the step.
+	body.force_lin.xyz = (body.force_lin.xyz + drag * relative) / (1 + drag * inv_mass * g.time_step_s);
 	g_bodies[idx] = body;
 }
 
