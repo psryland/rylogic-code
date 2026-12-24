@@ -204,6 +204,26 @@ namespace render_tests
 				auto amount = (179.0f / 255) * (mask_values[i] / 255.0f);
 				Expect(fixture.Image(), 0, Linear(128) * amount, 0);
 			}
+
+			// A nonuniform mask must be sampled through the same UV mapping as raster shading. The quad's UVs are all (0,0), and the base texture's
+			// texture-to-surface transform maps u to 0.75 - u for every TEXCOORD_0 slot, which is the centre of the white texel in a black|white mask.
+			// Sampling the raw UV0 would read the black edge instead (or a half blend under a wrapping sampler).
+			{
+				// A white base texture keeps the hit colour equal to the blend target, so only the mask coverage changes the reflected RGB.
+				auto flipped_options = texture_options;
+				flipped_options.m_t2s = {{-1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {0.75f,0,0,1}};
+				unsigned white_pixel = 0xFFFFFFFF;
+				auto flipped_base = api::TexturePtr(View3D_TextureCreate(1, 1, &white_pixel, sizeof(white_pixel), flipped_options));
+				std::array<unsigned, 2> edge_pixels{0xFF000000U, 0xFFFFFFFFU};
+				auto edge_mask = api::TexturePtr(View3D_TextureCreate(2, 1, edge_pixels.data(), sizeof(edge_pixels), mask_options));
+				Require(flipped_base != nullptr && edge_mask != nullptr, "Transformed colour-blend mask resources were not created");
+				View3D_ObjectSetTexture(reflected, flipped_base.get(), nullptr);
+				View3D_ObjectNuggetTintMaskSet(reflected, edge_mask.get(), mask_sampler.get(), nullptr, 0);
+				View3D_ObjectColourBlendSet(reflected, 0xFF008000U, nullptr);
+				Expect(fixture.Image(), 0, Linear(128), 0);
+				View3D_ObjectNuggetTintMaskSet(reflected, nullptr, nullptr, nullptr, 0);
+				View3D_ObjectSetTexture(reflected, nullptr, nullptr);
+			}
 			View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);
 		}
 		else

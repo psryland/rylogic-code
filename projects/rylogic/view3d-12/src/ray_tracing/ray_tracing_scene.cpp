@@ -12,6 +12,7 @@
 #include "pr/view3d-12/model/pose.h"
 #include "pr/view3d-12/model/skinned_geometry.h"
 #include "pr/view3d-12/model/vertex_layout.h"
+#include "pr/view3d-12/model/vertex_stream.h"
 #include "pr/view3d-12/material/components/alpha.h"
 #include "pr/view3d-12/material/components/base_colour.h"
 #include "pr/view3d-12/material/components/emissive.h"
@@ -144,6 +145,7 @@ namespace pr::rdr12
 		D3DPtr<ID3D12Resource> m_shading_vertices;
 		D3DPtr<ID3D12Resource> m_shading_indices16;
 		D3DPtr<ID3D12Resource> m_shading_indices32;
+		D3DPtr<ID3D12Resource> m_shading_texcoords;
 		D3DPtr<ID3D12Resource> m_shading_geometry;
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO m_prebuild_info;
 		std::unordered_map<SkinnedBlasKey, SkinnedBlas, SkinnedBlasKeyHash> m_skinned_blas;
@@ -153,6 +155,7 @@ namespace pr::rdr12
 		int m_shading_vertex_count;
 		int m_shading_index16_count;
 		int m_shading_index32_count;
+		int m_shading_texcoord_count;
 		int m_shading_geometry_count;
 		int m_shading_geometry_fallback_count;
 
@@ -166,6 +169,7 @@ namespace pr::rdr12
 			, m_shading_vertices()
 			, m_shading_indices16()
 			, m_shading_indices32()
+			, m_shading_texcoords()
 			, m_shading_geometry()
 			, m_prebuild_info()
 			, m_skinned_blas()
@@ -175,6 +179,7 @@ namespace pr::rdr12
 			, m_shading_vertex_count()
 			, m_shading_index16_count()
 			, m_shading_index32_count()
+			, m_shading_texcoord_count()
 			, m_shading_geometry_count()
 			, m_shading_geometry_fallback_count()
 		{}
@@ -204,18 +209,20 @@ namespace pr::rdr12
 			RayTracingSceneStats m_stats;
 			vector<D3D12_RAYTRACING_INSTANCE_DESC, 1024> m_instances;
 			vector<SkinnedBlasKey, 32> m_used_skinned_blas;
-			vector<shaders::rt::RayTracingMaterial, 1024> m_materials;
+			vector<shaders::rt::RayTracingMaterial, 256> m_materials; // Materials are large; a smaller local capacity keeps this struct within the thread stack
 			vector<Texture2DPtr, 1024> m_material_textures;
 			vector<shaders::rt::RayTracingGeometry, 1024> m_shading_geometry;
 			vector<BufferCopy, 1024> m_vertex_copies;
 			vector<BufferCopy, 1024> m_index16_copies;
 			vector<BufferCopy, 1024> m_index32_copies;
+			vector<BufferCopy, 64> m_texcoord_copies;
 			uint64_t m_signature;
 			uint64_t m_material_signature;
 			uint64_t m_shading_geometry_signature;
 			int m_shading_vertex_count;
 			int m_shading_index16_count;
 			int m_shading_index32_count;
+			int m_shading_texcoord_count;
 			int m_shading_geometry_fallback_count;
 
 			// Create empty TLAS build input.
@@ -229,12 +236,14 @@ namespace pr::rdr12
 				, m_vertex_copies()
 				, m_index16_copies()
 				, m_index32_copies()
+				, m_texcoord_copies()
 				, m_signature(hash::FNV_offset_basis64)
 				, m_material_signature(hash::FNV_offset_basis64)
 				, m_shading_geometry_signature(hash::FNV_offset_basis64)
 				, m_shading_vertex_count()
 				, m_shading_index16_count()
 				, m_shading_index32_count()
+				, m_shading_texcoord_count()
 				, m_shading_geometry_fallback_count()
 			{}
 		};
@@ -262,10 +271,12 @@ namespace pr::rdr12
 			rdr.DeferRelease(data.m_shading_vertices);
 			rdr.DeferRelease(data.m_shading_indices16);
 			rdr.DeferRelease(data.m_shading_indices32);
+			rdr.DeferRelease(data.m_shading_texcoords);
 			rdr.DeferRelease(data.m_shading_geometry);
 			data.m_shading_vertex_count = 0;
 			data.m_shading_index16_count = 0;
 			data.m_shading_index32_count = 0;
+			data.m_shading_texcoord_count = 0;
 			data.m_shading_geometry_count = 0;
 			data.m_shading_geometry_fallback_count = 0;
 			data.m_shading_geometry_signature = hash::FNV_offset_basis64;
@@ -339,16 +350,92 @@ namespace pr::rdr12
 			return texture_index;
 		}
 
+		// Return the material used to shade 'nugget' when it is drawn by 'inst'. An instance-level material override takes precedence over the nugget material.
+		Material const& EffectiveMaterial(BaseInstance const& inst, Nugget const& nugget)
+		{
+			auto const* material_override = inst.find<MaterialPtr>(EInstComp::MaterialPtr);
+			return material_override != nullptr && material_override->get() != nullptr ? *material_override->get() : nugget.mat();
+		}
+
+		// Return the model vertex stream that holds source texture-coordinate channel 'texcoord' (>= 1), or null if the model has no such stream.
+		VertexStream const* FindTexCoordStream(Nugget const& nugget, int texcoord)
+		{
+			// Channels outside the shader's channel mask cannot be packed, so they are treated like missing streams.
+			if (texcoord < 1 || texcoord >= shaders::rt::RayTracingTexCoordChannelLimit || nugget.m_model == nullptr)
+				return nullptr;
+
+			return nugget.m_model->FindVertexStream(vertex_stream::TexCoord(texcoord));
+		}
+
+		// Return true if 'slot' can be sampled when shading 'nugget'. This matches the raster rule: channel 0 needs vertex UVs, other channels need their stream.
+		bool HasUsableTexture(Nugget const& nugget, materials::TextureSlot const& slot)
+		{
+			if (slot.m_texture == nullptr)
+				return false;
+
+			if (slot.m_texcoord == 0)
+				return AllSet(nugget.m_geom, EGeom::Tex0);
+
+			return FindTexCoordStream(nugget, slot.m_texcoord) != nullptr;
+		}
+
+		// The material texture slots that RT hit shading samples for one geometry. Slots that cannot be sampled are null.
+		struct SampledTextureSlots
+		{
+			materials::TextureSlot const* m_base;
+			materials::TextureSlot const* m_emissive;
+			materials::TextureSlot const* m_mask;
+		};
+
+		// Return the texture slots that RT hit shading samples when 'inst' draws 'nugget' with 'material'.
+		SampledTextureSlots SampledTextures(BaseInstance const& inst, Nugget const& nugget, Material const& material)
+		{
+			// A colour-blend mask is only sampled while the instance blends surface RGB, so disabled blending adds no texture-table work.
+			auto const& base_colour = material.ComponentOrDefault<materials::BaseColour>();
+			auto const* emissive = material.Component<materials::Emissive>();
+			auto const* tint_mask = material.Component<materials::TintMask>();
+			auto const blending = ColourBlendConstant(inst).w != 0.0f;
+			return SampledTextureSlots{
+				.m_base = HasUsableTexture(nugget, base_colour.m_tex) ? &base_colour.m_tex : nullptr,
+				.m_emissive = emissive != nullptr && HasUsableTexture(nugget, emissive->m_tex) ? &emissive->m_tex : nullptr,
+				.m_mask = blending && tint_mask != nullptr && HasUsableTexture(nugget, tint_mask->m_tex) ? &tint_mask->m_tex : nullptr,
+			};
+		}
+
+		// Return the effective UV transform for a sampled texture slot, matching raster shading.
+		shaders::TexXForm EffectiveUVTransform(materials::TextureSlot const* slot, m4x4 const& tex2surf0)
+		{
+			// Unsampled slots keep the identity transform so the material record stays deterministic for signatures.
+			if (slot == nullptr)
+				return shaders::TexXForm{ .m_x = v4::XAxis(), .m_y = v4::YAxis() };
+
+			// Channels other than TEXCOORD_0 only use the slot transform.
+			auto const& s = slot->m_uv_transform;
+			if (slot->m_texcoord != 0)
+				return shaders::TexXForm{ .m_x = s.m_x, .m_y = s.m_y };
+
+			// Raster shading maps TEXCOORD_0 by 'tex2surf0' (as the row vector [u,v,0,1]) before applying the slot transform, so fold both into one 2x3 transform.
+			auto const& m = tex2surf0;
+			auto const fold = [&](v4 const& row)
+			{
+				return v4(
+					row.x * m.x.x + row.y * m.x.y,
+					row.x * m.y.x + row.y * m.y.y,
+					row.x * m.w.x + row.y * m.w.y + row.z,
+					0.0f);
+			};
+			return shaders::TexXForm{ .m_x = fold(s.m_x), .m_y = fold(s.m_y) };
+		}
+
 		// Return the material payload used by ray-tracing shaders for one instance geometry.
 		shaders::rt::RayTracingMaterial MakeMaterial(InstanceBuildInput& result, BaseInstance const& inst, Nugget const& nugget)
 		{
 			// Look for instance components
 			auto const* inst_tint = inst.find<Colour32>(EInstComp::TintColour32);
 			auto const* inst_reflectivity = inst.find<float>(EInstComp::EnvMapReflectivity);
-			auto const* material_override = inst.find<MaterialPtr>(EInstComp::MaterialPtr);
 
 			// An instance-level material override takes precedence over the nugget material.
-			auto const& rdr_material = material_override != nullptr && material_override->get() != nullptr ? *material_override->get() : nugget.mat();
+			auto const& rdr_material = EffectiveMaterial(inst, nugget);
 			if (rdr_material.Component<materials::ProceduralSurface>() != nullptr)
 				throw std::runtime_error("DXR secondary-hit shading does not support procedural surface materials");
 
@@ -408,18 +495,24 @@ namespace pr::rdr12
 				? Clamp(*inst_reflectivity * reflectivity.m_rel_reflec, 0.0f, 1.0f)
 				: 0.0f;
 
-			auto const has_base_texture = AllSet(nugget.m_geom, EGeom::Tex0) && base_colour.m_tex.m_texture != nullptr;
-			auto const base_texture_index = has_base_texture ? AppendMaterialTexture(result, base_colour.m_tex) : -1;
-			auto const base_texture_srgb = has_base_texture && NeedsShaderSrgbDecode(base_colour.m_tex);
-			auto const has_emissive_texture = AllSet(nugget.m_geom, EGeom::Tex0) && emissive != nullptr && emissive->m_tex.m_texture != nullptr;
-			auto const emissive_texture_index = has_emissive_texture ? AppendMaterialTexture(result, emissive->m_tex) : -1;
-			auto const emissive_texture_srgb = has_emissive_texture && NeedsShaderSrgbDecode(emissive->m_tex);
-
-			// A surface RGB blend uses the same UV0 mask as raster shading, without adding texture-table work when blending is disabled.
+			// Resolve the textures sampled by hit shading. Slot usability, channels, and transforms match raster shading so reflections sample the same texels.
+			auto const sampled = SampledTextures(inst, nugget, rdr_material);
+			auto const has_base_texture = sampled.m_base != nullptr;
+			auto const base_texture_index = has_base_texture ? AppendMaterialTexture(result, *sampled.m_base) : -1;
+			auto const base_texture_srgb = has_base_texture && NeedsShaderSrgbDecode(*sampled.m_base);
+			auto const has_emissive_texture = sampled.m_emissive != nullptr;
+			auto const emissive_texture_index = has_emissive_texture ? AppendMaterialTexture(result, *sampled.m_emissive) : -1;
+			auto const emissive_texture_srgb = has_emissive_texture && NeedsShaderSrgbDecode(*sampled.m_emissive);
+			auto const has_colour_blend_mask = sampled.m_mask != nullptr;
+			auto const colour_blend_mask_index = has_colour_blend_mask ? AppendMaterialTexture(result, *sampled.m_mask) : -1;
 			auto const colour_blend = ColourBlendConstant(inst);
-			auto const* tint_mask = rdr_material.Component<materials::TintMask>();
-			auto const has_colour_blend_mask = colour_blend.w != 0.0f && AllSet(nugget.m_geom, EGeom::Tex0) && tint_mask != nullptr && tint_mask->m_tex.m_texture != nullptr;
-			auto const colour_blend_mask_index = has_colour_blend_mask ? AppendMaterialTexture(result, tint_mask->m_tex) : -1;
+
+			// The base-colour texture defines the TEXCOORD_0 texture-to-surface transform for every slot, as in raster shading (see SetTex2Surf).
+			auto const tex2surf0 = base_colour.m_tex.m_texture != nullptr ? base_colour.m_tex.m_texture->m_t2s : m4x4::Identity();
+			auto const texcoord_channel = [](materials::TextureSlot const* slot)
+			{
+				return slot != nullptr ? s_cast<uint32_t>(slot->m_texcoord) : 0U;
+			};
 
 			// Create the material payload.
 			shaders::rt::RayTracingMaterial material = {};
@@ -440,11 +533,14 @@ namespace pr::rdr12
 				(has_emissive_texture ? RayTracingMaterialFlag_EmissiveTexture : 0U) |
 				(emissive_texture_srgb ? RayTracingMaterialFlag_EmissiveTextureSrgb : 0U) |
 				(has_colour_blend_mask ? RayTracingMaterialFlag_ColourBlendMask : 0U),
-				0,
+				texcoord_channel(sampled.m_base) | (texcoord_channel(sampled.m_emissive) << 8) | (texcoord_channel(sampled.m_mask) << 16),
 				0,
 				0,
 			};
 			material.textures = pr::hlsl::int4{ base_texture_index, emissive_texture_index, colour_blend_mask_index, 0 };
+			material.base_uv = EffectiveUVTransform(sampled.m_base, tex2surf0);
+			material.emissive_uv = EffectiveUVTransform(sampled.m_emissive, tex2surf0);
+			material.mask_uv = EffectiveUVTransform(sampled.m_mask, tex2surf0);
 			return material;
 		}
 
@@ -501,6 +597,37 @@ namespace pr::rdr12
 					auto const vertex_count = s_cast<int>(nugget->m_vrange.size());
 					auto const index_count = s_cast<int>(nugget->m_irange.size());
 
+					// Pack each sampled texture-coordinate stream other than TEXCOORD_0, in ascending channel order, so the shader can address a channel by its rank in the mask.
+					auto const texcoord_offset = result.m_shading_texcoord_count;
+					auto texcoord_mask = 0U;
+					{
+						auto const sampled = SampledTextures(inst, *nugget, EffectiveMaterial(inst, *nugget));
+						for (auto const* slot : { sampled.m_base, sampled.m_emissive, sampled.m_mask })
+						{
+							if (slot != nullptr && slot->m_texcoord != 0)
+								texcoord_mask |= 1U << slot->m_texcoord;
+						}
+						for (auto channel = 1; channel != shaders::rt::RayTracingTexCoordChannelLimit; ++channel)
+						{
+							if ((texcoord_mask & (1U << channel)) == 0)
+								continue;
+
+							// Streams are parallel to the model vertex buffer, so the nugget's vertex range selects its texture coordinates.
+							auto const* stream = FindTexCoordStream(*nugget, channel);
+							if (stream->m_stride != sizeof(v2))
+								throw std::runtime_error("Ray tracing texture-coordinate streams must contain float2 values");
+
+							result.m_texcoord_copies.push_back(BufferCopy{
+								.m_src = const_cast<ID3D12Resource*>(stream->m_res.get()),
+								.m_src_offset = s_cast<uint64_t>(nugget->m_vrange.m_beg) * sizeof(v2),
+								.m_dst_offset = s_cast<uint64_t>(result.m_shading_texcoord_count) * sizeof(v2),
+								.m_size = s_cast<uint64_t>(vertex_count) * sizeof(v2),
+							});
+							result.m_shading_texcoord_count += vertex_count;
+							AddSignature(result.m_shading_geometry_signature, reinterpret_cast<uintptr_t>(stream->m_res.get()));
+						}
+					}
+
 					record.ranges = pr::hlsl::uint4{
 						s_cast<uint32_t>(vertex_offset),
 						s_cast<uint32_t>(nugget->m_vrange.m_beg),
@@ -513,8 +640,8 @@ namespace pr::rdr12
 						(AllSet(nugget->m_geom, EGeom::Colr) ? RayTracingGeometryFlag_HasColours : 0U) |
 						(index16 ? RayTracingGeometryFlag_Index16 : RayTracingGeometryFlag_Index32),
 						s_cast<uint32_t>(vertex_count),
-						0,
-						0,
+						s_cast<uint32_t>(texcoord_offset),
+						texcoord_mask,
 					};
 					record.normal_to_world = normal_to_world;
 
@@ -560,6 +687,7 @@ namespace pr::rdr12
 			AddSignature(result.m_shading_geometry_signature, result.m_shading_vertex_count);
 			AddSignature(result.m_shading_geometry_signature, result.m_shading_index16_count);
 			AddSignature(result.m_shading_geometry_signature, result.m_shading_index32_count);
+			AddSignature(result.m_shading_geometry_signature, result.m_shading_texcoord_count);
 			return s_cast<UINT>(geometry_base);
 		}
 
@@ -608,6 +736,7 @@ namespace pr::rdr12
 				data.m_shading_vertex_count == input.m_shading_vertex_count &&
 				data.m_shading_index16_count == input.m_shading_index16_count &&
 				data.m_shading_index32_count == input.m_shading_index32_count &&
+				data.m_shading_texcoord_count == input.m_shading_texcoord_count &&
 				data.m_shading_geometry_count == isize(input.m_shading_geometry);
 			if (buffers_current)
 				return;
@@ -640,6 +769,12 @@ namespace pr::rdr12
 					.def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				data.m_shading_indices32 = CreateRayTracingResource(rdr, cmd_list, upload, desc, "RayTracing:shading indices32");
 			}
+			if (input.m_shading_texcoord_count != 0)
+			{
+				auto desc = ResDesc::Buf<v2>(input.m_shading_texcoord_count, {})
+					.def_state(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				data.m_shading_texcoords = CreateRayTracingResource(rdr, cmd_list, upload, desc, "RayTracing:shading texcoords");
+			}
 
 			BarrierBatch before_copy(cmd_list);
 			for (auto const& copy : input.m_vertex_copies)
@@ -657,6 +792,11 @@ namespace pr::rdr12
 				before_copy.Transition(copy.m_src, D3D12_RESOURCE_STATE_COPY_SOURCE);
 				before_copy.Transition(data.m_shading_indices32.get(), D3D12_RESOURCE_STATE_COPY_DEST);
 			}
+			for (auto const& copy : input.m_texcoord_copies)
+			{
+				before_copy.Transition(copy.m_src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				before_copy.Transition(data.m_shading_texcoords.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+			}
 			before_copy.Commit();
 
 			for (auto const& copy : input.m_vertex_copies)
@@ -665,6 +805,8 @@ namespace pr::rdr12
 				cmd_list.CopyBufferRegion(data.m_shading_indices16.get(), copy.m_dst_offset, copy.m_src, copy.m_src_offset, copy.m_size);
 			for (auto const& copy : input.m_index32_copies)
 				cmd_list.CopyBufferRegion(data.m_shading_indices32.get(), copy.m_dst_offset, copy.m_src, copy.m_src_offset, copy.m_size);
+			for (auto const& copy : input.m_texcoord_copies)
+				cmd_list.CopyBufferRegion(data.m_shading_texcoords.get(), copy.m_dst_offset, copy.m_src, copy.m_src_offset, copy.m_size);
 
 			BarrierBatch after_copy(cmd_list);
 			if (data.m_shading_vertices != nullptr)
@@ -673,17 +815,22 @@ namespace pr::rdr12
 				after_copy.Transition(data.m_shading_indices16.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			if (data.m_shading_indices32 != nullptr)
 				after_copy.Transition(data.m_shading_indices32.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (data.m_shading_texcoords != nullptr)
+				after_copy.Transition(data.m_shading_texcoords.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			for (auto const& copy : input.m_vertex_copies)
 				after_copy.Transition(copy.m_src, DefaultResState(copy.m_src));
 			for (auto const& copy : input.m_index16_copies)
 				after_copy.Transition(copy.m_src, DefaultResState(copy.m_src));
 			for (auto const& copy : input.m_index32_copies)
 				after_copy.Transition(copy.m_src, DefaultResState(copy.m_src));
+			for (auto const& copy : input.m_texcoord_copies)
+				after_copy.Transition(copy.m_src, DefaultResState(copy.m_src));
 			after_copy.Commit();
 
 			data.m_shading_vertex_count = input.m_shading_vertex_count;
 			data.m_shading_index16_count = input.m_shading_index16_count;
 			data.m_shading_index32_count = input.m_shading_index32_count;
+			data.m_shading_texcoord_count = input.m_shading_texcoord_count;
 			data.m_shading_geometry_count = isize(input.m_shading_geometry);
 			data.m_shading_geometry_fallback_count = input.m_shading_geometry_fallback_count;
 			data.m_shading_geometry_signature = input.m_shading_geometry_signature;
@@ -1085,6 +1232,22 @@ namespace pr::rdr12
 	{
 		return m_data != nullptr
 			? m_data->m_shading_index32_count
+			: 0;
+	}
+
+	// Return the packed texture-coordinate buffer used by RT closest-hit shading.
+	ID3D12Resource* RayTracingScene::ShadingTexCoordBuffer() const
+	{
+		return m_data != nullptr
+			? const_cast<ID3D12Resource*>(m_data->m_shading_texcoords.get())
+			: nullptr;
+	}
+
+	// Return the number of float2 values in the packed RT shading texture-coordinate buffer.
+	int RayTracingScene::ShadingTexCoordCount() const
+	{
+		return m_data != nullptr
+			? m_data->m_shading_texcoord_count
 			: 0;
 	}
 

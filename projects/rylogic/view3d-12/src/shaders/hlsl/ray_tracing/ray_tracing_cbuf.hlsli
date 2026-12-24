@@ -38,6 +38,9 @@ static const int RayTracingMaterialFlag_ColourBlendMask = 0x80;
 
 static const int RayTracingMaterialTextureLimit = 4096;
 
+// Source texture-coordinate channels must fit the 32-bit 'RayTracingGeometry.flags.w' channel mask.
+static const int RayTracingTexCoordChannelLimit = 32;
+
 // Material data for one TLAS instance geometry.
 struct RayTracingMaterial
 {
@@ -48,11 +51,18 @@ struct RayTracingMaterial
 	// x = reflectivity, y = transmission, z = index of refraction, w = approximate thickness
 	float4 optics;
 
-	// x = RayTracingMaterialFlag_*, yzw = reserved
+	// x = RayTracingMaterialFlag_*,
+	// y = source texture-coordinate channel per texture (bits 0-7 base colour, 8-15 emissive, 16-23 colour-blend mask), zw = reserved
 	uint4 flags;
 
 	// x = base-colour texture index, y = emissive texture index, z = linear colour-blend mask texture index, w = reserved
 	int4 textures;
+
+	// Effective UV transforms for the base-colour, emissive, and colour-blend mask textures.
+	// Channel 0 transforms include the texture-to-surface transform that raster shading applies to TEXCOORD_0.
+	TexXForm base_uv;
+	TexXForm emissive_uv;
+	TexXForm mask_uv;
 };
 
 // Vertex data copied into a packed RT shading buffer.
@@ -71,7 +81,10 @@ struct RayTracingGeometry
 	// x = vertex offset, y = vertex base, z = index offset, w = index count
 	uint4 ranges;
 
-	// x = RayTracingGeometryFlag_*, y = vertex count, zw = reserved
+	// x = RayTracingGeometryFlag_*, y = vertex count,
+	// z = offset of this geometry's packed texture coordinates in 'g_texcoords',
+	// w = bit mask of the source texture-coordinate channels (>= 1) packed for this geometry. Channels are packed in ascending
+	//     order, each as 'vertex count' consecutive float2 values.
 	uint4 flags;
 
 	// Transform interpolated model-space normals into world space.
