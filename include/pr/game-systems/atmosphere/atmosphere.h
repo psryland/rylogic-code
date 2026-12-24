@@ -398,7 +398,8 @@ namespace pr::game_systems::atmosphere
 		// Rejects the call, without changing the stored values, unless there is one entry per column and every value is finite.
 		AtmosphereInputCheck SetOutsideAir(std::span<AtmosphereOutsideAir const> outside_air);
 
-		// Record one solver step into 'job', with at most 64 'heat_sources' active for this step only. The caller owns command submission and completion.
+		// Record one solver step into 'job'. Heat sources apply to this step only and their upload size must fit a signed int.
+		// The caller owns command submission and completion.
 		// Rejects the call, before recording any work, unless 'dt' is finite and non-negative and every heat source has finite values with
 		// non-negative radius and relaxation rate. After any exception the solver and 'job' may hold part of a step; close the job before destroying them.
 		AtmosphereInputCheck Step(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources = {});
@@ -420,6 +421,13 @@ namespace pr::game_systems::atmosphere
 		// Read the full staggered field after all previously recorded work in 'job' has completed.
 		AtmosphereState ReadBack(GpuJob& job);
 
+		// Save the idle field synchronously. Each 2x2 tile of air cells per layer contributes mean world velocity xyz (m/s) and temperature (K).
+		// Supply exactly ceil(nx/2)*ceil(ny/2)*nz*4 floats, x fastest then y then z. Empty tiles have zero velocity and reference temperature.
+		AtmosphereInputCheck ExportField(GpuJob& job, std::span<float> field);
+
+		// Record an idle field restore from finite ExportField samples on the same grid. Pressure restarts at zero. Run the job before consuming it.
+		AtmosphereInputCheck ImportField(GpuJob& job, std::span<float const> field);
+
 		// Return cell-centred convenience samples from a staggered field.
 		std::vector<AtmosphereCellState> CellStates(AtmosphereState const& state) const;
 
@@ -430,6 +438,7 @@ namespace pr::game_systems::atmosphere
 		friend class AtmosphereTracers;
 		friend class AtmosphereProbes;
 		friend class AtmosphereSurfaceWind;
+		friend class AtmosphereWindField;
 		struct Impl;
 		std::unique_ptr<Impl> m_impl;
 	};
@@ -531,6 +540,23 @@ namespace pr::game_systems::atmosphere
 	private:
 		struct Impl;
 		std::unique_ptr<Impl> m_impl;
+	};
+
+	// Two GPU snapshots of the projected wind. The owner finishes all reads of a slot before recording into it again.
+	class AtmosphereWindField
+	{
+		AtmosphereSolver& m_solver;
+		::pr::compute::ComputeStep m_pack;
+		D3DPtr<ID3D12Resource> m_slots[2];
+		int m_next = 0;
+
+	public:
+		// Allocate both snapshots on the solver's device.
+		AtmosphereWindField(AtmosphereSolver& solver, Gpu& gpu, IShaderCache* shader_cache);
+
+		// Record after projection or field import. The borrowed buffer is readable as a compute SRV after this submission completes and until the second subsequent
+		// Record. Each float4 in grid cell order holds world velocity (m/s) and world centre Z (m).
+		ID3D12Resource* Record(GpuJob& job);
 	};
 
 	// Samples the horizontal wind at a fixed height above the floor of every column of an AtmosphereSolver on the GPU, without reading back the whole field.

@@ -132,6 +132,9 @@ public sealed partial class View3d
 		/// <summary>Vertical eddy viscosity of the horizontal wind, m²/s. Zero disables it.</summary>
 		public float VerticalViscosity { get; set; }
 
+		/// <summary>Publish a GPU wind snapshot after each completed step or field import for <see cref="Atmosphere.WindBuffer"/>. Disabled by default.</summary>
+		public bool PublishWindBuffer { get; set; }
+
 		/// <summary>Number of diagnostic tracer particles that follow the wind. Zero disables them.</summary>
 		public int TracerCount { get; set; }
 
@@ -395,6 +398,47 @@ public sealed partial class View3d
 		/// <summary>The number of diagnostic tracer particles.</summary>
 		public int TracerCount { get; }
 
+		/// <summary>
+		/// Borrow the last completed step or import's ID3D12Resource*, or zero before the first publication or when <see cref="AtmosphereOptions.PublishWindBuffer"/>
+		/// is false. Each float4 in <see cref="CellIndex"/> order holds world velocity (m/s) in xyz and world centre Z (m) in w. Inactive columns
+		/// report outside wind and solid columns report zero velocity. Reading this property neither waits nor advances a step.
+		/// Use only as a NON_PIXEL_SHADER_RESOURCE on the same device. Do not release it. The pointer is valid until the next step completes,
+		/// a field is imported or this atmosphere is disposed. Finish all GPU reads before polling, completing a step, importing or disposing.
+		/// </summary>
+		public IntPtr WindBuffer
+		{
+			get
+			{
+				// The native owner keeps the published slot separate from any write in flight.
+				Check(View3D_AtmosphereWindBuffer(Handle, out var buffer));
+				return buffer;
+			}
+		}
+
+		/// <summary>
+		/// Save the idle field synchronously on its creating thread. Supply exactly ceil(CellCountX/2)*ceil(CellCountY/2)*CellCountZ*4 floats,
+		/// x fastest then y then z. Each 2-by-2 tile averages world velocity xyz (m/s) and absolute temperature (K) over air cells in one layer.
+		/// Empty tiles contain zero velocity and the reference temperature at the origin.
+		/// </summary>
+		public unsafe void ExportField(Span<float> field)
+		{
+			// Native validation uses the solver's grid before submitting the readback.
+			fixed (float* ptr = field)
+				Check(View3D_AtmosphereExportField(Handle, ptr, field.Length));
+		}
+
+		/// <summary>
+		/// Restore finite <see cref="ExportField"/> samples on the idle atmosphere's creating thread, using the same grid and terrain.
+		/// Tiles expand uniformly, shared faces average adjacent velocities and pressure restarts at zero. Publishes <see cref="WindBuffer"/>
+		/// when enabled before returning. Tracers, probes and surface wind still describe the last completed step.
+		/// </summary>
+		public unsafe void ImportField(ReadOnlySpan<float> field)
+		{
+			// Native code validates all samples before recording the upload.
+			fixed (float* ptr = field)
+				Check(View3D_AtmosphereImportField(Handle, ptr, field.Length));
+		}
+
 		/// <summary>Return the packed index of the cell at column (x, y) and layer z.</summary>
 		public int CellIndex(int x, int y, int z)
 		{
@@ -413,7 +457,7 @@ public sealed partial class View3d
 		/// <summary>
 		/// Submit the first part of one step of 'dt' seconds without waiting for the GPU; <see cref="PollStep"/> and <see cref="CompleteStep"/> submit the rest,
 		/// including tracer advection when tracers exist. The heat sources are copied and
-		/// apply to this step only; at most 64. Floor temperatures and outside air persist from <see cref="SetFloorTemperatures"/> and <see cref="SetOutsideAir"/>.
+		/// apply to this step only. Floor temperatures and outside air persist from <see cref="SetFloorTemperatures"/> and <see cref="SetOutsideAir"/>.
 		/// The air is sampled at each of 'probes' (world points, w = 1, at most 64) once the step has updated it; read the samples with <see cref="CopyProbes"/> after the step finishes.
 		/// When 'surface_wind_height' is positive, the horizontal wind at that height (m) above each column floor is also sampled; read it with <see cref="CopySurfaceWind"/>.
 		/// Fails with <see cref="EAtmosphereStatus.StepPending"/> while a step is in flight.
@@ -672,6 +716,7 @@ public sealed partial class View3d
 		public float m_dx;
 		public float m_lid_z;
 		public float m_first_layer_thickness;
+		public int m_publish_wind_buffer;
 		public float* m_floor_heights;
 		public byte* m_active_columns;
 		public fixed int m_boundaries[6];
@@ -709,6 +754,7 @@ public sealed partial class View3d
 				m_dx = options.CellSize,
 				m_lid_z = options.LidZ,
 				m_first_layer_thickness = options.FirstLayerThickness,
+				m_publish_wind_buffer = options.PublishWindBuffer ? 1 : 0,
 				m_floor_heights = floor_heights,
 				m_active_columns = active_columns,
 				m_reference_temperature = options.ReferenceTemperature,
@@ -798,6 +844,18 @@ public sealed partial class View3d
 	[DllImport(Dll)]
 	private static extern EAtmosphereStatus View3D_AtmospherePollStep(IntPtr atmosphere, out int idle);
 
+	// Return a borrowed resource, not an owned COM reference.
+	[DllImport(Dll)]
+	private static extern EAtmosphereStatus View3D_AtmosphereWindBuffer(IntPtr atmosphere, out IntPtr buffer);
+
+	// Save into exactly 'count' floats.
+	[DllImport(Dll)]
+	private static unsafe extern EAtmosphereStatus View3D_AtmosphereExportField(IntPtr atmosphere, float* field, int count);
+
+	// Restore from exactly 'count' floats.
+	[DllImport(Dll)]
+	private static unsafe extern EAtmosphereStatus View3D_AtmosphereImportField(IntPtr atmosphere, float* field, int count);
+
 	[DllImport(Dll)]
 	private static unsafe extern EAtmosphereStatus View3D_AtmosphereProbesCopy(IntPtr atmosphere, AtmosphereProbeSample* samples, uint capacity, out uint required);
 
@@ -842,6 +900,7 @@ public class AtmosphereTests
 	public unsafe void Layouts()
 	{
 		Assert.Equal(200, sizeof(View3d.NativeAtmosphereDesc));
+		Assert.Equal(44, Marshal.OffsetOf<View3d.NativeAtmosphereDesc>(nameof(View3d.NativeAtmosphereDesc.m_publish_wind_buffer)).ToInt32());
 		Assert.Equal(48, Marshal.OffsetOf<View3d.NativeAtmosphereDesc>(nameof(View3d.NativeAtmosphereDesc.m_floor_heights)).ToInt32());
 		Assert.Equal(56, Marshal.OffsetOf<View3d.NativeAtmosphereDesc>(nameof(View3d.NativeAtmosphereDesc.m_active_columns)).ToInt32());
 		Assert.Equal(196, Marshal.OffsetOf<View3d.NativeAtmosphereDesc>(nameof(View3d.NativeAtmosphereDesc.m_tracer_break_height)).ToInt32());

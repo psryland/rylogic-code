@@ -43,7 +43,7 @@ public readonly struct WaterConfiguration
 	/// 'tangential_drag_coefficient' the skin-friction coefficient. 'added_mass_coefficient' is the fraction of displaced water that moves with a body.
 	/// 'radiation_damping' and 'wave_resistance' scale the wave-making damping (1 is the physical estimate, 0 disables it). 'surface' is how each body's surface is sampled, with
 	/// 'finest_detail' the smallest radius of curvature of the water surface; finer sampling is more accurate and costs more. The default is a fixed 0.25 m. 'air_density' (kg/m³) is the air acting on the dry part of bodies
-	/// touching the water. 'breaking_ratio' limits the total wave amplitude to half this fraction of the depth where terrain heights are known
+	/// touching the water and, with <see cref="Engine.SetWindField"/>, on fully dry bodies. 'breaking_ratio' limits the total wave amplitude to half this fraction of the depth where terrain heights are known
 	/// (see <see cref="Engine.SetWaterBathymetry"/>). 'shore_sharpness', in [0, 0.9], is the crest sharpness that waves reach at the breaking height.
 	/// 'repeat_period' (s) is the period after which every wave element repeats, so the engine can wrap long clocks without losing precision; zero
 	/// means the elements are not periodic. 'gravity' (m/s², positive) is the gravity of the water itself, acting along world -Z. It sets the

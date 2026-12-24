@@ -121,7 +121,16 @@ void CSSeedWorkingForces(int3 DTID(dtid))
 	GpuRigidBody body = g_bodies[idx];
 	GpuFrameForce frame_force = g_frame_forces[idx];
 	body.force_ang = frame_force.force_ang;
-	body.force_lin = frame_force.force_lin;
+	body.force_lin = float4(frame_force.force_lin.xyz, 0);
+
+	// A sleeper's working force omits gravity and an awake body's includes it, matching the packing rule. 'force_lin.w != 0' marks a seed packed while
+	// the body slept. When the sleep state has changed since upload, add or remove gravity so the invariant holds and the wake in CSIntegrate can restore it.
+	float inv_mass = body.os_com_and_invmass.w;
+	bool packed_asleep = frame_force.force_lin.w != 0;
+	bool sleeping = AllSet(body.state_flags, ERigidBodyStateFlags_Sleeping);
+	if (packed_asleep != sleeping && inv_mass > 0.0f)
+		body.force_lin.xyz += (packed_asleep ? 1.0f : -1.0f) * body.ws_gravity.xyz / inv_mass;
+
 	g_bodies[idx] = body;
 }
 
@@ -381,6 +390,7 @@ void CSIntegrate(int3 DTID(dtid))
 
 	// ---- Sleep check: if body is sleeping and momentum is below thresholds, skip dynamics ----
 	bool low_velocity = inv_mass > 0.0f && LowVelocity(body);
+	bool was_asleep = AllSet(body.state_flags, ERigidBodyStateFlags_Sleeping);
 
 	bool force_awake = !g.sleeping_enabled || AllSet(body.state_flags, ERigidBodyStateFlags_NeverSleep);
 	if (force_awake)
@@ -407,6 +417,14 @@ void CSIntegrate(int3 DTID(dtid))
 		body.sleep.island_id = -1;
 		body.sleep.generation++;
 		body.sleep.flags = 0;
+	}
+
+	// A sleeper's working force omits gravity (see CSSeedWorkingForces). Restore it now that the body is awake, including the half-kick it missed above.
+	if (was_asleep && inv_mass > 0.0f)
+	{
+		float3 gravity_force = body.ws_gravity.xyz / inv_mass;
+		body.force_lin.xyz += gravity_force;
+		body.momentum_lin.xyz += gravity_force * half_dt;
 	}
 
 	// ---- Step 2: Drift — update position and orientation ----

@@ -20,8 +20,8 @@ namespace pr::game_systems::atmosphere
 		}
 	}
 
-	// Create the solver and, when 'tracers' has particles, the tracers.
-	AtmosphereRecord::AtmosphereRecord(ID3D12Device4* device, atmosphere::AtmosphereConfig config, atmosphere::AtmosphereTracerConfig const& tracers, IShaderCache* shader_cache)
+	// Create the solver and optional tracers and wind snapshots.
+	AtmosphereRecord::AtmosphereRecord(ID3D12Device4* device, atmosphere::AtmosphereConfig config, atmosphere::AtmosphereTracerConfig const& tracers, IShaderCache* shader_cache, bool publish_wind_buffer)
 		: m_gpu(device)
 		, m_solver(m_gpu, std::move(config), shader_cache)
 		, m_tracers()
@@ -29,6 +29,7 @@ namespace pr::game_systems::atmosphere
 		, m_surface_wind(m_solver, m_gpu, shader_cache)
 		, m_published_slot(-1)
 		, m_pending()
+		, m_heat_sources()
 		, m_step_dt()
 		, m_step_probes()
 		, m_step_surface_wind_height()
@@ -43,6 +44,77 @@ namespace pr::game_systems::atmosphere
 			m_tracers = std::make_unique<atmosphere::AtmosphereTracers>(m_solver, m_gpu, tracers, shader_cache);
 			m_published_slot = m_tracers->CurrentSlot();
 		}
+
+		// Only GPU wind consumers need the packing kernel and two full-grid snapshots.
+		if (publish_wind_buffer)
+			m_wind_field.emplace(m_solver, m_gpu, shader_cache);
+	}
+
+	// Borrow the last finished wind snapshot without advancing the solver.
+	ID3D12Resource* AtmosphereRecord::WindBuffer()
+	{
+		// Do not expose a partly published snapshot after a failure.
+		auto result = static_cast<ID3D12Resource*>(nullptr);
+		Call([&]() -> ApiRejection
+		{
+			// The pending slot is still private even if its fence has already signalled.
+			result = m_published_wind;
+			return {};
+		});
+		return result;
+	}
+
+	// Validate the common ABI arguments and the idle owner requirement.
+	ApiRejection AtmosphereRecord::CheckFieldTransfer(float const* field, std::int32_t count) const
+	{
+		// The solver validates the exact payload shape against its own grid.
+		if (GetCurrentThreadId() != m_owner_thread)
+			return { EStatus::InvalidArgument, "Atmosphere field transfers require the creating thread" };
+
+		if (Pending())
+			return { EStatus::StepPending, "Atmosphere field transfers require an idle solver" };
+
+		if (field == nullptr || count <= 0)
+			return { EStatus::InvalidArgument, "Atmosphere field requires a non-empty buffer" };
+
+		return {};
+	}
+
+	// Save the field without advancing the simulation.
+	void AtmosphereRecord::ExportField(float* field, std::int32_t count)
+	{
+		// Keep readback failures inside the record's failure boundary.
+		Call([&]() -> ApiRejection
+		{
+			// An invalid request must not submit work.
+			if (auto const rejection = CheckFieldTransfer(field, count); rejection.Rejected())
+				return rejection;
+
+			return InvalidInput(m_solver.ExportField(m_gpu.m_job, std::span{ field, static_cast<size_t>(count) }));
+		});
+	}
+
+	// Restore the field and finish any wind publication before releasing the caller.
+	void AtmosphereRecord::ImportField(float const* field, std::int32_t count)
+	{
+		// Keep the upload and snapshot in one submission.
+		Call([&]() -> ApiRejection
+		{
+			// Reject invalid input before touching the published snapshot.
+			if (auto const rejection = CheckFieldTransfer(field, count); rejection.Rejected())
+				return rejection;
+
+			// The solver records both velocity slots before the packing kernel reads them.
+			auto& job = m_gpu.m_job;
+			if (auto const rejection = InvalidInput(m_solver.ImportField(job, std::span{ field, static_cast<size_t>(count) })); rejection.Rejected())
+				return rejection;
+
+			// Only publish a complete snapshot. Probes, surface wind and tracers still describe the last finished step.
+			auto wind = m_wind_field ? m_wind_field->Record(job) : nullptr;
+			job.Run();
+			m_published_wind = wind;
+			return {};
+		});
 	}
 
 	// Run the recorded initialization after ownership is established.
@@ -95,11 +167,11 @@ namespace pr::game_systems::atmosphere
 				return ApiRejection{ .m_status = EStatus::InvalidArgument, .m_message = "Every atmosphere tracer slot is held; release a held slot before stepping" };
 
 			// Convert the inputs to the solver's layouts.
-			auto heat_sources = std::vector<atmosphere::AtmosphereHeatSource>{};
-			heat_sources.reserve(heat_in.size());
+			m_heat_sources.clear();
 			for (auto const& h : heat_in)
 			{
-				heat_sources.push_back(atmosphere::AtmosphereHeatSource{
+				// The API point and the solver vector have different alignment requirements.
+				m_heat_sources.push_back(atmosphere::AtmosphereHeatSource{
 					.m_centre = v4{ h.m_centre.x, h.m_centre.y, h.m_centre.z, h.m_centre.w },
 					.m_radius = h.m_radius,
 					.m_heating_rate = h.m_heating_rate,
@@ -107,20 +179,18 @@ namespace pr::game_systems::atmosphere
 					.m_relaxation_rate = h.m_relaxation_rate,
 				});
 			}
-			auto probes = std::vector<v4>{};
-			probes.reserve(probes_in.size());
+			m_step_probes.clear();
 			for (auto const& p : probes_in)
-				probes.push_back(v4{ p.x, p.y, p.z, p.w });
+				m_step_probes.push_back(v4{ p.x, p.y, p.z, p.w });
 
 			// Record the step's first part, which ends with the restriction legs of the solver's first pressure V-cycle. The solver's own step checks are the last rejection;
 			// after them, every failure leaves a partly recorded step. The tracer, probe, and surface wind work reads the finished field, so it is
 			// recorded by the last part, from the inputs kept here.
 			auto& job = m_gpu.m_job;
-			if (auto const rejection = InvalidInput(m_solver.BeginStep(job, s.m_dt, heat_sources)); rejection.Rejected())
+			if (auto const rejection = InvalidInput(m_solver.BeginStep(job, s.m_dt, m_heat_sources)); rejection.Rejected())
 				return rejection;
 
 			m_step_dt = s.m_dt;
-			m_step_probes = std::move(probes);
 			m_step_surface_wind_height = s.m_surface_wind_height;
 			m_step_submitted = false;
 			m_pending = job.Submit();
@@ -413,7 +483,7 @@ namespace pr::game_systems::atmosphere
 	// Record the next part of the step in flight into the job.
 	void AtmosphereRecord::RecordNextPart()
 	{
-		// The solver's parts come first; the tracers, probes, and surface wind read the field that its last part writes.
+		// The solver's parts come first; the tracers, probes, and wind read the field that its last part writes.
 		auto& job = m_gpu.m_job;
 		if (m_solver.StepRecording())
 		{
@@ -429,10 +499,15 @@ namespace pr::game_systems::atmosphere
 		if (m_step_surface_wind_height > 0.0f)
 			m_surface_wind.Record(job, m_step_surface_wind_height);
 
+		// Pack into the other slot on the existing final submission.
+		if (m_wind_field)
+			m_pending_wind = m_wind_field->Record(job);
+
+		// The next completed submission finishes the whole step.
 		m_step_submitted = true;
 	}
 
-	// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and surface wind it wrote.
+	// Wait for the last part of the submitted step, then publish the tracer slot, probe samples, and wind it wrote.
 	void AtmosphereRecord::FinishStep()
 	{
 		// The step's outputs are published only after its GPU work has finished. A failure after 'Complete' can leave the outputs partly
@@ -444,5 +519,6 @@ namespace pr::game_systems::atmosphere
 		// Every step replaces its probes and surface wind, possibly with none, so stale samples never describe a later field.
 		m_probe_samples = m_probes.Resolve();
 		m_surface_wind_field = m_surface_wind.Resolve();
+		m_published_wind = std::exchange(m_pending_wind, nullptr);
 	}
 }

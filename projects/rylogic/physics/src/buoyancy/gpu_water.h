@@ -14,7 +14,7 @@ namespace pr::physics
 	// Water reads the engine's resident collision shapes. Only sampling plans and visibility masks are water-specific.
 	// Once per frame the host selects the hulls that may touch the water and stages their headers and local water elements. Each internal
 	// substep then evaluates every selected hull's surface cells on the GPU from the hull's current pose, so the forces follow the body between
-	// substeps. Frames without wet hulls record no GPU work.
+	// substeps. A bound wind field adds a single velocity lookup per body per frame, including dry bodies.
 	struct GpuWater
 	{
 		// Identifies a body or articulation link for diagnostics: the rigid body with link -1, or the articulation and link index.
@@ -55,6 +55,14 @@ namespace pr::physics
 			int m_step_index;
 
 			HullKey m_key;
+
+			// Wind-only hulls: they receive air drag but never water samples. Sleepers stay out of the water because 'WakeInSurfaceBand'
+			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity. 			Sleepers wholly under water get no air drag,
+						// unless a water exclusion volume may open an air pocket around them.
+			// Sleeping articulation links receive no drag either; they only test whether the wind should wake their tree (see 'WindWakes').
+			// They must follow all other hulls in the list given to 'BeginFrame'.
+			bool m_ignore_water = false;
+			bool m_sleeping = false;
 		};
 
 		// Per-primitive cumulative surface counts, compact patch range, half of the largest cell height (for the dry early-out), and the first word of the
@@ -125,6 +133,7 @@ namespace pr::physics
 			int m_group_base;
 			int m_group_count;
 			HullKey m_key;
+			int m_wind_index;
 		};
 
 		Gpu& m_gpu;
@@ -136,6 +145,23 @@ namespace pr::physics
 		double m_level_sweep_hi;
 
 		ComputeStep m_project_step;
+		ComputeStep m_wind_step;
+		WindField m_wind = {};
+		GpuAddress m_wind_indices = nullptr;
+		D3DPtr<ID3D12Resource> m_body_wind;
+		int m_wind_capacity = 0;
+		int m_wind_count = 0;
+		bool m_sample_wind = false;
+
+		// Speed change per half substep at which wind wakes a sleeping articulation. Set with the wind field before 'BeginFrame'.
+		float m_wake_speed = 0.0f;
+
+		// The first wind entry that is a sleeping articulation link, the keys of those links, their final wake flags, and the articulations
+		// that the last completed step found should wake.
+		int m_wake_begin = 0;
+		std::vector<HullKey> m_wake_keys;
+		ReadbackAlloc m_wake_readback;
+		std::vector<Articulation const*> m_wind_wakes;
 		ComputeStep m_surface_step;
 		ComputeStep m_reduce_step;
 
@@ -218,12 +244,13 @@ namespace pr::physics
 		// Reclassify the samples of 'shape' against its owner's cavity after its shape-to-root transform changed. Call only between steps.
 		void RefreshShapeTransform(collision::Shape const& shape);
 
-		// One body-local spatial index and the packed rigid body that supplies its pose.
+		// One body-local spatial index, the packed rigid body that supplies its pose, and the world position of that body's origin this frame.
 		struct BodyMask
 		{
 			int m_index;
 			std::span<std::byte const> m_blob;
 			uint64_t m_revision;
+			v4 m_origin_ws;
 		};
 
 		// Frame scratch. The engine fills the packed inputs before BeginFrame, which borrows them until it finishes staging.
@@ -236,7 +263,7 @@ namespace pr::physics
 		void BeginFrame(GpuJob& job, std::span<Hull const> hulls, float elapsed_s, int substeps, std::span<std::byte const> exclusions_static, std::span<std::byte const> exclusions_dynamic, std::span<BodyMask const> masks);
 
 		// Record one substep's force evaluation into the body force accumulators. Must run after every other force has been accumulated,
-		// because the implicit response treats them as part of the body's load. Records nothing when the frame has no wet hulls.
+		// because the implicit response treats them as part of the body's load. Dry frames need only the optional wind pass.
 		void Apply(GpuJob& job, GpuIntegrator& integrator, GpuSortAndSweep& broadphase, int axis, ID3D12Resource* shapes, float dt, double time_s, bool final_substep);
 
 		// Publish the diagnostics and GPU time read back by the completed step.
@@ -251,14 +278,20 @@ namespace pr::physics
 		// Return the diagnostics of a hull from the last completed step, or null when the hull was not evaluated (dry, asleep, or diagnostics off).
 		WaterDiagnostics const* Diagnostics(HullKey key) const;
 
+		// Return the sleeping articulations whose wind impulse in the last completed step exceeded the wake speed. The caller wakes them.
+		std::span<Articulation const* const> WindWakes() const
+		{
+			return m_wind_wakes;
+		}
+
 		// Wake sleeping bodies and articulations whose bounds overlap the band of heights that the moving surface can reach under them,
 		// including the still-water levels passed through since the last call with nonempty input. Does nothing for a flat field whose level has not moved.
 		void WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
 
 		// Make the water hull of a rigid body. Returns false when the body cannot receive water forces (static, asleep, or shapeless).
-		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull);
+		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull, bool wind = false);
 
-		// Make the water hull of an articulation link. Returns false when the link has no shape.
+		// Make the water hull of an articulation link. Returns false when the link has no shape. A sleeping tree's links are wind-only (see 'Hull').
 		static bool MakeHull(Articulation const& articulation, LinkHandle link, int step_index, Hull& hull);
 
 		// Return true when any point of 'hull' might be below the surface of 'field' during the next 'elapsed_s' seconds.

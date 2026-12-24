@@ -249,6 +249,20 @@ public sealed class Engine :IDisposable
 	}
 
 	/// <summary>
+	/// Between completed frames, bind a shader-readable ID3D12Resource* on this engine's device. The engine retains it until replacement, clearing
+	/// with IntPtr.Zero, or engine destruction. The X-fastest nx*ny*nz float4 grid stores world velocity (m/s) in XYZ and cell centre height (m) in W.
+	/// The origin is the first XY column centre and cell_size is horizontal spacing (m). Configured water applies air drag even to fully dry bodies;
+	/// without configured water there is no air pass.
+	/// </summary>
+	public void SetWindField(IntPtr resource, int nx, int ny, int nz, float origin_x, float origin_y, float cell_size)
+	{
+		// The native engine checks the step state and resource before replacing its binding.
+		EnsureOwner();
+		Native.Check(Native.Physics_EngineWindFieldSet(Handle, resource, nx, ny, nz, origin_x, origin_y, cell_size));
+		GC.KeepAlive(this);
+	}
+
+	/// <summary>
 	/// Write the water-surface height at each world-space XY position in 'xy' to the same index of 'heights', at simulation time 'time_s'.
 	/// This is the surface that moves bodies: the same elements, wind sea, and depth correction. The engine must have water.
 	/// </summary>

@@ -1176,6 +1176,11 @@ extern "C"
 	// afterwards. Only valid between completed frames. The wind sea is already validated, so this call is cheap.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterWindSeaSet(pr::physics::EngineHandle engine, pr::physics::WindSeaHandle wind_sea);
 
+	// Between completed frames, retain a same-device ID3D12Resource* until replaced, cleared (null), or the engine is destroyed.
+	// The shader-readable buffer holds nx*ny*nz X-fastest float4 cells: XYZ world velocity (m/s), W centre height (m).
+	// Origin is the first XY column centre; cell_size is horizontal spacing (m). Configured water applies air drag even when fully dry; no water means no air pass.
+	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWindFieldSet(pr::physics::EngineHandle engine, void* resource, std::int32_t nx, std::int32_t ny, std::int32_t nz, float origin_x, float origin_y, float cell_size);
+
 	// Write the water-surface height at each of the 'count' world-space XY positions in 'xy' to 'heights', at simulation time 'time_s'.
 	// This is the surface that buoyancy uses: the same elements, wind sea, and depth correction. Fails when the engine has no water.
 	PHYSICS_API pr::physics::EStatus __stdcall Physics_EngineWaterHeights(pr::physics::EngineHandle engine, double time_s, pr::physics::Vector2d const* xy, double* heights, std::int32_t count);

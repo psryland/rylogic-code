@@ -308,7 +308,7 @@
     <ShaderBuild Include="src\compute\articulation_link_proxies.hlsl" ComputeEntryPoints="CSArticulationRefreshProxies" />
     <ShaderBuild Include="src\compute\articulation_midpoint.hlsl" ComputeEntryPoints="CSArticulationMidpoint" />
     <ShaderBuild Include="src\compute\selective.hlsl" ComputeEntryPoints="CSPrepareSelectiveRefresh;CSScoreSelectiveContacts;CSDetectSelectiveRefresh;CSCompactSelectivePairs;CSBuildSelectiveDispatch" />
-    <ShaderBuild Include="src\buoyancy\gpu_water.hlsl" ComputeEntryPoints="CSBuoyancySurfaceSamples;CSBuoyancySurfaceReduce">
+    <ShaderBuild Include="src\buoyancy\gpu_water.hlsl" ComputeEntryPoints="CSWind;CSBuoyancySurfaceSamples;CSBuoyancySurfaceReduce">
       <StampDir>$(ProjectDir)src\buoyancy\compiled\$(Configuration)\</StampDir>
     </ShaderBuild>
   </ItemGroup>
