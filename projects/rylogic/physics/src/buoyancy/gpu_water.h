@@ -57,7 +57,7 @@ namespace pr::physics
 			HullKey m_key;
 
 			// Wind-only hulls: they receive air drag but never water samples. Sleepers stay out of the water because 'WakeInSurfaceBand'
-			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity.
+			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity. Sleepers wholly under water get no air drag.
 			bool m_ignore_water = false;
 			bool m_sleeping = false;
 		};

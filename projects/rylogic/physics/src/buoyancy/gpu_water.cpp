@@ -476,6 +476,22 @@ namespace pr::physics
 			for (auto const& active : m_active)
 				indices[active.m_wind_index] = ~active.m_step_index;
 
+			// Sleepers stay out of the surface pass, so a sleeper wholly below the lowest surface over its footprint has no air exposure.
+			// Mark it like a surface candidate so it receives no dry drag. Partly exposed sleepers keep the dry drag so strong wind can wake them.
+			for (int i = 0; i != m_wind_count; ++i)
+			{
+				// A sleeper does not move, so its bounds hold for the whole frame.
+				auto const& hull = hulls[i];
+				if (!hull.m_sleeping || hull.m_ignore_water)
+					continue;
+
+				auto const& bbox = hull.m_bbox_ws;
+				auto const lo = terrain::v2d{bbox.m_centre.x - bbox.m_radius.x, bbox.m_centre.y - bbox.m_radius.y};
+				auto const hi = terrain::v2d{bbox.m_centre.x + bbox.m_radius.x, bbox.m_centre.y + bbox.m_radius.y};
+				if (static_cast<double>(bbox.m_centre.z + bbox.m_radius.z) < field.MinHeight(lo, hi))
+					indices[i] = ~hull.m_step_index;
+			}
+
 			// Retain the sampled velocities across the frame's substeps.
 			m_wind_indices = upload;
 			if (m_wind_capacity < m_wind_count)
