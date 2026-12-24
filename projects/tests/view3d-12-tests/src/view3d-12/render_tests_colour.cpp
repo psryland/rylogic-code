@@ -252,6 +252,87 @@ namespace render_tests
 				View3D_ObjectNuggetTintMaskSet(reflected, nullptr, nullptr, nullptr, 0);
 				View3D_ObjectSetTexture(reflected, nullptr, nullptr);
 			}
+
+			// Secondary hits must read auxiliary texture-coordinate channels through the packed sidecar. The mask samples TEXCOORD_1 and the base texture
+			// samples TEXCOORD_3, so the shader must find each channel by its rank in a sparse mask. The target is the second nugget, whose vertex range starts
+			// at 4, so a wrong source offset reads the first nugget's coordinates instead. Every channel holds different coordinates to expose a wrong lookup.
+			{
+				using namespace pr::rdr12;
+
+				// Both textures are black|white edge maps, so the sampled value depends directly on the u coordinate.
+				std::array<unsigned, 2> edge_pixels{0xFF000000U, 0xFFFFFFFFU};
+				auto edge_mask = api::TexturePtr(View3D_TextureCreate(2, 1, edge_pixels.data(), sizeof(edge_pixels), mask_options));
+				auto edge_base = api::TexturePtr(View3D_TextureCreate(2, 1, edge_pixels.data(), sizeof(edge_pixels), mask_options));
+				Require(edge_mask != nullptr && edge_base != nullptr, "Auxiliary texture-coordinate resources were not created");
+
+				// Nugget 0 lies far outside the reflection and holds zero coordinates. Nugget 1 is the reflected target, with UV0 = 0, TEXCOORD_1 u = 0.5
+				// (half mask coverage) and TEXCOORD_3 u = 1 (white base).
+				auto buf = ModelGenerator::Buffers<Vert>{};
+				buf.Reset(8, 0, 0, sizeof(uint16_t));
+				static float const corners[4][2] = { {-45, -45}, {+45, -45}, {+45, +45}, {-45, +45} };
+				std::array<pr::v2, 8> texcoord1 = {};
+				std::array<pr::v2, 8> texcoord3 = {};
+				for (int i = 0; i != 8; ++i)
+				{
+					// The first nugget is offset sideways so that no reflected ray can hit it.
+					auto const target = i >= 4;
+					auto& vert = buf.m_vcont[i];
+					vert.m_vert = pr::v4(corners[i % 4][0] + (target ? 0.0f : 1000.0f), corners[i % 4][1], 10, 1);
+					vert.m_diff = pr::ColourWhite;
+					vert.m_norm = pr::v4::Zero();
+					vert.m_tex0 = pr::v2::Zero();
+					vert.m_idx0 = pr::iv2::Zero();
+					texcoord1[i] = target ? pr::v2(0.5f, 0) : pr::v2::Zero();
+					texcoord3[i] = target ? pr::v2(1, 0) : pr::v2::Zero();
+				}
+				for (auto index : std::array<uint16_t, 12>{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7})
+				{
+					// Indices are absolute within the model, so the target nugget's indices start at its vertex range.
+					buf.m_icont.push_back(index);
+				}
+				// Set the semantic field directly because the HLSL interop header defines a "semantic" macro that hides the builder method.
+				for (auto [channel, coords] : { std::pair{1, std::span(texcoord1)}, std::pair{3, std::span(texcoord3)} })
+				{
+					// Each sampled auxiliary channel is a sparse stream covering every model vertex.
+					auto stream = VertexStreamDesc{};
+					stream.m_semantic = vertex_stream::TexCoord(channel);
+					stream.data(8, sizeof(pr::v2), std::as_bytes(coords));
+					buf.m_scont.push_back(stream);
+				}
+
+				buf.m_ncont.push_back(NuggetDesc(ETopo::TriList, EGeom::Vert | EGeom::Tex0).vrange(0, 4).irange(0, 6));
+				buf.m_ncont.push_back(NuggetDesc(ETopo::TriList, EGeom::Vert | EGeom::Tex0).vrange(4, 8).irange(6, 12));
+				buf.m_bbox = pr::BBox(pr::v4(500, 0, 10, 1), pr::v4(545, 45, 0, 0));
+
+				// Replace the target's geometry only while it is out of the scene, as other geometry-swapping tests do.
+				View3D_WindowRemoveObject(fixture.m_window, reflected);
+				auto factory = ResourceFactory(*fixture.m_window->m_rdr);
+				auto cache = ModelGenerator::Cache{buf};
+				reflected->m_model = ModelGenerator::Create<Vert>(factory, cache);
+				factory.FlushToGpu(EGpuFlush::Block);
+
+				// Only the target nugget samples the auxiliary channels; the decoy nugget keeps the default material. The DLL must create the PBR material,
+				// because its passes identify stock shaders by address and this test executable has its own copy of the shader tables.
+				View3D_ObjectNuggetTintMaskSet(reflected, edge_mask.get(), mask_sampler.get(), nullptr, 1);
+				auto target_nugget = reflected->m_model->m_nuggets->m_next;
+				auto& material = static_cast<MaterialPBR&>(const_cast<Material&>(target_nugget->mat()));
+				auto base_slot = materials::TextureSlot{};
+				base_slot.m_texture = Texture2DPtr(edge_base.get(), true);
+				base_slot.m_sampler = SamplerPtr(mask_sampler.get(), true);
+				base_slot.m_texcoord = 3;
+				auto mask_slot = materials::TextureSlot{};
+				mask_slot.m_texture = Texture2DPtr(edge_mask.get(), true);
+				mask_slot.m_sampler = SamplerPtr(mask_sampler.get(), true);
+				mask_slot.m_texcoord = 1;
+				material.base_colour(pr::Colour32(0xFFFFFFFFU));
+				material.base_texture(base_slot);
+				material.tint_mask_texture(mask_slot);
+				View3D_WindowAddObject(fixture.m_window, reflected);
+
+				// The white base blends halfway towards the full blend target.
+				View3D_ObjectColourBlendSet(reflected, 0xFF008000U, nullptr);
+				Expect(fixture.Image(), 0.5f, 0.5f + Linear(128) * 0.5f, 0.5f);
+			}
 			View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);
 		}
 		else
