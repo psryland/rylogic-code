@@ -58,6 +58,8 @@ namespace pr::physics
 
 			// Wind-only hulls: they receive air drag but never water samples. Sleepers stay out of the water because 'WakeInSurfaceBand'
 			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity. Sleepers wholly under water get no air drag.
+			// Sleeping articulation links receive no drag either; they only test whether the wind should wake their tree (see 'WindWakes').
+			// They must follow all other hulls in the list given to 'BeginFrame'.
 			bool m_ignore_water = false;
 			bool m_sleeping = false;
 		};
@@ -149,6 +151,16 @@ namespace pr::physics
 		int m_wind_capacity = 0;
 		int m_wind_count = 0;
 		bool m_sample_wind = false;
+
+		// Speed change per half substep at which wind wakes a sleeping articulation. Set with the wind field before 'BeginFrame'.
+		float m_wake_speed = 0.0f;
+
+		// The first wind entry that is a sleeping articulation link, the keys of those links, their final wake flags, and the articulations
+		// that the last completed step found should wake.
+		int m_wake_begin = 0;
+		std::vector<HullKey> m_wake_keys;
+		ReadbackAlloc m_wake_readback;
+		std::vector<Articulation const*> m_wind_wakes;
 		ComputeStep m_surface_step;
 		ComputeStep m_reduce_step;
 
@@ -264,6 +276,12 @@ namespace pr::physics
 		// Return the diagnostics of a hull from the last completed step, or null when the hull was not evaluated (dry, asleep, or diagnostics off).
 		WaterDiagnostics const* Diagnostics(HullKey key) const;
 
+		// Return the sleeping articulations whose wind impulse in the last completed step exceeded the wake speed. The caller wakes them.
+		std::span<Articulation const* const> WindWakes() const
+		{
+			return m_wind_wakes;
+		}
+
 		// Wake sleeping bodies and articulations whose bounds overlap the band of heights that the moving surface can reach under them,
 		// including the still-water levels passed through since the last call with nonempty input. Does nothing for a flat field whose level has not moved.
 		void WakeInSurfaceBand(std::span<RigidBody* const> bodies, std::span<Articulation* const> articulations);
@@ -271,7 +289,7 @@ namespace pr::physics
 		// Make the water hull of a rigid body. Returns false when the body cannot receive water forces (static, asleep, or shapeless).
 		static bool MakeHull(RigidBody const& body, int step_index, Hull& hull, bool wind = false);
 
-		// Make the water hull of an articulation link. Returns false when the link has no shape.
+		// Make the water hull of an articulation link. Returns false when the link has no shape. A sleeping tree's links are wind-only (see 'Hull').
 		static bool MakeHull(Articulation const& articulation, LinkHandle link, int step_index, Hull& hull);
 
 		// Return true when any point of 'hull' might be below the surface of 'field' during the next 'elapsed_s' seconds.

@@ -49,6 +49,8 @@ namespace pr::physics
 			int m_nx, m_ny, m_nz;
 			int m_sample_wind;
 			float m_origin_x, m_origin_y, m_cell_size;
+			int m_wake_begin;
+			float m_wake_speed;
 		};
 		static_assert(sizeof(CBufWater) % sizeof(uint32_t) == 0);
 
@@ -407,6 +409,8 @@ namespace pr::physics
 		m_elements.clear();
 		m_pending_keys.clear();
 		m_pending_readback = {};
+		m_wake_readback = {};
+		m_wake_keys.clear();
 		m_query_count = 0;
 
 		// Select the wet hulls, and cache their shapes in one batch so new shapes are built in parallel.
@@ -494,6 +498,16 @@ namespace pr::physics
 
 			// Retain the sampled velocities across the frame's substeps.
 			m_wind_indices = upload;
+
+			// Sleeping articulation links are wake probes at the tail of the list (see 'Hull'). Record their owners for the final readback.
+			m_wake_begin = m_wind_count;
+			while (m_wake_begin != 0 && hulls[m_wake_begin - 1].m_sleeping && hulls[m_wake_begin - 1].m_key.m_link >= 0)
+				--m_wake_begin;
+
+			for (int i = m_wake_begin; i != m_wind_count; ++i)
+				m_wake_keys.push_back(hulls[i].m_key);
+
+			assert(std::ranges::none_of(hulls.first(m_wake_begin), [](Hull const& h) { return h.m_sleeping && h.m_key.m_link >= 0; }) && "Sleeping articulation links must follow all other hulls");
 			if (m_wind_capacity < m_wind_count)
 			{
 				// Grow geometrically as bodies join the world.
@@ -726,6 +740,8 @@ namespace pr::physics
 			.m_nx = m_wind.m_nx, .m_ny = m_wind.m_ny, .m_nz = m_wind.m_nz,
 			.m_sample_wind = m_sample_wind,
 			.m_origin_x = m_wind.m_origin_x, .m_origin_y = m_wind.m_origin_y, .m_cell_size = m_wind.m_cell_size,
+			.m_wake_begin = m_wake_begin,
+			.m_wake_speed = m_wake_speed,
 		};
 
 		// Only the first substep reads the climate. Subsequent substeps update drag against the current body velocity.
@@ -744,6 +760,15 @@ namespace pr::physics
 			job.m_barriers.UAV(bodies);
 			job.m_barriers.UAV(m_body_wind.get()).Commit();
 			m_sample_wind = false;
+
+			// The wake flags accumulate over the frame, so only the final substep reads them back.
+			if (final_substep && !m_wake_keys.empty())
+			{
+				m_wake_readback = job.m_readback.Alloc<v4>(isize(m_wake_keys));
+				job.m_barriers.Transition(m_body_wind.get(), D3D12_RESOURCE_STATE_COPY_SOURCE).Commit();
+				cmd_list.CopyBufferRegion(m_wake_readback, m_body_wind.get(), sizeof(v4) * m_wake_begin);
+				job.m_barriers.Transition(m_body_wind.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS).Commit();
+			}
 		}
 		if (m_active.empty())
 			return;
@@ -858,6 +883,21 @@ namespace pr::physics
 			m_query_readback->Unmap(0, &written);
 			m_gpu_ms = 1000.0 * static_cast<double>(elapsed) / m_frequency;
 		}
+
+		// Publish the sleeping articulations that the wind should wake. Several links of one tree can be flagged.
+		m_wind_wakes.clear();
+		if (m_wake_readback.m_res != nullptr)
+		{
+			auto const flags = std::span{ m_wake_readback.ptr<v4>(), m_wake_keys.size() };
+			for (size_t i = 0; i != m_wake_keys.size(); ++i)
+			{
+				auto const* owner = static_cast<Articulation const*>(m_wake_keys[i].m_owner);
+				if (flags[i].w != 0 && std::ranges::find(m_wind_wakes, owner) == m_wind_wakes.end())
+					m_wind_wakes.push_back(owner);
+			}
+		}
+		m_wake_keys.clear();
+		m_wake_readback = {};
 
 		// Hulls that were not evaluated in this step have no diagnostics.
 		m_diagnostics.clear();
@@ -995,6 +1035,7 @@ namespace pr::physics
 			.m_fall_acceleration = Length(articulation.GravityWS(link).w0()),
 			.m_step_index = step_index,
 			.m_key = HullKey{ &articulation, static_cast<int>(link.m_index) },
+			.m_sleeping = articulation.Sleeping(),
 		};
 		return true;
 	}

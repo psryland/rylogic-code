@@ -1437,6 +1437,7 @@ namespace pr::physics
 				auto profile_scope = ProfileScope<&Engine::StepProfile::m_external_forces_ms>(m_last_step_profile);
 				auto& hulls = m_gpu_water->m_hulls;
 				m_gpu_water->m_wind = m_wind_field;
+				m_gpu_water->m_wake_speed = m_config.sleep_velocity_threshold_lin;
 				hulls.clear();
 				hulls.reserve(bodies.size());
 				auto hull = GpuWater::Hull{};
@@ -1460,6 +1461,26 @@ namespace pr::physics
 							hulls.push_back(hull);
 					}
 				}
+
+				// A sleeping tree skips the midpoint pass, so its links can only test whether the wind should wake it (see 'GpuWater::Hull').
+				// These wake probes must be the last hulls.
+				if (m_wind_field.m_resource != nullptr)
+				{
+					for (int a = 0, aend = isize(articulations); a != aend; ++a)
+					{
+						auto const& articulation = *articulations[a];
+						if (!articulation.Sleeping())
+							continue;
+
+						auto const proxy_base = m_cache->RigidBodyCount() + articulation_upload.m_articulations[a].link_offset;
+						for (int link_index = 0; link_index != articulation.LinkCount(); ++link_index)
+						{
+							if (GpuWater::MakeHull(articulation, articulation.LinkAt(link_index), proxy_base + link_index, hull))
+								hulls.push_back(hull);
+						}
+					}
+				}
+
 				// An owner can be static or ignore water itself, so use the complete packed list, not just buoyancy candidates.
 				auto& local = m_gpu_water->m_owners;
 				local.clear();
@@ -1753,6 +1774,17 @@ namespace pr::physics
 			);
 			auto const& header = GpuFrameOutput::Header(m_pending_step.m_buffers->rb_output);
 			m_selective_refresh_hold_steps = header.selective_refresh_needed != 0 ? 4 : std::max(0, m_selective_refresh_hold_steps - 1);
+
+			// Wake the sleeping trees that the wind pushed beyond the sleep threshold. The next frame packs them awake, with gravity.
+			if (m_gpu_water)
+			{
+				auto const woken = m_gpu_water->WindWakes();
+				for (auto* articulation : m_pending_step.m_articulations)
+				{
+					if (articulation->Sleeping() && std::ranges::find(woken, articulation) != woken.end())
+						articulation->Wake();
+				}
+			}
 		}
 		catch (...)
 		{

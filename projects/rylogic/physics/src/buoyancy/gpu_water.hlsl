@@ -41,6 +41,8 @@ struct CBufGpuWater
 	int nx, ny, nz;
 	int sample_wind;
 	float origin_x, origin_y, cell_size;
+	int wake_begin;                 // wind entries from here on are sleeping articulation links that only test whether the wind wakes their tree
+	float wake_speed;               // speed change per half substep that wakes a sleeping tree, matching the integrator's sleep threshold
 };
 
 // The water surface is a height field over world XY, so the water's up is always world +Z, whatever gravity each body feels.
@@ -227,6 +229,17 @@ void CSWind(uint3 DTID(dtid))
 	float3 size = 2 * body.os_bbox.radius.xyz;
 	float area_speed = dot(size.yzx * size.zxy, abs(mul((float3x3)body.o2w, relative)));
 	float drag = 0.5f * g.air_density * g.quadratic_drag_coefficient * area_speed;
+
+	// A sleeping tree ignores its proxy forces and the host owns its sleep state. Flag the link when its wind impulse over half a substep would
+	// exceed the sleep speed, like the integrator's wake test for a sleeping rigid body. The flag stays set until the next frame samples the air again.
+	if (i >= g.wake_begin)
+	{
+		float3 wind_force = drag * relative / (1 + drag * inv_mass * g.time_step_s);
+		if (length(wind_force) * inv_mass * 0.5f * g.time_step_s >= g.wake_speed)
+			g_body_wind[i].w = 1;
+
+		return;
+	}
 
 	// Hold the drag coefficient fixed over this substep and solve for the end velocity so light objects cannot overshoot the air speed.
 	// The solve includes the accumulated force (gravity etc.) so that the force balance, and therefore the terminal speed, does not depend on the step.
