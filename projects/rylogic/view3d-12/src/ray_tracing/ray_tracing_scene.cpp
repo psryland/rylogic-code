@@ -18,6 +18,7 @@
 #include "pr/view3d-12/material/components/optics.h"
 #include "pr/view3d-12/material/components/procedural_surface.h"
 #include "pr/view3d-12/material/components/reflectivity.h"
+#include "pr/view3d-12/material/components/tint_mask.h"
 #include "view3d-12/src/shaders/common.h"
 
 namespace pr::rdr12
@@ -43,6 +44,7 @@ namespace pr::rdr12
 		constexpr UINT RayTracingMaterialFlag_BaseTextureSrgb = 0x10;
 		constexpr UINT RayTracingMaterialFlag_EmissiveTexture = 0x20;
 		constexpr UINT RayTracingMaterialFlag_EmissiveTextureSrgb = 0x40;
+		constexpr UINT RayTracingMaterialFlag_ColourBlendMask = 0x80;
 
 		struct SkinnedBlasKey
 		{
@@ -413,10 +415,16 @@ namespace pr::rdr12
 			auto const emissive_texture_index = has_emissive_texture ? AppendMaterialTexture(result, emissive->m_tex) : -1;
 			auto const emissive_texture_srgb = has_emissive_texture && NeedsShaderSrgbDecode(emissive->m_tex);
 
+			// A surface RGB blend uses the same UV0 mask as raster shading, without adding texture-table work when blending is disabled.
+			auto const colour_blend = ColourBlendConstant(inst);
+			auto const* tint_mask = rdr_material.Component<materials::TintMask>();
+			auto const has_colour_blend_mask = colour_blend.w != 0.0f && AllSet(nugget.m_geom, EGeom::Tex0) && tint_mask != nullptr && tint_mask->m_tex.m_texture != nullptr;
+			auto const colour_blend_mask_index = has_colour_blend_mask ? AppendMaterialTexture(result, tint_mask->m_tex) : -1;
+
 			// Create the material payload.
 			shaders::rt::RayTracingMaterial material = {};
 			material.diffuse = tint.rgba;
-			material.colour_blend = ColourBlendConstant(inst);
+			material.colour_blend = colour_blend;
 			material.emissive = emissive != nullptr ? (emissive->m_colour * EmissiveScaleConstant(inst)).rgba : ColourZero.rgba;
 			material.optics = v4(
 				rt_reflectivity,
@@ -430,12 +438,13 @@ namespace pr::rdr12
 				(has_base_texture ? RayTracingMaterialFlag_BaseTexture : 0U) |
 				(base_texture_srgb ? RayTracingMaterialFlag_BaseTextureSrgb : 0U) |
 				(has_emissive_texture ? RayTracingMaterialFlag_EmissiveTexture : 0U) |
-				(emissive_texture_srgb ? RayTracingMaterialFlag_EmissiveTextureSrgb : 0U),
+				(emissive_texture_srgb ? RayTracingMaterialFlag_EmissiveTextureSrgb : 0U) |
+				(has_colour_blend_mask ? RayTracingMaterialFlag_ColourBlendMask : 0U),
 				0,
 				0,
 				0,
 			};
-			material.textures = pr::hlsl::int4{ base_texture_index, emissive_texture_index, 0, 0 };
+			material.textures = pr::hlsl::int4{ base_texture_index, emissive_texture_index, colour_blend_mask_index, 0 };
 			return material;
 		}
 

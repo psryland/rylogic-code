@@ -945,6 +945,7 @@ namespace Rylogic.Gfx
 			/// <summary>
 			/// Assign a tint mask to a selected nugget, promoting it to a PBR material if needed. The mask uses the nugget's first texture coordinate.
 			/// Red is a linear weight: 1 = the object and population instance tint colours the base colour, 0 = the base colour is kept.
+			/// The same mask scales ColourBlendSet's RGB blend weight.
 			/// The tint alpha still applies everywhere. The nugget tint (material base colour) is not masked.
 			/// </summary>
 			public void NuggetTintMaskSet(Texture tint_mask, Sampler sampler, string? name = null, int index = 0)
@@ -1078,8 +1079,9 @@ namespace Rylogic.Gfx
 			/// <summary>
 			/// Blend stock-shader surface RGB after material, vertex, and texture colour, before lighting.
 			/// Blend RGB is an sRGB target decoded at shader upload; blend alpha is a linear UNORM8 weight (A/255), not opacity.
+			/// A bound nugget tint mask scales the RGB blend weight; without a mask, blending covers the whole surface.
 			/// Alpha 0 disables the override, 128 gives 128/255, and 255 fully selects the target. Original opacity and sorting are unchanged.
-			/// Custom pixel shaders must apply the colour_blend constant themselves.
+			/// Custom pixel shaders must apply the colour_blend constant and any mask themselves.
 			/// The default packed value is zero. Name follows ColourSet.
 			/// ResetColour affects tint only; disable this independent override by setting blend alpha to zero.</summary>
 			public void ColourBlendSet(Colour32 blend, string? name = null)

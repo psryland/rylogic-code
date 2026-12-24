@@ -629,6 +629,26 @@ float4 MaterialBaseTexture(RayTracingMaterial material, float2 tex0)
 		1.0f);
 }
 
+// Return the surface RGB blend with its optional linear mask weight at the hit's UV0.
+float4 MaterialColourBlend(RayTracingMaterial material, float2 tex0)
+{
+	// Unmasked materials keep the instance weight; a bound mask scales only RGB blending, not opacity.
+	float4 blend = material.colour_blend;
+	if ((material.flags.x & RayTracingMaterialFlag_ColourBlendMask) != 0)
+	{
+		// Mask bytes are linear coverage, never sRGB colour.
+		blend.w *= MaterialTexture(material.textures.z, false, tex0, 0.0f).r;
+	}
+	return blend;
+}
+
+// Return the surface RGB blend when no hit UVs are available.
+float4 MaterialColourBlend(RayTracingMaterial material)
+{
+	// Do not guess coverage for a masked material whose geometry cannot provide texture coordinates.
+	return (material.flags.x & RayTracingMaterialFlag_ColourBlendMask) != 0 ? 0.0f : material.colour_blend;
+}
+
 // Sample the material emissive texture, or return neutral white when no texture is bound.
 float4 MaterialEmissiveTexture(RayTracingMaterial material, float2 tex0)
 {
@@ -713,19 +733,19 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 	uint geometry_index = HitMaterialIndex();
 	reflectivity = MaterialReflectivity(material);
 	if (!HasHitGeometry(geometry_index))
-		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, material.colour_blend));
+		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, MaterialColourBlend(material)));
 
 	// Geometry sidecar data is optional because fallback BLAS geometry can still be ray-hit even if it cannot be shaded from original vertices.
 	RayTracingGeometry geometry = g_geometry[geometry_index];
 	uint first_index = PrimitiveIndex() * 3u;
 	if (first_index + 2u >= geometry.ranges.w)
-		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, material.colour_blend));
+		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, MaterialColourBlend(material)));
 
 	uint i0 = HitTriangleIndex(geometry, 0) - geometry.ranges.y;
 	uint i1 = HitTriangleIndex(geometry, 1) - geometry.ranges.y;
 	uint i2 = HitTriangleIndex(geometry, 2) - geometry.ranges.y;
 	if (i0 >= geometry.flags.y || i1 >= geometry.flags.y || i2 >= geometry.flags.y)
-		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, material.colour_blend));
+		return AddMaterialEmissive(material, SurfaceColourBlend(material.diffuse, MaterialColourBlend(material)));
 
 	float3 bary = float3(1.0f - attrib.barycentrics.x - attrib.barycentrics.y, attrib.barycentrics.x, attrib.barycentrics.y);
 
@@ -741,7 +761,7 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 	float4 colour = vertex_colour * material.diffuse * MaterialBaseTexture(material, tex0);
 
 	// The instance override follows all surface colour contributions and precedes reflected-hit lighting.
-	colour = SurfaceColourBlend(colour, material.colour_blend);
+	colour = SurfaceColourBlend(colour, MaterialColourBlend(material, tex0));
 
 	// Without packed normals the hit can still contribute diffuse colour, but it cannot spawn another reflection bounce safely.
 	if ((geometry.flags.x & RayTracingGeometryFlag_HasNormals) == 0)

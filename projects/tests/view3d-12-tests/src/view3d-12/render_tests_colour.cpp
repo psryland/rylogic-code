@@ -92,6 +92,33 @@ namespace render_tests
 			Expect(fixture.Image(), expected, expected, expected);
 		}
 
+		// Linear coverage scales the instance blend after sRGB texture decoding, including partial masks.
+		auto mask_options = texture_options;
+		mask_options.m_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		mask_options.m_clear_value.Format = mask_options.m_format;
+		auto mask_sampler = api::SamplerPtr(View3D_SamplerCreate(api::SamplerOptions{D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, "ColourBlendMask"}));
+		std::array<unsigned, 3> mask_values{0, 128, 255};
+		std::array<api::TexturePtr, 3> blend_masks;
+		for (auto i = 0; i != 3; ++i)
+		{
+			// Uniform masks make the expected coverage independent of filtering and raster position.
+			auto mask_pixel = 0xFF000000U | (mask_values[i] * 0x00010101U);
+			blend_masks[i] = api::TexturePtr(View3D_TextureCreate(1, 1, &mask_pixel, sizeof(mask_pixel), mask_options));
+			Require(blend_masks[i] != nullptr && mask_sampler != nullptr, "Colour-blend mask resources were not created");
+			View3D_ObjectNuggetTintMaskSet(textured, blend_masks[i].get(), mask_sampler.get(), nullptr, 0);
+			View3D_ObjectColourBlendSet(textured, 0xB34080C0U, nullptr);
+			auto amount = (179.0f / 255) * (mask_values[i] / 255.0f);
+			Expect(fixture.Image(),
+				Linear(128) + (Linear(64) - Linear(128)) * amount,
+				Linear(128),
+				Linear(128) + (Linear(192) - Linear(128)) * amount);
+		}
+		View3D_ObjectNuggetTintMaskSet(textured, nullptr, nullptr, nullptr, 0);
+		Expect(fixture.Image(),
+			Linear(128) + (Linear(64) - Linear(128)) * (179.0f / 255),
+			Linear(128),
+			Linear(128) + (Linear(192) - Linear(128)) * (179.0f / 255));
+
 		// Lit simple and PBR surfaces must match an equivalent authored base colour at full override.
 		auto light = SceneLightingGet(fixture.m_window);
 		light.m_ambient = 0xFF808080;
@@ -127,7 +154,7 @@ namespace render_tests
 		// Existing alpha and K-buffer ordering must survive RGB replacement and reversed submission order.
 		fixture.Clear();
 		auto back = fixture.Quad(60, 0xFF0000FF);
-		auto front = fixture.Quad(40, 0x80FF0000);
+		auto front = fixture.Quad(40, 0x80FF0000, 45, nullptr, 0, 0xFFFFFFFF, true);
 		auto const midpoint = 128.0f / 255;
 		View3D_ObjectColourBlendSet(front, 0x8000FF00, nullptr);
 		Expect(fixture.Image(), midpoint * (1 - midpoint), midpoint * midpoint, 1 - midpoint);
@@ -139,6 +166,16 @@ namespace render_tests
 		View3D_WindowAddObject(fixture.m_window, back);
 		Require(ordered == fixture.Image(), "RGB override changed sorted alpha output");
 
+		// Changing coverage must not change the transparent surface's opacity or the blue surface behind it.
+		for (auto i = 0; i != 3; ++i)
+		{
+			// Only the front surface RGB is interpolated; the original 128/255 opacity remains independent.
+			View3D_ObjectNuggetTintMaskSet(front, blend_masks[i].get(), mask_sampler.get(), nullptr, 0);
+			View3D_ObjectColourBlendSet(front, 0xB300FF00U, nullptr);
+			auto amount = (179.0f / 255) * (mask_values[i] / 255.0f);
+			Expect(fixture.Image(), midpoint * (1 - amount), midpoint * amount, 1 - midpoint);
+		}
+
 		// Put the coloured target behind the camera so only a real reflected hit can show its RGB.
 		if (View3D_WindowRayTracingInfoGet(fixture.m_window).m_available)
 		{
@@ -148,7 +185,7 @@ namespace render_tests
 			Require(mirror != nullptr, "Mirror creation failed");
 			fixture.m_objects.push_back(mirror);
 			View3D_WindowAddObject(fixture.m_window, mirror);
-			auto reflected = fixture.Quad(-10, 0xFF000000);
+			auto reflected = fixture.Quad(-10, 0xFF000000, 45, nullptr, 0, 0xFFFFFFFF, true);
 			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::Reflections, 1});
 			View3D_WindowRayTracingEnabledSet(fixture.m_window, TRUE);
 			Require(View3D_WindowRayTracingEnabledGet(fixture.m_window), "Ray tracing did not enable");
@@ -157,6 +194,14 @@ namespace render_tests
 				// The hidden target is unlit, so reflected RGB directly reveals the blend weight and transfer function.
 				auto amount = alpha / 255.0f;
 				View3D_ObjectColourBlendSet(reflected, (alpha << 24) | 0x00008000U, nullptr);
+				Expect(fixture.Image(), 0, Linear(128) * amount, 0);
+			}
+			for (auto i = 0; i != 3; ++i)
+			{
+				// Secondary hits use the same linear mask coverage as raster shading, not a whole-object colour replacement.
+				View3D_ObjectNuggetTintMaskSet(reflected, blend_masks[i].get(), mask_sampler.get(), nullptr, 0);
+				View3D_ObjectColourBlendSet(reflected, 0xB3008000U, nullptr);
+				auto amount = (179.0f / 255) * (mask_values[i] / 255.0f);
 				Expect(fixture.Image(), 0, Linear(128) * amount, 0);
 			}
 			View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);

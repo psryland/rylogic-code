@@ -34,6 +34,7 @@ static const int RayTracingMaterialFlag_BaseTexture = 0x08;
 static const int RayTracingMaterialFlag_BaseTextureSrgb = 0x10;
 static const int RayTracingMaterialFlag_EmissiveTexture = 0x20;
 static const int RayTracingMaterialFlag_EmissiveTextureSrgb = 0x40;
+static const int RayTracingMaterialFlag_ColourBlendMask = 0x80;
 
 static const int RayTracingMaterialTextureLimit = 4096;
 
@@ -50,7 +51,7 @@ struct RayTracingMaterial
 	// x = RayTracingMaterialFlag_*, yzw = reserved
 	uint4 flags;
 
-	// x = base-colour texture index, y = emissive texture index, zw = reserved
+	// x = base-colour texture index, y = emissive texture index, z = linear colour-blend mask texture index, w = reserved
 	int4 textures;
 };
 
