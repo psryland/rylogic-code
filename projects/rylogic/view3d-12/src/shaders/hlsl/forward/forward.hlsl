@@ -148,8 +148,10 @@ struct PSWeightedOut
 };
 
 // Return the common pixel-shader input fields from a standard pixel-shader input.
-PSIn ToPSIn(PSIn In)
+PSIn ToPSIn(PSIn In, out float tint_mask)
 {
+	// Standard inputs have no optional tint-mask lane.
+	tint_mask = 1.0f;
 	return In;
 }
 
@@ -200,7 +202,7 @@ float2 PbrSlotUV(TIn In, int texcoord, TexXForm transform)
 // Return the common pixel-shader input fields from an optional texture-coordinate input. Pixel shaders only.
 // With a tint mask, 'diff' has the appearance tint only where the mask is set: lerp(vcol, vcol * tint, mask) = vcol * lerp(1, tint, mask).
 // Alpha keeps the tinted value, so opacity is not affected by the mask.
-PSIn ToPSIn(PSInTexN In)
+PSIn ToPSIn(PSInTexN In, out float tint_mask)
 {
 	// Copy the fields shared with the standard input.
 	PSIn Out = (PSIn)0;
@@ -213,12 +215,23 @@ PSIn ToPSIn(PSInTexN In)
 	Out.dither = In.dither;
 
 	// Limit the tint colour to the masked area of the surface.
+	tint_mask = 1.0f;
 	if (AnySet(g_pbr.texture_flags, PbrTextureFlag_HasTintMask))
 	{
-		float mask = g_tint_mask_texture.Sample(g_tint_mask_sampler, PbrSlotUV(In, g_pbr.tint_mask_texcoord, g_pbr.tint_mask_uv_transform)).r;
-		Out.diff = float4(lerp(In.vcol.rgb, In.diff.rgb, mask), In.diff.a);
+		// Share this sample with the surface RGB blend instead of sampling the same mask again.
+		tint_mask = g_tint_mask_texture.Sample(g_tint_mask_sampler, PbrSlotUV(In, g_pbr.tint_mask_texcoord, g_pbr.tint_mask_uv_transform)).r;
+		Out.diff = float4(lerp(In.vcol.rgb, In.diff.rgb, tint_mask), In.diff.a);
 	}
 	return Out;
+}
+
+// Return the common fields when the caller does not need the surface colour mask.
+template <typename TIn>
+PSIn ToPSIn(TIn In)
+{
+	// Unused mask output is removed from attribute-only shader paths.
+	float tint_mask;
+	return ToPSIn(In, tint_mask);
 }
 
 // Return the world-space surface normal used by the forward material path.
@@ -625,7 +638,7 @@ float3 WetAlbedo(float3 albedo, float metallic, float wet)
 }
 
 // Direct-lighting PBR pixel shader path using the supplied UV coordinates for each texture slot. 'detail' adjusts the material per fragment.
-PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail)
+PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail, float tint_mask)
 {
 	// Population LOD transitions discard their dithered pixels first. Ordinary draws keep every pixel.
 	if (ForwardPixelMayDiscard)
@@ -644,8 +657,8 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 		base_colour *= tex_colour;
 	}
 
-	// Override the completed linear surface colour before lighting and leave the material alpha mode unchanged.
-	base_colour = SurfaceColourBlend(base_colour, g_nugget.colour_blend);
+	// The same mask limits both multiplicative tint and RGB replacement; neither operation changes surface opacity.
+	base_colour = SurfaceColourBlend(base_colour, float4(g_nugget.colour_blend.rgb, g_nugget.colour_blend.a * tint_mask));
 
 	// Apply the material alpha mode before lighting so masked surfaces can discard early. An opaque material has no alpha of its own, but when the
 	// nugget is drawn as transparent (for example, an instance tinted with alpha), the tint and vertex alpha still fade it.
@@ -755,15 +768,19 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 template <typename TIn>
 PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail)
 {
+	// Resolve the appearance mask once for both multiplicative tint and surface RGB blending.
+	float tint_mask;
+	PSIn base = ToPSIn(In, tint_mask);
 	return PSForwardPbrSampledUV(
-		ToPSIn(In),
+		base,
 		is_front_face,
 		PbrSlotUV(In, g_pbr.base_colour_texcoord, g_pbr.base_colour_uv_transform),
 		PbrSlotUV(In, g_pbr.metallic_texcoord, g_pbr.metallic_uv_transform),
 		PbrSlotUV(In, g_pbr.roughness_texcoord, g_pbr.roughness_uv_transform),
 		PbrSlotUV(In, g_pbr.emissive_texcoord, g_pbr.emissive_uv_transform),
 		PbrSlotUV(In, g_pbr.normal_texcoord, g_pbr.normal_uv_transform),
-		detail);
+		detail,
+		tint_mask);
 }
 
 // Direct-lighting PBR pixel shader path with the material's own roughness.

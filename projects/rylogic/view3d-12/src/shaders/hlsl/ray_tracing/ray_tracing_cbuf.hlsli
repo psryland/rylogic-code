@@ -34,8 +34,15 @@ static const int RayTracingMaterialFlag_BaseTexture = 0x08;
 static const int RayTracingMaterialFlag_BaseTextureSrgb = 0x10;
 static const int RayTracingMaterialFlag_EmissiveTexture = 0x20;
 static const int RayTracingMaterialFlag_EmissiveTextureSrgb = 0x40;
+static const int RayTracingMaterialFlag_ColourBlendMask = 0x80;
 
 static const int RayTracingMaterialTextureLimit = 4096;
+
+// Distinct texture-slot samplers referenced by RT materials. Each index must fit the 8-bit lanes of 'RayTracingMaterial.flags.z'.
+static const int RayTracingMaterialSamplerLimit = 64;
+
+// Source texture-coordinate channels must fit the 32-bit 'RayTracingGeometry.flags.w' channel mask.
+static const int RayTracingTexCoordChannelLimit = 32;
 
 // Material data for one TLAS instance geometry.
 struct RayTracingMaterial
@@ -47,11 +54,19 @@ struct RayTracingMaterial
 	// x = reflectivity, y = transmission, z = index of refraction, w = approximate thickness
 	float4 optics;
 
-	// x = RayTracingMaterialFlag_*, yzw = reserved
+	// x = RayTracingMaterialFlag_*,
+	// y = source texture-coordinate channel per texture (bits 0-7 base colour, 8-15 emissive, 16-23 colour-blend mask),
+	// z = RT sampler-table index per texture, packed the same way as 'y', w = reserved
 	uint4 flags;
 
-	// x = base-colour texture index, y = emissive texture index, zw = reserved
+	// x = base-colour texture index, y = emissive texture index, z = linear colour-blend mask texture index, w = reserved
 	int4 textures;
+
+	// Effective UV transforms for the base-colour, emissive, and colour-blend mask textures.
+	// Channel 0 transforms include the texture-to-surface transform that raster shading applies to TEXCOORD_0.
+	TexXForm base_uv;
+	TexXForm emissive_uv;
+	TexXForm mask_uv;
 };
 
 // Vertex data copied into a packed RT shading buffer.
@@ -70,7 +85,10 @@ struct RayTracingGeometry
 	// x = vertex offset, y = vertex base, z = index offset, w = index count
 	uint4 ranges;
 
-	// x = RayTracingGeometryFlag_*, y = vertex count, zw = reserved
+	// x = RayTracingGeometryFlag_*, y = vertex count,
+	// z = offset of this geometry's packed texture coordinates in 'g_texcoords',
+	// w = bit mask of the source texture-coordinate channels (>= 1) packed for this geometry. Channels are packed in ascending
+	//     order, each as 'vertex count' consecutive float2 values.
 	uint4 flags;
 
 	// Transform interpolated model-space normals into world space.

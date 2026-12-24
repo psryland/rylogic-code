@@ -75,6 +75,9 @@ namespace pr::rdr12
 		// Return the textures referenced by material records.
 		std::span<Texture2DPtr const> MaterialTextures() const;
 
+		// Return the samplers referenced by material records. Null entries mean the slot has no sampler.
+		std::span<SamplerPtr const> MaterialSamplers() const;
+
 		// Return the packed vertex buffer used by RT closest-hit shading.
 		ID3D12Resource* ShadingVertexBuffer() const;
 
@@ -92,6 +95,12 @@ namespace pr::rdr12
 
 		// Return the number of 32-bit indices in the packed RT shading index buffer.
 		int ShadingIndex32Count() const;
+
+		// Return the packed texture-coordinate buffer used by RT closest-hit shading for channels other than TEXCOORD_0.
+		ID3D12Resource* ShadingTexCoordBuffer() const;
+
+		// Return the number of float2 values in the packed RT shading texture-coordinate buffer.
+		int ShadingTexCoordCount() const;
 
 		// Return the geometry metadata buffer used by RT closest-hit shading.
 		ID3D12Resource* ShadingGeometryBuffer() const;

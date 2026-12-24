@@ -46,6 +46,8 @@ namespace pr::rdr12
 			AlphaColour,
 			AlphaDepth,
 			Lights,
+			ShadingTexCoords,
+			MaterialSamplers,
 		};
 		enum class EPresentRootParam
 		{
@@ -162,21 +164,8 @@ namespace pr::rdr12
 			.UAV(hlsl::EUAVReg::u1, 1)
 			.UAV(hlsl::EUAVReg::u2, 1)
 			.SRV(static_cast<hlsl::ESRVReg>(10))
-			.Samp(D3D12_STATIC_SAMPLER_DESC{
-				.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.MipLODBias = 0.0f,
-				.MaxAnisotropy = 0,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
-				.MinLOD = 0.0f,
-				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = 0,
-				.RegisterSpace = 0,
-				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
-				})
+			.SRV(static_cast<hlsl::ESRVReg>(shaders::rt::RayTracingMaterialTextureLimit + 11), 1)
+			.Samp(hlsl::ESamReg::s0, shaders::rt::RayTracingMaterialSamplerLimit, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
 			.Create(rdr.D3DDevice(), "RT-DiagnosticTraceSig");
 	}
 
@@ -374,7 +363,9 @@ namespace pr::rdr12
 		auto const shading_indices16 = ray_tracing_scene.ShadingIndex16Buffer();
 		auto const shading_indices32 = ray_tracing_scene.ShadingIndex32Buffer();
 		auto const shading_geometry = ray_tracing_scene.ShadingGeometryBuffer();
+		auto const shading_texcoords = ray_tracing_scene.ShadingTexCoordBuffer();
 		auto const material_textures = ray_tracing_scene.MaterialTextures();
+		auto const material_samplers = ray_tracing_scene.MaterialSamplers();
 		auto const tlas = ray_tracing_scene.AccelerationStructure();
 		if (input == nullptr || target == nullptr)
 			return;
@@ -412,6 +403,8 @@ namespace pr::rdr12
 				barriers.Transition(shading_indices32, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			if (shading_geometry != nullptr)
 				barriers.Transition(shading_geometry, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (shading_texcoords != nullptr)
+				barriers.Transition(shading_texcoords, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			for (auto const& texture : material_textures)
 			{
 				if (texture != nullptr)
@@ -516,6 +509,17 @@ namespace pr::rdr12
 					.Flags = D3D12_BUFFER_SRV_FLAG_NONE,
 				},
 			});
+			auto shading_texcoords_srv = scene.wnd().m_heap_view.Add(shading_texcoords, D3D12_SHADER_RESOURCE_VIEW_DESC{
+				.Format = DXGI_FORMAT_UNKNOWN,
+				.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+				.Buffer = {
+					.FirstElement = 0,
+					.NumElements = s_cast<UINT>(std::max(ray_tracing_scene.ShadingTexCoordCount(), 1)),
+					.StructureByteStride = sizeof(v2),
+					.Flags = D3D12_BUFFER_SRV_FLAG_NONE,
+				},
+			});
 			vector<Descriptor, 16> material_texture_descriptors;
 			for (auto const& texture : material_textures)
 			{
@@ -526,6 +530,17 @@ namespace pr::rdr12
 				material_texture_descriptors.push_back(scene.wnd().rdr().store().StockTexture(EStockTexture::White)->m_srv);
 
 			auto material_textures_srv = scene.wnd().m_heap_view.Add(material_texture_descriptors);
+
+			// Material records index the slot samplers in table order, so every entry keeps its position. Slots without a sampler use the stock linear/wrap sampler.
+			auto const default_sampler = scene.wnd().rdr().store().StockSampler(EStockSampler::LinearWrap);
+			vector<Descriptor, 16> material_sampler_descriptors;
+			for (auto const& sampler : material_samplers)
+				material_sampler_descriptors.push_back(sampler != nullptr ? sampler->m_samp : default_sampler->m_samp);
+
+			if (material_sampler_descriptors.empty())
+				material_sampler_descriptors.push_back(default_sampler->m_samp);
+
+			auto material_samplers_table = scene.wnd().m_heap_samp.Add(material_sampler_descriptors);
 			auto uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC{
 				.Format = OutputFormat,
 				.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
@@ -607,6 +622,8 @@ namespace pr::rdr12
 			cmd_list.SetComputeRootDescriptorTable(ETraceRootParam::AlphaColour, alpha_colour_uav);
 			cmd_list.SetComputeRootDescriptorTable(ETraceRootParam::AlphaDepth, alpha_depth_uav);
 			cmd_list.SetComputeRootShaderResourceView(ETraceRootParam::Lights, UploadLights(frame.m_upload, scene));
+			cmd_list.SetComputeRootDescriptorTable(ETraceRootParam::ShadingTexCoords, shading_texcoords_srv);
+			cmd_list.SetComputeRootDescriptorTable(ETraceRootParam::MaterialSamplers, material_samplers_table);
 			dxr_cmd_list->SetPipelineState1(data.m_trace_state.get());
 
 			auto dispatch_desc = data.m_dispatch_desc;
