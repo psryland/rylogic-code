@@ -398,7 +398,8 @@ namespace pr::game_systems::atmosphere
 		// Rejects the call, without changing the stored values, unless there is one entry per column and every value is finite.
 		AtmosphereInputCheck SetOutsideAir(std::span<AtmosphereOutsideAir const> outside_air);
 
-		// Record one solver step into 'job', with at most 64 'heat_sources' active for this step only. The caller owns command submission and completion.
+		// Record one solver step into 'job'. Heat sources apply to this step only and their upload size must fit a signed int.
+		// The caller owns command submission and completion.
 		// Rejects the call, before recording any work, unless 'dt' is finite and non-negative and every heat source has finite values with
 		// non-negative radius and relaxation rate. After any exception the solver and 'job' may hold part of a step; close the job before destroying them.
 		AtmosphereInputCheck Step(GpuJob& job, float dt, std::span<AtmosphereHeatSource const> heat_sources = {});

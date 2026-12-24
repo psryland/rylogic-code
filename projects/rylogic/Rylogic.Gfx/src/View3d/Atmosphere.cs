@@ -457,7 +457,7 @@ public sealed partial class View3d
 		/// <summary>
 		/// Submit the first part of one step of 'dt' seconds without waiting for the GPU; <see cref="PollStep"/> and <see cref="CompleteStep"/> submit the rest,
 		/// including tracer advection when tracers exist. The heat sources are copied and
-		/// apply to this step only; at most 64. Floor temperatures and outside air persist from <see cref="SetFloorTemperatures"/> and <see cref="SetOutsideAir"/>.
+		/// apply to this step only. Floor temperatures and outside air persist from <see cref="SetFloorTemperatures"/> and <see cref="SetOutsideAir"/>.
 		/// The air is sampled at each of 'probes' (world points, w = 1, at most 64) once the step has updated it; read the samples with <see cref="CopyProbes"/> after the step finishes.
 		/// When 'surface_wind_height' is positive, the horizontal wind at that height (m) above each column floor is also sampled; read it with <see cref="CopySurfaceWind"/>.
 		/// Fails with <see cref="EAtmosphereStatus.StepPending"/> while a step is in flight.

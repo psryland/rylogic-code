@@ -80,6 +80,9 @@ namespace pr::game_systems::atmosphere
 		// The last submitted part of the step in flight on the GPU, if any.
 		GpuJob::RunHandle m_pending;
 
+		// Reuse conversion storage after BeginStep copies the sources into the job's upload memory.
+		std::vector<atmosphere::AtmosphereHeatSource> m_heat_sources;
+
 		// The inputs of the step in flight that its last part uses. That part advects the tracers and samples the probes and surface wind.
 		float m_step_dt;
 		std::vector<v4> m_step_probes;

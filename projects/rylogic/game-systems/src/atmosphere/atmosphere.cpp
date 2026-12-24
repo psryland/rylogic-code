@@ -41,7 +41,6 @@ namespace pr::game_systems::atmosphere
 
 		// Largest supported layer count. Must match ATMOSPHERE_MAX_LAYERS in atmosphere.hlsl, which sizes the per-thread vertical solve arrays.
 		constexpr auto MaxLayers = 32;
-		constexpr auto MaxHeatSources = 64;
 		constexpr auto AtmosphereTracerThreadGroup = 64;
 
 		// Root constants shared by every atmosphere kernel. Must match CBufAtmosphere in atmosphere.hlsl, which documents each field.
@@ -1564,8 +1563,8 @@ namespace pr::game_systems::atmosphere
 			throw std::logic_error("The previous atmosphere step still has parts to record");
 		if (!std::isfinite(dt) || dt < 0.0f)
 			return { "Atmosphere step dt must be finite and non-negative" };
-		if (isize(heat_sources) > MaxHeatSources)
-			return { "Atmosphere heat-source count exceeds the per-step limit" };
+		if (heat_sources.size() > std::numeric_limits<int>::max() / sizeof(GpuHeatSource))
+			return { "Atmosphere heat sources exceed the upload byte range" };
 		for (auto const& src : heat_sources)
 		{
 			// Radii and relaxation rates are magnitudes, so they must not be negative.

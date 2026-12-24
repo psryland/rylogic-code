@@ -1379,7 +1379,7 @@ namespace pr
 		};
 		static_assert(sizeof(AtmosphereProbeSample) == 24);
 
-		// The inputs to one atmosphere step of 'm_dt' seconds; the heat sources are copied and apply to this step only. At most 64 heat sources.
+		// The inputs to one atmosphere step of 'm_dt' seconds; the heat sources are copied and apply to this step only.
 		// The air is sampled at the 'm_probe_count' world-space probe points (m, w = 1; at most 64) once the step has updated it; read the samples with
 		// View3D_AtmosphereProbesCopy. When 'm_surface_wind_height' is positive, the horizontal wind at that height (m) above the floor of every column
 		// is also sampled once the step has updated it; read it with View3D_AtmosphereSurfaceWindCopy. Zero skips the surface wind.

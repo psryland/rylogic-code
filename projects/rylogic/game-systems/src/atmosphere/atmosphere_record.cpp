@@ -29,6 +29,7 @@ namespace pr::game_systems::atmosphere
 		, m_surface_wind(m_solver, m_gpu, shader_cache)
 		, m_published_slot(-1)
 		, m_pending()
+		, m_heat_sources()
 		, m_step_dt()
 		, m_step_probes()
 		, m_step_surface_wind_height()
@@ -166,11 +167,11 @@ namespace pr::game_systems::atmosphere
 				return ApiRejection{ .m_status = EStatus::InvalidArgument, .m_message = "Every atmosphere tracer slot is held; release a held slot before stepping" };
 
 			// Convert the inputs to the solver's layouts.
-			auto heat_sources = std::vector<atmosphere::AtmosphereHeatSource>{};
-			heat_sources.reserve(heat_in.size());
+			m_heat_sources.clear();
 			for (auto const& h : heat_in)
 			{
-				heat_sources.push_back(atmosphere::AtmosphereHeatSource{
+				// The API point and the solver vector have different alignment requirements.
+				m_heat_sources.push_back(atmosphere::AtmosphereHeatSource{
 					.m_centre = v4{ h.m_centre.x, h.m_centre.y, h.m_centre.z, h.m_centre.w },
 					.m_radius = h.m_radius,
 					.m_heating_rate = h.m_heating_rate,
@@ -178,20 +179,18 @@ namespace pr::game_systems::atmosphere
 					.m_relaxation_rate = h.m_relaxation_rate,
 				});
 			}
-			auto probes = std::vector<v4>{};
-			probes.reserve(probes_in.size());
+			m_step_probes.clear();
 			for (auto const& p : probes_in)
-				probes.push_back(v4{ p.x, p.y, p.z, p.w });
+				m_step_probes.push_back(v4{ p.x, p.y, p.z, p.w });
 
 			// Record the step's first part, which ends with the restriction legs of the solver's first pressure V-cycle. The solver's own step checks are the last rejection;
 			// after them, every failure leaves a partly recorded step. The tracer, probe, and surface wind work reads the finished field, so it is
 			// recorded by the last part, from the inputs kept here.
 			auto& job = m_gpu.m_job;
-			if (auto const rejection = InvalidInput(m_solver.BeginStep(job, s.m_dt, heat_sources)); rejection.Rejected())
+			if (auto const rejection = InvalidInput(m_solver.BeginStep(job, s.m_dt, m_heat_sources)); rejection.Rejected())
 				return rejection;
 
 			m_step_dt = s.m_dt;
-			m_step_probes = std::move(probes);
 			m_step_surface_wind_height = s.m_surface_wind_height;
 			m_step_submitted = false;
 			m_pending = job.Submit();
