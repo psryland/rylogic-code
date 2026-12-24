@@ -23,6 +23,62 @@ namespace pr::physics
 		constexpr int SampleThreadCount = 256;
 		constexpr int ReduceThreadCount = 128;
 
+		// Read the header of a water exclusion blob. An empty blob has no volumes.
+		geometry::shared::ExclusionLocalHeader ExclusionHeader(std::span<std::byte const> blob)
+		{
+			// The zero header means "no volumes".
+			auto header = geometry::shared::ExclusionLocalHeader{};
+			if (!blob.empty())
+				memcpy(&header, blob.data(), sizeof(header));
+
+			return header;
+		}
+
+		// True if the blob has at least one volume that excludes water.
+		bool ExcludesWater(geometry::shared::ExclusionLocalHeader const& header)
+		{
+			return header.m_volume_count != 0 && (header.m_mask_union & terrain::shared::ExclusionMaskWater) != 0;
+		}
+
+		// An upper bound on the distance from the blob's origin to any point of its volumes, under any rotation.
+		float ExclusionReach(geometry::shared::ExclusionLocalHeader const& header)
+		{
+			// The grid and height range bound every volume. The sum of the per-axis extents bounds the length.
+			auto const x = std::max(std::abs(header.m_grid_origin_x), std::abs(header.m_grid_origin_x + header.m_cells_x * header.m_cell_size));
+			auto const y = std::max(std::abs(header.m_grid_origin_y), std::abs(header.m_grid_origin_y + header.m_cells_y * header.m_cell_size));
+			auto const z = std::max(std::abs(header.m_min_z), std::abs(header.m_max_z));
+			return x + y + z;
+		}
+
+		// True if 'bbox' may overlap a water exclusion volume of the world-space 'blob'.
+		bool MayOverlapWaterExclusion(std::span<std::byte const> blob, BBox const& bbox)
+		{
+			// The grid and height range bound every volume, so a box outside them cannot meet one.
+			auto const header = ExclusionHeader(blob);
+			if (!ExcludesWater(header))
+				return false;
+
+			auto const max_x = header.m_grid_origin_x + header.m_cells_x * header.m_cell_size;
+			auto const max_y = header.m_grid_origin_y + header.m_cells_y * header.m_cell_size;
+			return
+				bbox.m_centre.x + bbox.m_radius.x >= header.m_grid_origin_x && bbox.m_centre.x - bbox.m_radius.x <= max_x &&
+				bbox.m_centre.y + bbox.m_radius.y >= header.m_grid_origin_y && bbox.m_centre.y - bbox.m_radius.y <= max_y &&
+				bbox.m_centre.z + bbox.m_radius.z >= header.m_min_z && bbox.m_centre.z - bbox.m_radius.z <= header.m_max_z;
+		}
+
+		// True if 'bbox' may overlap a water exclusion volume carried by the owner of 'mask', whatever the owner's rotation.
+		bool MayOverlapBodyExclusion(GpuWater::BodyMask const& mask, BBox const& bbox)
+		{
+			// Compare the distance from the owner's origin to the box with the reach of the owner's volumes.
+			auto const header = ExclusionHeader(mask.m_blob);
+			if (!ExcludesWater(header))
+				return false;
+
+			auto const d = Abs(mask.m_origin_ws - bbox.m_centre).w0() - bbox.m_radius.w0();
+			auto const gap = v4{std::max(d.x, 0.0f), std::max(d.y, 0.0f), std::max(d.z, 0.0f), 0.0f};
+			return LengthSq(gap) <= Sqr(ExclusionReach(header));
+		}
+
 		// Root constants for both kernels. Must match 'CBufGpuWater' in gpu_water.hlsl.
 		struct CBufWater
 		{
@@ -482,6 +538,7 @@ namespace pr::physics
 
 			// Sleepers stay out of the surface pass, so a sleeper wholly below the lowest surface over its footprint has no air exposure.
 			// Mark it like a surface candidate so it receives no dry drag. Partly exposed sleepers keep the dry drag so strong wind can wake them.
+			// Water exclusions can open air pockets below the surface, so a sleeper that may touch one also keeps the dry drag.
 			for (int i = 0; i != m_wind_count; ++i)
 			{
 				// A sleeper does not move, so its bounds hold for the whole frame.
@@ -492,7 +549,15 @@ namespace pr::physics
 				auto const& bbox = hull.m_bbox_ws;
 				auto const lo = terrain::v2d{bbox.m_centre.x - bbox.m_radius.x, bbox.m_centre.y - bbox.m_radius.y};
 				auto const hi = terrain::v2d{bbox.m_centre.x + bbox.m_radius.x, bbox.m_centre.y + bbox.m_radius.y};
-				if (static_cast<double>(bbox.m_centre.z + bbox.m_radius.z) < field.MinHeight(lo, hi))
+				if (!(static_cast<double>(bbox.m_centre.z + bbox.m_radius.z) < field.MinHeight(lo, hi)))
+					continue;
+
+				// Exclusions are rare, so test them only for sleepers that are otherwise wholly submerged.
+				auto const may_be_dry =
+					MayOverlapWaterExclusion(exclusions_static, bbox) ||
+					MayOverlapWaterExclusion(exclusions_dynamic, bbox) ||
+					std::ranges::any_of(masks, [&](BodyMask const& mask) { return MayOverlapBodyExclusion(mask, bbox); });
+				if (!may_be_dry)
 					indices[i] = ~hull.m_step_index;
 			}
 
@@ -660,10 +725,7 @@ namespace pr::physics
 				// Bound the distance from the owner origin under any rotation, including pockets outside the collision shape.
 				auto header = geometry::shared::ExclusionLocalHeader{};
 				memcpy(&header, blob.data(), sizeof(header));
-				auto const x = std::max(std::abs(header.m_grid_origin_x), std::abs(header.m_grid_origin_x + header.m_cells_x * header.m_cell_size));
-				auto const y = std::max(std::abs(header.m_grid_origin_y), std::abs(header.m_grid_origin_y + header.m_cells_y * header.m_cell_size));
-				auto const z = std::max(std::abs(header.m_min_z), std::abs(header.m_max_z));
-				m_mask_reach = std::max(m_mask_reach, x + y + z);
+				m_mask_reach = std::max(m_mask_reach, ExclusionReach(header));
 				auto const shape = plan.first ? &m_shapes.at(plan) : nullptr;
 				auto const bits = data.size() + blob.size() / sizeof(uint32_t);
 				auto const end = bits + (shape ? (size_t(shape->m_total_surface_samples) + 31) / 32 : 0);

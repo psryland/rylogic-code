@@ -57,7 +57,8 @@ namespace pr::physics
 			HullKey m_key;
 
 			// Wind-only hulls: they receive air drag but never water samples. Sleepers stay out of the water because 'WakeInSurfaceBand'
-			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity. Sleepers wholly under water get no air drag.
+			// has already woken any sleeper the water can reach, and the packed force of a sleeper omits gravity. 			Sleepers wholly under water get no air drag,
+						// unless a water exclusion volume may open an air pocket around them.
 			// Sleeping articulation links receive no drag either; they only test whether the wind should wake their tree (see 'WindWakes').
 			// They must follow all other hulls in the list given to 'BeginFrame'.
 			bool m_ignore_water = false;
@@ -243,12 +244,13 @@ namespace pr::physics
 		// Reclassify the samples of 'shape' against its owner's cavity after its shape-to-root transform changed. Call only between steps.
 		void RefreshShapeTransform(collision::Shape const& shape);
 
-		// One body-local spatial index and the packed rigid body that supplies its pose.
+		// One body-local spatial index, the packed rigid body that supplies its pose, and the world position of that body's origin this frame.
 		struct BodyMask
 		{
 			int m_index;
 			std::span<std::byte const> m_blob;
 			uint64_t m_revision;
+			v4 m_origin_ws;
 		};
 
 		// Frame scratch. The engine fills the packed inputs before BeginFrame, which borrows them until it finishes staging.

@@ -1493,7 +1493,7 @@ namespace pr::physics
 						// All masks on one body share one local spatial index.
 						auto found = m_body_water_exclusions.find(bodies[i]);
 						if (found != m_body_water_exclusions.end())
-							local.push_back({i, found->second.m_blob, found->second.m_revision});
+							local.push_back({i, found->second.m_blob, found->second.m_revision, bodies[i]->O2W().pos});
 					}
 				}
 				m_gpu_water->BeginFrame(m_gpu->m_job, hulls, input.m_elapsed_seconds, input.m_substep_count, m_water_exclusions_static.m_blob, m_water_exclusions_dynamic.m_blob, local);
