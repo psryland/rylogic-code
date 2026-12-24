@@ -226,6 +226,7 @@ namespace pr::rdr12
 		extern ByteCode const cloud_shadow_bake_cs;
 
 		// Planar reflections projected from the rendered scene
+		extern ByteCode const reflection_plane_mirror_cs;
 		extern ByteCode const reflection_plane_project_cs;
 		extern ByteCode const reflection_plane_write_cs;
 		extern ByteCode const reflection_plane_fill_cs;

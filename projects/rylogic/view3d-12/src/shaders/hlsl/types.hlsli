@@ -102,6 +102,7 @@ struct PSIn
 	float2 tex0    semantic(TEXCOORD0);
 	float2 idx0    semantic(INDICES0);
 	uint   dither  semantic(DITHER0); // Population LOD dither word, zero for ordinary draws. See 'pr/view3d-12/shaders/population.hlsli'.
+	float clip_distance semantic(SV_ClipDistance0);
 };
 
 // Pixel shader input for material variants that interpolate optional texture-coordinate lanes.
@@ -119,6 +120,7 @@ struct PSInTexN
 	float2 tex4    semantic(TEXCOORD4);
 	float2 idx0    semantic(INDICES0);
 	uint   dither  semantic(DITHER0); // Population LOD dither word, zero for ordinary draws. See 'pr/view3d-12/shaders/population.hlsli'.
+	float clip_distance semantic(SV_ClipDistance0);
 };
 
 // Compute shader input

@@ -79,6 +79,7 @@ View3DForwardVertexOut Generate(uint vertex_id, uint instance_id)
 	output.ws_vert.xyz = mid_ws + offset_cs.x * g_frame.cam.c2w[0].xyz + offset_cs.y * g_frame.cam.c2w[1].xyz;
 	output.ws_norm = float4(g_frame.cam.c2w[2].xyz, 0.0f);
 	output.ss_vert = mul(output.ws_vert, g_frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, g_frame.clip_plane);
 	return output;
 }
 

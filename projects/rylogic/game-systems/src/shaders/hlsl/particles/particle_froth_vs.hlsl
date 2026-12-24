@@ -69,5 +69,6 @@ View3DForwardVertexOut Main(uint vertex_id : SV_VertexID, uint instance_id : SV_
 	output.ws_vert.xyz += offset_ws;
 	output.ws_norm = float4(normal_ws, 0.0f);
 	output.ss_vert = mul(output.ws_vert, g_frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, g_frame.clip_plane);
 	return output;
 }

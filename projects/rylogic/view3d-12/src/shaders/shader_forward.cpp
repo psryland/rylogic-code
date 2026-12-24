@@ -172,7 +172,7 @@ namespace pr::rdr12::shaders
 	{
 		// Set the frame constants
 		CBufFrame cb0 = {};
-		cb0.clip_remap = m4x4::Identity();
+		cb0.clip_plane = v4::Zero();
 		SetViewConstants(cb0.cam, scene.m_cam);
 		SetLightingConstants(cb0, scene);
 		SetEnvMapConstants(cb0.env_map, scene.m_global_envmap.get(), scene.m_global_envmap_prev.get(), scene.m_global_envmap_blend, scene.m_global_envmap_parallax_bounds);
@@ -184,12 +184,12 @@ namespace pr::rdr12::shaders
 		if (m_reflection_plane != nullptr)
 			cb0.reflection_plane = *m_reflection_plane;
 
-		// Replace the camera. Shaders that project with the camera transforms follow it automatically,
-		// and shaders that use the per-element object to screen transform apply 'clip_remap' themselves.
+		// Only the mirror view clips the scene at the reflection plane.
 		if (m_view != nullptr)
 		{
+			// Supply the reflected camera and its world-space clipping half-space together.
 			cb0.cam = m_view->cam;
-			cb0.clip_remap = m_view->clip_remap;
+			cb0.clip_plane = m_view->clip_plane;
 		}
 
 		// Clouds shade the sun when a visible procedural sky has them. Otherwise the zero shadow strength turns cloud shadows off,

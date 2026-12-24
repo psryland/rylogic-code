@@ -29,11 +29,13 @@ void GSThickLineList(line PSIn In[2], inout TriangleStream<PSIn> OutStream)
 	{
 		float t = d0 / (d0 - d1);
 		In[0].ss_vert = p0 = lerp(p0, p1, t);
+		In[0].clip_distance = lerp(In[0].clip_distance, In[1].clip_distance, t);
 	}
 	if (d1 < 0.0f)
 	{
 		float t = d1 / (d1 - d0);
 		In[1].ss_vert = p1 = lerp(p1, p0, t);
+		In[1].clip_distance = lerp(In[1].clip_distance, In[0].clip_distance, t);
 	}
 
 	// Normalise the screen space points

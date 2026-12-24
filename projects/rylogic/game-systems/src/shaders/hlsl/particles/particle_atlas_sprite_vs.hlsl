@@ -55,6 +55,7 @@ View3DForwardVertexOut Generate(uint vertex_id, uint instance_id)
 	output.ws_vert.xyz += offset_cs.x * g_frame.cam.c2w[0].xyz + offset_cs.y * g_frame.cam.c2w[1].xyz;
 	output.ws_norm = float4(g_frame.cam.c2w[2].xyz, 0.0f);
 	output.ss_vert = mul(output.ws_vert, g_frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, g_frame.clip_plane);
 
 	// A fully transparent sprite adds nothing to the image, so its corners all collapse to one point and the quad covers no pixels. Sprites whose
 	// curve hides them for part of their lives then cost no fill while hidden.
