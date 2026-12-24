@@ -381,7 +381,9 @@ namespace pr::physics
 				auto const fixed_root = local_link_index == 0 && articulation->RootType() == EArticulationRootType::Fixed;
 				auto const inertia_inv = fixed_root ? InertiaInv::Zero() : Invert(proxy_inertia);
 				auto const gravity_ws = articulation->GravityWS(link);
-				auto const gravity_force_ws = fixed_root ? v4{} : proxy_inertia.Mass() * gravity_ws;
+
+				// Like a rigid body, a sleeping proxy is packed without gravity. The seed pass restores it if the tree wakes during the frame.
+				auto const gravity_force_ws = fixed_root || articulation->Sleeping() ? v4{} : proxy_inertia.Mass() * gravity_ws;
 				auto const shape_id = shape_ids[packed_link_index];
 				auto const os_bbox = desc.m_shape != nullptr ? desc.m_shape->m_s2r * desc.m_shape->m_bbox : BBox::Zero();
 				if (static_cast<uint32_t>(articulation_index + 1) > GpuBodyArticulationCollision_IdentityMask)
