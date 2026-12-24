@@ -35,7 +35,7 @@ struct CBufReflectionPlane
 	// (dot(src0.xy, p) + src0.z, dot(src1.xy, p) + src1.z) in the source's own view, where p = DTid + 0.5.
 	float4 src0;            // xy = map row for x, z = offset for x, w = source width in pixels
 	float4 src1;            // xy = map row for y, z = offset for y, w = source height in pixels
-	float4 src2;            // xy = load offset in pixels, z = mirror resolution scale
+	float4 src2;            // xy = load offset in pixels, zw = mirror width and height scales
 };
 
 // The distance stored for mirrored sky pixels. Half floats hold values up to 65504.
@@ -59,16 +59,10 @@ static const uint ReflectionSkyKey = 1u;
 // texels within one continuous surface, whose distances change gradually, from replacing each other.
 static const float ReflectionGapDistanceRatio = 0.95f;
 
-// Read the mirror sample covering each viewport pixel, even when the mirror is drawn at reduced resolution.
-numthreads(CSReflectionMirror, 8, 8, 1)
-void CSReflectionMirror(uint3 DTid : SV_DispatchThreadID)
+// Return linear mirror colour and path length, with zero length marking an invalid sample.
+float4 MirrorSample(uint2 pix)
 {
-	// The mirror already uses the destination's screen coordinates. A world-space round trip loses whole pixels when the eye is near the plane.
-	if (any(DTid.xy >= (uint2)g_cb.viewport.zw))
-		return;
-
-	// Match the top-left alignment of the mirror viewport, including partial blocks at its right and bottom edges.
-	uint2 pix = (uint2)((float2(DTid.xy) + 0.5f) * g_cb.src2.z);
+	// Masked pixels must not contribute colour to a neighbouring row.
 	float depth = g_depth.Load(pix, 0);
 	float4 result = 0;
 	if (depth < 1.0f)
@@ -82,6 +76,30 @@ void CSReflectionMirror(uint3 DTid : SV_DispatchThreadID)
 			float dist = depth > 0 && ray.w > 0 ? min(length(ray.xyz) / ray.w, ReflectionSkyDistance) : ReflectionSkyDistance;
 			result = float4(g_colour.Load(pix, 0).rgb, dist);
 		}
+	}
+	return result;
+}
+
+// Read the mirror sample covering each viewport pixel, even when the mirror is drawn at reduced resolution.
+numthreads(CSReflectionMirror, 8, 8, 1)
+void CSReflectionMirror(uint3 DTid : SV_DispatchThreadID)
+{
+	// The mirror already uses the destination's screen coordinates. A world-space round trip loses whole pixels when the eye is near the plane.
+	if (any(DTid.xy >= (uint2)g_cb.viewport.zw))
+		return;
+
+	// Match the top-left alignment of the mirror viewport, including partial blocks at its right and bottom edges.
+	float2 pos = (float2(DTid.xy) + 0.5f) * g_cb.src2.zw;
+	uint2 pix = (uint2)pos;
+	float4 result = MirrorSample(pix);
+	if (g_cb.src2.w < g_cb.src2.z && result.a > 0)
+	{
+		// Blend towards the adjacent row centre without blurring columns or inventing a distance between unrelated surfaces.
+		float dy = frac(pos.y) - 0.5f;
+		int row = clamp(int(pix.y) + (dy < 0 ? -1 : 1), 0, int(g_cb.src1.w) - 1);
+		float4 neighbour = MirrorSample(uint2(pix.x, row));
+		if (neighbour.a > 0)
+			result.rgb = lerp(result.rgb, neighbour.rgb, abs(dy));
 	}
 	g_final[DTid.xy + (uint2)g_cb.viewport.xy] = result;
 }

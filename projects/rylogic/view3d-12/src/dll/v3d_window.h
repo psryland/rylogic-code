@@ -475,10 +475,9 @@ namespace pr::rdr12
 		float ReflectionMinPopulationRadius() const;
 		void ReflectionMinPopulationRadius(float radius);
 
-		// Get/Set the resolution of the reflection's mirror view as a fraction of the viewport's, in (0,1]. Lower values cost less but blur the
-		// reflection. 1 (the default) draws one mirror pixel per viewport pixel.
-		float ReflectionResolutionScale() const;
-		void ReflectionResolutionScale(float scale);
+		// Mirror width and height as fractions of the viewport, each in (0,1]. The default (1,1) draws one mirror pixel per viewport pixel.
+		v2 ReflectionResolutionScale() const;
+		void ReflectionResolutionScale(v2 scale);
 
 		// Get/Set the finest population LOD drawn into the reflection's mirror view. Each prototype uses this LOD or a coarser one, clamped to its
 		// last LOD. 0 (the default) lets the projected size choose any LOD.

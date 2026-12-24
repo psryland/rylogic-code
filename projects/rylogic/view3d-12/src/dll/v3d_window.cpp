@@ -2344,19 +2344,25 @@ namespace pr::rdr12
 		Invalidate();
 	}
 
-	// Get/Set the resolution of the reflection's mirror view as a fraction of the viewport's
-	float V3dWindow::ReflectionResolutionScale() const
+	// Get the mirror's width and height relative to the viewport.
+	v2 V3dWindow::ReflectionResolutionScale() const
 	{
+		// Report the requested scales before rounding to whole pixels.
 		return m_scene.m_reflection_resolution_scale;
 	}
-	void V3dWindow::ReflectionResolutionScale(float scale)
+
+	// Set the viewport fraction drawn on each axis.
+	void V3dWindow::ReflectionResolutionScale(v2 scale)
 	{
 		// The mirror view needs at least some pixels, and is never drawn above the viewport's resolution
-		if (!(scale > 0.0f && scale <= 1.0f))
-			throw std::runtime_error("The reflection resolution scale must be in (0,1]");
-		if (scale == m_scene.m_reflection_resolution_scale)
+		if (!(scale.x > 0.0f && scale.x <= 1.0f && scale.y > 0.0f && scale.y <= 1.0f))
+			throw std::runtime_error("Both reflection resolution scales must be in (0,1]");
+
+		// Only redraw when the requested resolution changes.
+		if (All(scale == m_scene.m_reflection_resolution_scale))
 			return;
 
+		// Apply both axes together for the next frame.
 		m_scene.m_reflection_resolution_scale = scale;
 		Invalidate();
 	}

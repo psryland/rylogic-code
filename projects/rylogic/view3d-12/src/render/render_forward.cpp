@@ -1074,11 +1074,16 @@ namespace pr::rdr12
 		// A fractional size is covered by rounding up, and the view is scaled to place the viewport's area on that whole number of pixels.
 		auto const& vp = scn().m_viewport;
 		auto const scale = scn().m_reflection_resolution_scale;
-		auto const cw = std::max(s_cast<int>(std::ceil(vp.Width * scale)), 1);
-		auto const ch = std::max(s_cast<int>(std::ceil(vp.Height * scale)), 1);
-		auto const sx = vp.Width * scale / cw;
-		auto const sy = vp.Height * scale / ch;
-		auto const remap = m4x4{ v4{ sx, 0, 0, 0 }, v4{ 0, sy, 0, 0 }, v4{ 0, 0, 1, 0 }, v4{ sx - 1.0f, 1.0f - sy, 0, 1 } };
+		auto const cw = std::max(s_cast<int>(std::ceil(vp.Width * scale.x)), 1);
+		auto const ch = std::max(s_cast<int>(std::ceil(vp.Height * scale.y)), 1);
+		auto const sx = vp.Width * scale.x / cw;
+		auto const sy = vp.Height * scale.y / ch;
+
+		// The resolve reads sample zero. In the standard 4x pattern it is 3/8 of a pixel above centre. When combining rows, centre that
+		// sample between the original rows' sample positions. A mirror pixel spans 2/ch in clip space, with positive Y upwards.
+		auto const ms = wnd().MultiSampling();
+		auto const offset = ms.Count == 4 && scale.y < scale.x ? 0.75f * (1.0f - scale.y / scale.x) / ch : 0.0f;
+		auto const remap = m4x4{ v4{ sx, 0, 0, 0 }, v4{ 0, sy, 0, 0 }, v4{ 0, 0, 1, 0 }, v4{ sx - 1.0f, 1.0f - sy + offset, 0, 1 } };
 
 		// The mirror projects world positions directly, independently of the main camera's per-element transforms.
 		auto const c2s_m = remap * c2s;
@@ -1091,7 +1096,6 @@ namespace pr::rdr12
 		rp.m_mirror_size = iv2(cw, ch);
 
 		// Size the textures. They match the main target's formats and sampling, so the scene's pipeline states can draw into them.
-		auto const ms = wnd().MultiSampling();
 		auto const resize = rp.m_mirror_colour == nullptr ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Width) != cw ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Height) != ch ||
@@ -1165,12 +1169,13 @@ namespace pr::rdr12
 			// Mirror pixels map onto blocks of the viewport's pixels from its top-left corner, as the mirror source does in 'ProjectReflectionPlane'
 			auto const lo = iv2(s_cast<int>(vp.TopLeftX), s_cast<int>(vp.TopLeftY));
 			auto const hi = iv2(s_cast<int>(std::ceil(vp.TopLeftX + vp.Width)) - 1, s_cast<int>(std::ceil(vp.TopLeftY + vp.Height)) - 1);
+			auto const scale = scn().m_reflection_resolution_scale;
 			auto const cb = ReflectionPlane::MaskConstants{
 				.s2w = cam.CameraToWorld() * Invert(cam.CameraToScreen()),
 				.plane = scn().m_reflection_plane,
-				.cam = cam.CameraToWorld().pos,
+				.cam = v4(cam.CameraToWorld().pos.xyz, ReflectionPlane::MaskMarginFraction * vp.Height),
 				.ndc_map = v4(2.0f / vp.Width, -1.0f, -2.0f / vp.Height, 1.0f),
-				.load = v4(vp.TopLeftX, vp.TopLeftY, ReflectionPlane::MaskMarginFraction * vp.Height, 1.0f / scn().m_reflection_resolution_scale),
+				.load = v4(vp.TopLeftX, vp.TopLeftY, 1.0f / scale.x, 1.0f / scale.y),
 				.bounds = v4(s_cast<float>(lo.x), s_cast<float>(lo.y), s_cast<float>(hi.x), s_cast<float>(hi.y)),
 			};
 			// Mark the tiles of the viewport that show the plane, testing each main view pixel once
@@ -1300,7 +1305,7 @@ namespace pr::rdr12
 			src = Source{
 				.src0 = v4(2.0f / rp.m_mirror_size.x, 0.0f, -1.0f, s_cast<float>(rp.m_mirror_size.x)),
 				.src1 = v4(0.0f, -2.0f / rp.m_mirror_size.y, 1.0f, s_cast<float>(rp.m_mirror_size.y)),
-				.src2 = v4(0.0f, 0.0f, scn().m_reflection_resolution_scale, 0.0f),
+				.src2 = v4(0.0f, 0.0f, scn().m_reflection_resolution_scale.x, scn().m_reflection_resolution_scale.y),
 				.source_inverse = Invert(rp.m_view.cam.c2s),
 				.colour = wnd().m_heap_view.Add(rp.m_mirror_colour->m_srv),
 				.depth = wnd().m_heap_view.Add(rp.m_mirror_depth->m_srv),
@@ -1474,14 +1479,24 @@ namespace pr::rdr12
 		// Record the classifications on the opaque command list, which also records the draws that consume them. Each view has its own key,
 		// so that the populations keep separate results for each.
 		auto pix_cull = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5AC8A0, "View3D::PopulationCull");
-		CullPopulations(m_populations, PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height), false);
+		auto const camera_view = PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height);
+		CullPopulations(m_populations, camera_view, false);
 
 		// The mirror view measures draw distances from the mirrored eye, which is as far from each object as the eye's view of its reflection
 		auto const& rp = *m_reflection_plane;
 		if (rp.m_active)
 		{
+			// The mirror keeps the camera's projection type. Use its remapped matrix for culling, but not for projected size:
+			// rounding the texture height up can shrink the Y scale even when columns retain full detail.
+			auto const scale = scn().m_reflection_resolution_scale;
+			auto view = camera_view;
+			++view.m_key;
+			view.m_w2s = rp.m_mirror_w2s;
+			view.m_eye = rp.m_mirror_eye;
+			view.m_range_origin = rp.m_mirror_eye;
+			view.m_size_scale *= std::max(scale.x, scale.y);
+
 			// The reflection may use coarser LODs than its projected sizes choose, because waves distort the detail
-			auto view = PopulationProjectionView(reinterpret_cast<uint64_t>(this) + 1, rp.m_mirror_w2s, s_cast<float>(rp.m_mirror_size.y), rp.m_mirror_eye);
 			view.m_min_lod = scn().m_reflection_min_population_lod;
 			CullPopulations(m_mirror_populations, view, true);
 		}

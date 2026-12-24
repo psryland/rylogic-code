@@ -21,9 +21,9 @@ struct CBufReflectionMask
 {
 	row_major float4x4 s2w; // The main view's normalised device coordinates to world space
 	float4 plane;           // xyz = unit normal, w = distance of the plane from the origin along the normal
-	float4 cam;             // xyz = world-space camera position of the main view, w unused
+	float4 cam;             // xyz = world-space camera position of the main view, w = margin in main view pixels
 	float4 ndc_map;         // Viewport-relative main view pixel position p maps to normalised device position (p.x * x + y, p.y * z + w)
-	float4 load;            // xy = offset from a viewport-relative main view pixel to the main depth pixel, z = margin in main view pixels, w = main view pixels per mirror pixel
+	float4 load;            // xy = offset from a viewport-relative main view pixel to the main depth pixel, zw = main view pixels per mirror pixel on each axis
 	float4 bounds;          // xy = the lowest main depth pixel of the viewport, zw = the highest
 };
 
@@ -111,11 +111,11 @@ void CSReflectionMaskTiles(uint3 DTid : SV_DispatchThreadID, uint3 Gid : SV_Grou
 void PSReflectionMask(float4 ss : SV_Position)
 {
 	// Test the tiles under the main view pixel under this mirror pixel and its neighbours at the margin's distance
-	float2 p = ss.xy * g_cb.load.w;
+	float2 p = ss.xy * g_cb.load.zw;
 	[unroll] for (int i = 0; i != 9; ++i)
 	{
 		// Discarding leaves the cleared depth, so the scene draws there
-		int2 tile = (ReflectionMaskPixel(p + ReflectionMaskTaps[i] * g_cb.load.z) - (int2)g_cb.bounds.xy) / ReflectionMaskTileSize;
+		int2 tile = (ReflectionMaskPixel(p + ReflectionMaskTaps[i] * g_cb.cam.w) - (int2)g_cb.bounds.xy) / ReflectionMaskTileSize;
 		if (g_tiles.Load(int3(tile, 0)) != 0)
 			discard;
 	}
