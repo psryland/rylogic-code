@@ -1479,16 +1479,22 @@ namespace pr::rdr12
 		// Record the classifications on the opaque command list, which also records the draws that consume them. Each view has its own key,
 		// so that the populations keep separate results for each.
 		auto pix_cull = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5AC8A0, "View3D::PopulationCull");
-		CullPopulations(m_populations, PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height), false);
+		auto const camera_view = PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height);
+		CullPopulations(m_populations, camera_view, false);
 
 		// The mirror view measures draw distances from the mirrored eye, which is as far from each object as the eye's view of its reflection
 		auto const& rp = *m_reflection_plane;
 		if (rp.m_active)
 		{
-			// Use the finer axis for projected size so fewer rows do not remove detail still visible across columns.
+			// The mirror keeps the camera's projection type. Use its remapped matrix for culling, but not for projected size:
+			// rounding the texture height up can shrink the Y scale even when columns retain full detail.
 			auto const scale = scn().m_reflection_resolution_scale;
-			auto const lod_height = std::ceil(scn().m_viewport.Height * std::max(scale.x, scale.y));
-			auto view = PopulationProjectionView(reinterpret_cast<uint64_t>(this) + 1, rp.m_mirror_w2s, lod_height, rp.m_mirror_eye);
+			auto view = camera_view;
+			++view.m_key;
+			view.m_w2s = rp.m_mirror_w2s;
+			view.m_eye = rp.m_mirror_eye;
+			view.m_range_origin = rp.m_mirror_eye;
+			view.m_size_scale *= std::max(scale.x, scale.y);
 
 			// The reflection may use coarser LODs than its projected sizes choose, because waves distort the detail
 			view.m_min_lod = scn().m_reflection_min_population_lod;
