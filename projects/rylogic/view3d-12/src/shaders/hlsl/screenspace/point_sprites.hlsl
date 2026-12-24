@@ -32,6 +32,7 @@ void GSPointSprites(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (-radx - rady);
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.tex0.xy = float2(0, 0);
 		Out.ws_norm = ws_norm;
 		OutStream.Append(Out);
@@ -39,6 +40,7 @@ void GSPointSprites(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (+radx - rady);
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.tex0.xy = float2(1, 0);
 		Out.ws_norm = ws_norm;
 		OutStream.Append(Out);
@@ -46,6 +48,7 @@ void GSPointSprites(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (-radx + rady);
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.tex0.xy = float2(0, 1);
 		Out.ws_norm = ws_norm;
 		OutStream.Append(Out);
@@ -53,6 +56,7 @@ void GSPointSprites(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (+radx + rady);
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.tex0.xy = float2(1, 1);
 		Out.ws_norm = ws_norm;
 		OutStream.Append(Out);

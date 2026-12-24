@@ -32,6 +32,7 @@ void GSArrowHead(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (1.0f * tang) * h;
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.ws_norm = ws_norm;
 		Out.tex0 = float2(0, 0); // null out the tex0
 		OutStream.Append(Out);
@@ -39,6 +40,7 @@ void GSArrowHead(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (-0.6f * tang + 0.8f * perp) * w;
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.ws_norm = ws_norm;
 		Out.tex0 = float2(0, 0); // null out the tex0
 		OutStream.Append(Out);
@@ -46,6 +48,7 @@ void GSArrowHead(point PSIn In[1], inout TriangleStream<PSIn> OutStream)
 		Out = In[0];
 		Out.ws_vert = In[0].ws_vert + (-0.6f * tang - 0.8f * perp) * w;
 		Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+		Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 		Out.ws_norm = ws_norm;
 		Out.tex0 = float2(0, 0); // null out the tex0
 		OutStream.Append(Out);

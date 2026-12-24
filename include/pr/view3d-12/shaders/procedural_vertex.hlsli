@@ -86,16 +86,8 @@ typedef CBufFrame View3DForwardFrame;
 
 // Stock Forward pixel-shader input emitted by a procedural vertex wrapper.
 // 'idx0' is not read by the stock pixel shaders. Procedural draws with their own pixel shaders can use it to pass two values to them.
-struct View3DForwardVertexOut
-{
-	float4 ss_vert : SV_POSITION;
-	float4 ws_vert : POSITION1;
-	float4 ws_norm : NORMAL0;
-	float4 diff : COLOR0;
-	float2 tex0 : TEXCOORD0;
-	float2 idx0 : INDICES0;
-	uint dither : DITHER0; // Screen-door dither word, from the element or the population entry. See 'pr/view3d-12/shaders/population.hlsli'.
-};
+// 'dither' comes from the element or population entry. If a wrapper moves the vertex, update both ss_vert and clip_distance (see CBufFrame).
+typedef PSIn View3DForwardVertexOut;
 
 // Stock per-nugget constants consumed by a procedural RayCast vertex wrapper.
 struct View3DRayCastNugget
@@ -164,6 +156,7 @@ View3DForwardVertexOut View3DProceduralForwardVertex(
 	View3DForwardVertexOut output = (View3DForwardVertexOut)0;
 	output.ws_vert = View3DProceduralWorldPosition(ms_vert, nugget.m2o, nugget.o2w);
 	output.ss_vert = mul(output.ws_vert, frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, frame.clip_plane);
 	output.ws_norm = mul(ms_norm, nugget.n2w);
 	output.diff = diff * nugget.tint;
 	output.tex0 = tex0;

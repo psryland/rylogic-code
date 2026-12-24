@@ -295,6 +295,7 @@ View3DForwardVertexOut View3DPopulationForwardVertex(View3DForwardVertexOut v, V
 	output.ws_vert = View3DPopulationTransform(inst, v.ws_vert);
 	output.ws_norm = View3DPopulationTransformNormal(inst, v.ws_norm);
 	output.ss_vert = mul(output.ws_vert, frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, frame.clip_plane);
 	output.diff = v.diff * View3DPopulationTint(inst);
 	output.dither = entry.dither;
 	return output;
