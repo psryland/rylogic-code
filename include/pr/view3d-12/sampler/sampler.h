@@ -10,14 +10,16 @@ namespace pr::rdr12
 	struct Sampler :RefCounted<Sampler>
 	{
 		using Descriptor = ::pr::compute::Descriptor;
+		using SamDesc = ::pr::compute::SamDesc;
 
 		// Notes:
 		//  - Sampler follows the same pattern as TextureBase, see texture_base.h for more info.
 
 		Renderer*  m_rdr;  // The manager that created this sampler
 		RdrId      m_id;   // Id for this texture in the resource manager
-		Descriptor m_samp; // The sampler descriptor
-		string32   m_name; // Human readable id for the texture
+		Descriptor m_samp;  // The sampler descriptor
+		SamDesc    m_sdesc; // The sampler state that 'm_samp' was created from. Samplers with equal states sample identically.
+		string32   m_name;  // Human readable id for the texture
 
 		Sampler(Renderer& rdr, SamplerDesc const& desc);
 		Sampler(Sampler&&) = delete;

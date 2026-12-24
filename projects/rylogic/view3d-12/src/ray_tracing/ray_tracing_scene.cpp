@@ -358,8 +358,17 @@ namespace pr::rdr12
 		// Append a texture slot's sampler and return its RT sampler-table index. A null sampler keeps a null entry, which the dispatch binds as the stock linear/wrap sampler.
 		uint32_t AppendMaterialSampler(InstanceBuildInput& result, materials::TextureSlot const& slot)
 		{
-			// Samplers are shared between slots, so reuse an existing table entry.
-			auto const existing = std::find(begin(result.m_material_samplers), end(result.m_material_samplers), slot.m_sampler);
+			// Reuse an existing entry with the same sampler state. Separately created samplers can share a state, so matching by object alone could
+			// fill the table with duplicates. The sampler state is a plain struct of 4-byte fields, so a byte comparison is exact.
+			auto const same_state = [&](SamplerPtr const& entry)
+			{
+				// A null entry only matches a null slot sampler, since it stands for the stock sampler.
+				if (entry == nullptr || slot.m_sampler == nullptr)
+					return entry == slot.m_sampler;
+
+				return std::memcmp(&entry->m_sdesc, &slot.m_sampler->m_sdesc, sizeof(D3D12_SAMPLER_DESC)) == 0;
+			};
+			auto const existing = std::find_if(begin(result.m_material_samplers), end(result.m_material_samplers), same_state);
 			if (existing != end(result.m_material_samplers))
 				return s_cast<uint32_t>(std::distance(begin(result.m_material_samplers), existing));
 
