@@ -2112,10 +2112,9 @@ extern "C"
 	VIEW3D_API float __stdcall View3D_WindowReflectionMinPopulationRadiusGet(pr::view3d::Window window);
 	VIEW3D_API void __stdcall View3D_WindowReflectionMinPopulationRadiusSet(pr::view3d::Window window, float radius);
 
-	// Get/Set the resolution of the reflection's mirror view as a fraction of the viewport's, in (0,1]. Lower values cost less but blur the
-	// reflection. 1 (the default) draws one mirror pixel per viewport pixel.
-	VIEW3D_API float __stdcall View3D_WindowReflectionResolutionScaleGet(pr::view3d::Window window);
-	VIEW3D_API void __stdcall View3D_WindowReflectionResolutionScaleSet(pr::view3d::Window window, float scale);
+	// Mirror width and height as fractions of the viewport, each in (0,1]. The default (1,1) draws one mirror pixel per viewport pixel.
+	VIEW3D_API pr::view3d::Vec2 __stdcall View3D_WindowReflectionResolutionScalesGet(pr::view3d::Window window);
+	VIEW3D_API void __stdcall View3D_WindowReflectionResolutionScalesSet(pr::view3d::Window window, pr::view3d::Vec2 scale);
 
 	// Get/Set the finest population LOD drawn into the reflection's mirror view. Each prototype uses this LOD or a coarser one, clamped to its
 	// last LOD. 0 (the default) lets the projected size choose any LOD.

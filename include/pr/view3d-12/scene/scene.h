@@ -64,7 +64,7 @@ namespace pr::rdr12
 		v2               m_wetness_ceiling;  // x = the height along 'm_wetness_up' at and below which surfaces are fully wet, y = the distance above it over which they become dry
 		v4               m_reflection_plane; // The world-space plane (unit normal xyz, distance w along the normal) whose surfaces reflect the rendered scene. Zero for none
 		float            m_reflection_min_population_radius; // Populations whose prototype bounding radius is smaller than this are not drawn into the reflection's mirror view. Zero draws them all
-		float            m_reflection_resolution_scale; // The reflection's mirror view resolution as a fraction of the viewport's, in (0,1]
+		v2               m_reflection_resolution_scale; // Mirror width and height as fractions of the viewport, each in (0,1]
 		int              m_reflection_min_population_lod; // Populations draw into the reflection's mirror view at no finer LOD than this (clamped to each prototype's last LOD). Zero allows all
 		EFillMode         m_global_fill_mode; // A scene-wide fill mode override. EFillMode::Default means "use the model's default"
 		PipeStates       m_pso;              // Scene-wide pipe state overrides

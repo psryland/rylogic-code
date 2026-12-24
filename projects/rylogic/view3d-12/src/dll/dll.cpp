@@ -1727,28 +1727,30 @@ VIEW3D_API void __stdcall View3D_WindowReflectionMinPopulationRadiusSet(view3d::
 	CatchAndReport(View3D_WindowReflectionMinPopulationRadiusSet, window, );
 }
 
-// Get/Set the resolution of the reflection's mirror view as a fraction of the viewport's
-VIEW3D_API float __stdcall View3D_WindowReflectionResolutionScaleGet(view3d::Window window)
+// Get the viewport fractions drawn by the mirror.
+VIEW3D_API view3d::Vec2 __stdcall View3D_WindowReflectionResolutionScalesGet(view3d::Window window)
 {
 	try
 	{
 		Validate(window);
 
 		DllLockGuard;
-		return window->ReflectionResolutionScale();
+		return To<view3d::Vec2>(window->ReflectionResolutionScale());
 	}
-	CatchAndReport(View3D_WindowReflectionResolutionScaleGet, window, 1.0f);
+	CatchAndReport(View3D_WindowReflectionResolutionScalesGet, window, view3d::Vec2{});
 }
-VIEW3D_API void __stdcall View3D_WindowReflectionResolutionScaleSet(view3d::Window window, float scale)
+
+// Set the viewport fractions drawn by the mirror.
+VIEW3D_API void __stdcall View3D_WindowReflectionResolutionScalesSet(view3d::Window window, view3d::Vec2 scale)
 {
 	try
 	{
 		Validate(window);
 
 		DllLockGuard;
-		window->ReflectionResolutionScale(scale);
+		window->ReflectionResolutionScale(To<pr::v2>(scale));
 	}
-	CatchAndReport(View3D_WindowReflectionResolutionScaleSet, window, );
+	CatchAndReport(View3D_WindowReflectionResolutionScalesSet, window, );
 }
 
 // Get/Set the finest population LOD drawn into the reflection's mirror view
