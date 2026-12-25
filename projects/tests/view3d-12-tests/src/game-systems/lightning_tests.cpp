@@ -234,6 +234,59 @@ namespace render_tests
 		fixture.CheckDebugLayer();
 	}
 
+	// Only opted-in weighted effects should appear in the planar mirror camera's image.
+	void LightningMirrorTests()
+	{
+		// Look north above a horizontal mirror with a single sample per pixel for direct texture readback.
+		Fixture fixture(1);
+		auto& scene = fixture.m_window->m_scene;
+		scene.m_sky_history = false;
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_CameraClipPlanesSet(fixture.m_window, 1, 10000, api::EClipPlanes::Both);
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
+		auto settings = api::ProceduralSkySettings{};
+		settings.m_exposure = 0;
+		auto sky = View3D_ObjectCreateProceduralSky("MirrorSky", settings, nullptr);
+		Require(sky != nullptr, "Mirror sky creation failed");
+		fixture.m_objects.push_back(sky);
+		View3D_WindowAddObject(fixture.m_window, sky);
+
+		// Read the mirror draw pass after Image has waited for the GPU, independently of the direct view and the projection filter.
+		auto reflection = [&]
+		{
+			// Require a mirror camera rather than a projection of the main camera's pixels.
+			auto forward = scene.FindRStep<rdr12::RenderForward>();
+			auto texture = forward ? forward->MirrorColour() : nullptr;
+			Require(texture != nullptr, "No planar mirror camera image");
+			return fixture.ReadTexture(texture, 0, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		};
+
+		// Freeze the first return stroke so both renders use identical geometry and brightness.
+		Require(View3D_ObjectProceduralSkyStrike(sky, api::Vec4{ 0, 3000, 0, 1 }, 7), "Mirror strike failed");
+		settings.m_lightning_time = 0.1;
+		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Mirror sky update failed");
+		auto live = fixture.Image();
+		auto lit = reflection();
+
+		// The same weighted effect without the opt-in must remain visible only in the direct view.
+		auto& strikes = sky->m_user_data.get<std::unique_ptr<ProceduralSky>>()->m_strikes;
+		Require(strikes.size() == 1, "Expected one test strike");
+		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
+		bolt.flags(rdr12::ENuggetFlag::MirrorWeighted, false);
+		Require(fixture.Image() == live, "Mirror opt-in changed the direct view");
+		auto unflagged = reflection();
+
+		// Hide only the geometry so the reference still includes the strike's sky glow.
+		bolt.flags(rdr12::ENuggetFlag::Hidden, true);
+		Require(fixture.Image() != live, "The test bolt was not visible in the direct view");
+		auto hidden = reflection();
+		Require(unflagged == hidden, "The mirror included an unflagged weighted effect");
+		Require(lit != hidden, "The mirror omitted the lightning bolt");
+		fixture.CheckDebugLayer();
+	}
+
 	// Capture the same sky with and without lightning while the probe advances through two complete cubes.
 	void LightningCaptureTests()
 	{
@@ -263,6 +316,8 @@ namespace render_tests
 			settings.m_lightning[0] = api::Vec4{ 0, 3000, 5000, 8 };
 			settings.m_exposure = 0.05f;
 			Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Capture sky update failed");
+			auto live = fixture.Image();
+			Require(live != baseline, "The live sky did not change before capture");
 			View3D_WindowEnvMapProbeUpdate(fixture.m_window, api::Vec4{ 0, 0, 10, 1 });
 			Require((scene.m_global_envmap != nullptr) == (i >= 5), "Incorrect first cube cadence");
 			Require((scene.m_global_envmap_prev != nullptr) == (i >= 11), "Incorrect second cube cadence");
@@ -271,7 +326,7 @@ namespace render_tests
 			scene.m_inst_exclude = rdr12::EInstFlag::EnvMapCaptureExclude;
 			Require(fixture.Image() == baseline, "Lightning or dazzle leaked into the captured sky");
 			scene.m_inst_exclude = rdr12::EInstFlag::None;
-			Require(fixture.Image() != baseline, "The capture suppressed the live sky");
+			Require(fixture.Image() == live, "The capture changed the live sky");
 		}
 		fixture.CheckDebugLayer();
 	}
@@ -279,6 +334,12 @@ namespace render_tests
 
 namespace pr::unittests::game_systems
 {
+	// Check mirror inclusion independently of environment capture.
+	PRUnitTest(GameSystems_LightningMirror, Extended | Serial)
+	{
+		// Use the real mirror camera and weighted bolt shader.
+		render_tests::LightningMirrorTests();
+	}
 	PRUnitTest(GameSystems_LightningCapture, Extended | Serial)
 	{
 		// Exercise the same DLL path as the time-sliced world probe.

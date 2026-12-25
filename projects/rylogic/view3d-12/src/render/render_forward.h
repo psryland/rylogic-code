@@ -82,6 +82,9 @@ namespace pr::rdr12
 		// Compile-time derived type
 		inline static constexpr ERenderStep Id = ERenderStep::RenderForward;
 
+		// The mirror camera's colour target for GPU readback, or null if this frame did not use a mirror camera.
+		ID3D12Resource* MirrorColour() const;
+
 	private:
 
 		// How a forward draw uses population lists. Steady population draws have no dithered pixels, so they can use pixel shaders that never discard.

@@ -1032,6 +1032,14 @@ namespace pr::rdr12
 		m_shader.m_cloud_shadow_map = &bake.m_map;
 	}
 
+	// The mirror camera's colour target before projection.
+	ID3D12Resource* RenderForward::MirrorColour() const
+	{
+		// Exclude the main-camera fallback and any texture retained from an earlier frame.
+		auto const& rp = *m_reflection_plane;
+		return rp.m_active ? rp.m_mirror_colour->m_res.get() : nullptr;
+	}
+
 	// True when this frame needs the reflection of the scene's reflection plane
 	bool RenderForward::ReflectionPlaneNeeded() const
 	{
