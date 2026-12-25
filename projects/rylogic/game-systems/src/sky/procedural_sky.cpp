@@ -263,7 +263,27 @@ namespace pr::game_systems
 				return;
 
 			UpdateWeatherArea();
-			auto gpu_address = upload.Add(m_cbuf, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, true).VirtualAddress();
+			// A cube outlives a flash. Remove cloud light and viewer dazzle only from this draw, never from the live sky.
+			auto const* constants = &m_cbuf;
+			sky::CBufProceduralSky capture;
+			if (AnySet(scene.m_inst_exclude, EInstFlag::EnvMapCaptureExclude))
+			{
+				// Keep the weather, animation clock and sunset glow identical to the live view.
+				capture = m_cbuf;
+				for (auto& flash : capture.lightning)
+					flash = v4::Zero();
+
+				// Fork glows are independent of the caller's cloud flashes.
+				for (auto& glow : capture.fork_glow)
+					glow = v4::Zero();
+
+				// Exposure belongs to the viewer, not the environment.
+				capture.exposure.x = 1.0f;
+				constants = &capture;
+			}
+
+			// Upload just the constants for this view.
+			auto gpu_address = upload.Add(*constants, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, true).VirtualAddress();
 			cmd_list->SetGraphicsRootConstantBufferView(static_cast<UINT>(shaders::fwd::ERootParam::CBufScreenSpace), gpu_address);
 
 			// The textures are a contiguous descriptor table. The renderer's baked cloud shadow map (see ICloudSky) ends the table, but the sky
@@ -583,19 +603,6 @@ namespace pr::game_systems
 		return lights;
 	}
 
-	// Whether any strike is within its lifetime, which is when AddStrikesToScene draws it.
-	bool ProceduralSky::LightningVisible(double lightning_time) const
-	{
-		// Use the same lifetime test as AddStrikesToScene.
-		for (auto const& strike : m_strikes)
-		{
-			auto age = lightning_time - strike.m_start_time;
-			if (age >= 0 && age < strike.m_bolt.m_duration)
-				return true;
-		}
-		return false;
-	}
-
 	// Retain the weather map; the shader reads its area and texture each frame.
 	void ProceduralSky::Weather(WeatherMapPtr weather)
 	{
@@ -622,6 +629,10 @@ namespace pr::game_systems
 	// Strikes are positioned in the sky frame, so their instances rotate the sky frame into the scene.
 	void ProceduralSky::AddStrikesToScene(Scene& scene)
 	{
+		// The sky owns these instances, so the capture's top-level skybox filter cannot exclude them.
+		if (AnySet(scene.m_inst_exclude, EInstFlag::EnvMapCaptureExclude))
+			return;
+
 		// Only strikes that are visible at the last update are drawn.
 		auto sky_to_world = Transpose3x3(m_shader->m_cbuf.clouds.world_to_sky);
 		sky_to_world.pos = v4::Origin();

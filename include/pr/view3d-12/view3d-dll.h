@@ -158,6 +158,10 @@ namespace pr
 			// themselves, so this suits soft, overlapping effects like smoke, where many layers would overflow the K-buffer.
 			AlphaWeighted = 1 << 6,
 
+			// Also draw this weighted effect over the mirror's opaque colour using its ordinary alpha blend, without a second transparency buffer.
+			// For direct draws that do not sample the reflection plane and do not require sorted layers.
+			MirrorWeighted = 1 << 7,
+
 			_flags_enum = 0,
 			// PR_CODE_SYNC_END()
 		};
@@ -2410,10 +2414,6 @@ extern "C"
 	// bolt's ground point in the scene frame (xyz) and the flash brightness in (0,1] (w). The sky adds no lights; callers place their own.
 	// Writes at most 'capacity' entries (the sky has at most 4 strikes) and returns the number written, or -1 on a non-sky object.
 	VIEW3D_API int __stdcall View3D_ObjectProceduralSkyGroundLights(pr::view3d::Object object, double lightning_time, pr::view3d::Vec4* lights, int capacity);
-
-	// Get whether any of the sky's fork lightning strikes is drawn at 'lightning_time', from the start of its leader to the end of its fade,
-	// whether or not it is in view. Writes the result to 'visible'. Returns FALSE on a non-sky object or a null 'visible'.
-	VIEW3D_API BOOL __stdcall View3D_ObjectProceduralSkyLightningVisible(pr::view3d::Object object, double lightning_time, BOOL* visible);
 
 	// Retain and blend a source cube map (0=cubemap, 1=atmosphere). Direction transforms must be finite rotations.
 	// The cubemap's own orientation is composed with world_to_background. Null background requires weight 1. FALSE leaves the sky unchanged.

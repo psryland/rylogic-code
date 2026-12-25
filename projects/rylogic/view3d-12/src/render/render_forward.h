@@ -82,6 +82,9 @@ namespace pr::rdr12
 		// Compile-time derived type
 		inline static constexpr ERenderStep Id = ERenderStep::RenderForward;
 
+		// The mirror camera's colour and projected reflection for GPU readback, both null without a mirror camera.
+		std::pair<ID3D12Resource*, ID3D12Resource*> MirrorTargets() const;
+
 	private:
 
 		// How a forward draw uses population lists. Steady population draws have no dithered pixels, so they can use pixel shaders that never discard.
@@ -122,8 +125,8 @@ namespace pr::rdr12
 		// Call before the populations are culled, which must include the mirror view.
 		void PrepareMirror();
 
-		// Draw the opaque scene and the sky through the reflection's mirror camera. Call after the opaque pass, while the drawlist is still locked.
-		void DrawMirror(Frame& frame, std::span<DrawListElement const> opaques);
+		// Draw the opaque scene, sky and opted-in effects through the mirror camera after the opaque pass, while the drawlist is locked.
+		void DrawMirror(Frame& frame, std::span<DrawListElement const> draws, dl_boundaries const& boundaries);
 
 		// Add model nuggets to the draw list for this render step
 		void AddNuggets(BaseInstance const& inst, NuggetPtr nuggets, drawlist_t& drawlist) override;
@@ -142,8 +145,8 @@ namespace pr::rdr12
 		void CullPopulations(PopulationSet& set, PopulationViewDesc const& view, bool reflection);
 
 		// Cull the instances of the drawlist's nuggets that have GPU-written draw arguments, for the camera and the mirror camera, recording the compute
-		// work into the opaque command list. 'alpha_start' is the drawlist position of the first alpha element, because the mirror view draws only opaques.
-		void CullInstances(int alpha_start);
+		// work into the opaque command list. Use the same draw ranges as DrawMirror for the mirror camera.
+		void CullInstances(dl_boundaries const& boundaries);
 
 		// Draw the opaque drawlist elements 'opaques' and the populations in 'pops' into the opaque targets, merged in sort group order.
 		// Within one sort group, the drawlist elements are drawn before the populations. Populations whose prototype bounding radius is less

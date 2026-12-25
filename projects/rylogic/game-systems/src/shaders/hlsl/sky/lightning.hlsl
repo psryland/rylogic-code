@@ -127,6 +127,11 @@ void GSLightning(lineadj PSIn In[4], inout TriangleStream<PSIn> OutStream)
 		joined1 = false;
 	}
 
+	// Growth and near-plane clipping move the endpoints. Divide their new plane distances by the same w as their positions
+	// so the screen-space strip crosses the mirror plane at the projected intersection.
+	v0.clip_distance = dot(w0, g_frame.clip_plane) / p0.w;
+	v1.clip_distance = dot(w1, g_frame.clip_plane) / p1.w;
+
 	// The bolt reaches far into the sky, so parts beyond the far plane are drawn just in front of it rather than clipped.
 	// They are still hidden behind any scene geometry because fragments behind the opaque depth are not drawn.
 	float z0 = max(p0.z / p0.w, FarDepth);

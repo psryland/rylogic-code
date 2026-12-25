@@ -190,15 +190,6 @@ namespace render_tests
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 10.0, ground_lights, ProceduralSky::StrikesMax) == 0, "The leader lights the ground");
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 9.9, ground_lights, ProceduralSky::StrikesMax) == 0, "The strike lights the ground before it starts");
 
-		// The strike is visible from the start of its leader, even before it lights the ground, through the return stroke, until the end of its fade.
-		// The leader takes at most 0.09 s and the first stroke holds for 0.06 s, then the strike fades for at least 0.5 s, so 10.55 is always in the fade.
-		BOOL visible = FALSE;
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.0, &visible) && visible, "The leader is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.1, &visible) && visible, "The return stroke is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.55, &visible) && visible, "The fading strike is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 9.9, &visible) && !visible, "The strike is visible before it starts");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 15.0, &visible) && !visible, "An ended strike is still visible");
-
 		// After the strike ends, nothing of it is drawn and it no longer dazzles.
 		settings.m_lightning_time = 15.0;
 		Require(View3D_ObjectUpdateProceduralSky(sky, settings) == TRUE, "Sky update failed");
@@ -240,14 +231,207 @@ namespace render_tests
 		expect_rejected(View3D_ObjectProceduralSkyDazzle(sky, fixture.m_window, 10.0, 1.5f, &dazzle), "A dazzle away scale above 1 was accepted");
 		expect_rejected(View3D_ObjectProceduralSkyGroundLights(quad, 10.0, ground_lights, ProceduralSky::StrikesMax) == -1 ? FALSE : TRUE, "Ground lights of a non-sky object were accepted");
 		expect_rejected(View3D_ObjectProceduralSkyGroundLights(sky, 10.0, nullptr, 1) == -1 ? FALSE : TRUE, "Ground lights without an output were accepted");
-		expect_rejected(View3D_ObjectProceduralSkyLightningVisible(quad, 10.0, &visible), "Lightning visibility of a non-sky object was accepted");
-		expect_rejected(View3D_ObjectProceduralSkyLightningVisible(sky, 10.0, nullptr), "Lightning visibility without an output was accepted");
+		fixture.CheckDebugLayer();
+	}
+
+	// Only opted-in weighted effects should appear in the planar mirror camera's image.
+	void LightningMirrorTests()
+	{
+		// Look north above a horizontal mirror with a single sample per pixel for direct texture readback.
+		Fixture fixture(1);
+		auto& scene = fixture.m_window->m_scene;
+		scene.m_sky_history = false;
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_CameraClipPlanesSet(fixture.m_window, 1, 10000, api::EClipPlanes::Both);
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
+		auto settings = api::ProceduralSkySettings{};
+		settings.m_exposure = 0;
+		auto sky = View3D_ObjectCreateProceduralSky("MirrorSky", settings, nullptr);
+		Require(sky != nullptr, "Mirror sky creation failed");
+		fixture.m_objects.push_back(sky);
+		View3D_WindowAddObject(fixture.m_window, sky);
+
+		// Read both stages after Image has waited for the GPU. The plane samples the projected texture, not the camera target.
+		auto reflection = [&]
+		{
+			// Require a mirror camera rather than a projection of the main camera's pixels.
+			auto forward = scene.FindRStep<rdr12::RenderForward>();
+			Require(forward != nullptr, "Missing forward render step");
+			auto [colour, projected] = forward->MirrorTargets();
+			Require(colour && projected, "No planar mirror camera image");
+			return std::pair{fixture.ReadTexture(colour, 0, D3D12_RESOURCE_STATE_RENDER_TARGET), fixture.ReadTexture(projected, 0, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)};
+		};
+
+		// Stop halfway down the last segment. Its eventual endpoint is below the raised plane, but the growing tip is still above it.
+		Require(View3D_ObjectProceduralSkyStrike(sky, api::Vec4{ 0, 3000, 0, 1 }, 7), "Mirror strike failed");
+		auto& strikes = sky->m_user_data.get<std::unique_ptr<ProceduralSky>>()->m_strikes;
+		Require(strikes.size() == 1, "Expected one test strike");
+		auto const& channel = strikes.front().m_bolt;
+		auto ground = std::find_if(channel.m_nodes.begin(), channel.m_nodes.end(), [&](LightningNode const& node)
+		{
+			// Identify the main channel's endpoint independently of branch order.
+			return All(node.m_pos == channel.m_ground);
+		});
+		Require(ground != channel.m_nodes.end() && ground->m_parent >= 0, "Missing ground segment");
+		auto const& parent = channel.m_nodes[ground->m_parent];
+		Require(parent.m_pos.z > 0, "Expected a descending ground segment");
+		settings.m_lightning_time = 0.5 * (parent.m_arrival + ground->m_arrival);
+		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Leader update failed");
+
+		// Move the eye twice as far as the plane so the reflected camera stays fixed 10 m below ground, looking at the tip from 50 m away.
+		auto leader = [&](float height)
+		{
+			// Only the clip plane changes in the mirror view.
+			View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, height });
+			View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 2950, 10 + 2 * height, 1} });
+			fixture.Image();
+			return reflection().first;
+		};
+		auto above = leader(0);
+		Require(leader(0.25f * parent.m_pos.z) == above, "The mirror clipped the growing tip before it reached the plane");
+		Require(leader(parent.m_pos.z) != above, "The mirror did not clip the visible leader");
+
+		// Look along the segment's horizontal offset so the parent is twice as far away as the ground endpoint.
+		// The reflected eye is one eighth of the segment height below ground. The plane cuts the fully grown segment in half.
+		auto delta = parent.m_pos - ground->m_pos;
+		auto offset = Length(delta.xy);
+		Require(offset > 1, "Expected unequal endpoint depths beyond the near plane");
+		auto direction = delta / offset;
+		auto height = delta.z;
+		auto fov = 2.0f * std::atan(height / offset);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ fov, fov });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0.5f * height });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{
+			{direction.y, -direction.x, 0, 0}, {0, 0, 1, 0}, {-direction.x, -direction.y, 0, 0},
+			{-delta.x, 3000 - delta.y, 1.125f * height, 1} });
+		settings.m_lightning_time = 0.1;
+		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Mirror sky update failed");
+		fixture.Image();
+		auto crossing = reflection().first;
+
+		// Compare the centre column against the same sky without bolt geometry. The reflected parent projects below the crossing.
+		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
+		bolt.flags(rdr12::ENuggetFlag::Hidden, true);
+		fixture.Image();
+		auto background = reflection().first;
+		bolt.flags(rdr12::ENuggetFlag::Hidden, false);
+		Require(crossing.size() == 4 * ImageSize * ImageSize && background.size() == crossing.size(), "Expected full-resolution four-byte mirror pixels");
+		auto first_lit = ImageSize / 2;
+		for (; first_lit != ImageSize; ++first_lit)
+		{
+			// The reflected ground endpoint lies above the crossing and must be clipped.
+			auto index = 4 * (first_lit * ImageSize + ImageSize / 2);
+			if (crossing[index] != background[index])
+				break;
+		}
+
+		// The crossing is 5/8 of the segment height above the reflected eye at 1.5 times the horizontal offset.
+		auto expected = 0.5f * ImageSize * (1.0f + 0.625f / 1.5f);
+		Require(std::abs(first_lit - expected) <= 1, std::format("Mirror clipped unequal-depth bolt at row {}, expected {}", first_lit, expected).c_str());
+
+		// Restore the wide view for the opt-in checks.
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		auto live = fixture.Image();
+		auto lit = reflection();
+
+		// Draw the same bolt as one indirect instance. Both cameras must cull it into their own view buffers.
+		auto args = D3D12_DRAW_INDEXED_ARGUMENTS{ s_cast<UINT>(bolt.m_irange.size()), 1, s_cast<UINT>(bolt.m_irange.m_beg), 0, 0 };
+		auto sphere = v4(0, 3000, 0, 5000);
+
+		// Put the bounds at the start of a test-owned upload buffer, followed by the indexed draw record.
+		auto heap = D3D12_HEAP_PROPERTIES{ .Type = D3D12_HEAP_TYPE_UPLOAD };
+		auto desc = D3D12_RESOURCE_DESC{ .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = sizeof(sphere) + sizeof(args), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {1, 0}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+		D3DPtr<ID3D12Resource> buffer;
+		Check(fixture.m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(buffer.address_of())));
+		void* data = nullptr;
+		Check(buffer->Map(0, nullptr, &data));
+		std::memcpy(data, &sphere, sizeof(sphere));
+		std::memcpy(static_cast<std::byte*>(data) + sizeof(sphere), &args, sizeof(args));
+		buffer->Unmap(0, nullptr);
+		for (auto* nug = &bolt; nug != nullptr; nug = nug->m_dependent.get())
+			nug->draw_args(buffer, sizeof(sphere), buffer, 1);
+
+		// The indirect draw must reproduce the direct draw in both the camera and the projected reflection.
+		Require(fixture.Image() == live, "Indirect lightning changed the direct view");
+		Require(reflection() == lit, "Indirect lightning changed the reflection");
+
+		// The same weighted effect without the opt-in must remain visible only in the direct view.
+		bolt.flags(rdr12::ENuggetFlag::MirrorWeighted, false);
+		Require(fixture.Image() == live, "Mirror opt-in changed the direct view");
+		auto unflagged = reflection();
+
+		// Hide only the geometry so the reference still includes the strike's sky glow.
+		bolt.flags(rdr12::ENuggetFlag::Hidden, true);
+		Require(fixture.Image() != live, "The test bolt was not visible in the direct view");
+		auto hidden = reflection();
+		Require(unflagged == hidden, "The mirror included an unflagged weighted effect");
+		Require(lit.first != hidden.first, "The mirror camera omitted the lightning bolt");
+		Require(lit.second != hidden.second, "The projection lost the reflected lightning bolt");
+		fixture.CheckDebugLayer();
+	}
+
+	// Capture the same sky with and without lightning while the probe advances through two complete cubes.
+	void LightningCaptureTests()
+	{
+		// Match the probe's history-free view so identical weather gives identical pixels.
+		Fixture fixture(1);
+		auto& scene = fixture.m_window->m_scene;
+		scene.m_sky_history = false;
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		auto settings = api::ProceduralSkySettings{};
+		settings.m_cloud_cover = 1.0f;
+		settings.m_wind_speed = 30.0f;
+		auto sky = View3D_ObjectCreateProceduralSky("CaptureSky", settings, nullptr);
+		Require(sky != nullptr, "Capture sky creation failed");
+		fixture.m_objects.push_back(sky);
+		View3D_WindowAddObject(fixture.m_window, sky);
+		auto baseline = fixture.Image();
+		View3D_WindowEnvMapProbeSet(fixture.m_window, 32, TRUE);
+
+		// Freeze cloud motion but advance the independent strike clock. A capture must not change the next live draw.
+		for (int i = 0; i != 12; ++i)
+		{
+			// Keep both types of lightning active across every face and the cube swap.
+			Require(View3D_ObjectProceduralSkyStrike(sky, api::Vec4{ 0, 3000, 0, 1 }, 7 + i), "Strike failed");
+			settings.m_lightning_time += 0.1;
+			settings.m_lightning[0] = api::Vec4{ 0, 3000, 5000, 8 };
+			settings.m_exposure = 0.05f;
+			Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Capture sky update failed");
+			auto live = fixture.Image();
+			Require(live != baseline, "The live sky did not change before capture");
+			View3D_WindowEnvMapProbeUpdate(fixture.m_window, api::Vec4{ 0, 0, 10, 1 });
+			Require((scene.m_global_envmap != nullptr) == (i >= 5), "Incorrect first cube cadence");
+			Require((scene.m_global_envmap_prev != nullptr) == (i >= 11), "Incorrect second cube cadence");
+
+			// Use the capture scene's exclusion mask on the readable target, keeping the camera fixed.
+			scene.m_inst_exclude = rdr12::EInstFlag::EnvMapCaptureExclude;
+			Require(fixture.Image() == baseline, "Lightning or dazzle leaked into the captured sky");
+			scene.m_inst_exclude = rdr12::EInstFlag::None;
+			Require(fixture.Image() == live, "The capture changed the live sky");
+		}
 		fixture.CheckDebugLayer();
 	}
 }
 
 namespace pr::unittests::game_systems
 {
+	// Check mirror inclusion independently of environment capture.
+	PRUnitTest(GameSystems_LightningMirror, Extended | Serial)
+	{
+		// Use the real mirror camera and weighted bolt shader.
+		render_tests::LightningMirrorTests();
+	}
+	PRUnitTest(GameSystems_LightningCapture, Extended | Serial)
+	{
+		// Exercise the same DLL path as the time-sliced world probe.
+		render_tests::LightningCaptureTests();
+	}
 	PRUnitTest(GameSystems_LightningBolt, Quick)
 	{
 		render_tests::LightningBoltDeterminismTests();

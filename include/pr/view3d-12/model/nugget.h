@@ -98,6 +98,10 @@ namespace pr::rdr12
 		// themselves, so this suits soft, overlapping effects like smoke, where many layers would overflow the K-buffer.
 		AlphaWeighted = 1 << 6,
 
+		// Also draw this weighted effect over the mirror's opaque colour using its ordinary alpha blend, without a second transparency buffer.
+		// For direct draws that do not sample the reflection plane and do not require sorted layers.
+		MirrorWeighted = 1 << 7,
+
 		_flags_enum = 0,
 	};
 

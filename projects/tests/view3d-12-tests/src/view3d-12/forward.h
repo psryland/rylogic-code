@@ -34,6 +34,7 @@
 #include "pr/gfx/dds.h"
 #include "pr/geometry/gltf.h"
 #include "pr/view3d-12/resource/resource_factory.h"
+#include "view3d-12/src/render/render_forward.h"
 #include "view3d-12/src/render/render_raycast.h"
 #include "pr/view3d-12/utility/normal_transform.h"
 #include "pr/view3d-12/utility/conversion.h"

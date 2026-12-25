@@ -538,7 +538,7 @@ namespace pr::game_systems
 		m_shader = shdr.get();
 		buf.m_ncont.push_back(
 			NuggetDesc(ETopo::LineListAdj, EGeom::Vert | EGeom::Colr)
-				.flags(ENuggetFlag::ShadowCastExclude | ENuggetFlag::GeometryHasAlpha | ENuggetFlag::AlphaWeighted)
+				.flags(ENuggetFlag::ShadowCastExclude | ENuggetFlag::GeometryHasAlpha | ENuggetFlag::AlphaWeighted | ENuggetFlag::MirrorWeighted)
 				.mat([&](MaterialSimple& m) {
 					m.use_shader_overlay(ERenderStep::RenderForward, shdr);
 				})

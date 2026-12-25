@@ -149,7 +149,6 @@ namespace pr::rdr12
 		void ObjectProceduralSkyStrike(ldraw::LdrObject* object, v4 const& ground, uint32_t seed);
 		float ObjectProceduralSkyDazzle(ldraw::LdrObject const* object, double lightning_time, Camera const& camera, float away_scale) const;
 		std::vector<game_systems::LightningGroundLight> ObjectProceduralSkyGroundLights(ldraw::LdrObject const* object, double lightning_time) const;
-		bool ObjectProceduralSkyLightningVisible(ldraw::LdrObject const* object, double lightning_time) const;
 
 		// Change the retained background and direction frames without replacing the scene object.
 		void ObjectBlendProceduralSky(ldraw::LdrObject* object, TextureCubePtr background, float weight, m4x4 const& world_to_sky, m4x4 const& world_to_background);
