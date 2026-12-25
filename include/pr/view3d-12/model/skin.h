@@ -29,7 +29,7 @@ namespace pr::rdr12
 		int m_min_skin_index;             // The minimum influence index referenced by the model vertices. Can be -1 for dead vertices.
 		int m_max_skin_index;             // The maximum influence index referenced by the model vertices
 		vector<int> m_bound_bone_indices; // The active bones with skinned-bound spheres
-		vector<v4> m_bound_spheres;       // Bone-bound spheres in rest object space. xyz = centre, w = radius
+		vector<v4> m_bound_spheres;       // Bone-bound spheres in rest object space. xyz = centre, w = radius. Cleared when the model's vertices are updated.
 		v2 m_weight_totals = {1, 1};      // Range of packed vertex weight sums, including one
 
 		Skin();

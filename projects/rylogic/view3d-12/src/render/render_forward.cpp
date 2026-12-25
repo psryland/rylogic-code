@@ -1740,7 +1740,16 @@ namespace pr::rdr12
 
 				// Name the skinned model in the command list, so a device-removed report can say which skinned draw the GPU was working on.
 				pix::Marker(cmd_list.get(), "View3D::Skinned %s", nugget.m_model->m_name.c_str());
+
+				// The mirror's draws are predicated on its open test, which would also skip the pose upload and skinning dispatch while the cache
+				// records them as done. Record them unpredicated so the cached vertices are valid for later passes, then restore the mirror predicate.
+				if (m_mirrored)
+					cmd_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 				vb_view = &rdr().SkinnedGeometry().VBufView(cmd_list, m_upload_buffer, *nugget.m_model, pose);
+				if (m_mirrored)
+					cmd_list.get()->SetPredication(m_reflection_plane->m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 
 				// Compute skinning can bind a compute PSO while updating the vertex buffer. The cached graphics PSO state is no longer reliable.
 				pipe_state_bound = false;
