@@ -1720,10 +1720,14 @@ namespace pr::rdr12
 			if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
 			{
 				// Only stock placement with ordinary depth clipping can use this view's frustum. Keep custom projections and geometry.
+				// The stock vertex shader only places vertices at the posed positions when it reads them through the stock input layout.
+				// Points fill mode adds a sprite geometry shader later in DrawNugget, which can make a point just outside the frustum visible.
 				auto const vs = desc.Get<EPipeState::VS>().pShaderBytecode;
+				auto const fill_mode = nugget.FillMode() != EFillMode::Default ? nugget.FillMode() : scn().FillMode();
 				m4x4 c2s;
 				if (population == nullptr && !nugget.m_draw_args.m_buffer &&
 					(vs == shader_code::forward_vs.pShaderBytecode || vs == shader_code::forward_texn_pbr_vs.pShaderBytecode) &&
+					desc.Get<EPipeState::InputLayout>().pInputElementDescs == &Vert::Layout()[0] && fill_mode != EFillMode::Points &&
 					!desc.Get<EPipeState::GS>().pShaderBytecode && !desc.Get<EPipeState::DS>().pShaderBytecode &&
 					desc.Get<EPipeState::DepthClipEnable>() && !FindC2S(instance, c2s))
 				{
