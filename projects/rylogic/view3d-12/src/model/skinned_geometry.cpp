@@ -19,43 +19,6 @@ namespace pr::rdr12
 	{
 		// The state in which raster and compute passes read skinned vertices. A skinned vertex buffer is in this state except during its skinning dispatch.
 		auto const SkinnedReadState = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-
-		// Calculate the current-pose object/root-space bbox from the skin's bone-bound spheres and object-space pose matrices.
-		std::optional<BBox> CalcSkinnedModelBBox(Model const& model, std::span<m4x4 const> pose_matrices)
-		{
-			auto const& bone_indices = model.m_skin.m_bound_bone_indices;
-			auto const& bone_spheres = model.m_skin.m_bound_spheres;
-			assert(bone_indices.size() == bone_spheres.size() && "Skinned bbox bone index/sphere arrays should be parallel");
-
-			auto bbox = BBox::Reset();
-			for (int i = 0, iend = isize(bone_spheres); i != iend; ++i)
-			{
-				auto bone_index = bone_indices[i];
-				if (bone_index < 0 || bone_index >= isize(pose_matrices))
-				{
-					assert(false && "Skinned bbox bone index exceeds the pose buffer");
-					continue;
-				}
-
-				auto const& pose = pose_matrices[bone_index];
-				auto sphere = bone_spheres[i];
-				auto centre = sphere.w1();
-				centre = pose * centre;
-
-				auto scale_x = Length(pose.x.xyz);
-				auto scale_y = Length(pose.y.xyz);
-				auto scale_z = Length(pose.z.xyz);
-				auto radius = sphere.w * std::max(scale_x, std::max(scale_y, scale_z)) * 1.05f;
-				auto radius3 = v4{ radius, radius, radius, 0 };
-
-				bbox.Grow(centre + radius3);
-				bbox.Grow(centre - radius3);
-			}
-
-			return bbox.valid()
-				? std::optional<BBox>{ bbox }
-				: std::nullopt;
-		}
 	}
 
 	// Hash a model/pose cache key.
@@ -124,21 +87,13 @@ namespace pr::rdr12
 		std::lock_guard lock(m_mutex);
 		BarrierBatch barriers(cmd_list);
 
-		// Get/Create a cache entry for this model/pose pair.
-		auto key = Key{ &model, pose.get() };
-		auto [iter, added] = m_cache.try_emplace(key);
-		auto& entry = iter->second;
-		entry.m_last_used = m_frame;
-
-		// If the entry is new, or the vertex count has changed (e.g. because the model's geometry was updated), create a new entry.
-		if (added || entry.m_vcount != model.m_vcount)
+		// Visibility checks can populate the bounds before the first draw needs a buffer.
+		auto& entry = EntryFor(model, pose);
+		entry.m_last_drawn = m_frame;
+		if (!entry.m_vb)
 		{
-			// If the entry is stale, release its resources before creating a new entry.
-			if (!added)
-				ReleaseEntry(entry);
-
-			// Create a new entry for this model/pose pair.
-			InitialiseEntry(entry, model, pose);
+			// Allocate on first use by any rendering pass.
+			InitialiseBuffer(entry, model);
 
 			// The new buffer is created in COMMON. Make the read state its default, so command lists that only draw the model need no barriers.
 			barriers.Transition(entry.m_vb.get(), SkinnedReadState);
@@ -146,7 +101,7 @@ namespace pr::rdr12
 			DefaultResState(entry.m_vb.get(), SkinnedReadState);
 		}
 
-		// Update the pose transforms. This also updates cached skinned bboxes via the synchronous PoseUpdated event.
+		// Upload the evaluated pose only when a pass actually needs its vertices.
 		pose->Update(cmd_list, upload_buffer);
 
 		// If the pose revision has changed since the last time we computed skinned vertices for this entry, we need to dispatch the compute shader again.
@@ -211,7 +166,7 @@ namespace pr::rdr12
 		// BBox drawing happens before rendering updates the skinned-geometry cache, so evaluate stale poses synchronously.
 		vector<m4x4> pose_matrices(pose.BoneCount());
 		pose.EvaluatePose(pose_matrices);
-		return CalcSkinnedModelBBox(model, pose_matrices);
+		return model.m_skin.PosedBounds(pose_matrices);
 	}
 
 	// Remove cached geometry for 'model'.
@@ -231,7 +186,7 @@ namespace pr::rdr12
 		}
 	}
 
-	// Start a new frame: release the pairs that have not been drawn for 'EvictAfterFrames' frames.
+	// Retire unused vertex buffers even when visibility checks still need the pose.
 	void SkinnedGeometryCache::NewFrame()
 	{
 		// Released buffers are deferred until the GPU has finished with them, so a pair drawn in a frame still in flight stays valid.
@@ -239,20 +194,69 @@ namespace pr::rdr12
 		++m_frame;
 		for (auto iter = begin(m_cache); iter != end(m_cache); )
 		{
-			if (m_frame - iter->second.m_last_used <= EvictAfterFrames)
+			// A bounds-only request must not keep a previously visible mesh resident.
+			auto& entry = iter->second;
+			if (m_frame - entry.m_last_used <= EvictAfterFrames)
 			{
+				// Retain the subscription so a rejected mesh needs no new entry next frame.
+				if (entry.m_vb && m_frame - entry.m_last_drawn > EvictAfterFrames)
+					ReleaseBuffer(entry);
+
 				++iter;
 				continue;
 			}
 
-			ReleaseEntry(iter->second);
+			// No pass needs this pair any more.
+			ReleaseEntry(entry);
 			iter = m_cache.erase(iter);
 		}
 	}
 
-	// Initialise the compute output buffer and bbox subscription for a skinned model/pose pair.
-	void SkinnedGeometryCache::InitialiseEntry(Entry& entry, Model& model, PosePtr const& pose)
+	// Evaluate the current pose for rendering without uploading or skinning vertices.
+	std::optional<BBox> SkinnedGeometryCache::EvaluateBounds(Model& model, PosePtr const& pose)
 	{
+		// Pose updates synchronously refresh all subscribed model bounds.
+		std::lock_guard lock(m_mutex);
+		return EntryFor(model, pose).m_bbox;
+	}
+
+	// Get the evaluated model/pose pair for this frame.
+	SkinnedGeometryCache::Entry& SkinnedGeometryCache::EntryFor(Model& model, PosePtr const& pose)
+	{
+		// A model can change its vertex count while retaining its identity.
+		auto [iter, added] = m_cache.try_emplace(Key{ &model, pose.get() });
+		auto& entry = iter->second;
+		entry.m_last_used = m_frame;
+		if (added || entry.m_vcount != model.m_vcount)
+		{
+			// Discard stale geometry before subscribing to the new bounds.
+			if (!added)
+				ReleaseEntry(entry);
+
+			// The entry can outlive a draw, but never its model or retained pose.
+			entry.m_pose = pose;
+			entry.m_pose_revision = ~0ULL;
+			entry.m_bbox_revision = ~0ULL;
+			entry.m_vcount = model.m_vcount;
+			entry.m_pose_updated = AutoSub(pose->PoseUpdated += [this, &entry, &model](Pose&, PoseUpdatedArgs const& args)
+			{
+				// All meshes sharing the pose see the same evaluated revision.
+				UpdateBBox(entry, model, args);
+			});
+		}
+
+		// A previous pass may already have evaluated this pose before the entry subscribed.
+		pose->Evaluate();
+		if (entry.m_bbox_revision != pose->Revision())
+			UpdateBBox(entry, model, PoseUpdatedArgs{ pose->m_matrices, pose->Revision() });
+
+		return entry;
+	}
+
+	// Initialise the compute output buffer for a skinned model/pose pair.
+	void SkinnedGeometryCache::InitialiseBuffer(Entry& entry, Model& model)
+	{
+		// The compute pass writes one vertex per rest vertex.
 		auto desc = ResDesc::VBuf<Vert>(model.m_vcount, {}).usage(EUsage::UnorderedAccess).def_state(D3D12_RESOURCE_STATE_COMMON);
 		
 		// VBuffer needs to be in bytes, not count of 'Vert'
@@ -275,39 +279,35 @@ namespace pr::rdr12
 
 		entry.m_vb = std::move(vb);
 		entry.m_vb_view = vb_view;
-		entry.m_pose = pose;
-		entry.m_pose_revision = ~0ULL;
-		entry.m_bbox.reset();
-		entry.m_bbox_revision = ~0ULL;
-		entry.m_vcount = model.m_vcount;
-
-		auto* entry_ptr = &entry;
-		auto* model_ptr = &model;
-		entry.m_pose_updated = AutoSub(pose->PoseUpdated += [this, entry_ptr, model_ptr](Pose&, PoseUpdatedArgs const& args)
-		{
-			UpdateBBox(*entry_ptr, *model_ptr, args);
-		});
-
-		vector<m4x4> pose_matrices(pose->BoneCount());
-		pose->EvaluatePose(pose_matrices);
-		UpdateBBox(entry, model, PoseUpdatedArgs{ pose_matrices, pose->Revision() });
 	}
 
 	// Update the cached current-pose object/root-space bounding box for a skinned model/pose pair.
 	void SkinnedGeometryCache::UpdateBBox(Entry& entry, Model const& model, PoseUpdatedArgs const& args)
 	{
-		entry.m_bbox = CalcSkinnedModelBBox(model, args.m_pose);
+		entry.m_bbox = model.m_skin.PosedBounds(args.m_pose);
 		entry.m_bbox_revision = args.m_revision;
+	}
+
+	// Retire the output buffer without disturbing the CPU pose.
+	void SkinnedGeometryCache::ReleaseBuffer(Entry& entry)
+	{
+		// A frozen pose can re-enter with the same revision. Its replacement buffer still needs a skinning dispatch.
+		m_rdr.DeferRelease(entry.m_vb);
+		entry.m_vb = nullptr;
+		entry.m_vb_view = {};
+		entry.m_pose_revision = ~0ULL;
 	}
 
 	// Defer-release resources owned by a cache entry.
 	void SkinnedGeometryCache::ReleaseEntry(Entry& entry)
 	{
+		// Stop pose notifications before dropping the retained pose.
 		entry.m_pose_updated.reset();
-		m_rdr.DeferRelease(entry.m_vb);
-		entry.m_vb = nullptr;
+		if (entry.m_vb)
+			ReleaseBuffer(entry);
+
+		// Discard the old bounds when the geometry changes.
 		entry.m_pose = nullptr;
-		entry.m_pose_revision = ~0ULL;
 		entry.m_bbox.reset();
 		entry.m_bbox_revision = ~0ULL;
 		entry.m_vcount = 0;

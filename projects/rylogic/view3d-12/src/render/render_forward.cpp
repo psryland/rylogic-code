@@ -14,6 +14,7 @@
 #include "pr/view3d-12/model/skinned_geometry.h"
 #include "pr/view3d-12/model/skin.h"
 #include "pr/view3d-12/model/pose.h"
+#include "pr/view3d-12/lighting/shadow_view.h"
 #include "pr/view3d-12/model/vertex_layout.h"
 #include "pr/view3d-12/material/material_simple.h"
 #include "pr/view3d-12/material/material_pbr.h"
@@ -1667,6 +1668,7 @@ namespace pr::rdr12
 
 		// Keep camera inversion and default projection composition outside the per-nugget loop.
 		auto const camera = CameraTransforms(scn().m_cam);
+		auto const volume = ShadowViewVolume(m_mirrored ? m_reflection_plane->m_mirror_w2s : camera.m_w2s);
 		auto bound = BoundDescriptors{};
 		auto pipe_state_bound = false;
 		auto bound_pipe_state = PipeStateDesc{};
@@ -1699,11 +1701,39 @@ namespace pr::rdr12
 			auto const& nugget = *dle.m_nugget;
 			auto const& instance = *dle.m_instance;
 			auto desc = default_pipe_state;
-			
+
+			// Resolve the final vertex pipeline before deciding whether the posed bounds describe this draw.
+			auto material_override = FindMaterial(instance);
+			auto const& material = material_override != nullptr ? *material_override.get() : nugget.mat();
+			auto const* pass = material.Pass(m_step_id);
+			if (pass == nullptr)
+				continue;
+
+			// Population variants place their own vertices and use their own visibility lists.
+			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
+			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
+			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
+			ApplySubPassState(desc, sub_pass);
+
 			// If the instance is skinned, get the post-skinned vertex buffer for this instance's pose. Only skinned models look up a pose.
 			auto const* vb_view = &nugget.m_model->m_vb_view;
 			if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
 			{
+				// Only stock placement with ordinary depth clipping can use this view's frustum. Keep custom projections and geometry.
+				auto const vs = desc.Get<EPipeState::VS>().pShaderBytecode;
+				m4x4 c2s;
+				if (population == nullptr && !nugget.m_draw_args.m_buffer &&
+					(vs == shader_code::forward_vs.pShaderBytecode || vs == shader_code::forward_texn_pbr_vs.pShaderBytecode) &&
+					!desc.Get<EPipeState::GS>().pShaderBytecode && !desc.Get<EPipeState::DS>().pShaderBytecode &&
+					desc.Get<EPipeState::DepthClipEnable>() && !FindC2S(instance, c2s))
+				{
+					// Use the current displayed transform, including any root motion. Missing bounds never suppress a draw.
+					auto const& o2w = GetO2W(instance);
+					auto bbox = rdr().SkinnedGeometry().EvaluateBounds(*nugget.m_model, pose);
+					if (bbox && IsAffine(o2w) && !volume.Sees(o2w * *bbox))
+						continue;
+				}
+
 				// Name the skinned model in the command list, so a device-removed report can say which skinned draw the GPU was working on.
 				pix::Marker(cmd_list.get(), "View3D::Skinned %s", nugget.m_model->m_name.c_str());
 				vb_view = &rdr().SkinnedGeometry().VBufView(cmd_list, m_upload_buffer, *nugget.m_model, pose);
@@ -1717,18 +1747,7 @@ namespace pr::rdr12
 			cmd_list.IASetVertexBuffers(0U, { vb_view, 1 });
 			cmd_list.IASetIndexBuffer(&nugget.m_model->m_ib_view);
 
-			// Compose the pipeline state, then let the material bind per-draw resources and constants.
-			auto material_override = FindMaterial(instance);
-			auto const& material = material_override != nullptr ? *material_override.get() : nugget.mat();
-			auto const* pass = material.Pass(m_step_id);
-			if (pass == nullptr)
-				continue;
-
-			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
-			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
-			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
-			ApplySubPassState(desc, sub_pass);
-
+			// Let the material bind per-draw resources and constants.
 			if (!frame_resources_bound)
 				bind_frame_resources();
 
