@@ -122,8 +122,8 @@ namespace pr::rdr12
 		// Call before the populations are culled, which must include the mirror view.
 		void PrepareMirror();
 
-		// Draw the opaque scene and the sky through the reflection's mirror camera. Call after the opaque pass, while the drawlist is still locked.
-		void DrawMirror(Frame& frame, std::span<DrawListElement const> opaques);
+		// Draw the opaque scene, sky and opted-in effects through the mirror camera after the opaque pass, while the drawlist is locked.
+		void DrawMirror(Frame& frame, std::span<DrawListElement const> draws, dl_boundaries const& boundaries);
 
 		// Add model nuggets to the draw list for this render step
 		void AddNuggets(BaseInstance const& inst, NuggetPtr nuggets, drawlist_t& drawlist) override;

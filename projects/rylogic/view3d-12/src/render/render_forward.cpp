@@ -689,7 +689,7 @@ namespace pr::rdr12
 			if (!kbuf)
 				DrawNuggets(frame, m_cmd_list, pipe_state, std::span{ *drawlist }.subspan(s_cast<size_t>(alpha_start)), alpha_start, ESubPass::Opaque);
 
-			DrawMirror(frame, std::span{ *drawlist }.subspan(0, s_cast<size_t>(alpha_start)));
+			DrawMirror(frame, *drawlist, boundaries);
 		}
 
 		// Render the alpha nuggets
@@ -865,7 +865,12 @@ namespace pr::rdr12
 				else if (group < ESortGroup::AlphaWeighted)
 					add(m_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::Alpha);
 				else if (group < ESortGroup::PostAlpha)
+				{
+					// The mirror uses the ordinary colour output, not the weighted accumulation targets.
 					add(m_alpha_weighted_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false, ESubPass::AlphaWeighted);
+					if (mirror && AnySet(dle.m_nugget->m_nflags, ENuggetFlag::MirrorWeighted))
+						add(m_default_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, true);
+				}
 				else
 					add(m_post_alpha_pipe_state, *dle.m_nugget, *dle.m_instance, EPopulationDraw::None, false);
 			}
@@ -1151,8 +1156,8 @@ namespace pr::rdr12
 		rp.m_active = true;
 	}
 
-	// Draw the opaque scene and the sky through the reflection's mirror camera
-	void RenderForward::DrawMirror(Frame& frame, std::span<DrawListElement const> opaques)
+	// Draw the opaque scene, sky and opted-in effects through the mirror camera.
+	void RenderForward::DrawMirror(Frame& frame, std::span<DrawListElement const> draws, dl_boundaries const& boundaries)
 	{
 		// Clear the mirror view. The sky does not write depth, so where it shows the depth stays 0, which the projection passes treat as sky.
 		auto& rp = *m_reflection_plane;
@@ -1240,7 +1245,15 @@ namespace pr::rdr12
 		m_mirrored = true;
 		BindFrameResources(m_cmd_list);
 		m_cmd_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-		DrawOpaques(frame, m_default_pipe_state, opaques, m_mirror_populations, scn().m_reflection_min_population_radius);
+		DrawOpaques(frame, m_default_pipe_state, draws.first(s_cast<size_t>(boundaries[ESortGroup::Alpha])), m_mirror_populations, scn().m_reflection_min_population_radius);
+
+		// Blend opted-in effects against the mirror depth before projection. Water itself must never sample its own reflection.
+		for (auto i = boundaries[ESortGroup::AlphaWeighted]; i != boundaries[ESortGroup::PostAlpha]; ++i)
+		{
+			// Use the same single-target shader as a view without transparency buffers.
+			if (AnySet(draws[i].m_nugget->m_nflags, ENuggetFlag::MirrorWeighted))
+				DrawNuggets(frame, m_cmd_list, m_default_pipe_state, draws.subspan(i, 1), i, ESubPass::Opaque);
+		}
 		m_cmd_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
 
 		// Restore the main view for any later draws

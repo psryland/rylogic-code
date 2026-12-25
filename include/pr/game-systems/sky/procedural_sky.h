@@ -158,10 +158,6 @@ namespace pr::game_systems
 		// The sky adds no lights to the scene: callers that want the light place their own.
 		std::vector<LightningGroundLight> GroundLights(double lightning_time) const;
 
-		// True while any fork lightning strike is drawn at 'lightning_time' (see ProceduralSkySettings::m_lightning_time): from the start of its leader
-		// to the end of its fade. This includes strikes outside the view and strikes that no longer dazzle or light the ground.
-		bool LightningVisible(double lightning_time) const;
-
 		// Use 'weather' as the cloud cover field, or null for uniform cover. The map is retained, and later uploads to it are used automatically.
 		void Weather(WeatherMapPtr weather);
 

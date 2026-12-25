@@ -190,15 +190,6 @@ namespace render_tests
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 10.0, ground_lights, ProceduralSky::StrikesMax) == 0, "The leader lights the ground");
 		Require(View3D_ObjectProceduralSkyGroundLights(sky, 9.9, ground_lights, ProceduralSky::StrikesMax) == 0, "The strike lights the ground before it starts");
 
-		// The strike is visible from the start of its leader, even before it lights the ground, through the return stroke, until the end of its fade.
-		// The leader takes at most 0.09 s and the first stroke holds for 0.06 s, then the strike fades for at least 0.5 s, so 10.55 is always in the fade.
-		BOOL visible = FALSE;
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.0, &visible) && visible, "The leader is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.1, &visible) && visible, "The return stroke is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 10.55, &visible) && visible, "The fading strike is not visible");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 9.9, &visible) && !visible, "The strike is visible before it starts");
-		Require(View3D_ObjectProceduralSkyLightningVisible(sky, 15.0, &visible) && !visible, "An ended strike is still visible");
-
 		// After the strike ends, nothing of it is drawn and it no longer dazzles.
 		settings.m_lightning_time = 15.0;
 		Require(View3D_ObjectUpdateProceduralSky(sky, settings) == TRUE, "Sky update failed");
@@ -240,14 +231,59 @@ namespace render_tests
 		expect_rejected(View3D_ObjectProceduralSkyDazzle(sky, fixture.m_window, 10.0, 1.5f, &dazzle), "A dazzle away scale above 1 was accepted");
 		expect_rejected(View3D_ObjectProceduralSkyGroundLights(quad, 10.0, ground_lights, ProceduralSky::StrikesMax) == -1 ? FALSE : TRUE, "Ground lights of a non-sky object were accepted");
 		expect_rejected(View3D_ObjectProceduralSkyGroundLights(sky, 10.0, nullptr, 1) == -1 ? FALSE : TRUE, "Ground lights without an output were accepted");
-		expect_rejected(View3D_ObjectProceduralSkyLightningVisible(quad, 10.0, &visible), "Lightning visibility of a non-sky object was accepted");
-		expect_rejected(View3D_ObjectProceduralSkyLightningVisible(sky, 10.0, nullptr), "Lightning visibility without an output was accepted");
+		fixture.CheckDebugLayer();
+	}
+
+	// Capture the same sky with and without lightning while the probe advances through two complete cubes.
+	void LightningCaptureTests()
+	{
+		// Match the probe's history-free view so identical weather gives identical pixels.
+		Fixture fixture(1);
+		auto& scene = fixture.m_window->m_scene;
+		scene.m_sky_history = false;
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		auto settings = api::ProceduralSkySettings{};
+		settings.m_cloud_cover = 1.0f;
+		settings.m_wind_speed = 30.0f;
+		auto sky = View3D_ObjectCreateProceduralSky("CaptureSky", settings, nullptr);
+		Require(sky != nullptr, "Capture sky creation failed");
+		fixture.m_objects.push_back(sky);
+		View3D_WindowAddObject(fixture.m_window, sky);
+		auto baseline = fixture.Image();
+		View3D_WindowEnvMapProbeSet(fixture.m_window, 32, TRUE);
+
+		// Freeze cloud motion but advance the independent strike clock. A capture must not change the next live draw.
+		for (int i = 0; i != 12; ++i)
+		{
+			// Keep both types of lightning active across every face and the cube swap.
+			Require(View3D_ObjectProceduralSkyStrike(sky, api::Vec4{ 0, 3000, 0, 1 }, 7 + i), "Strike failed");
+			settings.m_lightning_time += 0.1;
+			settings.m_lightning[0] = api::Vec4{ 0, 3000, 5000, 8 };
+			settings.m_exposure = 0.05f;
+			Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Capture sky update failed");
+			View3D_WindowEnvMapProbeUpdate(fixture.m_window, api::Vec4{ 0, 0, 10, 1 });
+			Require((scene.m_global_envmap != nullptr) == (i >= 5), "Incorrect first cube cadence");
+			Require((scene.m_global_envmap_prev != nullptr) == (i >= 11), "Incorrect second cube cadence");
+
+			// Use the capture scene's exclusion mask on the readable target, keeping the camera fixed.
+			scene.m_inst_exclude = rdr12::EInstFlag::EnvMapCaptureExclude;
+			Require(fixture.Image() == baseline, "Lightning or dazzle leaked into the captured sky");
+			scene.m_inst_exclude = rdr12::EInstFlag::None;
+			Require(fixture.Image() != baseline, "The capture suppressed the live sky");
+		}
 		fixture.CheckDebugLayer();
 	}
 }
 
 namespace pr::unittests::game_systems
 {
+	PRUnitTest(GameSystems_LightningCapture, Extended | Serial)
+	{
+		// Exercise the same DLL path as the time-sliced world probe.
+		render_tests::LightningCaptureTests();
+	}
 	PRUnitTest(GameSystems_LightningBolt, Quick)
 	{
 		render_tests::LightningBoltDeterminismTests();
