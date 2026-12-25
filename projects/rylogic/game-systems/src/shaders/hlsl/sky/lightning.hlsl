@@ -71,6 +71,9 @@ PSIn StripCorner(PSIn vert, float2 pos, float z, float4 ws, float2 local, float 
 	PSIn Out = vert;
 	Out.ss_vert = float4(pos / (0.5 * g_bolt.screen_dim.xy), z, 1);
 	Out.ws_vert = ws;
+
+	// Growth and near-plane clipping move the endpoint, so its original mirror clip distance no longer applies.
+	Out.clip_distance = dot(ws, g_frame.clip_plane);
 	Out.ws_norm = float4(local, seg_len, core_hw);
 	Out.tex0 = float2(dot(pos - j0.pos, j0.normal), dot(pos - j1.pos, j1.normal));
 	return Out;

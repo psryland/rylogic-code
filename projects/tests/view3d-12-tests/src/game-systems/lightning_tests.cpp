@@ -264,16 +264,44 @@ namespace render_tests
 			return std::pair{fixture.ReadTexture(colour, 0, D3D12_RESOURCE_STATE_RENDER_TARGET), fixture.ReadTexture(projected, 0, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)};
 		};
 
-		// Freeze the first return stroke so both renders use identical geometry and brightness.
+		// Stop halfway down the last segment. Its eventual endpoint is below the raised plane, but the growing tip is still above it.
 		Require(View3D_ObjectProceduralSkyStrike(sky, api::Vec4{ 0, 3000, 0, 1 }, 7), "Mirror strike failed");
+		auto& strikes = sky->m_user_data.get<std::unique_ptr<ProceduralSky>>()->m_strikes;
+		Require(strikes.size() == 1, "Expected one test strike");
+		auto const& channel = strikes.front().m_bolt;
+		auto ground = std::find_if(channel.m_nodes.begin(), channel.m_nodes.end(), [&](LightningNode const& node)
+		{
+			// Identify the main channel's endpoint independently of branch order.
+			return All(node.m_pos == channel.m_ground);
+		});
+		Require(ground != channel.m_nodes.end() && ground->m_parent >= 0, "Missing ground segment");
+		auto const& parent = channel.m_nodes[ground->m_parent];
+		Require(parent.m_pos.z > 0, "Expected a descending ground segment");
+		settings.m_lightning_time = 0.5 * (parent.m_arrival + ground->m_arrival);
+		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Leader update failed");
+
+		// Move the eye twice as far as the plane so the reflected camera stays fixed 10 m below ground, looking at the tip from 50 m away.
+		auto leader = [&](float height)
+		{
+			// Only the clip plane changes in the mirror view.
+			View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, height });
+			View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 2950, 10 + 2 * height, 1} });
+			fixture.Image();
+			return reflection().first;
+		};
+		auto above = leader(0);
+		Require(leader(0.25f * parent.m_pos.z) == above, "The mirror clipped the growing tip before it reached the plane");
+		Require(leader(parent.m_pos.z) != above, "The mirror did not clip the visible leader");
+
+		// Restore the wide view and freeze the first return stroke for the opt-in checks.
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
 		settings.m_lightning_time = 0.1;
 		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Mirror sky update failed");
 		auto live = fixture.Image();
 		auto lit = reflection();
 
 		// Draw the same bolt as one indirect instance. Both cameras must cull it into their own view buffers.
-		auto& strikes = sky->m_user_data.get<std::unique_ptr<ProceduralSky>>()->m_strikes;
-		Require(strikes.size() == 1, "Expected one test strike");
 		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
 		auto args = D3D12_DRAW_INDEXED_ARGUMENTS{ s_cast<UINT>(bolt.m_irange.size()), 1, s_cast<UINT>(bolt.m_irange.m_beg), 0, 0 };
 		auto sphere = v4(0, 3000, 0, 5000);
