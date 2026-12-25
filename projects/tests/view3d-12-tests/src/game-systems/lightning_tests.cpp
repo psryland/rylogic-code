@@ -253,14 +253,15 @@ namespace render_tests
 		fixture.m_objects.push_back(sky);
 		View3D_WindowAddObject(fixture.m_window, sky);
 
-		// Read the mirror draw pass after Image has waited for the GPU, independently of the direct view and the projection filter.
+		// Read both stages after Image has waited for the GPU. The plane samples the projected texture, not the camera target.
 		auto reflection = [&]
 		{
 			// Require a mirror camera rather than a projection of the main camera's pixels.
 			auto forward = scene.FindRStep<rdr12::RenderForward>();
-			auto texture = forward ? forward->MirrorColour() : nullptr;
-			Require(texture != nullptr, "No planar mirror camera image");
-			return fixture.ReadTexture(texture, 0, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			Require(forward != nullptr, "Missing forward render step");
+			auto [colour, projected] = forward->MirrorTargets();
+			Require(colour && projected, "No planar mirror camera image");
+			return std::pair{fixture.ReadTexture(colour, 0, D3D12_RESOURCE_STATE_RENDER_TARGET), fixture.ReadTexture(projected, 0, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)};
 		};
 
 		// Freeze the first return stroke so both renders use identical geometry and brightness.
@@ -270,10 +271,31 @@ namespace render_tests
 		auto live = fixture.Image();
 		auto lit = reflection();
 
-		// The same weighted effect without the opt-in must remain visible only in the direct view.
+		// Draw the same bolt as one indirect instance. Both cameras must cull it into their own view buffers.
 		auto& strikes = sky->m_user_data.get<std::unique_ptr<ProceduralSky>>()->m_strikes;
 		Require(strikes.size() == 1, "Expected one test strike");
 		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
+		auto args = D3D12_DRAW_INDEXED_ARGUMENTS{ s_cast<UINT>(bolt.m_irange.size()), 1, s_cast<UINT>(bolt.m_irange.m_beg), 0, 0 };
+		auto sphere = v4(0, 3000, 0, 5000);
+
+		// Put the bounds at the start of a test-owned upload buffer, followed by the indexed draw record.
+		auto heap = D3D12_HEAP_PROPERTIES{ .Type = D3D12_HEAP_TYPE_UPLOAD };
+		auto desc = D3D12_RESOURCE_DESC{ .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = sizeof(sphere) + sizeof(args), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {1, 0}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+		D3DPtr<ID3D12Resource> buffer;
+		Check(fixture.m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(buffer.address_of())));
+		void* data = nullptr;
+		Check(buffer->Map(0, nullptr, &data));
+		std::memcpy(data, &sphere, sizeof(sphere));
+		std::memcpy(static_cast<std::byte*>(data) + sizeof(sphere), &args, sizeof(args));
+		buffer->Unmap(0, nullptr);
+		for (auto* nug = &bolt; nug != nullptr; nug = nug->m_dependent.get())
+			nug->draw_args(buffer, sizeof(sphere), buffer, 1);
+
+		// The indirect draw must reproduce the direct draw in both the camera and the projected reflection.
+		Require(fixture.Image() == live, "Indirect lightning changed the direct view");
+		Require(reflection() == lit, "Indirect lightning changed the reflection");
+
+		// The same weighted effect without the opt-in must remain visible only in the direct view.
 		bolt.flags(rdr12::ENuggetFlag::MirrorWeighted, false);
 		Require(fixture.Image() == live, "Mirror opt-in changed the direct view");
 		auto unflagged = reflection();
@@ -283,7 +305,8 @@ namespace render_tests
 		Require(fixture.Image() != live, "The test bolt was not visible in the direct view");
 		auto hidden = reflection();
 		Require(unflagged == hidden, "The mirror included an unflagged weighted effect");
-		Require(lit != hidden, "The mirror omitted the lightning bolt");
+		Require(lit.first != hidden.first, "The mirror camera omitted the lightning bolt");
+		Require(lit.second != hidden.second, "The projection lost the reflected lightning bolt");
 		fixture.CheckDebugLayer();
 	}
 

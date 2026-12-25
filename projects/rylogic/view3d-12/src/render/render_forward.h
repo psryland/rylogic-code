@@ -82,8 +82,8 @@ namespace pr::rdr12
 		// Compile-time derived type
 		inline static constexpr ERenderStep Id = ERenderStep::RenderForward;
 
-		// The mirror camera's colour target for GPU readback, or null if this frame did not use a mirror camera.
-		ID3D12Resource* MirrorColour() const;
+		// The mirror camera's colour and projected reflection for GPU readback, both null without a mirror camera.
+		std::pair<ID3D12Resource*, ID3D12Resource*> MirrorTargets() const;
 
 	private:
 
@@ -145,8 +145,8 @@ namespace pr::rdr12
 		void CullPopulations(PopulationSet& set, PopulationViewDesc const& view, bool reflection);
 
 		// Cull the instances of the drawlist's nuggets that have GPU-written draw arguments, for the camera and the mirror camera, recording the compute
-		// work into the opaque command list. 'alpha_start' is the drawlist position of the first alpha element, because the mirror view draws only opaques.
-		void CullInstances(int alpha_start);
+		// work into the opaque command list. Use the same draw ranges as DrawMirror for the mirror camera.
+		void CullInstances(dl_boundaries const& boundaries);
 
 		// Draw the opaque drawlist elements 'opaques' and the populations in 'pops' into the opaque targets, merged in sort group order.
 		// Within one sort group, the drawlist elements are drawn before the populations. Populations whose prototype bounding radius is less

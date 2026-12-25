@@ -630,7 +630,7 @@ namespace pr::rdr12
 		// reflection's mirror view, so the mirror camera is set up first.
 		PrepareMirror();
 		CullPopulations();
-		CullInstances(boundaries[ESortGroup::Alpha]);
+		CullInstances(boundaries);
 
 		// Bind the descriptor heaps
 		auto des_heaps = { wnd().m_heap_view.get(), wnd().m_heap_samp.get() };
@@ -1032,12 +1032,16 @@ namespace pr::rdr12
 		m_shader.m_cloud_shadow_map = &bake.m_map;
 	}
 
-	// The mirror camera's colour target before projection.
-	ID3D12Resource* RenderForward::MirrorColour() const
+	// The mirror camera's colour and the reflection sampled by surfaces on the plane.
+	std::pair<ID3D12Resource*, ID3D12Resource*> RenderForward::MirrorTargets() const
 	{
 		// Exclude the main-camera fallback and any texture retained from an earlier frame.
 		auto const& rp = *m_reflection_plane;
-		return rp.m_active ? rp.m_mirror_colour->m_res.get() : nullptr;
+		if (!rp.m_active)
+			return {};
+
+		// Both targets belong to the same mirror view.
+		return {rp.m_mirror_colour->m_res.get(), rp.m_final->m_res.get()};
 	}
 
 	// True when this frame needs the reflection of the scene's reflection plane
@@ -1529,14 +1533,14 @@ namespace pr::rdr12
 	}
 
 	// Cull the instances of the drawlist's nuggets that have GPU-written draw arguments
-	void RenderForward::CullInstances(int alpha_start)
+	void RenderForward::CullInstances(dl_boundaries const& boundaries)
 	{
 		// Release the view buffers of elements that are no longer drawn, then record the culls on the opaque command list ahead of all draws.
 		m_instance_culler.BeginFrame();
 		auto drawlist = m_drawlist.lock();
 		auto pix_cull = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5AC8A0, "View3D::InstanceCull");
 
-		// The camera view draws every element. The mirror view draws only the opaque elements.
+		// The camera draws every element. The mirror also needs a separate visible list for each draw it submits.
 		auto const& rp = *m_reflection_plane;
 		auto const cam_w2s = CameraTransforms(scn().m_cam).m_w2s;
 		for (int i = 0, iend = isize(*drawlist); i != iend; ++i)
@@ -1546,8 +1550,10 @@ namespace pr::rdr12
 			if (dle.m_nugget->m_draw_args.m_buffer == nullptr)
 				continue;
 
+			// Match DrawMirror's opaque range and its opt-in weighted range, excluding sorted alpha and overlays.
 			m_instance_culler.Cull(m_cmd_list, m_upload_buffer, *dle.m_instance, *dle.m_nugget, 0, cam_w2s);
-			if (rp.m_active && i < alpha_start)
+			if (rp.m_active && (i < boundaries[ESortGroup::Alpha] ||
+				(i >= boundaries[ESortGroup::AlphaWeighted] && i < boundaries[ESortGroup::PostAlpha] && AnySet(dle.m_nugget->m_nflags, ENuggetFlag::MirrorWeighted))))
 				m_instance_culler.Cull(m_cmd_list, m_upload_buffer, *dle.m_instance, *dle.m_nugget, 1, rp.m_mirror_w2s);
 		}
 	}

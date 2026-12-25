@@ -102,13 +102,13 @@ bool ReflectionTarget(float2 ndc, float depth, out uint2 target, out uint key, o
 	}
 	else
 	{
-		// The far point of the view ray, in homogeneous form, gives the ray direction even when it is at infinity. The ray starts at the source's
-		// own eye, which is the point that 's2w' maps the clip-space direction (0,0,1,0) to. Clip w is positive for every pixel, so the far point is
-		// in front of that eye. Only sky above the plane's horizon is seen in the reflection.
+		// Subtract the source eye in homogeneous coordinates to get a direction with clip w = 1, even for a far point at infinity.
+		// The oblique far plane can intersect the ray behind the eye, giving negative world w. Dividing by it or applying its sign
+		// would reverse the forward ray and reject sky above the horizon.
 		float4 ws = mul(float4(ndc, 0.0f, 1.0f), g_cb.s2w);
 		float4 e = mul(float4(0.0f, 0.0f, 1.0f, 0.0f), g_cb.s2w);
 		float3 eye = abs(e.w) > 0.0f ? e.xyz / e.w : g_cb.cam.xyz;
-		float3 dir = (ws.xyz - eye * ws.w) * (ws.w < 0.0f ? -1.0f : 1.0f);
+		float3 dir = ws.xyz - eye * ws.w;
 		float up = dot(dir, n);
 		if (up <= 0.0f)
 			return false;
