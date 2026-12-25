@@ -71,9 +71,6 @@ PSIn StripCorner(PSIn vert, float2 pos, float z, float4 ws, float2 local, float 
 	PSIn Out = vert;
 	Out.ss_vert = float4(pos / (0.5 * g_bolt.screen_dim.xy), z, 1);
 	Out.ws_vert = ws;
-
-	// Growth and near-plane clipping move the endpoint, so its original mirror clip distance no longer applies.
-	Out.clip_distance = dot(ws, g_frame.clip_plane);
 	Out.ws_norm = float4(local, seg_len, core_hw);
 	Out.tex0 = float2(dot(pos - j0.pos, j0.normal), dot(pos - j1.pos, j1.normal));
 	return Out;
@@ -129,6 +126,11 @@ void GSLightning(lineadj PSIn In[4], inout TriangleStream<PSIn> OutStream)
 		w1 = lerp(w1, w0, f);
 		joined1 = false;
 	}
+
+	// Growth and near-plane clipping move the endpoints. Divide their new plane distances by the same w as their positions
+	// so the screen-space strip crosses the mirror plane at the projected intersection.
+	v0.clip_distance = dot(w0, g_frame.clip_plane) / p0.w;
+	v1.clip_distance = dot(w1, g_frame.clip_plane) / p1.w;
 
 	// The bolt reaches far into the sky, so parts beyond the far plane are drawn just in front of it rather than clipped.
 	// They are still hidden behind any scene geometry because fragments behind the opaque depth are not drawn.

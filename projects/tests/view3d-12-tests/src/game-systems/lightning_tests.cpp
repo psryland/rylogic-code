@@ -293,16 +293,52 @@ namespace render_tests
 		Require(leader(0.25f * parent.m_pos.z) == above, "The mirror clipped the growing tip before it reached the plane");
 		Require(leader(parent.m_pos.z) != above, "The mirror did not clip the visible leader");
 
-		// Restore the wide view and freeze the first return stroke for the opt-in checks.
-		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
-		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
+		// Look along the segment's horizontal offset so the parent is twice as far away as the ground endpoint.
+		// The reflected eye is one eighth of the segment height below ground. The plane cuts the fully grown segment in half.
+		auto delta = parent.m_pos - ground->m_pos;
+		auto offset = Length(delta.xy);
+		Require(offset > 1, "Expected unequal endpoint depths beyond the near plane");
+		auto direction = delta / offset;
+		auto height = delta.z;
+		auto fov = 2.0f * std::atan(height / offset);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ fov, fov });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0.5f * height });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{
+			{direction.y, -direction.x, 0, 0}, {0, 0, 1, 0}, {-direction.x, -direction.y, 0, 0},
+			{-delta.x, 3000 - delta.y, 1.125f * height, 1} });
 		settings.m_lightning_time = 0.1;
 		Require(View3D_ObjectUpdateProceduralSky(sky, settings), "Mirror sky update failed");
+		fixture.Image();
+		auto crossing = reflection().first;
+
+		// Compare the centre column against the same sky without bolt geometry. The reflected parent projects below the crossing.
+		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
+		bolt.flags(rdr12::ENuggetFlag::Hidden, true);
+		fixture.Image();
+		auto background = reflection().first;
+		bolt.flags(rdr12::ENuggetFlag::Hidden, false);
+		Require(crossing.size() == 4 * ImageSize * ImageSize && background.size() == crossing.size(), "Expected full-resolution four-byte mirror pixels");
+		auto first_lit = ImageSize / 2;
+		for (; first_lit != ImageSize; ++first_lit)
+		{
+			// The reflected ground endpoint lies above the crossing and must be clipped.
+			auto index = 4 * (first_lit * ImageSize + ImageSize / 2);
+			if (crossing[index] != background[index])
+				break;
+		}
+
+		// The crossing is 5/8 of the segment height above the reflected eye at 1.5 times the horizontal offset.
+		auto expected = 0.5f * ImageSize * (1.0f + 0.625f / 1.5f);
+		Require(std::abs(first_lit - expected) <= 1, std::format("Mirror clipped unequal-depth bolt at row {}, expected {}", first_lit, expected).c_str());
+
+		// Restore the wide view for the opt-in checks.
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{ 1.5707963268f, 1.5707963268f });
+		View3D_WindowReflectionPlaneSet(fixture.m_window, api::Vec4{ 0, 0, 1, 0 });
+		View3D_CameraToWorldSet(fixture.m_window, api::Mat4x4{ {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 10, 1} });
 		auto live = fixture.Image();
 		auto lit = reflection();
 
 		// Draw the same bolt as one indirect instance. Both cameras must cull it into their own view buffers.
-		auto& bolt = *strikes.front().m_inst.m_model->m_nuggets.get();
 		auto args = D3D12_DRAW_INDEXED_ARGUMENTS{ s_cast<UINT>(bolt.m_irange.size()), 1, s_cast<UINT>(bolt.m_irange.m_beg), 0, 0 };
 		auto sphere = v4(0, 3000, 0, 5000);
 
