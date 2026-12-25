@@ -34,10 +34,11 @@ Buffer<uint> g_indices32 : register(t8);
 StructuredBuffer<RayTracingGeometry> g_geometry : register(t9);
 StructuredBuffer<Light> g_lights : register(t10); // The frame's world space lights. The count is in 'g_frame.light_info.x'.
 Texture2D<float4> g_material_textures[RayTracingMaterialTextureLimit] : register(t11);
+StructuredBuffer<float2> g_texcoords : register(t4107); // Packed texture-coordinate channels other than TEXCOORD_0. See 'RayTracingGeometry.flags'.
 RWTexture2D<float4> g_output : register(u0);
 RWTexture2D<uint4> g_alpha_colour : register(u1);
 RWTexture2D<uint4> g_alpha_depth : register(u2);
-SamplerState g_material_sampler : register(s0);
+SamplerState g_material_samplers[RayTracingMaterialSamplerLimit] : register(s0); // The texture-slot samplers. See 'RayTracingMaterial.flags.z'.
 
 static const uint RayPayloadMode_Diagnostic = 0;
 static const uint RayPayloadMode_Primary = 1;
@@ -606,38 +607,54 @@ bool MaterialTextureIndexValid(int texture_index)
 	return texture_index >= 0 && texture_index < RayTracingMaterialTextureLimit;
 }
 
-// Sample one material texture using explicit LOD because RT closest-hit shaders have no screen-space derivatives.
-float4 MaterialTexture(int texture_index, bool srgb, float2 tex0, float4 fallback)
+// Return the RT sampler-table index of a material texture. 'lane' is 0 for base colour, 1 for emissive, and 2 for the colour-blend mask.
+uint MaterialSamplerIndex(RayTracingMaterial material, uint lane)
+{
+	return (material.flags.z >> (lane * 8)) & 0xFF;
+}
+
+// Sample one material texture with its slot's sampler, using explicit LOD because RT closest-hit shaders have no screen-space derivatives.
+float4 MaterialTexture(int texture_index, uint sampler_index, bool srgb, float2 uv, float4 fallback)
 {
 	if (!MaterialTextureIndexValid(texture_index))
 		return fallback;
 
-	float4 tex_colour = g_material_textures[NonUniformResourceIndex(uint(texture_index))].SampleLevel(g_material_sampler, tex0, 0.0f);
+	SamplerState sam = g_material_samplers[NonUniformResourceIndex(sampler_index)];
+	float4 tex_colour = g_material_textures[NonUniformResourceIndex(uint(texture_index))].SampleLevel(sam, uv, 0.0f);
 	if (srgb)
 		tex_colour = SrgbToLinear(tex_colour);
 
 	return tex_colour;
 }
 
+// The texture coordinates at a hit for each material texture, after each texture's channel selection and UV transform.
+struct MaterialUVs
+{
+	float2 base;
+	float2 emissive;
+	float2 mask;
+};
+
 // Sample the material base-colour texture, or return neutral white when no texture is bound.
-float4 MaterialBaseTexture(RayTracingMaterial material, float2 tex0)
+float4 MaterialBaseTexture(RayTracingMaterial material, MaterialUVs uvs)
 {
 	return MaterialTexture(
 		(material.flags.x & RayTracingMaterialFlag_BaseTexture) != 0 ? material.textures.x : -1,
+		MaterialSamplerIndex(material, 0),
 		(material.flags.x & RayTracingMaterialFlag_BaseTextureSrgb) != 0,
-		tex0,
+		uvs.base,
 		1.0f);
 }
 
-// Return the surface RGB blend with its optional linear mask weight at the hit's UV0.
-float4 MaterialColourBlend(RayTracingMaterial material, float2 tex0)
+// Return the surface RGB blend with its optional linear mask weight at the hit.
+float4 MaterialColourBlend(RayTracingMaterial material, MaterialUVs uvs)
 {
 	// Unmasked materials keep the instance weight; a bound mask scales only RGB blending, not opacity.
 	float4 blend = material.colour_blend;
 	if ((material.flags.x & RayTracingMaterialFlag_ColourBlendMask) != 0)
 	{
 		// Mask bytes are linear coverage, never sRGB colour.
-		blend.w *= MaterialTexture(material.textures.z, false, tex0, 0.0f).r;
+		blend.w *= MaterialTexture(material.textures.z, MaterialSamplerIndex(material, 2), false, uvs.mask, 0.0f).r;
 	}
 	return blend;
 }
@@ -650,19 +667,20 @@ float4 MaterialColourBlend(RayTracingMaterial material)
 }
 
 // Sample the material emissive texture, or return neutral white when no texture is bound.
-float4 MaterialEmissiveTexture(RayTracingMaterial material, float2 tex0)
+float4 MaterialEmissiveTexture(RayTracingMaterial material, MaterialUVs uvs)
 {
 	return MaterialTexture(
 		(material.flags.x & RayTracingMaterialFlag_EmissiveTexture) != 0 ? material.textures.y : -1,
+		MaterialSamplerIndex(material, 1),
 		(material.flags.x & RayTracingMaterialFlag_EmissiveTextureSrgb) != 0,
-		tex0,
+		uvs.emissive,
 		1.0f);
 }
 
 // Add the material's unlit emissive contribution to a shaded RT hit while preserving the opacity channel.
-float4 AddMaterialEmissive(RayTracingMaterial material, float4 colour, float2 tex0)
+float4 AddMaterialEmissive(RayTracingMaterial material, float4 colour, MaterialUVs uvs)
 {
-	float3 emissive = material.emissive.rgb * MaterialEmissiveTexture(material, tex0).rgb;
+	float3 emissive = material.emissive.rgb * MaterialEmissiveTexture(material, uvs).rgb;
 	return float4(saturate(colour.rgb + emissive), colour.a);
 }
 
@@ -725,6 +743,36 @@ uint HitTriangleIndex(RayTracingGeometry geometry, uint corner)
 	return g_indices32[index];
 }
 
+// Return the interpolated hit texture coordinates for source channel 'channel'. Channel 0 is the vertex TEXCOORD_0 value 'tex0'.
+float2 HitTexCoord(RayTracingGeometry geometry, uint channel, uint i0, uint i1, uint i2, float3 bary, float2 tex0)
+{
+	// The material only selects channels that the geometry packed (both sides apply the same usability rule), so a missing channel is unreachable.
+	uint packed_mask = geometry.flags.w;
+	if (channel == 0u || (packed_mask & (1u << channel)) == 0u)
+		return tex0;
+
+	// Channels are packed in ascending order, so a channel's slot is the number of packed channels below it.
+	uint base = geometry.flags.z + countbits(packed_mask & ((1u << channel) - 1u)) * geometry.flags.y;
+	return bary.x * g_texcoords[base + i0] + bary.y * g_texcoords[base + i1] + bary.z * g_texcoords[base + i2];
+}
+
+// Apply a 2x3 texture-coordinate transform.
+float2 ApplyTexXForm(float2 uv, TexXForm xform)
+{
+	float3 uvw = float3(uv, 1.0f);
+	return float2(dot(uvw, xform.m_x.xyz), dot(uvw, xform.m_y.xyz));
+}
+
+// Return the hit texture coordinates for each material texture, using each texture's source channel and effective UV transform.
+MaterialUVs HitMaterialUVs(RayTracingMaterial material, RayTracingGeometry geometry, uint i0, uint i1, uint i2, float3 bary, float2 tex0)
+{
+	MaterialUVs uvs;
+	uvs.base = ApplyTexXForm(HitTexCoord(geometry, material.flags.y & 0xFFu, i0, i1, i2, bary, tex0), material.base_uv);
+	uvs.emissive = ApplyTexXForm(HitTexCoord(geometry, (material.flags.y >> 8) & 0xFFu, i0, i1, i2, bary, tex0), material.emissive_uv);
+	uvs.mask = ApplyTexXForm(HitTexCoord(geometry, (material.flags.y >> 16) & 0xFFu, i0, i1, i2, bary, tex0), material.mask_uv);
+	return uvs;
+}
+
 // Shade the closest-hit surface by interpolating packed geometry attributes.
 float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMaterial material, out float3 ws_normal_out, out float reflectivity)
 {
@@ -758,20 +806,21 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 		? bary.x * v0.colour + bary.y * v1.colour + bary.z * v2.colour
 		: 1.0f;
 	float2 tex0 = bary.x * v0.tex0 + bary.y * v1.tex0 + bary.z * v2.tex0;
-	float4 colour = vertex_colour * material.diffuse * MaterialBaseTexture(material, tex0);
+	MaterialUVs uvs = HitMaterialUVs(material, geometry, i0, i1, i2, bary, tex0);
+	float4 colour = vertex_colour * material.diffuse * MaterialBaseTexture(material, uvs);
 
 	// The instance override follows all surface colour contributions and precedes reflected-hit lighting.
-	colour = SurfaceColourBlend(colour, MaterialColourBlend(material, tex0));
+	colour = SurfaceColourBlend(colour, MaterialColourBlend(material, uvs));
 
 	// Without packed normals the hit can still contribute diffuse colour, but it cannot spawn another reflection bounce safely.
 	if ((geometry.flags.x & RayTracingGeometryFlag_HasNormals) == 0)
-		return AddMaterialEmissive(material, colour, tex0);
+		return AddMaterialEmissive(material, colour, uvs);
 
 	float4 normal = bary.x * v0.normal + bary.y * v1.normal + bary.z * v2.normal;
 	normal.w = 0.0f;
 	float normal_len_sq = dot(normal.xyz, normal.xyz);
 	if (normal_len_sq < 1e-10f)
-		return AddMaterialEmissive(material, colour, tex0);
+		return AddMaterialEmissive(material, colour, uvs);
 
 	float4 ws_normal = mul(normal * rsqrt(normal_len_sq), geometry.normal_to_world);
 	ws_normal.w = 0.0f;
@@ -779,7 +828,7 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 
 	// Degenerate normals fall back to a terminal hit colour rather than risking NaNs in later reflection rays.
 	if (ws_normal_len_sq < 1e-10f)
-		return AddMaterialEmissive(material, colour, tex0);
+		return AddMaterialEmissive(material, colour, uvs);
 
 	ws_normal *= rsqrt(ws_normal_len_sq);
 	if (dot(ws_normal.xyz, -WorldRayDirection()) < 0.0f)
@@ -789,7 +838,7 @@ float4 ShadeRayHit(in BuiltInTriangleIntersectionAttributes attrib, RayTracingMa
 
 	// Reflected hits use the same lights as the raster pass, without shadow maps
 	float4 ws_pos = float4(WorldRayOrigin() + RayTCurrent() * WorldRayDirection(), 1.0f);
-	return AddMaterialEmissive(material, Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, ws_pos, ws_normal, g_frame.cam.c2w[3], colour, 1.0f, 0.0f, 0.0f, 0.0f), tex0);
+	return AddMaterialEmissive(material, Illuminate(g_lights, g_frame.light_info.x, g_frame.ambient.rgb, ws_pos, ws_normal, g_frame.cam.c2w[3], colour, 1.0f, 0.0f, 0.0f, 0.0f), uvs);
 }
 
 // Return a stable pseudo-random value for a projected caustic cell.

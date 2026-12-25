@@ -345,7 +345,10 @@ PSIn VSForward(VSIn In)
 	
 	Out.ws_vert = mul(os_vert, g_nugget.o2w);
 	Out.ws_norm = mul(In.norm, g_nugget.n2w);
-	Out.ss_vert = mul(mul(os_vert, g_nugget.o2s), g_frame.clip_remap);
+
+	// Per-element projections belong to the main camera. The mirror projects the final world position with its own camera.
+	Out.ss_vert = any(g_frame.clip_plane.xyz) ? mul(Out.ws_vert, g_frame.cam.w2s) : mul(os_vert, g_nugget.o2s);
+	Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 
 	// Tinting
 	Out.diff = g_nugget.tint;
@@ -371,6 +374,7 @@ PSInTexN VSForwardTexN(VSIn In, uint vertex_id : SV_VertexID)
 
 	PSInTexN Out = (PSInTexN)0;
 	Out.ss_vert = base.ss_vert;
+	Out.clip_distance = base.clip_distance;
 	Out.ws_vert = base.ws_vert;
 	Out.ws_norm = base.ws_norm;
 	Out.diff = base.diff;
@@ -413,6 +417,7 @@ PSIn PlacePopulationVertex(PSIn base, uint instance_id)
 	Out.ws_vert = View3DPopulationTransform(inst, base.ws_vert);
 	Out.ws_norm = View3DPopulationTransformNormal(inst, base.ws_norm);
 	Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+	Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 	Out.diff = base.diff * View3DPopulationTint(inst);
 	Out.dither = entry.dither;
 	return Out;
@@ -437,6 +442,7 @@ PSInTexN VSForwardTexNPopulation(VSIn In, uint vertex_id : SV_VertexID, uint ins
 	Out.ws_vert = base.ws_vert;
 	Out.ws_norm = base.ws_norm;
 	Out.ss_vert = base.ss_vert;
+	Out.clip_distance = base.clip_distance;
 	Out.diff = base.diff;
 	Out.dither = base.dither;
 	return Out;
@@ -471,6 +477,7 @@ PSInTexN VSForwardTexNSkinnedPopulation(VSIn In, uint vertex_id : SV_VertexID, u
 	Out.ws_vert = base.ws_vert;
 	Out.ws_norm = base.ws_norm;
 	Out.ss_vert = base.ss_vert;
+	Out.clip_distance = base.clip_distance;
 	Out.diff = base.diff;
 	Out.dither = base.dither;
 	return Out;

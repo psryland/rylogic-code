@@ -11,6 +11,7 @@ PSIn VSMain(VSIn input)
 	output.ws_vert = mul(mul(input.vert, g_nugget.m2o), g_nugget.o2w);
 	output.ws_vert.z -= 4.5f;
 	output.ss_vert = mul(output.ws_vert, g_frame.cam.w2s);
+	output.clip_distance = dot(output.ws_vert, g_frame.clip_plane);
 	output.ws_norm = mul(input.norm, g_nugget.n2w);
 	output.diff = input.diff * g_nugget.tint;
 	output.tex0 = input.tex0;

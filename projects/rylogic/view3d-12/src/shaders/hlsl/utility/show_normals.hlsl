@@ -23,6 +23,7 @@ void GSShowNormals(point PSIn In[1], inout LineStream<PSIn> OutStream)
 
 	Out.ws_vert = In[0].ws_vert + g_diag.length * In[0].ws_norm;
 	Out.ss_vert = mul(Out.ws_vert, g_frame.cam.w2s);
+	Out.clip_distance = dot(Out.ws_vert, g_frame.clip_plane);
 	OutStream.Append(Out);
 
 	OutStream.RestartStrip();

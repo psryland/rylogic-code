@@ -14,6 +14,7 @@
 #include "pr/view3d-12/model/skinned_geometry.h"
 #include "pr/view3d-12/model/skin.h"
 #include "pr/view3d-12/model/pose.h"
+#include "pr/view3d-12/lighting/shadow_view.h"
 #include "pr/view3d-12/model/vertex_layout.h"
 #include "pr/view3d-12/material/material_simple.h"
 #include "pr/view3d-12/material/material_pbr.h"
@@ -137,7 +138,7 @@ namespace pr::rdr12
 		{}
 	};
 
-	// The reflection of the opaque scene in the scene's reflection plane, projected each frame by three compute passes (see reflection_plane.hlsl).
+	// The reflection of the opaque scene, read directly from the mirror or projected from the main view (see reflection_plane.hlsl).
 	// The source is the mirror view: the opaque scene and the sky drawn from the mirror image of the camera, with the near plane moved onto the
 	// reflection plane. It holds the true reflection, including surfaces that near objects hide from the camera and objects beyond the edges of the
 	// screen. When there is no mirror view, e.g. for an orthographic camera, the main view is projected pixel for pixel instead.
@@ -149,7 +150,7 @@ namespace pr::rdr12
 		// Matches 'CBufReflectionPlane' in reflection_plane.hlsl
 		struct Constants
 		{
-			m4x4 s2w;
+			m4x4 source_inverse;
 			m4x4 w2s;
 			v4 plane;
 			v4 viewport;
@@ -161,6 +162,7 @@ namespace pr::rdr12
 
 		// The passes' shared root signature and their pipeline states
 		D3DPtr<ID3D12RootSignature> m_sig;
+		D3DPtr<ID3D12PipelineState> m_mirror;
 		D3DPtr<ID3D12PipelineState> m_project;
 		D3DPtr<ID3D12PipelineState> m_write;
 		D3DPtr<ID3D12PipelineState> m_fill;
@@ -203,7 +205,7 @@ namespace pr::rdr12
 		D3DPtr<ID3D12QueryHeap> m_open_query;
 		D3DPtr<ID3D12Resource> m_open_predicate;
 
-		// The winning depth key per pixel, the raw projected reflection, and the gap-filled reflection read by the shaders.
+		// The main-view projection's depth keys and raw colours, and the final reflection read by the shaders on either path.
 		// All are the size of the back buffer.
 		Texture2DPtr m_key;
 		Texture2DPtr m_raw;
@@ -216,11 +218,8 @@ namespace pr::rdr12
 		Texture2DPtr m_mirror_depth;
 		iv2 m_mirror_size;
 
-		// This frame's mirror camera, as seen by the shaders. 'm_mirror_s2w' maps the mirror view's normalised device coordinates to the world
-		// position of the surface drawn there, 'm_mirror_w2s' maps world positions to the mirror view's render target clip space, and 'm_mirror_eye'
-		// is the mirror image of the camera position.
+		// This frame's mirror camera. 'm_mirror_w2s' maps world positions to the mirror target's clip space and 'm_mirror_eye' is the reflected eye.
 		shaders::fwd::ViewOverride m_view;
-		m4x4 m_mirror_s2w;
 		m4x4 m_mirror_w2s;
 		v4 m_mirror_eye;
 
@@ -232,6 +231,7 @@ namespace pr::rdr12
 
 		ReflectionPlane(ID3D12Device4* device, DXGI_FORMAT ds_format, MultiSamp ms)
 			: m_sig()
+			, m_mirror()
 			, m_project()
 			, m_write()
 			, m_fill()
@@ -251,13 +251,12 @@ namespace pr::rdr12
 			, m_mirror_depth()
 			, m_mirror_size()
 			, m_view()
-			, m_mirror_s2w(m4x4::Identity())
 			, m_mirror_w2s(m4x4::Identity())
 			, m_mirror_eye()
 			, m_active()
 			, m_constants()
 		{
-			// The three passes read and write the same resources, so they share one signature
+			// Both paths share the source and final texture bindings. Only main-view projection needs the intermediate textures.
 			m_sig = RootSig(ERootSigFlags::ComputeOnly)
 				.U32(ECBufReg::b0, sizeof(Constants) / sizeof(uint32_t))
 				.SRV(ESRVReg::t0, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
@@ -266,6 +265,7 @@ namespace pr::rdr12
 				.UAV(EUAVReg::u1, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
 				.UAV(EUAVReg::u2, 1, D3D12_SHADER_VISIBILITY_ALL, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE)
 				.Create(device, "ReflectionPlaneSig");
+			m_mirror = ComputePSO(m_sig.get(), shader_code::reflection_plane_mirror_cs).Create(device, "ReflectionPlaneMirrorPSO");
 			m_project = ComputePSO(m_sig.get(), shader_code::reflection_plane_project_cs).Create(device, "ReflectionPlaneProjectPSO");
 			m_write = ComputePSO(m_sig.get(), shader_code::reflection_plane_write_cs).Create(device, "ReflectionPlaneWritePSO");
 			m_fill = ComputePSO(m_sig.get(), shader_code::reflection_plane_fill_cs).Create(device, "ReflectionPlaneFillPSO");
@@ -1084,53 +1084,36 @@ namespace pr::rdr12
 		auto const c2w_m = R * c2w;
 		auto const w2c_m = InvertOrthonormal(c2w) * R;
 
-		// Move the near plane onto the reflection plane, so that everything below it, which the mirror cannot show, is clipped away. 'P' is the plane
-		// in the mirror camera's space, positive above the plane. Depth is reversed, so clip z/w is 1 on the near plane and 0 on the far plane.
-		// Replacing the z row with 'row_w - a * P' makes 'w - z' proportional to the height above the plane, so the near plane becomes the reflection
-		// plane. 'a' is chosen so that the far plane still passes through the far corner of the view on the plane's side, which keeps every visible
-		// point between the near and far planes.
-		auto const row = [](m4x4 const& m, int k) { return v4{ m.x[k], m.y[k], m.z[k], m.w[k] }; };
-		auto const P = Transpose(c2w_m) * v4{ n.x, n.y, n.z, -d };
-		auto const s2c = Invert(c2s);
-		auto const P_clip = Transpose(s2c) * P;
-		auto const Q = s2c * v4{ P_clip.x < 0.0f ? -1.0f : 1.0f, P_clip.y < 0.0f ? -1.0f : 1.0f, 0.0f, 1.0f };
-		auto const row_w = row(c2s, 3);
-		auto const a = Dot(row_w, Q) / Dot(P, Q);
-		if (!(a > 0.0f) || !std::isfinite(a))
-			return;
-
-		auto const row_z = row_w - a * P;
-		auto c2s_obl = c2s;
-		c2s_obl.x.z = row_z.x;
-		c2s_obl.y.z = row_z.y;
-		c2s_obl.z.z = row_z.z;
-		c2s_obl.w.z = row_z.w;
+		// Keep the camera's reversed depth. Using the mirror as the near plane makes depth differences along a ray shrink with the eye's
+		// height above the mirror. Clip against the plane separately so overlapping surfaces stay ordered even at grazing angles.
+		rp.m_view.clip_plane = v4{n.x, n.y, n.z, -d};
 
 		// Draw the mirror view at a fraction of the viewport's resolution, so that each mirror pixel covers a fixed block of the viewport's pixels.
 		// A fractional size is covered by rounding up, and the view is scaled to place the viewport's area on that whole number of pixels.
 		auto const& vp = scn().m_viewport;
 		auto const scale = scn().m_reflection_resolution_scale;
-		auto const cw = std::max(s_cast<int>(std::ceil(vp.Width * scale)), 1);
-		auto const ch = std::max(s_cast<int>(std::ceil(vp.Height * scale)), 1);
-		auto const sx = vp.Width * scale / cw;
-		auto const sy = vp.Height * scale / ch;
-		auto const remap = m4x4{ v4{ sx, 0, 0, 0 }, v4{ 0, sy, 0, 0 }, v4{ 0, 0, 1, 0 }, v4{ sx - 1.0f, 1.0f - sy, 0, 1 } };
+		auto const cw = std::max(s_cast<int>(std::ceil(vp.Width * scale.x)), 1);
+		auto const ch = std::max(s_cast<int>(std::ceil(vp.Height * scale.y)), 1);
+		auto const sx = vp.Width * scale.x / cw;
+		auto const sy = vp.Height * scale.y / ch;
 
-		// The camera seen by the shaders. Element transforms are uploaded for the main camera, so 'clip_remap' replaces the main view's
-		// world to clip transform with the mirror's.
-		auto const c2s_m = remap * c2s_obl;
+		// The resolve reads sample zero. In the standard 4x pattern it is 3/8 of a pixel above centre. When combining rows, centre that
+		// sample between the original rows' sample positions. A mirror pixel spans 2/ch in clip space, with positive Y upwards.
+		auto const ms = wnd().MultiSampling();
+		auto const offset = ms.Count == 4 && scale.y < scale.x ? 0.75f * (1.0f - scale.y / scale.x) / ch : 0.0f;
+		auto const remap = m4x4{ v4{ sx, 0, 0, 0 }, v4{ 0, sy, 0, 0 }, v4{ 0, 0, 1, 0 }, v4{ sx - 1.0f, 1.0f - sy + offset, 0, 1 } };
+
+		// The mirror projects world positions directly, independently of the main camera's per-element transforms.
+		auto const c2s_m = remap * c2s;
 		rp.m_view.cam.c2w = c2w_m;
 		rp.m_view.cam.c2s = c2s_m;
 		rp.m_view.cam.w2c = w2c_m;
 		rp.m_view.cam.w2s = c2s_m * w2c_m;
-		rp.m_view.clip_remap = rp.m_view.cam.w2s * c2w * s2c;
 		rp.m_mirror_w2s = rp.m_view.cam.w2s;
-		rp.m_mirror_s2w = Invert(c2s_obl * w2c_m);
 		rp.m_mirror_eye = c2w_m.pos;
 		rp.m_mirror_size = iv2(cw, ch);
 
 		// Size the textures. They match the main target's formats and sampling, so the scene's pipeline states can draw into them.
-		auto const ms = wnd().MultiSampling();
 		auto const resize = rp.m_mirror_colour == nullptr ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Width) != cw ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Height) != ch ||
@@ -1204,12 +1187,13 @@ namespace pr::rdr12
 			// Mirror pixels map onto blocks of the viewport's pixels from its top-left corner, as the mirror source does in 'ProjectReflectionPlane'
 			auto const lo = iv2(s_cast<int>(vp.TopLeftX), s_cast<int>(vp.TopLeftY));
 			auto const hi = iv2(s_cast<int>(std::ceil(vp.TopLeftX + vp.Width)) - 1, s_cast<int>(std::ceil(vp.TopLeftY + vp.Height)) - 1);
+			auto const scale = scn().m_reflection_resolution_scale;
 			auto const cb = ReflectionPlane::MaskConstants{
 				.s2w = cam.CameraToWorld() * Invert(cam.CameraToScreen()),
 				.plane = scn().m_reflection_plane,
-				.cam = cam.CameraToWorld().pos,
+				.cam = v4(cam.CameraToWorld().pos.xyz, ReflectionPlane::MaskMarginFraction * vp.Height),
 				.ndc_map = v4(2.0f / vp.Width, -1.0f, -2.0f / vp.Height, 1.0f),
-				.load = v4(vp.TopLeftX, vp.TopLeftY, ReflectionPlane::MaskMarginFraction * vp.Height, 1.0f / scn().m_reflection_resolution_scale),
+				.load = v4(vp.TopLeftX, vp.TopLeftY, 1.0f / scale.x, 1.0f / scale.y),
 				.bounds = v4(s_cast<float>(lo.x), s_cast<float>(lo.y), s_cast<float>(hi.x), s_cast<float>(hi.y)),
 			};
 			// Mark the tiles of the viewport that show the plane, testing each main view pixel once
@@ -1331,30 +1315,24 @@ namespace pr::rdr12
 		if (rp.m_active)
 			m_alp_list.get()->SetPredication(rp.m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
 
-		UINT const cleared[4] = { 0, 0, 0, 0 };
-		m_alp_list.ClearUnorderedAccessViewUint(wnd().m_heap_view.Add(rp.m_key->m_uav), rp.m_key->m_uav.m_cpu, rp.m_key->m_res.get(), cleared);
-		bb.UAV(rp.m_key->m_res.get());
-		bb.Commit();
-
 		// Describe the source. The mirror view holds the true reflection, so it is the only source when it was drawn. Without it, e.g. for an
 		// orthographic camera, the main view is projected instead, which can reflect only what the camera itself sees. The main view is read pixel
-		// for pixel; the mirror view's pixels map onto blocks of the viewport's pixels from its top-left corner. 's2w' maps the source's normalised
-		// device coordinates to the world position of the surface drawn there.
+		// for pixel; the mirror view's pixels map onto blocks of the viewport's pixels from its top-left corner.
 		struct Source
 		{
 			v4 src0, src1, src2;
-			m4x4 s2w;
+			m4x4 source_inverse;
 			D3D12_GPU_DESCRIPTOR_HANDLE colour, depth;
 		};
 		auto src = Source{};
 		if (rp.m_active)
 		{
-			// The mirror view may be drawn at a lower resolution than the viewport
+			// Invert the projection alone. Its viewport remap already accounts for the rounded mirror size.
 			src = Source{
-				.src0 = v4(2.0f / (vp.Width * scn().m_reflection_resolution_scale), 0.0f, -1.0f, s_cast<float>(rp.m_mirror_size.x)),
-				.src1 = v4(0.0f, -2.0f / (vp.Height * scn().m_reflection_resolution_scale), 1.0f, s_cast<float>(rp.m_mirror_size.y)),
-				.src2 = v4(0.0f, 0.0f, 0.0f, 0.0f),
-				.s2w = rp.m_mirror_s2w,
+				.src0 = v4(2.0f / rp.m_mirror_size.x, 0.0f, -1.0f, s_cast<float>(rp.m_mirror_size.x)),
+				.src1 = v4(0.0f, -2.0f / rp.m_mirror_size.y, 1.0f, s_cast<float>(rp.m_mirror_size.y)),
+				.src2 = v4(0.0f, 0.0f, scn().m_reflection_resolution_scale.x, scn().m_reflection_resolution_scale.y),
+				.source_inverse = Invert(rp.m_view.cam.c2s),
 				.colour = wnd().m_heap_view.Add(rp.m_mirror_colour->m_srv),
 				.depth = wnd().m_heap_view.Add(rp.m_mirror_depth->m_srv),
 			};
@@ -1372,7 +1350,7 @@ namespace pr::rdr12
 				.src0 = v4(2.0f / vp.Width, 0.0f, -1.0f, vp.Width),
 				.src1 = v4(0.0f, -2.0f / vp.Height, 1.0f, vp.Height),
 				.src2 = v4(vp.TopLeftX, vp.TopLeftY, 0.0f, 0.0f),
-				.s2w = cam.CameraToWorld() * Invert(cam.CameraToScreen()),
+				.source_inverse = cam.CameraToWorld() * Invert(cam.CameraToScreen()),
 				.colour = wnd().m_heap_view.Add(const_cast<ID3D12Resource*>(colour), colour_srv),
 				.depth = wnd().m_heap_view.Add(bb_main.m_depth_srv),
 			};
@@ -1382,9 +1360,9 @@ namespace pr::rdr12
 		auto const w2s = cam.CameraToScreen() * InvertOrthonormal(cam.CameraToWorld());
 		auto const viewport = v4(vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height);
 		auto cb = ReflectionPlane::Constants{
-			.s2w = src.s2w,
+			.source_inverse = src.source_inverse,
 			.w2s = w2s,
-			.plane = plane,
+			.plane = rp.m_active ? Transpose(rp.m_view.cam.c2w) * plane.w0() : plane,
 			.viewport = viewport,
 			.cam = cam_pos,
 			.src0 = src.src0,
@@ -1400,19 +1378,29 @@ namespace pr::rdr12
 		m_alp_list.SetComputeRootDescriptorTable(EParam::Raw, wnd().m_heap_view.Add(rp.m_raw->m_uav));
 		m_alp_list.SetComputeRootDescriptorTable(EParam::Final, wnd().m_heap_view.Add(rp.m_final->m_uav));
 
-		// Run each pass over the source, one thread per source pixel in 8x8 groups. Each pass reads what the previous one wrote.
-		for (auto* pso : { rp.m_project.get(), rp.m_write.get() })
+		// Only the main view needs to resolve collisions between projected pixels and fill the gaps they leave.
+		if (!rp.m_active)
 		{
-			// Dispatch the pass, then make its writes visible to the next pass
-			m_alp_list.SetPipelineState(pso);
-			m_alp_list.Dispatch((s_cast<int>(src.src0.w) + 7) / 8, (s_cast<int>(src.src1.w) + 7) / 8, 1);
+			// Start with no candidate for any target pixel.
+			UINT const cleared[4] = { 0, 0, 0, 0 };
+			m_alp_list.ClearUnorderedAccessViewUint(wnd().m_heap_view.Add(rp.m_key->m_uav), rp.m_key->m_uav.m_cpu, rp.m_key->m_res.get(), cleared);
 			bb.UAV(rp.m_key->m_res.get());
-			bb.UAV(rp.m_raw->m_res.get());
 			bb.Commit();
+
+			// Run each pass over the source, one thread per source pixel in 8x8 groups. Each pass reads what the previous one wrote.
+			for (auto* pso : { rp.m_project.get(), rp.m_write.get() })
+			{
+				// Dispatch the pass, then make its writes visible to the next pass
+				m_alp_list.SetPipelineState(pso);
+				m_alp_list.Dispatch((s_cast<int>(src.src0.w) + 7) / 8, (s_cast<int>(src.src1.w) + 7) / 8, 1);
+				bb.UAV(rp.m_key->m_res.get());
+				bb.UAV(rp.m_raw->m_res.get());
+				bb.Commit();
+			}
 		}
 
-		// Fill the gaps once over the viewport, one thread per viewport pixel
-		m_alp_list.SetPipelineState(rp.m_fill.get());
+		// Every viewport pixel has a corresponding mirror sample. Only the projected main view needs a neighbourhood search.
+		m_alp_list.SetPipelineState(rp.m_active ? rp.m_mirror.get() : rp.m_fill.get());
 		m_alp_list.Dispatch((s_cast<int>(vp.Width) + 7) / 8, (s_cast<int>(vp.Height) + 7) / 8, 1);
 		bb.UAV(rp.m_final->m_res.get());
 		bb.Commit();
@@ -1517,14 +1505,24 @@ namespace pr::rdr12
 		// Record the classifications on the opaque command list, which also records the draws that consume them. Each view has its own key,
 		// so that the populations keep separate results for each.
 		auto pix_cull = pix::EventScope<ID3D12GraphicsCommandList>(m_cmd_list.get(), 0xFF5AC8A0, "View3D::PopulationCull");
-		CullPopulations(m_populations, PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height), false);
+		auto const camera_view = PopulationCameraView(reinterpret_cast<uint64_t>(this), scn().m_cam, scn().m_viewport.Height);
+		CullPopulations(m_populations, camera_view, false);
 
 		// The mirror view measures draw distances from the mirrored eye, which is as far from each object as the eye's view of its reflection
 		auto const& rp = *m_reflection_plane;
 		if (rp.m_active)
 		{
+			// The mirror keeps the camera's projection type. Use its remapped matrix for culling, but not for projected size:
+			// rounding the texture height up can shrink the Y scale even when columns retain full detail.
+			auto const scale = scn().m_reflection_resolution_scale;
+			auto view = camera_view;
+			++view.m_key;
+			view.m_w2s = rp.m_mirror_w2s;
+			view.m_eye = rp.m_mirror_eye;
+			view.m_range_origin = rp.m_mirror_eye;
+			view.m_size_scale *= std::max(scale.x, scale.y);
+
 			// The reflection may use coarser LODs than its projected sizes choose, because waves distort the detail
-			auto view = PopulationProjectionView(reinterpret_cast<uint64_t>(this) + 1, rp.m_mirror_w2s, s_cast<float>(rp.m_mirror_size.y), rp.m_mirror_eye);
 			view.m_min_lod = scn().m_reflection_min_population_lod;
 			CullPopulations(m_mirror_populations, view, true);
 		}
@@ -1697,6 +1695,7 @@ namespace pr::rdr12
 
 		// Keep camera inversion and default projection composition outside the per-nugget loop.
 		auto const camera = CameraTransforms(scn().m_cam);
+		auto const volume = ShadowViewVolume(m_mirrored ? m_reflection_plane->m_mirror_w2s : camera.m_w2s);
 		auto bound = BoundDescriptors{};
 		auto pipe_state_bound = false;
 		auto bound_pipe_state = PipeStateDesc{};
@@ -1729,14 +1728,55 @@ namespace pr::rdr12
 			auto const& nugget = *dle.m_nugget;
 			auto const& instance = *dle.m_instance;
 			auto desc = default_pipe_state;
-			
+
+			// Resolve the final vertex pipeline before deciding whether the posed bounds describe this draw.
+			auto material_override = FindMaterial(instance);
+			auto const& material = material_override != nullptr ? *material_override.get() : nugget.mat();
+			auto const* pass = material.Pass(m_step_id);
+			if (pass == nullptr)
+				continue;
+
+			// Population variants place their own vertices and use their own visibility lists.
+			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
+			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
+			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
+			ApplySubPassState(desc, sub_pass);
+
 			// If the instance is skinned, get the post-skinned vertex buffer for this instance's pose. Only skinned models look up a pose.
 			auto const* vb_view = &nugget.m_model->m_vb_view;
 			if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
 			{
+				// Only stock placement with ordinary depth clipping can use this view's frustum. Keep custom projections and geometry.
+				// The stock vertex shader only places vertices at the posed positions when it reads them through the stock input layout.
+				// Points fill mode adds a sprite geometry shader later in DrawNugget, which can make a point just outside the frustum visible.
+				auto const vs = desc.Get<EPipeState::VS>().pShaderBytecode;
+				auto const fill_mode = nugget.FillMode() != EFillMode::Default ? nugget.FillMode() : scn().FillMode();
+				m4x4 c2s;
+				if (population == nullptr && !nugget.m_draw_args.m_buffer &&
+					(vs == shader_code::forward_vs.pShaderBytecode || vs == shader_code::forward_texn_pbr_vs.pShaderBytecode) &&
+					desc.Get<EPipeState::InputLayout>().pInputElementDescs == &Vert::Layout()[0] && fill_mode != EFillMode::Points &&
+					!desc.Get<EPipeState::GS>().pShaderBytecode && !desc.Get<EPipeState::DS>().pShaderBytecode &&
+					desc.Get<EPipeState::DepthClipEnable>() && !FindC2S(instance, c2s))
+				{
+					// Use the current displayed transform, including any root motion. Missing bounds never suppress a draw.
+					auto const& o2w = GetO2W(instance);
+					auto bbox = rdr().SkinnedGeometry().EvaluateBounds(*nugget.m_model, pose);
+					if (bbox && IsAffine(o2w) && !volume.Sees(o2w * *bbox))
+						continue;
+				}
+
 				// Name the skinned model in the command list, so a device-removed report can say which skinned draw the GPU was working on.
 				pix::Marker(cmd_list.get(), "View3D::Skinned %s", nugget.m_model->m_name.c_str());
+
+				// The mirror's draws are predicated on its open test, which would also skip the pose upload and skinning dispatch while the cache
+				// records them as done. Record them unpredicated so the cached vertices are valid for later passes, then restore the mirror predicate.
+				if (m_mirrored)
+					cmd_list.get()->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 				vb_view = &rdr().SkinnedGeometry().VBufView(cmd_list, m_upload_buffer, *nugget.m_model, pose);
+				if (m_mirrored)
+					cmd_list.get()->SetPredication(m_reflection_plane->m_open_predicate.get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+
 
 				// Compute skinning can bind a compute PSO while updating the vertex buffer. The cached graphics PSO state is no longer reliable.
 				pipe_state_bound = false;
@@ -1747,18 +1787,7 @@ namespace pr::rdr12
 			cmd_list.IASetVertexBuffers(0U, { vb_view, 1 });
 			cmd_list.IASetIndexBuffer(&nugget.m_model->m_ib_view);
 
-			// Compose the pipeline state, then let the material bind per-draw resources and constants.
-			auto material_override = FindMaterial(instance);
-			auto const& material = material_override != nullptr ? *material_override.get() : nugget.mat();
-			auto const* pass = material.Pass(m_step_id);
-			if (pass == nullptr)
-				continue;
-
-			auto const* population = populations.empty() ? nullptr : &populations[s_cast<size_t>(&dle - drawlist.data())];
-			auto const population_draw = population == nullptr ? EPopulationDraw::None : population->m_draw->m_dithered ? EPopulationDraw::Dithered : EPopulationDraw::Steady;
-			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
-			ApplySubPassState(desc, sub_pass);
-
+			// Let the material bind per-draw resources and constants.
 			if (!frame_resources_bound)
 				bind_frame_resources();
 

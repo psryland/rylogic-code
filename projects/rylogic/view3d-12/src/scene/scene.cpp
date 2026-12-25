@@ -56,7 +56,7 @@ namespace pr::rdr12
 		, m_wetness_ceiling(std::numeric_limits<float>::max(), 1.0f)
 		, m_reflection_plane(v4::Zero())
 		, m_reflection_min_population_radius(0.0f)
-		, m_reflection_resolution_scale(1.0f)
+		, m_reflection_resolution_scale(v2::One())
 		, m_reflection_min_population_lod(0)
 		, m_global_fill_mode(EFillMode::Default)
 		, m_pso()

@@ -888,13 +888,13 @@ namespace Rylogic.Gfx
 			}
 
 			/// <summary>
-			/// The resolution of the reflection's mirror view as a fraction of the viewport's, in (0,1]. Lower values cost less but blur the
-			/// reflection. 1 (the default) draws one mirror pixel per viewport pixel.
+			/// Mirror width and height as fractions of the viewport, each in (0,1]. The default (1,1) draws one mirror pixel per viewport pixel.
+			/// Reducing height below the width scale interpolates colour between rows while preserving horizontal detail.
 			/// </summary>
-			public float ReflectionResolutionScale
+			public v2 ReflectionResolutionScale
 			{
-				get => View3D_WindowReflectionResolutionScaleGet(Handle);
-				set => View3D_WindowReflectionResolutionScaleSet(Handle, value);
+				get => View3D_WindowReflectionResolutionScalesGet(Handle);
+				set => View3D_WindowReflectionResolutionScalesSet(Handle, value);
 			}
 
 			/// <summary>

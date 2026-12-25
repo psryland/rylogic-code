@@ -80,9 +80,9 @@ struct CBufFrame// :reg(b0)
 	// The projected planar reflection. 'reflection_plane.enabled' is 0 when there is none.
 	ReflectionPlane reflection_plane;
 
-	// Maps the clip positions of the per-element object to screen transforms, which are made for the scene camera, into the clip space of 'cam'.
-	// It is the identity unless another camera replaces the scene camera, such as the mirror camera of the planar reflection.
-	row_major float4x4 clip_remap;
+	// Forward vertices emit dot(ws_vert, clip_plane) as SV_ClipDistance after their final placement. The mirror keeps positions above its
+	// plane (unit normal, negative offset). The main view uses zero so every vertex passes.
+	float4 clip_plane;
 };
 
 #endif

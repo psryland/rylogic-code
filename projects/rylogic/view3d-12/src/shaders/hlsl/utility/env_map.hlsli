@@ -347,62 +347,52 @@ bool ReflectionPlaneToPixel(float4 ws, out float2 pix)
 // Return the reflection seen from the plane surface point 'ws_pos' at pixel 'ss_pos', along the reflected ray 'ws_dir', from the reflection
 // projected from the rendered scene. 'rgb' is the linear colour and 'a' is how much of it to use, in [0,1]; the rest comes from the environment map.
 // 'sky' is true when the reflection shows the sky rather than an object in the scene.
-// The projected reflection holds what a flat mirror shows. Waves tilt the reflected ray away from the flat mirror's ray, so the point the tilted ray
-// reaches is estimated by going the same distance along it as the flat mirror's ray goes, and the reflection is read where that point's mirror
-// image is on screen.
+// Perspective views estimate the distance in the tilted direction, then correct for the ray starting at the surface rather than the mirror eye.
 float4 ReflectionPlaneSample(float3 ws_pos, float3 ws_cam, float3 ws_dir, float2 ss_pos, out bool sky)
 {
-	// Pixels with no projected reflection have no distance estimate
+	// Look along the wave's ray before reading depth. Using the undisturbed pixel's depth would leave a stationary outline at each depth edge.
+	// Parallel rays have no vanishing point, so orthographic views estimate distance at the surface pixel.
 	float4 vp = g_frame.reflection_plane.viewport;
-	float4 flat = g_reflection_plane_tex.Load(int3(ss_pos, 0));
-	sky = flat.a >= ReflectionPlaneSkyDistance;
-	if (flat.a <= 0.0f)
-		return float4(0, 0, 0, 0);
-
-	// Find the source of the reflection: the point (or sky direction) that the tilted ray reaches. The flat texel's distance is measured from
-	// the camera, so the part beyond the surface is what remains after the distance from the camera to the surface.
 	float3 n = g_frame.reflection_plane.plane.xyz;
 	float3 dir = normalize(ws_dir);
-	float4 source;
-	if (sky)
+	float2 image_pix = ss_pos;
+	sky = false;
+	if (g_frame.cam.c2s[3][3] == 0.0f)
 	{
-		// The sky is infinitely distant, so only the direction matters
-		source = float4(dir, 0.0f);
-	}
-	else
-	{
-		// The source must be above the plane to be reflected in it
-		float dist = max(flat.a - length(ws_pos - ws_cam), 0.0f);
-		source = float4(ws_pos + dir * dist, 1.0f);
+		// A ray below the horizon or outside the mirror has no projected source.
+		if (dot(n, dir) <= 0.0f || !ReflectionPlaneToPixel(float4(reflect(dir, n), 0.0f), image_pix))
+			return float4(0, 0, 0, 0);
 	}
 
-	// The reflection texel that shows the source is where the source's mirror image is on screen. The stored distance is a half float, so a
-	// source that touches the plane, such as the shore at the waterline, can land slightly below it. Such a source is moved onto the plane, where it
-	// is its own mirror image, rather than losing the reflection: subtracting 'h' projects it onto the plane, and only a height above the plane is
-	// mirrored. Sky directions below the plane's horizon have no reflection.
-	float h = dot(n, source.xyz) - g_frame.reflection_plane.plane.w * source.w;
-	if (source.w == 0.0f && h <= 0.0f)
-		return float4(0, 0, 0, 0);
-
-	float4 image = float4(source.xyz - (h + max(h, 0.0f)) * n, source.w);
-	float2 image_pix;
-	if (!ReflectionPlaneToPixel(image, image_pix))
-		return float4(0, 0, 0, 0);
-
+	// The sky is infinitely distant, so it needs no parallax correction.
 	float4 texel = g_reflection_plane_tex.Load(int3(image_pix, 0));
+	sky = texel.a >= ReflectionPlaneSkyDistance;
+	if (texel.a <= 0.0f)
+		return float4(0, 0, 0, 0);
+
+	if (sky)
+		return float4(texel.rgb, 1.0f);
+
+	// Subtract the eye-to-surface segment from the estimated path. Project the mirrored hit relative to the eye in perspective to avoid
+	// adding and subtracting large world coordinates. Clamp hits just below the plane to the waterline because distances are half floats.
+	float3 incident = ws_pos - ws_cam;
+	float3 hit = incident + dir * max(texel.a - length(incident), 0.0f);
+	float h = dot(n, hit) + (dot(n, ws_cam) - g_frame.reflection_plane.plane.w);
+	float3 image = hit - (h + max(h, 0.0f)) * n;
+	float4 projected = g_frame.cam.c2s[3][3] == 0.0f ? float4(image, 0.0f) : float4(ws_cam + image, 1.0f);
+	if (!ReflectionPlaneToPixel(projected, image_pix))
+		return float4(0, 0, 0, 0);
+
+	// The corrected pixel can belong to a different object or the sky.
+	texel = g_reflection_plane_tex.Load(int3(image_pix, 0));
 	sky = texel.a >= ReflectionPlaneSkyDistance;
 	if (texel.a <= 0.0f)
 		return float4(0, 0, 0, 0);
 
 	// Fade out the reflection as the source's mirror image nears the edge of the screen, because beyond it the reflection is not projected.
 	// Sky texels come from the mirrored sky, which fills the whole reflection, so the environment map continues it without a visible edge.
-	float weight = 1.0f;
-	if (source.w != 0.0f)
-	{
-		// Measure the mirror image's distance to the nearest edge of the viewport in pixels
-		float2 edge2 = min(image_pix - vp.xy, vp.xy + vp.zw - image_pix);
-		weight *= saturate(min(edge2.x, edge2.y) / ReflectionPlaneEdgeFadePixels);
-	}
+	float2 edge2 = min(image_pix - vp.xy, vp.xy + vp.zw - image_pix);
+	float weight = saturate(min(edge2.x, edge2.y) / ReflectionPlaneEdgeFadePixels);
 	return float4(texel.rgb, weight);
 }
 

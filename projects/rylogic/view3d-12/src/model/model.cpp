@@ -81,6 +81,11 @@ namespace pr::rdr12
 	{
 		++m_revision;
 		m_ray_tracing.Invalidate(rdr());
+
+		// The skin's bone spheres bound the rest vertices being replaced, and the new contents are not available here to rebuild them.
+		// Without spheres, posed bounds are unknown, so no pass can reject the model using bounds that no longer contain its vertices.
+		m_skin.m_bound_bone_indices.clear();
+		m_skin.m_bound_spheres.clear();
 		rdr().SkinnedGeometry().Invalidate(*this);
 
 		if (vrange == Range::Reset())

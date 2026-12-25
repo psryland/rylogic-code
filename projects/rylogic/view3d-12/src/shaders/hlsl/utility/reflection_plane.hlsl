@@ -2,12 +2,12 @@
 // View 3d
 //  Copyright (c) Rylogic Ltd 2026
 //*********************************************
-// Projects the opaque scene into the reflection of a plane, so that surfaces on the plane can show the reflection of everything already rendered
-// in this frame. Every opaque pixel above the plane is mirrored through it and projected back onto the screen. The pixel it lands on shows the
-// plane at the point where that mirrored pixel is seen. When several pixels land on the same target, the one nearest the camera wins, because
-// in a mirror nearer objects hide farther ones.
+// A perspective mirror already places each reflected point at its final screen position. CSReflectionMirror reads that image directly.
+// Without a mirror view, project the opaque main scene instead. Every opaque pixel above the plane is mirrored through it and projected back
+// onto the screen. The pixel it lands on shows the plane at the point where that mirrored pixel is seen. When several pixels land on the same
+// target, the one nearest the camera wins, because in a mirror nearer objects hide farther ones.
 //
-// The work is split into passes because a 32-bit atomic cannot hold both a depth and a colour:
+// Main-view projection is split into passes because a 32-bit atomic cannot hold both a depth and a colour:
 //  - 'CSReflectionProject' keeps the greatest depth key that lands on each target.
 //  - 'CSReflectionWrite' repeats the projection, and the pixel whose key won writes its colour and distance to the target.
 //  - 'CSReflectionFill' fills the small gaps left where the mirror image is stretched, including gaps that a farther surface or the sky shows
@@ -15,10 +15,8 @@
 // The key texture must be cleared to 0 before the first pass. A non-zero key marks a texel that 'CSReflectionWrite' wrote, so the raw
 // reflection texture does not need clearing.
 //
-// The project and write passes read one source image. Normally this is the mirror source, which holds the true reflection: the scene drawn from the
-// mirror image of the camera, clipped at the plane. It includes the reflections of surfaces that near objects hide from the camera, and of objects
-// beyond the edges of the screen. The mirror view may be drawn at a lower resolution than the viewport. Its mirror images then land on every few
-// target texels, and 'CSReflectionFill' closes the gaps between them. Without a mirror view the main view is the source.
+// The mirror source holds the true reflection: the scene drawn from the mirror image of the camera, clipped at the plane. It includes the
+// reflections of surfaces that near objects hide from the camera, and of objects beyond the edges of the screen.
 //
 // Each reflection texel holds (linear colour, distance). The distance is measured from the camera to the mirrored point, which equals the length
 // of the path from the camera to the plane and on to the reflected object. Final texels with distance 0 have no reflection. Sky pixels are
@@ -27,9 +25,9 @@
 
 struct CBufReflectionPlane
 {
-	row_major float4x4 s2w; // The source's normalised device coordinates to world space. For the mirror source this undoes the mirroring too
+	row_major float4x4 source_inverse; // NDC to mirror camera space for direct reads, or world space for main-view projection
 	row_major float4x4 w2s; // World to the main view's screen space
-	float4 plane;           // xyz = unit normal, w = distance of the plane from the origin along the normal
+	float4 plane;           // Mirror camera space normal for direct reads; world normal and distance for main-view projection
 	float4 viewport;        // The viewport in pixels: (x, y, width, height)
 	float4 cam;             // xyz = world-space camera position of the main view, w unused
 
@@ -37,7 +35,7 @@ struct CBufReflectionPlane
 	// (dot(src0.xy, p) + src0.z, dot(src1.xy, p) + src1.z) in the source's own view, where p = DTid + 0.5.
 	float4 src0;            // xy = map row for x, z = offset for x, w = source width in pixels
 	float4 src1;            // xy = map row for y, z = offset for y, w = source height in pixels
-	float4 src2;            // xy = load offset in pixels, zw unused
+	float4 src2;            // xy = load offset in pixels, zw = mirror width and height scales
 };
 
 // The distance stored for mirrored sky pixels. Half floats hold values up to 65504.
@@ -49,7 +47,7 @@ Texture2DMS<float4> g_colour : register(t0);    // The opaque scene colour, read
 Texture2DMS<float> g_depth : register(t1);      // The opaque scene depth. Depth is reversed, with 0 at the far plane
 RWTexture2D<uint> g_key : register(u0);         // The greatest depth key that landed on each target
 RWTexture2D<float4> g_reflection : register(u1); // The raw reflection: (linear colour, distance). Valid only where the key is non-zero
-RWTexture2D<float4> g_final : register(u2);      // The gap-filled reflection: (linear colour, distance)
+RWTexture2D<float4> g_final : register(u2);      // The direct mirror or gap-filled main-view reflection: (linear colour, distance)
 
 // The furthest distance, in pixels, that 'CSReflectionFill' looks for a texel to fill a gap with
 static const int ReflectionFillRadius = 2;
@@ -60,6 +58,51 @@ static const uint ReflectionSkyKey = 1u;
 // A written texel counts as a gap in a nearer surface only when that surface is nearer than this fraction of the texel's distance. The margin keeps
 // texels within one continuous surface, whose distances change gradually, from replacing each other.
 static const float ReflectionGapDistanceRatio = 0.95f;
+
+// Return linear mirror colour and path length, with zero length marking an invalid sample.
+float4 MirrorSample(uint2 pix)
+{
+	// Masked pixels must not contribute colour to a neighbouring row.
+	float depth = g_depth.Load(pix, 0);
+	float4 result = 0;
+	if (depth < 1.0f)
+	{
+		// The mask writes 1. For open pixels, reconstruct only the path length, relative to the mirror eye to avoid subtracting large positions.
+		float2 ndc = (float2(pix) + 0.5f) * float2(g_cb.src0.x, g_cb.src1.y) + float2(-1, 1);
+		float4 ray = mul(float4(ndc, depth, 1), g_cb.source_inverse);
+		if (depth > 0 || dot(ray.xyz, g_cb.plane.xyz) > 0)
+		{
+			// Only sky rays above the plane's horizon have a reflection. Vertex clip distances already exclude geometry below the plane.
+			float dist = depth > 0 && ray.w > 0 ? min(length(ray.xyz) / ray.w, ReflectionSkyDistance) : ReflectionSkyDistance;
+			result = float4(g_colour.Load(pix, 0).rgb, dist);
+		}
+	}
+	return result;
+}
+
+// Read the mirror sample covering each viewport pixel, even when the mirror is drawn at reduced resolution.
+numthreads(CSReflectionMirror, 8, 8, 1)
+void CSReflectionMirror(uint3 DTid : SV_DispatchThreadID)
+{
+	// The mirror already uses the destination's screen coordinates. A world-space round trip loses whole pixels when the eye is near the plane.
+	if (any(DTid.xy >= (uint2)g_cb.viewport.zw))
+		return;
+
+	// Match the top-left alignment of the mirror viewport, including partial blocks at its right and bottom edges.
+	float2 pos = (float2(DTid.xy) + 0.5f) * g_cb.src2.zw;
+	uint2 pix = (uint2)pos;
+	float4 result = MirrorSample(pix);
+	if (g_cb.src2.w < g_cb.src2.z && result.a > 0)
+	{
+		// Blend towards the adjacent row centre without blurring columns or inventing a distance between unrelated surfaces.
+		float dy = frac(pos.y) - 0.5f;
+		int row = clamp(int(pix.y) + (dy < 0 ? -1 : 1), 0, int(g_cb.src1.w) - 1);
+		float4 neighbour = MirrorSample(uint2(pix.x, row));
+		if (neighbour.a > 0)
+			result.rgb = lerp(result.rgb, neighbour.rgb, abs(dy));
+	}
+	g_final[DTid.xy + (uint2)g_cb.viewport.xy] = result;
+}
 
 // Find the source pixel read by thread 'DTid' of the project and write passes, and its position in the source's normalised device coordinates.
 // Returns false for threads beyond the source.
@@ -81,7 +124,7 @@ bool ReflectionTarget(float2 ndc, float depth, out uint2 target, out uint key, o
 	dist = 0.0f;
 
 	// Unproject the pixel. Pixels where nothing was rendered (the sky) are mirrored as directions, because the sky is infinitely distant.
-	// Pixels at the near plane hold no surface: the mirror view masks the pixels it does not draw with that depth (see reflection_mask.hlsl).
+	// Exclude the near depth boundary just as the direct mirror path does.
 	float3 n = g_cb.plane.xyz;
 	float4 vp = g_cb.viewport;
 	float4 mirrored;
@@ -91,7 +134,7 @@ bool ReflectionTarget(float2 ndc, float depth, out uint2 target, out uint key, o
 	if (depth > 0.0f)
 	{
 		// Only points above the plane have a reflection that is seen from above it
-		float4 ws = mul(float4(ndc, depth, 1.0f), g_cb.s2w);
+		float4 ws = mul(float4(ndc, depth, 1.0f), g_cb.source_inverse);
 		float3 p = ws.xyz / ws.w;
 		float h = dot(n, p) - g_cb.plane.w;
 		if (h <= 0.0f)
@@ -102,11 +145,10 @@ bool ReflectionTarget(float2 ndc, float depth, out uint2 target, out uint key, o
 	}
 	else
 	{
-		// Subtract the source eye in homogeneous coordinates to get a direction with clip w = 1, even for a far point at infinity.
-		// The oblique far plane can intersect the ray behind the eye, giving negative world w. Dividing by it or applying its sign
-		// would reverse the forward ray and reject sky above the horizon.
-		float4 ws = mul(float4(ndc, 0.0f, 1.0f), g_cb.s2w);
-		float4 e = mul(float4(0.0f, 0.0f, 1.0f, 0.0f), g_cb.s2w);
+		// 'source_inverse' maps the clip-space depth axis to the source eye. Subtract it in homogeneous coordinates to preserve the
+		// forward ray even when the far point is at infinity. Applying the sign of world w could reverse the ray and reject sky above the horizon.
+		float4 ws = mul(float4(ndc, 0.0f, 1.0f), g_cb.source_inverse);
+		float4 e = mul(float4(0.0f, 0.0f, 1.0f, 0.0f), g_cb.source_inverse);
 		float3 eye = abs(e.w) > 0.0f ? e.xyz / e.w : g_cb.cam.xyz;
 		float3 dir = ws.xyz - eye * ws.w;
 		float up = dot(dir, n);

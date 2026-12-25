@@ -15,6 +15,7 @@ namespace pr::rdr12
 		,m_rdr(&rdr)
 		,m_id(desc.m_id == AutoId ? MakeId(this) : desc.m_id)
 		,m_samp()
+		,m_sdesc(desc.m_sdesc)
 		,m_name(desc.m_name)
 	{
 		ResourceStore::Access store(rdr);
