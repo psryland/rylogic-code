@@ -1803,6 +1803,10 @@ namespace pr::rdr12
 			// Draw the nugget.
 			DrawNugget(cmd_list, nugget, desc, pipe_state_bound, bound_pipe_state, population, instance_view);
 		}
+
+		// Mirror batches share the command list. The next batch assumes stock bindings even if this one ended with an overlay.
+		if (m_mirrored && !frame_resources_bound)
+			bind_frame_resources();
 	}
 
 	// Draw a single nugget
