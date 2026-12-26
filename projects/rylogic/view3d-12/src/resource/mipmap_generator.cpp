@@ -67,6 +67,9 @@ namespace pr::rdr12
 
 		// Generate at most the levels the resource allocates, which may be fewer than a full chain. A created resource always reports its actual level count.
 		auto desc = texture->GetDesc();
+		if (mip_first > s_cast<int>(desc.MipLevels))
+			throw std::runtime_error("'mip_first' is beyond the resource's mip levels");
+
 		mip_count = std::min(s_cast<int>(desc.MipLevels) - mip_first, mip_count);
 
 		// Only non-multi-sampled 2D textures are supported
