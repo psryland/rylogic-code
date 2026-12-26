@@ -139,6 +139,7 @@ namespace pr::rdr12
 	struct ShadowViewVolume
 	{
 		v4  m_planes[6];    // World space planes facing into the volume. The near plane is last so it can be excluded
+		v4  m_scales[6];    // Per plane, the sum of the absolute clip space rows it was built from. Bounds the rounding in each plane distance
 		int m_plane_count;  // The number of planes in use. 5 when the near plane is excluded
 
 		// Build the volume from the clip space defined by 'w2s'.
@@ -148,8 +149,14 @@ namespace pr::rdr12
 		// True if the world space box 'bbox' may be visible in the volume
 		bool Sees(BBox const& bbox) const;
 
-		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume
-		bool Sees(v4 lower, v4 upper) const;
+		// True if a mesh may be visible after placement in its model hierarchy and then in the world.
+		// Allows for float rounding in the vertex shader's placement, so a visible mesh is never rejected at large translations.
+		bool Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const;
+
+		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume.
+		// 'error' is a per-axis bound on the absolute error of the positions the clip coordinates are computed from (w for the constant term).
+		// A plane only rejects the box when it is further outside than that error can move a clip coordinate.
+		bool Sees(v4 lower, v4 upper, v4 error = v4::Zero()) const;
 	};
 
 	// Tracks the content of each shadow atlas region so that unchanged views are not rendered again
@@ -191,6 +198,75 @@ namespace pr::rdr12::tests
 			.m_viewport_height = 1000.0f,
 			.m_orthographic = false,
 		};
+	}
+
+	// Check mesh placement and conservative fallback independently of the camera used for each pass.
+	PRUnitTest(ForwardBoundsTests, Quick)
+	{
+		// A translated child of a scaled instance reaches the view even though its parent origin is outside.
+		auto main = ShadowViewVolume(m4x4::Identity());
+		auto root = m4x4::Identity();
+		auto world = m4x4::Identity();
+		world.x.x = -2;
+		world.pos = v4{6, 0, 0.5f, 1};
+		PR_EXPECT(!main.Sees(BBox::Unit(), root, world));
+		root.pos.x = 2;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+
+		// A second camera can still see the same mesh beyond the main view's edge.
+		auto mirror = m4x4::Identity();
+		mirror.y.y = -1;
+		mirror.pos.y = 4;
+		world.pos.y = 4;
+		PR_EXPECT(!main.Sees(BBox::Unit(), root, world));
+		PR_EXPECT(ShadowViewVolume(mirror).Sees(BBox::Unit(), root, world));
+
+		// Neither missing bounds nor a perspective placement can prove the mesh is outside.
+		PR_EXPECT(main.Sees(BBox::Reset(), root, world));
+		PR_EXPECT(main.Sees(BBox::Infinity(), root, world));
+		root.x.w = 1;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+		root.x.w = 0;
+		world.y.w = 1;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+
+		// Rounding of a large world translation cannot reject a mesh that the shader displays after the camera translation cancels it.
+		auto far_w2s = m4x4::Identity();
+		far_w2s.pos.x = -100000000.0f;
+		auto far_o2w = m4x4::Identity();
+		far_o2w.pos.x = +100000000.0f;
+		auto const far_mesh = BBox{ v4{4.25f, 0, 0.5f, 1}, v4{3.5f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(ShadowViewVolume(far_w2s).Sees(far_mesh, m4x4::Identity(), far_o2w));
+		auto const distant_mesh = BBox{ v4{1000.0f, 0, 0.5f, 1}, v4{3.5f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(!ShadowViewVolume(far_w2s).Sees(distant_mesh, m4x4::Identity(), far_o2w));
+
+		// Rounding in the mesh-to-object stage cannot reject a mesh whose hierarchy translation the world transform cancels.
+		auto deep_m2root = m4x4::Identity();
+		deep_m2root.pos.z = +100000000.0f;
+		auto deep_o2w = m4x4::Identity();
+		deep_o2w.pos.z = -100000000.0f;
+		auto const deep_mesh = BBox{ v4{0, 0, 2.0f, 1}, v4{0.25f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(ShadowViewVolume(m4x4::Identity()).Sees(deep_mesh, deep_m2root, deep_o2w));
+
+		// Unbounded boxes produce NaN plane distances and must be retained.
+		PR_EXPECT(ShadowViewVolume(m4x4::Identity()).Sees(BBox::Infinity()));
+
+		// The perspective far plane cancels large clip rows, so a box just beyond it can round onto it (clip z == w) and must be retained.
+		// Boxes well beyond the far plane are still rejected, including through a rotated camera.
+		auto const proj = m4x4::ProjectionPerspectiveFOV(math::constants<float>::tau_by_4, 1.0f, 0.1f, 1000.0f, true);
+		auto const sliver = BBox{ v4{0, 0, -1000.05f, 1}, v4{50.0f, 50.0f, 0, 0} };
+		PR_EXPECT(ShadowViewVolume(proj).Sees(sliver, m4x4::Identity(), m4x4::Identity()));
+		PR_EXPECT(!ShadowViewVolume(proj).Sees(BBox{ v4{0, 0, -1100.0f, 1}, v4{50.0f, 50.0f, 0, 0} }, m4x4::Identity(), m4x4::Identity()));
+		auto const c2w = m4x4::LookAt(v4{3, -2, 5, 1}, v4{3, -2, 5, 1} + v4{1, 1, -1, 0}, v4::YAxis());
+		auto const rotated = ShadowViewVolume(proj * InvertOrthonormal(c2w));
+		PR_EXPECT(rotated.Sees(BBox{ c2w * v4{0, 0, -1000.05f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
+		PR_EXPECT(!rotated.Sees(BBox{ c2w * v4{0, 0, -1100.0f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
+
+		// Large mesh coordinates or hierarchy translations that cancel in the placement put the box at z = -2000, beyond the far plane, but the
+		// shader rounds the large intermediate values so clip z == w. The box must be retained in both cases.
+		auto const cancel_o2w = m4x4::Translation(0, 0, -100002000.0f);
+		PR_EXPECT(ShadowViewVolume(proj).Sees(BBox{ v4{0, 0, 100000000.0f, 1}, v4{50.0f, 50.0f, 0, 0} }, m4x4::Identity(), cancel_o2w));
+		PR_EXPECT(ShadowViewVolume(proj).Sees(BBox{ v4::Origin(), v4{50.0f, 50.0f, 0, 0} }, m4x4::Translation(0, 0, 100000000.0f), cancel_o2w));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)

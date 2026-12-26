@@ -1729,7 +1729,7 @@ namespace pr::rdr12
 			auto const& instance = *dle.m_instance;
 			auto desc = default_pipe_state;
 
-			// Resolve the final vertex pipeline before deciding whether the posed bounds describe this draw.
+			// Resolve the final vertex pipeline before deciding whether the bounds describe this draw.
 			auto material_override = FindMaterial(instance);
 			auto const& material = material_override != nullptr ? *material_override.get() : nugget.mat();
 			auto const* pass = material.Pass(m_step_id);
@@ -1742,12 +1742,14 @@ namespace pr::rdr12
 			ComposePipeline(desc, nugget, instance, material, *pass, population_draw, m_mirrored);
 			ApplySubPassState(desc, sub_pass);
 
-			// If the instance is skinned, get the post-skinned vertex buffer for this instance's pose. Only skinned models look up a pose.
-			auto const* vb_view = &nugget.m_model->m_vb_view;
-			if (PosePtr pose = nugget.m_model->m_skin ? FindPose(instance) : PosePtr{}; pose)
+			// Only skinned models look up a pose. Vertex updates, including GPU regeneration, can leave the original mesh box stale.
+			auto const& model = *nugget.m_model;
+			auto pose = model.m_skin ? FindPose(instance) : PosePtr{};
+			auto const static_mesh = !model.m_skin && model.m_revision == 0 && model.m_vertex_source == EVertexSource::Buffer && model.m_vstride.size() == sizeof(Vert);
+			if (pose || static_mesh)
 			{
 				// Only stock placement with ordinary depth clipping can use this view's frustum. Keep custom projections and geometry.
-				// The stock vertex shader only places vertices at the posed positions when it reads them through the stock input layout.
+				// The stock vertex shader only reads the expected positions through the stock input layout.
 				// Points fill mode adds a sprite geometry shader later in DrawNugget, which can make a point just outside the frustum visible.
 				auto const vs = desc.Get<EPipeState::VS>().pShaderBytecode;
 				auto const fill_mode = nugget.FillMode() != EFillMode::Default ? nugget.FillMode() : scn().FillMode();
@@ -1758,13 +1760,24 @@ namespace pr::rdr12
 					!desc.Get<EPipeState::GS>().pShaderBytecode && !desc.Get<EPipeState::DS>().pShaderBytecode &&
 					desc.Get<EPipeState::DepthClipEnable>() && !FindC2S(instance, c2s))
 				{
-					// Use the current displayed transform, including any root motion. Missing bounds never suppress a draw.
+					// Posed bounds already include the mesh-to-root transform. Static bounds are still in vertex buffer space.
 					auto const& o2w = GetO2W(instance);
-					auto bbox = rdr().SkinnedGeometry().EvaluateBounds(*nugget.m_model, pose);
-					if (bbox && IsAffine(o2w) && !volume.Sees(o2w * *bbox))
+					if (pose)
+					{
+						// Use the current displayed transform, including any root motion. Missing bounds never suppress a draw.
+						auto bbox = rdr().SkinnedGeometry().EvaluateBounds(*nugget.m_model, pose);
+						if (bbox && !volume.Sees(*bbox, m4x4::Identity(), o2w))
+							continue;
+					}
+					else if (!volume.Sees(model.m_bbox, model.m_m2root, o2w))
 						continue;
 				}
+			}
 
+			// Only surviving posed draws need the post-skinned vertex buffer.
+			auto const* vb_view = &model.m_vb_view;
+			if (pose)
+			{
 				// Name the skinned model in the command list, so a device-removed report can say which skinned draw the GPU was working on.
 				pix::Marker(cmd_list.get(), "View3D::Skinned %s", nugget.m_model->m_name.c_str());
 
