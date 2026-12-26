@@ -1766,7 +1766,7 @@ namespace pr::rdr12
 					{
 						// Use the current displayed transform, including any root motion. Missing bounds never suppress a draw.
 						auto bbox = rdr().SkinnedGeometry().EvaluateBounds(*nugget.m_model, pose);
-						if (bbox && IsAffine(o2w) && !volume.Sees(o2w * *bbox))
+						if (bbox && !volume.Sees(*bbox, m4x4::Identity(), o2w))
 							continue;
 					}
 					else if (!volume.Sees(model.m_bbox, model.m_m2root, o2w))

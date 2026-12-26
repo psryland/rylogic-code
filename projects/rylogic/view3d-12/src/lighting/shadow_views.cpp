@@ -556,12 +556,23 @@ namespace pr::rdr12
 			return true;
 
 		// Compose before enclosing the mesh so opposing rotations do not inflate the box twice.
-		auto world = (o2w * m2root) * mesh;
-		return !world.valid() || !IsFinite(world.Radius()) || Sees(world);
+		auto const m2w = o2w * m2root;
+		auto world = m2w * mesh;
+		if (!world.valid() || !IsFinite(world.Radius()))
+			return true;
+
+		// A vertex shader places vertices with float arithmetic, either through a precomposed object-to-screen transform or through world space
+		// and then the camera. Large translations that cancel in one order are rounded in the other, so the displayed position can differ from
+		// this box by a few units in the last place of the largest term in the placement. Pad the box by that amount, and let the plane test
+		// allow the same relative error, so rounding can only keep a draw, never reject a visible one.
+		auto const rounding = 16 * std::numeric_limits<float>::epsilon();
+		auto const extent = m2w * BBox{ v4::Origin(), Abs(mesh.m_centre).w0() + mesh.m_radius };
+		auto const pad = rounding * (Abs(m2w.pos).w0() + extent.m_radius);
+		return Sees(world.Lower() - pad, world.Upper() + pad, rounding);
 	}
 
 	// True if the world space box with corners 'lower' and 'upper' may be visible in the volume
-	bool ShadowViewVolume::Sees(v4 lower, v4 upper) const
+	bool ShadowViewVolume::Sees(v4 lower, v4 upper, float rounding) const
 	{
 		// The box is outside if its corner furthest along a plane normal is behind that plane.
 		// Scalar arithmetic keeps this test cheap in unoptimised builds, where it runs for every element and view.
@@ -569,11 +580,15 @@ namespace pr::rdr12
 		{
 			// Test the box corner that is furthest in the direction of the plane normal
 			auto const& p = m_planes[i];
-			auto d = p.w
-				+ p.x * (p.x >= 0 ? upper.x : lower.x)
-				+ p.y * (p.y >= 0 ? upper.y : lower.y)
-				+ p.z * (p.z >= 0 ? upper.z : lower.z);
-			if (d < 0)
+			auto const x = p.x * (p.x >= 0 ? upper.x : lower.x);
+			auto const y = p.y * (p.y >= 0 ? upper.y : lower.y);
+			auto const z = p.z * (p.z >= 0 ? upper.z : lower.z);
+			auto d = p.w + x + y + z;
+			if (d >= 0)
+				continue;
+
+			// Only reject when the distance is larger than the rounding error of its terms.
+			if (rounding == 0 || d < -rounding * (std::abs(p.w) + std::abs(x) + std::abs(y) + std::abs(z)))
 				return false;
 		}
 		return true;

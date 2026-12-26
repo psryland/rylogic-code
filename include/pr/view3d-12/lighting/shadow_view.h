@@ -149,10 +149,12 @@ namespace pr::rdr12
 		bool Sees(BBox const& bbox) const;
 
 		// True if a mesh may be visible after placement in its model hierarchy and then in the world.
+		// Allows for float rounding in the vertex shader's placement, so a visible mesh is never rejected at large translations.
 		bool Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const;
 
-		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume
-		bool Sees(v4 lower, v4 upper) const;
+		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume.
+		// 'rounding' is the relative error allowed in each plane distance before the box is rejected.
+		bool Sees(v4 lower, v4 upper, float rounding = 0) const;
 	};
 
 	// Tracks the content of each shadow atlas region so that unchanged views are not rendered again
@@ -225,6 +227,16 @@ namespace pr::rdr12::tests
 		root.x.w = 0;
 		world.y.w = 1;
 		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+
+		// Rounding of a large world translation cannot reject a mesh that the shader displays after the camera translation cancels it.
+		auto far_w2s = m4x4::Identity();
+		far_w2s.pos.x = -100000000.0f;
+		auto far_o2w = m4x4::Identity();
+		far_o2w.pos.x = +100000000.0f;
+		auto const far_mesh = BBox{ v4{4.25f, 0, 0.5f, 1}, v4{3.5f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(ShadowViewVolume(far_w2s).Sees(far_mesh, m4x4::Identity(), far_o2w));
+		auto const distant_mesh = BBox{ v4{1000.0f, 0, 0.5f, 1}, v4{3.5f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(!ShadowViewVolume(far_w2s).Sees(distant_mesh, m4x4::Identity(), far_o2w));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)
