@@ -6487,31 +6487,54 @@ VIEW3D_API void __stdcall View3D_TextureResize(view3d::Texture tex, uint64_t wid
 // Replace a rectangle of mip 0 in a 2D texture and regenerate its lower mips
 VIEW3D_API void __stdcall View3D_TextureUpdateRegion(view3d::Texture tex, int x, int y, int width, int height, void const* data, size_t data_size)
 {
+	// Single writes have the same visibility and error reporting as a batch.
+	auto const region = view3d::TextureRegion{x, y, width, height, data, data_size};
+	View3D_TextureUpdateRegions(tex, &region, 1);
+}
+
+// Replace rectangles in caller order before generating the mip chain from the final image.
+VIEW3D_API BOOL __stdcall View3D_TextureUpdateRegions(view3d::Texture tex, view3d::TextureRegion const* regions, size_t count)
+{
 	try
 	{
-		// The rectangle must be non-empty, inside the texture, and fully described by 'data'
+		// Reject invalid input before recording any copies: the factory submits recorded commands on destruction.
 		Validate(tex);
+		if (regions == nullptr || count == 0)
+			throw std::runtime_error("Texture updates require at least one region");
+
+		DllLockGuard;
 		auto tdesc = tex->TexDesc();
 		if (tdesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || tdesc.DepthOrArraySize != 1 || tdesc.SampleDesc.Count != 1)
 			throw std::runtime_error("Region updates require a single-sample, non-array 2D texture");
-		if (x < 0 || y < 0 || width <= 0 || height <= 0 || s_cast<uint64_t>(x) + width > tdesc.Width || s_cast<uint64_t>(y) + height > tdesc.Height)
-			throw std::runtime_error("Texture update region must be non-empty and inside the texture");
 
-		Image src(width, height, data, tdesc.Format);
-		if (data == nullptr || s_cast<int64_t>(src.m_pitch.y) != s_cast<int64_t>(data_size))
-			throw std::runtime_error("Texture update data size does not match the region");
+		// Validate the packed byte counts independently of the GPU's padded row pitch.
+		auto const patches = std::span{regions, count};
+		for (auto const& [x, y, width, height, data, data_size] : patches)
+		{
+			// Do not clip: a clipped rectangle would also change the source stride.
+			if (x < 0 || y < 0 || width <= 0 || height <= 0 || s_cast<uint64_t>(x) + width > tdesc.Width || s_cast<uint64_t>(y) + height > tdesc.Height)
+				throw std::runtime_error("Texture update region must be non-empty and inside the texture");
 
-		// Record the copy and the mip regeneration on one graphics command list, so the lower mips are built from the new pixels.
-		// The factory's flush submits both before any frame rendered after this call.
-		DllLockGuard;
+			// The image describes the complete rectangle, including any edge blocks.
+			if (data == nullptr || s_cast<size_t>(Image(width, height, data, tdesc.Format).m_pitch.y) != data_size)
+				throw std::runtime_error("Texture update data size does not match the region");
+		}
+
+		// A single factory submits the copies and the final mip generation together.
 		ResourceFactory factory(Dll().m_rdr);
-		pr::compute::GfxUpdateSubresourceScope update(factory.CmdList(), factory.UploadBuffer(), tex->m_res.get(), 0, 0, 1, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, iv3(x, y, 0), iv3(width, height, 1));
-		update.Write(src);
-		update.Commit(pr::compute::EFinalState::Restore);
+		for (auto const& patch : patches)
+		{
+			// Keep each source alive in the factory's upload buffer until the GPU has read it.
+			pr::compute::GfxUpdateSubresourceScope update(factory.CmdList(), factory.UploadBuffer(), tex->m_res.get(), 0, 0, 1, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, iv3(patch.m_x, patch.m_y, 0), iv3(patch.m_width, patch.m_height, 1));
+			update.Write(Image(patch.m_width, patch.m_height, patch.m_data, tdesc.Format));
+			update.Commit(pr::compute::EFinalState::Restore);
+		}
 		if (tdesc.MipLevels != 1)
 			factory.GenerateMips(tex->m_res.get());
+
+		return TRUE;
 	}
-	CatchAndReport(View3D_TextureUpdateRegion, ,);
+	CatchAndReport(View3D_TextureUpdateRegions, , FALSE);
 }
 
 // Return the ref count of 'tex'

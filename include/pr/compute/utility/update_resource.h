@@ -64,7 +64,7 @@ namespace pr::compute
 		int             m_sub0;         // The subresource index of the 0th mip of the array slice
 		int             m_alignment;    // The alignment requirements of the data in the upload buffer
 		Box             m_range;        // The subrange to update within the resource (in elements not bytes (except for 1-D buffers), and always relative to mip 0)
-		footprints_t    m_layout;       // The memory layout of the sub-resources within 'm_dest' start at mip 'm_sub0'
+		footprints_t    m_layout;       // Staging footprints, one for each requested mip
 		staging_buf_t   m_staging;      // The allocation within the upload buffer
 
 		// ** Remember to call Commit before the leaving the scope **
@@ -115,12 +115,25 @@ namespace pr::compute
 			auto array_length = ddesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : ddesc.DepthOrArraySize;
 			m_sub0 = SubResIndex(0, ddesc.MipLevels, array_slice, array_length); // Subresource index of the array slice
 
-			// Get the footprints for copying sub-resources, and the staging size they need. Each footprint describes a whole mip,
-			// and mips after the first are placed at aligned offsets, so the staging size must come from the footprints rather than
-			// from the row pitches. The update box of each mip is staged at the origin of its footprint.
+			// A single uncompressed 2D rectangle needs only its own footprint. Commit still targets the original array slice and mip.
+			// Keep the device's full layouts for chains (a small box may span more levels than its size permits) and padded block edges.
+			auto first_sub = m_sub0 + m_mip0;
+			if (m_mipN == 1 && ddesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && !IsCompressed(ddesc.Format))
+			{
+				// Ask the device for the row and slice padding of a standalone image, not the placement alignment of the destination.
+				auto const size = m_range.size(m_mip0);
+				ddesc.Alignment = 0;
+				ddesc.Width = s_cast<UINT64>(size.x);
+				ddesc.Height = s_cast<UINT>(size.y);
+				ddesc.DepthOrArraySize = 1;
+				ddesc.MipLevels = 1;
+				first_sub = 0;
+			}
+
+			// The device includes the aligned offsets between mips in the total size.
 			auto total_size = 0ULL;
 			m_layout.resize(m_mipN);
-			device->GetCopyableFootprints(&ddesc, m_sub0 + m_mip0, m_mipN, 0ULL, m_layout.data(), nullptr, nullptr, &total_size);
+			device->GetCopyableFootprints(&ddesc, first_sub, m_mipN, 0ULL, m_layout.data(), nullptr, nullptr, &total_size);
 
 			// Get a staging buffer big enough for all of the updated mips
 			m_staging = upload.Alloc(s_cast<int64_t>(total_size), m_alignment);

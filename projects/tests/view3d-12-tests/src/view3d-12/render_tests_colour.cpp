@@ -556,6 +556,50 @@ namespace render_tests
 		fixture.m_errors.clear();
 		View3D_TextureRelease(texture);
 
+		// Compare overlapping edits at opposite edges of an odd-sized normal map against a complete replacement at every mip.
+		texture_options.m_format = DXGI_FORMAT_R16G16_UNORM;
+		texture_options.m_mips = 0;
+		auto pixels = std::vector<uint32_t>(129 * 129, 0x80008000);
+		auto actual = api::TexturePtr(View3D_TextureCreate(129, 129, pixels.data(), pixels.size() * sizeof(uint32_t), texture_options));
+		auto expected = api::TexturePtr(View3D_TextureCreate(129, 129, pixels.data(), pixels.size() * sizeof(uint32_t), texture_options));
+		fixture.CheckErrors();
+		Require(actual && expected, "Normal map creation failed");
+		uint32_t patch[] = {1, 2, 3, 4, 5, 6};
+		api::TextureRegion regions[] =
+		{
+			{0, 0, 2, 3, patch, sizeof(patch)},
+			{126, 127, 3, 2, patch, sizeof(patch)},
+			{128, 128, 1, 1, &white, sizeof(white)},
+		};
+
+		// An invalid last rectangle must not submit the earlier valid ones.
+		regions[2].m_x = 129;
+		Require(!View3D_TextureUpdateRegions(actual.get(), regions, 3), "Invalid batch succeeded");
+		Require(fixture.m_errors.size() == 1, "Invalid batch not reported");
+		fixture.m_errors.clear();
+		View3D_WindowGSyncWait(fixture.m_window);
+		Require(fixture.ReadTexture(actual->m_res.get(), 0, texture_options.m_resource_state) == fixture.ReadTexture(expected->m_res.get(), 0, texture_options.m_resource_state), "Part of an invalid batch was submitted");
+
+		// Construct the reference image independently of the device's padded upload rows.
+		regions[2].m_x = 128;
+		for (auto i = 0; i != 6; ++i)
+		{
+			// The two orientations have different source strides within the same upload page.
+			pixels[(i / 2) * 129 + i % 2] = patch[i];
+			pixels[(127 + i / 3) * 129 + 126 + i % 3] = patch[i];
+		}
+		pixels.back() = white;
+		Require(View3D_TextureUpdateRegions(actual.get(), regions, 3), "Normal map batch failed");
+		View3D_TextureUpdateRegion(expected.get(), 0, 0, 129, 129, pixels.data(), pixels.size() * sizeof(uint32_t));
+		fixture.CheckErrors();
+		View3D_WindowGSyncWait(fixture.m_window);
+		for (auto mip = 0U; mip != actual->m_res->GetDesc().MipLevels; ++mip)
+		{
+			// Include untouched texels and every filtered boundary.
+			auto const state = texture_options.m_resource_state;
+			Require(fixture.ReadTexture(actual->m_res.get(), mip, state) == fixture.ReadTexture(expected->m_res.get(), mip, state), "Batched update differs from a complete mip rebuild");
+		}
+
 		// Any GPU validation error fails the fixture.
 		fixture.CheckDebugLayer();
 		std::cout << "PASS texture region update: MSAA " << samples << '\n';
