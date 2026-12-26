@@ -524,8 +524,12 @@ namespace pr::rdr12
 	// Publish the same transient bounds to the block and instance cullers.
 	void Population::SetHeightEnvelope(BBox const& envelope)
 	{
-		// Invalidate cached views without staging a new GPU live count.
+		// Repeated bounds, including repeated clears, leave cached shadow views valid.
 		std::lock_guard lock(m_mutex);
+		if (m_height_envelope == envelope)
+			return;
+
+		// Invalidate cached views without staging a new GPU live count.
 		m_height_envelope = envelope;
 		++m_revision;
 	}

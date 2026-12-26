@@ -627,6 +627,20 @@ namespace render_tests
 		// The receiver without any caster
 		auto unshadowed = image("Cached shadow views differ without casters");
 
+		// Check the shadow cache key before the population is shared with the renderer.
+		auto envelope = api::BBox{ .centre = {0, 0, -40, 1}, .radius = {10, 10, 20, 0} };
+		auto initial = population->m_revision;
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		auto raised = population->m_revision;
+		Require(raised != initial, "Setting the height envelope did not invalidate cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		Require(population->m_revision == raised, "Unchanged height envelope invalidated cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		auto cleared = population->m_revision;
+		Require(cleared != raised, "Clearing the height envelope did not invalidate cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		Require(population->m_revision == cleared, "Repeated height envelope clear invalidated cached shadows");
+
 		// A population instance casts a shadow
 		auto instance = PopulationInstanceAt(0, 0, -40, 0xFFFFFFFF);
 		View3D_PopulationInstancesUpdate(population.get(), 0, &instance, 1);
