@@ -6510,6 +6510,9 @@ VIEW3D_API BOOL __stdcall View3D_TextureUpdateRegions(view3d::Texture tex, view3
 		// Validate the packed byte counts independently of the GPU's padded row pitch.
 		auto const patches = std::span{regions, count};
 		auto const compressed = pr::compute::IsCompressed(tdesc.Format);
+		if (compressed && tdesc.MipLevels != 1)
+			throw std::runtime_error("Region updates cannot regenerate the mips of a compressed texture");
+
 		for (auto const& [x, y, width, height, data, data_size] : patches)
 		{
 			// Do not clip: a clipped rectangle would also change the source stride.

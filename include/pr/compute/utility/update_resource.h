@@ -245,7 +245,12 @@ namespace pr::compute
 					throw std::runtime_error("Image size mismatch (width)");
 				if (!check_size(size.x, image.m_pitch.x) && image.m_format == DXGI_FORMAT_R8_UNORM)
 					throw std::runtime_error("Image size mismatch (pitch)");
-				if (image.m_pitch.x > s_cast<int>(layout.Footprint.RowPitch))
+
+				// Copy only the logical bytes of each row. The source stride may include padding that the staging row does not have.
+				// Byte buffers use R8_UNORM with the row pitch as the byte count.
+				auto row_bytes = image.m_format == DXGI_FORMAT_R8_UNORM ? image.m_pitch.x : Pitch(iv3(image.m_dim.x, 1, 1), image.m_format).x;
+				assert(image.m_pitch.x >= row_bytes && "The image row pitch is smaller than its row data");
+				if (row_bytes > s_cast<int>(layout.Footprint.RowPitch))
 					throw std::runtime_error("Image size mismatch (row pitch)");
 
 				// Copy from 'image' to the staging resource. Remember, 'image' and the staging buffer are logically
@@ -268,7 +273,7 @@ namespace pr::compute
 						memcpy(
 							dst_slice + layout.Footprint.RowPitch * y,
 							src_slice.m_data.bptr + image.m_pitch.x * y,
-							image.m_pitch.x);
+							row_bytes);
 					}
 				}
 			}

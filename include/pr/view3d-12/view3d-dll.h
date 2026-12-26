@@ -3075,7 +3075,8 @@ extern "C"
 
 	// Replace the 'width' x 'height' pixel rectangle at ('x', 'y') in mip 0 of the 2D texture 'tex', then regenerate its lower mips.
 	// 'data' holds tightly packed rows in the texture's pixel format, and 'data_size' must equal the size of the rectangle. The rectangle must lie
-	// inside the texture. The update is submitted to the graphics queue, so frames rendered after this call see the new pixels.
+	// inside the texture. A compressed texture must have a single mip level, because its lower mips cannot be regenerated on the GPU.
+	// The update is submitted to the graphics queue, so frames rendered after this call see the new pixels.
 	VIEW3D_API void __stdcall View3D_TextureUpdateRegion(pr::view3d::Texture tex, int x, int y, int width, int height, void const* data, size_t data_size);
 
 	// Apply one or more rectangles in order (last write wins), then rebuild lower mips once. The data is borrowed only during this call.
