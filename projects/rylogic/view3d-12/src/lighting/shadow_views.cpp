@@ -548,6 +548,18 @@ namespace pr::rdr12
 		return Sees(bbox.Lower(), bbox.Upper());
 	}
 
+	// Test a mesh in its displayed placement, retaining it when its world bounds are unknown.
+	bool ShadowViewVolume::Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const
+	{
+		// An infinite radius is valid for a box but cannot be transformed through zero scale components.
+		if (!mesh.valid() || !IsFinite(mesh.Radius()) || !IsAffine(m2root) || !IsAffine(o2w))
+			return true;
+
+		// Compose before enclosing the mesh so opposing rotations do not inflate the box twice.
+		auto world = (o2w * m2root) * mesh;
+		return !world.valid() || !IsFinite(world.Radius()) || Sees(world);
+	}
+
 	// True if the world space box with corners 'lower' and 'upper' may be visible in the volume
 	bool ShadowViewVolume::Sees(v4 lower, v4 upper) const
 	{

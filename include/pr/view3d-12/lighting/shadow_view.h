@@ -148,6 +148,9 @@ namespace pr::rdr12
 		// True if the world space box 'bbox' may be visible in the volume
 		bool Sees(BBox const& bbox) const;
 
+		// True if a mesh may be visible after placement in its model hierarchy and then in the world.
+		bool Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const;
+
 		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume
 		bool Sees(v4 lower, v4 upper) const;
 	};
@@ -191,6 +194,37 @@ namespace pr::rdr12::tests
 			.m_viewport_height = 1000.0f,
 			.m_orthographic = false,
 		};
+	}
+
+	// Check mesh placement and conservative fallback independently of the camera used for each pass.
+	PRUnitTest(ForwardBoundsTests, Quick)
+	{
+		// A translated child of a scaled instance reaches the view even though its parent origin is outside.
+		auto main = ShadowViewVolume(m4x4::Identity());
+		auto root = m4x4::Identity();
+		auto world = m4x4::Identity();
+		world.x.x = -2;
+		world.pos = v4{6, 0, 0.5f, 1};
+		PR_EXPECT(!main.Sees(BBox::Unit(), root, world));
+		root.pos.x = 2;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+
+		// A second camera can still see the same mesh beyond the main view's edge.
+		auto mirror = m4x4::Identity();
+		mirror.y.y = -1;
+		mirror.pos.y = 4;
+		world.pos.y = 4;
+		PR_EXPECT(!main.Sees(BBox::Unit(), root, world));
+		PR_EXPECT(ShadowViewVolume(mirror).Sees(BBox::Unit(), root, world));
+
+		// Neither missing bounds nor a perspective placement can prove the mesh is outside.
+		PR_EXPECT(main.Sees(BBox::Reset(), root, world));
+		PR_EXPECT(main.Sees(BBox::Infinity(), root, world));
+		root.x.w = 1;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
+		root.x.w = 0;
+		world.y.w = 1;
+		PR_EXPECT(main.Sees(BBox::Unit(), root, world));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)
