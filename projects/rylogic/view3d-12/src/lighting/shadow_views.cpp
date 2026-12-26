@@ -561,13 +561,14 @@ namespace pr::rdr12
 		if (!world.valid() || !IsFinite(world.Radius()))
 			return true;
 
-		// A vertex shader places vertices with float arithmetic, either through a precomposed object-to-screen transform or through world space
-		// and then the camera. Large translations that cancel in one order are rounded in the other, so the displayed position can differ from
-		// this box by a few units in the last place of the largest term in the placement. Pad the box by that amount, and let the plane test
-		// allow the same relative error, so rounding can only keep a draw, never reject a visible one.
+		// A vertex shader places vertices with float arithmetic in stages: mesh to object, then object to world or directly to screen. Large terms
+		// that cancel between stages, or between the world and the camera, are rounded at each stage, so the displayed position can differ from
+		// this box by a few units in the last place of the largest intermediate value. Bound those values per axis using absolute transforms, pad
+		// the box by that amount, and let the plane test allow the same relative error, so rounding can only keep a draw, never reject a visible one.
 		auto const rounding = 16 * std::numeric_limits<float>::epsilon();
-		auto const extent = m2w * BBox{ v4::Origin(), Abs(mesh.m_centre).w0() + mesh.m_radius };
-		auto const pad = rounding * (Abs(m2w.pos).w0() + extent.m_radius);
+		auto const in_object = Abs(m2root.pos).w0() + (m2root * BBox{ v4::Origin(), Abs(mesh.m_centre).w0() + mesh.m_radius }).m_radius;
+		auto const in_world = Abs(o2w.pos).w0() + (o2w * BBox{ v4::Origin(), in_object }).m_radius;
+		auto const pad = rounding * in_world;
 		return Sees(world.Lower() - pad, world.Upper() + pad, rounding);
 	}
 
@@ -583,8 +584,9 @@ namespace pr::rdr12
 			auto const x = p.x * (p.x >= 0 ? upper.x : lower.x);
 			auto const y = p.y * (p.y >= 0 ? upper.y : lower.y);
 			auto const z = p.z * (p.z >= 0 ? upper.z : lower.z);
+			// Keep the box unless the distance is strictly negative. NaN distances (zero coefficients times infinite bounds) are retained.
 			auto d = p.w + x + y + z;
-			if (d >= 0)
+			if (!(d < 0))
 				continue;
 
 			// Only reject when the distance is larger than the rounding error of its terms.

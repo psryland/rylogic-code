@@ -237,6 +237,17 @@ namespace pr::rdr12::tests
 		PR_EXPECT(ShadowViewVolume(far_w2s).Sees(far_mesh, m4x4::Identity(), far_o2w));
 		auto const distant_mesh = BBox{ v4{1000.0f, 0, 0.5f, 1}, v4{3.5f, 0.25f, 0.25f, 0} };
 		PR_EXPECT(!ShadowViewVolume(far_w2s).Sees(distant_mesh, m4x4::Identity(), far_o2w));
+
+		// Rounding in the mesh-to-object stage cannot reject a mesh whose hierarchy translation the world transform cancels.
+		auto deep_m2root = m4x4::Identity();
+		deep_m2root.pos.z = +100000000.0f;
+		auto deep_o2w = m4x4::Identity();
+		deep_o2w.pos.z = -100000000.0f;
+		auto const deep_mesh = BBox{ v4{0, 0, 2.0f, 1}, v4{0.25f, 0.25f, 0.25f, 0} };
+		PR_EXPECT(ShadowViewVolume(m4x4::Identity()).Sees(deep_mesh, deep_m2root, deep_o2w));
+
+		// Unbounded boxes produce NaN plane distances and must be retained.
+		PR_EXPECT(ShadowViewVolume(m4x4::Identity()).Sees(BBox::Infinity()));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)
