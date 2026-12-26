@@ -91,7 +91,7 @@ namespace pr::rdr12
 		// Create and initialise a resource
 		D3DPtr<ID3D12Resource> CreateResource(ResDesc const& desc, std::string_view name);
 
-		// Record generation of all mips below mip 0 on this factory's command list. 'texture' must be a non-array, single-sample 2D texture.
+		// Record generation of all allocated mips below mip 0 on this factory's command list. 'texture' must be a non-array, single-sample 2D texture.
 		// The generated mips are available after the next 'FlushToGpu'.
 		void GenerateMips(ID3D12Resource* texture);
 

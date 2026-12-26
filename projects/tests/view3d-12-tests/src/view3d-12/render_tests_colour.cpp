@@ -556,6 +556,128 @@ namespace render_tests
 		fixture.m_errors.clear();
 		View3D_TextureRelease(texture);
 
+		// Compare overlapping edits at opposite edges of an odd-sized normal map against a complete replacement at every mip.
+		texture_options.m_format = DXGI_FORMAT_R16G16_UNORM;
+		texture_options.m_mips = 0;
+		auto pixels = std::vector<uint32_t>(129 * 129, 0x80008000);
+		auto actual = api::TexturePtr(View3D_TextureCreate(129, 129, pixels.data(), pixels.size() * sizeof(uint32_t), texture_options));
+		auto expected = api::TexturePtr(View3D_TextureCreate(129, 129, pixels.data(), pixels.size() * sizeof(uint32_t), texture_options));
+		fixture.CheckErrors();
+		Require(actual && expected, "Normal map creation failed");
+		uint32_t patch[] = {1, 2, 3, 4, 5, 6};
+		api::TextureRegion regions[] =
+		{
+			{0, 0, 2, 3, patch, sizeof(patch)},
+			{126, 127, 3, 2, patch, sizeof(patch)},
+			{128, 128, 1, 1, &white, sizeof(white)},
+		};
+
+		// An invalid last rectangle must not submit the earlier valid ones.
+		regions[2].m_x = 129;
+		Require(!View3D_TextureUpdateRegions(actual.get(), regions, 3), "Invalid batch succeeded");
+		Require(fixture.m_errors.size() == 1, "Invalid batch not reported");
+		fixture.m_errors.clear();
+		View3D_WindowGSyncWait(fixture.m_window);
+		Require(fixture.ReadTexture(actual->m_res.get(), 0, texture_options.m_resource_state) == fixture.ReadTexture(expected->m_res.get(), 0, texture_options.m_resource_state), "Part of an invalid batch was submitted");
+
+		// A misaligned compressed rectangle must be rejected before an earlier aligned one is recorded.
+		{
+			// Each 4x4 BC1 rectangle is one 8-byte block, so both rectangles pass the size checks.
+			auto bc1_options = texture_options;
+			bc1_options.m_format = DXGI_FORMAT_BC1_UNORM;
+			bc1_options.m_mips = 1;
+			auto blocks = std::vector<uint8_t>(32, 0);
+			auto bc1 = api::TexturePtr(View3D_TextureCreate(8, 8, blocks.data(), blocks.size(), bc1_options));
+			Require(bc1 != nullptr, "BC1 texture creation failed");
+			auto const original = fixture.ReadTexture(bc1->m_res.get(), 0, bc1_options.m_resource_state);
+			uint8_t block[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+			api::TextureRegion bc1_regions[] = {{0, 0, 4, 4, block, sizeof(block)}, {1, 0, 4, 4, block, sizeof(block)}};
+			Require(!View3D_TextureUpdateRegions(bc1.get(), bc1_regions, 2), "Misaligned compressed batch succeeded");
+			Require(fixture.m_errors.size() == 1, "Misaligned compressed batch not reported");
+			fixture.m_errors.clear();
+			View3D_WindowGSyncWait(fixture.m_window);
+			Require(fixture.ReadTexture(bc1->m_res.get(), 0, bc1_options.m_resource_state) == original, "Part of a misaligned compressed batch was submitted");
+
+			// A compressed texture with authored lower mips cannot have them regenerated, so an aligned update must be rejected unchanged.
+			auto mip_options = bc1_options;
+			mip_options.m_mips = 0;
+			mip_options.m_mip_data = TRUE;
+			auto chain = std::vector<uint8_t>(32 + 8 + 8 + 8, 0);
+			auto bc1_mips = api::TexturePtr(View3D_TextureCreate(8, 8, chain.data(), chain.size(), mip_options));
+			fixture.CheckErrors();
+			Require(bc1_mips != nullptr && bc1_mips->m_res->GetDesc().MipLevels == 4, "BC1 mip chain texture creation failed");
+			auto const mip0 = fixture.ReadTexture(bc1_mips->m_res.get(), 0, mip_options.m_resource_state);
+			Require(!View3D_TextureUpdateRegions(bc1_mips.get(), bc1_regions, 1), "Compressed mip chain update succeeded");
+			Require(fixture.m_errors.size() == 1, "Compressed mip chain update not reported");
+			fixture.m_errors.clear();
+			View3D_WindowGSyncWait(fixture.m_window);
+			Require(fixture.ReadTexture(bc1_mips->m_res.get(), 0, mip_options.m_resource_state) == mip0, "A rejected compressed mip chain update changed the texture");
+		}
+
+		// Construct the reference image independently of the device's padded upload rows.
+		regions[2].m_x = 128;
+		for (auto i = 0; i != 6; ++i)
+		{
+			// The two orientations have different source strides within the same upload page.
+			pixels[(i / 2) * 129 + i % 2] = patch[i];
+			pixels[(127 + i / 3) * 129 + 126 + i % 3] = patch[i];
+		}
+		pixels.back() = white;
+		Require(View3D_TextureUpdateRegions(actual.get(), regions, 3), "Normal map batch failed");
+		View3D_TextureUpdateRegion(expected.get(), 0, 0, 129, 129, pixels.data(), pixels.size() * sizeof(uint32_t));
+		fixture.CheckErrors();
+		View3D_WindowGSyncWait(fixture.m_window);
+		for (auto mip = 0U; mip != actual->m_res->GetDesc().MipLevels; ++mip)
+		{
+			// Include untouched texels and every filtered boundary.
+			auto const state = texture_options.m_resource_state;
+			Require(fixture.ReadTexture(actual->m_res.get(), mip, state) == fixture.ReadTexture(expected->m_res.get(), mip, state), "Batched update differs from a complete mip rebuild");
+		}
+
+		// A texture that allocates fewer levels than a full chain rebuilds only the levels it has.
+		{
+			// A 4x4 texture with two of its three possible levels.
+			auto partial_options = texture_options;
+			partial_options.m_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			partial_options.m_mips = 2;
+			auto zeros = std::vector<uint32_t>(16, 0xFF000000);
+			auto partial = api::TexturePtr(View3D_TextureCreate(4, 4, zeros.data(), zeros.size() * sizeof(uint32_t), partial_options));
+			Require(partial != nullptr && partial->m_res->GetDesc().MipLevels == 2, "Partial mip chain texture creation failed");
+			auto whites = std::vector<uint32_t>(16, 0xFFFFFFFF);
+			auto const whole = api::TextureRegion{0, 0, 4, 4, whites.data(), whites.size() * sizeof(uint32_t)};
+			Require(View3D_TextureUpdateRegions(partial.get(), &whole, 1), "Partial mip chain update failed");
+			fixture.CheckErrors();
+			View3D_WindowGSyncWait(fixture.m_window);
+			auto const mip1 = fixture.ReadTexture(partial->m_res.get(), 1, partial_options.m_resource_state);
+			Require(mip1.size() == 2 * 2 * sizeof(uint32_t) && std::ranges::all_of(mip1, [](unsigned char b) { return b == 0xFF; }), "Partial mip chain level 1 was not rebuilt");
+		}
+
+		// A source row stride wider than the compact staging row copies only the logical row bytes.
+		{
+			// A 3x2 R32_FLOAT image whose 1280-byte source stride exceeds the 256-byte staging row pitch.
+			auto float_options = texture_options;
+			float_options.m_format = DXGI_FORMAT_R32_FLOAT;
+			float_options.m_mips = 1;
+			auto zero = std::vector<float>(6, 0.0f);
+			auto padded_tex = api::TexturePtr(View3D_TextureCreate(3, 2, zero.data(), zero.size() * sizeof(float), float_options));
+			Require(padded_tex != nullptr, "R32_FLOAT texture creation failed");
+			auto source = std::vector<float>(2 * 320, -1.0f);
+			float const values[] = {1, 2, 3, 4, 5, 6};
+			for (auto i = 0; i != 6; ++i)
+				source[(i / 3) * 320 + i % 3] = values[i];
+
+			{
+				// The factory submits the staged copy when it goes out of scope.
+				pr::rdr12::ResourceFactory factory(*fixture.m_window->m_rdr);
+				pr::compute::GfxUpdateSubresourceScope update(factory.CmdList(), factory.UploadBuffer(), padded_tex->m_res.get(), 0, 0, 1, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+				update.Write(pr::compute::Image(pr::iv3(3, 2, 1), pr::iv3(1280, 2560, 2560), source.data(), DXGI_FORMAT_R32_FLOAT));
+				update.Commit(pr::compute::EFinalState::Restore);
+			}
+			View3D_WindowGSyncWait(fixture.m_window);
+			auto const texels = fixture.ReadTexture(padded_tex->m_res.get(), 0, float_options.m_resource_state);
+			Require(texels.size() == sizeof(values) && std::memcmp(texels.data(), values, sizeof(values)) == 0, "Padded source rows were not copied as logical rows");
+		}
+
 		// Any GPU validation error fails the fixture.
 		fixture.CheckDebugLayer();
 		std::cout << "PASS texture region update: MSAA " << samples << '\n';

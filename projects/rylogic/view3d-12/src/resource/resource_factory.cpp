@@ -211,7 +211,7 @@ namespace pr::rdr12
 		return res;
 	}
 
-	// Record mip generation for all mips below mip 0 of a 2D texture
+	// Record mip generation for all allocated mips below mip 0 of a 2D texture
 	void ResourceFactory::GenerateMips(ID3D12Resource* texture)
 	{
 		m_state->m_mipmap_gen.Generate(texture);

@@ -1029,6 +1029,13 @@ namespace pr
 			float m_min_caster_radius_ratio;      // Minimum caster bounding radius divided by distance from the scene camera. Zero keeps all sizes.
 			BOOL  m_use_lispsm;                   // Enabled by default. Warp directional cascades and, on GPUs with conservative rasterization, point light cube faces for perspective cameras.
 		};
+		// A mip-zero rectangle with tightly packed rows in the destination texture's format.
+		struct TextureRegion
+		{
+			int m_x, m_y, m_width, m_height;
+			void const* m_data;
+			size_t m_data_size;
+		};
 		struct TextureOptions
 		{
 			Mat4x4                m_t2s;
@@ -3068,8 +3075,13 @@ extern "C"
 
 	// Replace the 'width' x 'height' pixel rectangle at ('x', 'y') in mip 0 of the 2D texture 'tex', then regenerate its lower mips.
 	// 'data' holds tightly packed rows in the texture's pixel format, and 'data_size' must equal the size of the rectangle. The rectangle must lie
-	// inside the texture. The update is submitted to the graphics queue, so frames rendered after this call see the new pixels.
+	// inside the texture. A compressed texture must have a single mip level, because its lower mips cannot be regenerated on the GPU.
+	// The update is submitted to the graphics queue, so frames rendered after this call see the new pixels.
 	VIEW3D_API void __stdcall View3D_TextureUpdateRegion(pr::view3d::Texture tex, int x, int y, int width, int height, void const* data, size_t data_size);
+
+	// Apply one or more rectangles in order (last write wins), then rebuild lower mips once. The data is borrowed only during this call.
+	// Returns FALSE and reports an error on failure. All rectangles must satisfy the requirements of View3D_TextureUpdateRegion.
+	VIEW3D_API BOOL __stdcall View3D_TextureUpdateRegions(pr::view3d::Texture tex, pr::view3d::TextureRegion const* regions, size_t count);
 
 	// Return the ref count of 'tex'
 	VIEW3D_API ULONG __stdcall View3D_TextureRefCount(pr::view3d::Texture tex);
