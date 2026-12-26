@@ -1950,6 +1950,8 @@ extern "C"
 	// Change logical scene membership immediately. Removal does not wait for outstanding GPU work; use the explicit window sync API when required.
 	VIEW3D_API void __stdcall View3D_WindowAddObject(pr::view3d::Window window, pr::view3d::Object object);
 	VIEW3D_API void __stdcall View3D_WindowRemoveObject(pr::view3d::Window window, pr::view3d::Object object);
+	// Exchange an attached root for a detached root. Keep both alive through the removal and addition callbacks.
+	VIEW3D_API void __stdcall View3D_WindowReplaceObject(pr::view3d::Window window, pr::view3d::Object current, pr::view3d::Object replacement);
 
 	// Add/Remove a gizmo to/from a window
 	VIEW3D_API void __stdcall View3D_WindowAddGizmo(pr::view3d::Window window, pr::view3d::Gizmo giz);

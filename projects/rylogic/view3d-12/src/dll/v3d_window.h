@@ -248,6 +248,9 @@ namespace pr::rdr12
 		void Add(ldraw::LdrObject* object);
 		void Remove(ldraw::LdrObject* object);
 
+		// Exchange an attached root for a detached root without growing the scene.
+		void Replace(ldraw::LdrObject* current, ldraw::LdrObject* replacement);
+
 		// Add/Remove a gizmo to/from this window
 		void Add(ldraw::LdrGizmo* gizmo);
 		void Remove(ldraw::LdrGizmo* gizmo);
