@@ -139,6 +139,7 @@ namespace pr::rdr12
 	struct ShadowViewVolume
 	{
 		v4  m_planes[6];    // World space planes facing into the volume. The near plane is last so it can be excluded
+		v4  m_scales[6];    // Per plane, the sum of the absolute clip space rows it was built from. Bounds the rounding in each plane distance
 		int m_plane_count;  // The number of planes in use. 5 when the near plane is excluded
 
 		// Build the volume from the clip space defined by 'w2s'.
@@ -153,7 +154,7 @@ namespace pr::rdr12
 		bool Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const;
 
 		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume.
-		// 'rounding' is the relative error allowed in each plane distance before the box is rejected.
+		// 'rounding' is the relative error allowed in the clip coordinates that each plane compares before the box is rejected.
 		bool Sees(v4 lower, v4 upper, float rounding = 0) const;
 	};
 
@@ -248,6 +249,17 @@ namespace pr::rdr12::tests
 
 		// Unbounded boxes produce NaN plane distances and must be retained.
 		PR_EXPECT(ShadowViewVolume(m4x4::Identity()).Sees(BBox::Infinity()));
+
+		// The perspective far plane cancels large clip rows, so a box just beyond it can round onto it (clip z == w) and must be retained.
+		// Boxes well beyond the far plane are still rejected, including through a rotated camera.
+		auto const proj = m4x4::ProjectionPerspectiveFOV(math::constants<float>::tau_by_4, 1.0f, 0.1f, 1000.0f, true);
+		auto const sliver = BBox{ v4{0, 0, -1000.05f, 1}, v4{50.0f, 50.0f, 0, 0} };
+		PR_EXPECT(ShadowViewVolume(proj).Sees(sliver, m4x4::Identity(), m4x4::Identity()));
+		PR_EXPECT(!ShadowViewVolume(proj).Sees(BBox{ v4{0, 0, -1100.0f, 1}, v4{50.0f, 50.0f, 0, 0} }, m4x4::Identity(), m4x4::Identity()));
+		auto const c2w = m4x4::LookAt(v4{3, -2, 5, 1}, v4{3, -2, 5, 1} + v4{1, 1, -1, 0}, v4::YAxis());
+		auto const rotated = ShadowViewVolume(proj * InvertOrthonormal(c2w));
+		PR_EXPECT(rotated.Sees(BBox{ c2w * v4{0, 0, -1000.05f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
+		PR_EXPECT(!rotated.Sees(BBox{ c2w * v4{0, 0, -1100.0f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)

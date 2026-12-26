@@ -529,6 +529,7 @@ namespace pr::rdr12
 	// Build the volume from the clip space defined by 'w2s'
 	ShadowViewVolume::ShadowViewVolume(m4x4 const& w2s, bool near_plane)
 		: m_planes()
+		, m_scales()
 		, m_plane_count(near_plane ? 6 : 5)
 	{
 		// The clip volume planes come from the rows of 'w2s': -w <= x <= w, -w <= y <= w, 0 <= z <= w. The near plane (0 <= z) is last so it can be skipped.
@@ -539,6 +540,16 @@ namespace pr::rdr12
 		m_planes[3] = rows.w - rows.y;
 		m_planes[4] = rows.w - rows.z;
 		m_planes[5] = rows.z;
+
+		// The GPU compares clip coordinates that it computes separately, so large rows can cancel in a plane (e.g. the perspective far plane)
+		// while each clip coordinate still carries the rounding error of its own magnitude. Keep the row magnitudes to bound that error.
+		auto const w = Abs(rows.w), x = Abs(rows.x), y = Abs(rows.y), z = Abs(rows.z);
+		m_scales[0] = w + x;
+		m_scales[1] = w + x;
+		m_scales[2] = w + y;
+		m_scales[3] = w + y;
+		m_scales[4] = w + z;
+		m_scales[5] = z;
 	}
 
 	// True if the world space box 'bbox' may be visible in the volume
@@ -589,8 +600,16 @@ namespace pr::rdr12
 			if (!(d < 0))
 				continue;
 
-			// Only reject when the distance is larger than the rounding error of its terms.
-			if (rounding == 0 || d < -rounding * (std::abs(p.w) + std::abs(x) + std::abs(y) + std::abs(z)))
+			// Only reject when the distance is larger than the rounding error of the clip coordinates it compares, for any point in the box.
+			if (rounding == 0)
+				return false;
+
+			auto const& s = m_scales[i];
+			auto const slack = s.w
+				+ s.x * std::max(std::abs(lower.x), std::abs(upper.x))
+				+ s.y * std::max(std::abs(lower.y), std::abs(upper.y))
+				+ s.z * std::max(std::abs(lower.z), std::abs(upper.z));
+			if (d < -rounding * slack)
 				return false;
 		}
 		return true;
