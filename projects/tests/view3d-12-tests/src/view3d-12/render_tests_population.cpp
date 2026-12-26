@@ -309,7 +309,7 @@ namespace render_tests
 		fixture.m_shaders.push_back(forward);
 		fixture.m_shaders.push_back(shadow);
 
-		// Vertex IDs 0..3 select the quad corners. The bounds include every offset the tests use.
+		// Vertex IDs 0..3 select the quad corners. The planted bounds include horizontal offsets; the height envelope covers vertical motion.
 		auto placeholder = api::Vertex{};
 		uint32_t indices[] = {0, 1, 2, 0, 2, 3};
 		auto nugget = api::Nugget{};
@@ -627,6 +627,20 @@ namespace render_tests
 		// The receiver without any caster
 		auto unshadowed = image("Cached shadow views differ without casters");
 
+		// Check the shadow cache key before the population is shared with the renderer.
+		auto envelope = api::BBox{ .centre = {0, 0, -40, 1}, .radius = {10, 10, 20, 0} };
+		auto initial = population->m_revision;
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		auto raised = population->m_revision;
+		Require(raised != initial, "Setting the height envelope did not invalidate cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		Require(population->m_revision == raised, "Unchanged height envelope invalidated cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		auto cleared = population->m_revision;
+		Require(cleared != raised, "Clearing the height envelope did not invalidate cached shadows");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		Require(population->m_revision == cleared, "Repeated height envelope clear invalidated cached shadows");
+
 		// A population instance casts a shadow
 		auto instance = PopulationInstanceAt(0, 0, -40, 0xFFFFFFFF);
 		View3D_PopulationInstancesUpdate(population.get(), 0, &instance, 1);
@@ -881,6 +895,81 @@ namespace render_tests
 		Require(View3D_PopulationStats(population, stats) != FALSE, "Reading population diagnostics failed");
 		fixture.CheckErrors();
 		return stats;
+	}
+
+	// Check vertical deformation in the camera and shadow passes without republishing instances or live counts.
+	void PopulationHeightEnvelopeTests()
+	{
+		// Plant the block behind the camera and light. Both vertex shaders move the quads to depth 40.
+		Fixture fixture(1);
+		View3D_CameraOrthographicSet(fixture.m_window, FALSE);
+		View3D_CameraFovSet(fixture.m_window, api::Vec2{1.57079633f, 1.57079633f});
+		auto quad = PopulationProceduralQuad(fixture);
+		PopulationProceduralOffset(quad, 0, 0, -260);
+
+		// At 90 degrees the planted radius projects to 9 pixels, but the swept centre would select the finer LOD at 21 pixels.
+		api::PopulationLod lods[] = {{ .m_object = quad, .m_min_size = 15 }, { .m_object = quad }};
+		auto prototype = api::PopulationPrototypePtr(View3D_PopulationPrototypeCreate(lods, 2, 0, {}, {}));
+		auto population = api::PopulationPtr(PopulationCreate(prototype.get(), 3, 1, 0));
+		Require(population != nullptr, "Height envelope population creation failed");
+		api::PopulationInstance instances[] =
+		{
+			PopulationInstanceAt(-25, 0, 220, 0xFFFF0000),
+			PopulationInstanceAt(+25, 0, 220, 0xFF00FF00),
+			PopulationInstanceAt(0, 0, 220, 0xFF0000FF),
+		};
+		View3D_PopulationInstancesUpdate(population.get(), 0, instances, 3);
+		View3D_PopulationBlockSet(population.get(), 0, api::BBox{ .centre = {0, 0, 220, 1}, .radius = {56, 31, 31, 0} }, 0, 3, 2);
+		View3D_WindowAddPopulation(fixture.m_window, population.get());
+		auto empty = fixture.Image();
+		Require(PopulationStats(fixture, population.get()).m_blocks_rejected == 1, "Planted block was not culled");
+
+		// Admit the block but only one live sphere. The third slot is inside the footprint but outside the live count.
+		auto envelope = api::BBox{ .centre = {-25, 0, -40, 1}, .radius = {5, 5, 1, 0} };
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		auto left = fixture.Image();
+		Expect(left, 1, 0, 0, 24, 64);
+		Expect(left, 0, 0, 0, 104, 64);
+		Expect(left, 0, 0, 0, 64, 64);
+		auto stats = PopulationStats(fixture, population.get());
+		Require(stats.m_instances_tested == 2 && stats.m_entries_emitted == 1 && stats.m_entries_per_lod[1] == 1, "Envelope changed live count, footprint or planted LOD");
+
+		// A disjoint footprint must not admit the block. Clearing must restore the same result after a second expansion.
+		envelope.centre.x = 100;
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		Require(ImageDifference(fixture.Image(), empty) == 0 && PopulationStats(fixture, population.get()).m_blocks_rejected == 1, "Disjoint envelope expanded the block");
+		envelope.centre.x = -25;
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		Require(ImageDifference(fixture.Image(), left) == 0, "Reapplying the envelope changed the visible instances");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		Require(ImageDifference(fixture.Image(), empty) == 0, "Clearing the envelope retained displaced geometry");
+
+		// The light at x = -50 projects the left quad onto the centre of the receiver, away from both quads.
+		fixture.Quad(60, 0xFFFFFFFF, 45, nullptr, 0, 0xFFFFFFFF, false, true);
+		PopulationShadowLightAdd(fixture, api::Vec4{-50, 0, -20, 1});
+		auto lit = fixture.Image();
+		auto shadow_bounds = [&]
+		{
+			// Inspect the block supplied to shadow view selection, independently of the draw's own culling.
+			auto bounds = pr::BBox::Reset();
+			population->ActiveBlocks([&](pr::BBox const& block)
+			{
+				// The test has one active block.
+				bounds = block;
+			});
+			Require(bounds.valid(), "Shadow selection missed the active block");
+			return bounds;
+		};
+		auto planted = shadow_bounds();
+		View3D_PopulationHeightEnvelopeSet(population.get(), &envelope);
+		auto expanded = shadow_bounds();
+		Require(expanded.m_centre.z - expanded.m_radius.z == -41 && expanded.m_centre.z + expanded.m_radius.z == 251, "Shadow bounds did not cover both displaced and planted heights");
+		auto shadowed = fixture.Image();
+		Require(RegionRed(shadowed, 60, 68, 60, 68) < 0.5f * RegionRed(lit, 60, 68, 60, 68), "Displaced population shadow missing");
+		View3D_PopulationHeightEnvelopeSet(population.get(), nullptr);
+		Require(shadow_bounds() == planted, "Clearing the envelope did not restore planted shadow bounds");
+		Require(ImageDifference(fixture.Image(), lit) == 0, "Clearing the envelope retained the displaced shadow");
+		fixture.CheckDebugLayer();
 	}
 
 	// Verify the population diagnostics: CPU state, memory and upload accounting, GPU classification counters, contract errors, and capacity boundaries
@@ -1272,6 +1361,11 @@ namespace pr::unittests::view3d12
 	{
 		// Compare actual cached depth results from both drawing paths.
 		render_tests::ShadowCasterSizeTest();
+	}
+	PRUnitTest(View3d12_PopulationHeightEnvelope, Extended | Serial)
+	{
+		// Exercise both culling stages and shadow selection with a fixed planted block.
+		render_tests::PopulationHeightEnvelopeTests();
 	}
 	PRUnitTest(View3d12_PopulationShadows, Extended | Serial)
 	{

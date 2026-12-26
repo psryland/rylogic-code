@@ -4356,6 +4356,19 @@ VIEW3D_API void __stdcall View3D_PopulationBlockSet(view3d::Population populatio
 	}
 	CatchAndReport(View3D_PopulationBlockSet, , );
 }
+// Set or clear the world-space extent of a vertical deformation.
+VIEW3D_API void __stdcall View3D_PopulationHeightEnvelopeSet(view3d::Population population, view3d::BBox const* envelope)
+{
+	// Follow the same ownership rules as block updates.
+	try
+	{
+		// A null pointer restores the planted bounds.
+		Validate(population);
+		DllLockGuard;
+		population->SetHeightEnvelope(envelope ? To<pr::BBox>(*envelope) : pr::BBox::Reset());
+	}
+	CatchAndReport(View3D_PopulationHeightEnvelopeSet, , );
+}
 // Define consecutive blocks together, submitting a single range of live counts to the GPU.
 VIEW3D_API void __stdcall View3D_PopulationBlocksSet(view3d::Population population, int first_block, view3d::PopulationBlockDesc const* blocks, int count)
 {
