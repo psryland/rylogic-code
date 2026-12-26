@@ -1043,6 +1043,8 @@ namespace pr::rdr12
 		// The caller owns both roots. Keep the outgoing hierarchy alive for any outstanding GPU work.
 		assert(std::this_thread::get_id() == m_main_thread_id);
 		auto iter = m_objects.find(current);
+		if (current->m_parent != nullptr || replacement->m_parent != nullptr)
+			throw std::invalid_argument("Expected root objects. A child is drawn through its parent's hierarchy.");
 		if (iter == m_objects.end() || m_objects.contains(replacement))
 			throw std::invalid_argument("Expected an attached object and a detached replacement.");
 
