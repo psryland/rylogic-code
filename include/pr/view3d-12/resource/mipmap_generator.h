@@ -34,7 +34,7 @@ namespace pr::rdr12
 		MipMapGenerator& operator = (MipMapGenerator const&) = delete;
 		~MipMapGenerator() = default;
 
-		// Generate mip maps for a texture
+		// Generate mip maps for a texture. 'mip_count' is clamped to the levels the texture allocates below 'mip_first'.
 		void Generate(ID3D12Resource* texture, int mip_first = 1, int mip_count = limits<int>::max());
 
 	private:

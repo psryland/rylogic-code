@@ -619,6 +619,24 @@ namespace render_tests
 			Require(fixture.ReadTexture(actual->m_res.get(), mip, state) == fixture.ReadTexture(expected->m_res.get(), mip, state), "Batched update differs from a complete mip rebuild");
 		}
 
+		// A texture that allocates fewer levels than a full chain rebuilds only the levels it has.
+		{
+			// A 4x4 texture with two of its three possible levels.
+			auto partial_options = texture_options;
+			partial_options.m_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			partial_options.m_mips = 2;
+			auto zeros = std::vector<uint32_t>(16, 0xFF000000);
+			auto partial = api::TexturePtr(View3D_TextureCreate(4, 4, zeros.data(), zeros.size() * sizeof(uint32_t), partial_options));
+			Require(partial != nullptr && partial->m_res->GetDesc().MipLevels == 2, "Partial mip chain texture creation failed");
+			auto whites = std::vector<uint32_t>(16, 0xFFFFFFFF);
+			auto const whole = api::TextureRegion{0, 0, 4, 4, whites.data(), whites.size() * sizeof(uint32_t)};
+			Require(View3D_TextureUpdateRegions(partial.get(), &whole, 1), "Partial mip chain update failed");
+			fixture.CheckErrors();
+			View3D_WindowGSyncWait(fixture.m_window);
+			auto const mip1 = fixture.ReadTexture(partial->m_res.get(), 1, partial_options.m_resource_state);
+			Require(mip1.size() == 2 * 2 * sizeof(uint32_t) && std::ranges::all_of(mip1, [](unsigned char b) { return b == 0xFF; }), "Partial mip chain level 1 was not rebuilt");
+		}
+
 		// Any GPU validation error fails the fixture.
 		fixture.CheckDebugLayer();
 		std::cout << "PASS texture region update: MSAA " << samples << '\n';

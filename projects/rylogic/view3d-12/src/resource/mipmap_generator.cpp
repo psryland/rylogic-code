@@ -61,18 +61,13 @@ namespace pr::rdr12
 	// Generate mip maps for a texture
 	void MipMapGenerator::Generate(ID3D12Resource* texture, int mip_first, int mip_count)
 	{
-		// Get the description of the texture
-		auto desc = texture->GetDesc();
-		auto dim = iv2(s_cast<int>(desc.Width), s_cast<int>(desc.Height));
-		mip_count = std::min(::pr::compute::MipCount(dim) - mip_first, mip_count);
-
 		// Mip 0 is the texture itself, we're not generating that
 		if (mip_first <= 0)
 			throw std::runtime_error("'mip_first' should be >= 1");
 
-		// Check the resource has enough sub-resource space for the mips
-		if (desc.MipLevels != 0 && desc.MipLevels < mip_first + mip_count)
-			throw std::runtime_error("Resource does not have enough mip levels");
+		// Generate at most the levels the resource allocates, which may be fewer than a full chain. A created resource always reports its actual level count.
+		auto desc = texture->GetDesc();
+		mip_count = std::min(s_cast<int>(desc.MipLevels) - mip_first, mip_count);
 
 		// Only non-multi-sampled 2D textures are supported
 		if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
