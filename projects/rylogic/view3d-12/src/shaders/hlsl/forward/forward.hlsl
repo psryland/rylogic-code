@@ -323,18 +323,6 @@ float3 ResolvePbrWorldNormal(PSIn In, bool is_front_face, float2 normal_uv)
 	return normal;
 }
 
-// Return the final world normal after texture and UV-free procedural perturbations.
-float3 ResolvePbrMaterialWorldNormal(PSIn In, bool is_front_face, float2 normal_uv)
-{
-	// Resolve the authored normal source before applying the optional UV-free height field.
-	float3 normal = ResolvePbrWorldNormal(In, is_front_face, normal_uv);
-	if (dot(normal, normal) == 0.0f || g_pbr.procedural_params0.x == 0.0f)
-		return normal;
-
-	ProceduralSurfaceSample procedural = EvaluateProceduralSurface(In.ws_vert, ProceduralFootprint(In.ws_vert));
-	return ProceduralWorldNormal(normal, procedural.gradient);
-}
-
 // Forward VS
 PSIn VSForward(VSIn In)
 {
@@ -637,14 +625,21 @@ float3 WetAlbedo(float3 albedo, float metallic, float wet)
 	return albedo * lerp(1.0f, WetAlbedoScale, wet * (1.0f - metallic));
 }
 
+// Linear colour before dithering and the world normal used for ray-traced reflections.
+struct PbrShadeResult
+{
+	float4 diff;
+	float3 material_normal; // Includes material relief but not fragment detail. Zero for an unlit fragment.
+};
+
 // Direct-lighting PBR pixel shader path using the supplied UV coordinates for each texture slot. 'detail' adjusts the material per fragment.
-PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail, float tint_mask, bool normal_resolved, float3 normal)
+PbrShadeResult PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail, float tint_mask, bool normal_resolved, float3 normal)
 {
 	// Population LOD transitions discard their dithered pixels first. Ordinary draws keep every pixel.
 	if (ForwardPixelMayDiscard)
 		View3DPopulationClipDither(In.dither, In.ss_vert.xy);
 
-	PSOut Out = (PSOut)0;
+	PbrShadeResult Out = (PbrShadeResult)0;
 
 	// Resolve the scalar and texture-backed material inputs into a linear base colour.
 	float4 base_colour = g_pbr.base_colour * In.diff;
@@ -726,9 +721,13 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 		Out.diff = float4(saturate(albedo + emissive), alpha);
 		return Out;
 	}
-	// Tilt the normal by the procedural slope and the fragment's own slope. Fragments with neither keep the resolved normal exactly.
-	if (has_procedural || any(detail.height_gradient != 0.0f))
+
+	// Share the material slope with reflections. A fragment-specific slope replaces it for lighting only, starting from the same base normal.
+	Out.material_normal = has_procedural ? ProceduralWorldNormal(normal, procedural.gradient) : normal;
+	if ((has_procedural && detail.procedural_strength != 1.0f) || any(detail.height_gradient != 0.0f))
 		normal = ProceduralWorldNormal(normal, detail.procedural_strength * procedural.gradient + detail.height_gradient);
+	else
+		normal = Out.material_normal;
 
 	// Wet the surface. Water filling the pores of a non-metal darkens it, and the water film over any surface makes it smoother.
 	float wet = SurfaceWetness(In.ws_vert.xyz, normal);
@@ -769,7 +768,7 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 // Direct-lighting PBR pixel shader path shared by concrete fast-path and optional texture-coordinate entry points.
 // 'detail' adjusts the material per fragment; see PbrFragmentDetail.
 template <typename TIn>
-PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail, bool normal_resolved = false, float3 normal = float3(0, 0, 0))
+PbrShadeResult PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail, bool normal_resolved = false, float3 normal = float3(0, 0, 0))
 {
 	// Resolve the appearance mask once for both multiplicative tint and surface RGB blending.
 	float tint_mask;
@@ -788,7 +787,7 @@ PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail, boo
 
 // Direct-lighting PBR pixel shader path with the material's own roughness.
 template <typename TIn>
-PSOut PSForwardPbrImpl(TIn In, bool is_front_face)
+PbrShadeResult PSForwardPbrImpl(TIn In, bool is_front_face)
 {
 	return PSForwardPbrImpl(In, is_front_face, PbrFragmentDetailFromRoughness(1.0f));
 }
@@ -796,8 +795,9 @@ PSOut PSForwardPbrImpl(TIn In, bool is_front_face)
 // Direct-lighting PBR pixel shader path with optional texture-coordinate lanes.
 PSOut PSForwardPbrTexN(PSInTexN In, bool is_front_face : SV_IsFrontFace)
 {
-	PSOut Out = PSForwardPbrImpl(In, is_front_face);
-	Out.diff = DitherOutput(Out.diff, In.ss_vert);
+	// Only the colour reaches the ordinary forward target.
+	PSOut Out = (PSOut)0;
+	Out.diff = DitherOutput(PSForwardPbrImpl(In, is_front_face).diff, In.ss_vert);
 	return Out;
 }
 
@@ -939,10 +939,9 @@ void PSForwardPbrTexNAlphaCollect(PSInTexN In, bool is_front_face : SV_IsFrontFa
 
 	// Resolve optional texture-coordinate lanes before storing the final PBR alpha attributes.
 	PSIn base = ToPSIn(In);
-	float4 diff = PSForwardPbrImpl(In, is_front_face).diff;
-	diff.a *= visibility;
-	float3 normal = ResolvePbrMaterialWorldNormal(base, is_front_face, PbrSlotUV(In, g_pbr.normal_texcoord, g_pbr.normal_uv_transform));
-	CollectAlphaLayer(base, diff, AlphaRtAttributesFromNormal(diff, normal, g_nugget.env_reflectivity));
+	PbrShadeResult shade = PSForwardPbrImpl(In, is_front_face);
+	shade.diff.a *= visibility;
+	CollectAlphaLayer(base, shade.diff, AlphaRtAttributesFromNormal(shade.diff, shade.material_normal, g_nugget.env_reflectivity));
 }
 
 // Weighted transparent PBR fragments with optional texture-coordinate lanes.
@@ -959,15 +958,11 @@ PSWeightedOut PSForwardPbrTexNAlphaWeighted(PSInTexN In, bool is_front_face : SV
 // PBR forward pass with optional texture-coordinate lanes that also writes reflection attributes for RT reflections.
 PSReflectionOut PSForwardPbrTexNReflectionAttrs(PSInTexN In, bool is_front_face : SV_IsFrontFace)
 {
-	PSIn base = ToPSIn(In);
+	// Keep the normal resolved with the material's selected texture coordinates.
+	PbrShadeResult shade = PSForwardPbrImpl(In, is_front_face);
 	PSReflectionOut Out = (PSReflectionOut)0;
-	Out.diff = PSForwardPbrImpl(In, is_front_face).diff;
-	Out.reflection_attrs = PbrReflectionAttributes(
-		base,
-		Out.diff,
-		PbrSlotUV(In, g_pbr.metallic_texcoord, g_pbr.metallic_uv_transform),
-		ResolvePbrMaterialWorldNormal(base, is_front_face, PbrSlotUV(In, g_pbr.normal_texcoord, g_pbr.normal_uv_transform)));
-	Out.diff = DitherOutput(Out.diff, In.ss_vert);
+	Out.reflection_attrs = PbrReflectionAttributes(ToPSIn(In), shade.diff, PbrSlotUV(In, g_pbr.metallic_texcoord, g_pbr.metallic_uv_transform), shade.material_normal);
+	Out.diff = DitherOutput(shade.diff, In.ss_vert);
 	return Out;
 }
 

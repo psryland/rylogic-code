@@ -334,6 +334,43 @@ namespace render_tests
 		Require(ImageDifference(scaled_image, rough_image) == 0, "Roughness-scaled PBR shading did not match the material with the scaled roughness");
 		fixture.CheckErrors();
 
+		// Only the supplied normal (1,0,3) reflects the centre ray towards the green target behind the eye.
+		// The vertex normal reflects straight back and the fragment-only slope tilts the lighting normal to the left.
+		if (View3D_WindowRayTracingInfoGet(fixture.m_window).m_available)
+		{
+			// Test the opaque attributes and the transparent layer payload against the same reflected hit.
+			View3D_RayTracingPropertiesSet(fixture.m_window, {api::ERayTracingFeature::Reflections, 1});
+			for (auto tint : {0xFF000000u, 0x80000000u})
+			{
+				// A 60-unit rise along the reflected direction (3,0,4) places the target 45 units to the right.
+				fixture.Clear();
+				auto target = fixture.Quad(-10, 0xFF00FF00, 10);
+				View3D_ObjectO2WSet(target, api::Mat4x4{{1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {45,0,0,1}}, nullptr);
+				auto mirror = fixture.Quad(50, tint, 45, rough_shader, 0, 0xFFFFFFFF, false, true);
+
+				// Promote the quad to PBR but remove the procedural material, which DXR secondary hits cannot shade.
+				View3D_ObjectNuggetProceduralSurfaceSet(mirror, surface, nullptr, 0);
+				View3D_ObjectNuggetProceduralSurfaceClear(mirror, nullptr, 0);
+				View3D_ObjectReflectivitySet(mirror, 1.0f, nullptr);
+				fixture.CheckErrors();
+
+				// Opaque PBR reflections use metallic, while transparent reflections use object reflectivity.
+				auto& material = static_cast<pr::rdr12::MaterialPBR&>(const_cast<pr::rdr12::Material&>(mirror->m_model->m_nuggets->mat()));
+				material.m_metallic.m_factor = 1.0f;
+				constants.m_normal = {1 / std::sqrt(10.0f), 0, 3 / std::sqrt(10.0f), 0};
+				View3D_ObjectProceduralConstantsSet(mirror, &constants, sizeof(constants));
+				View3D_WindowRayTracingEnabledSet(fixture.m_window, TRUE);
+				Expect(fixture.Image(), 0, tint == 0xFF000000u ? 1.0f : 0.5f, 0);
+				View3D_WindowRayTracingEnabledSet(fixture.m_window, FALSE);
+				fixture.CheckErrors();
+			}
+		}
+		else
+		{
+			// Raster-only devices still exercise the family above.
+			std::cout << "SKIP procedural PBR reflection normals: DXR unavailable\n";
+		}
+
 		// Promotion to PBR rejects a family written for simple materials.
 		fixture.Clear();
 		auto simple_promoted = fixture.Quad(10, 0xFFFFFFFF, 45, pixel_shader, 0, 0xFFFFFFFF, false, true);
