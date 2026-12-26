@@ -6509,11 +6509,16 @@ VIEW3D_API BOOL __stdcall View3D_TextureUpdateRegions(view3d::Texture tex, view3
 
 		// Validate the packed byte counts independently of the GPU's padded row pitch.
 		auto const patches = std::span{regions, count};
+		auto const compressed = pr::compute::IsCompressed(tdesc.Format);
 		for (auto const& [x, y, width, height, data, data_size] : patches)
 		{
 			// Do not clip: a clipped rectangle would also change the source stride.
 			if (x < 0 || y < 0 || width <= 0 || height <= 0 || s_cast<uint64_t>(x) + width > tdesc.Width || s_cast<uint64_t>(y) + height > tdesc.Height)
 				throw std::runtime_error("Texture update region must be non-empty and inside the texture");
+
+			// Compressed copies move whole 4x4 blocks; only a texture edge may end part way through a block.
+			if (compressed && (x % 4 || y % 4 || ((x + width) % 4 && s_cast<uint64_t>(x) + width != tdesc.Width) || ((y + height) % 4 && s_cast<uint32_t>(y + height) != tdesc.Height)))
+				throw std::runtime_error("A compressed texture update must cover whole blocks");
 
 			// The image describes the complete rectangle, including any edge blocks.
 			if (data == nullptr || s_cast<size_t>(Image(width, height, data, tdesc.Format).m_pitch.y) != data_size)

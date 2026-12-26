@@ -580,6 +580,25 @@ namespace render_tests
 		View3D_WindowGSyncWait(fixture.m_window);
 		Require(fixture.ReadTexture(actual->m_res.get(), 0, texture_options.m_resource_state) == fixture.ReadTexture(expected->m_res.get(), 0, texture_options.m_resource_state), "Part of an invalid batch was submitted");
 
+		// A misaligned compressed rectangle must be rejected before an earlier aligned one is recorded.
+		{
+			// Each 4x4 BC1 rectangle is one 8-byte block, so both rectangles pass the size checks.
+			auto bc1_options = texture_options;
+			bc1_options.m_format = DXGI_FORMAT_BC1_UNORM;
+			bc1_options.m_mips = 1;
+			auto blocks = std::vector<uint8_t>(32, 0);
+			auto bc1 = api::TexturePtr(View3D_TextureCreate(8, 8, blocks.data(), blocks.size(), bc1_options));
+			Require(bc1 != nullptr, "BC1 texture creation failed");
+			auto const original = fixture.ReadTexture(bc1->m_res.get(), 0, bc1_options.m_resource_state);
+			uint8_t block[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+			api::TextureRegion bc1_regions[] = {{0, 0, 4, 4, block, sizeof(block)}, {1, 0, 4, 4, block, sizeof(block)}};
+			Require(!View3D_TextureUpdateRegions(bc1.get(), bc1_regions, 2), "Misaligned compressed batch succeeded");
+			Require(fixture.m_errors.size() == 1, "Misaligned compressed batch not reported");
+			fixture.m_errors.clear();
+			View3D_WindowGSyncWait(fixture.m_window);
+			Require(fixture.ReadTexture(bc1->m_res.get(), 0, bc1_options.m_resource_state) == original, "Part of a misaligned compressed batch was submitted");
+		}
+
 		// Construct the reference image independently of the device's padded upload rows.
 		regions[2].m_x = 128;
 		for (auto i = 0; i != 6; ++i)
