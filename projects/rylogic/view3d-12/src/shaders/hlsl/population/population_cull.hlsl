@@ -47,6 +47,8 @@ struct CullConstants
 	float4 projection_x;  // Rows of the world-to-clip transform used by warped parallel views.
 	float4 projection_y;
 	float4 projection_w;
+	float4 envelope_centre;
+	float4 envelope_radius;
 };
 
 // The classification constants of one prototype. Mirrors 'PrototypeConstants' in 'population.cpp'.
@@ -197,15 +199,29 @@ Classification Classify(uint source)
 	float3 az = float3(inst.o2w[0].z, inst.o2w[1].z, inst.o2w[2].z);
 	float radius = proto.bound.w * sqrt(max(dot(ax, ax), max(dot(ay, ay), dot(az, az))));
 
-	// Reject spheres outside the frustum side planes.
+	// Sweep the sphere vertically for rejection only. Its original projected size still selects the LOD.
+	float3 cull_centre = centre;
+	float half_sweep = 0;
+	[branch] if (g_cull.envelope_radius.x >= 0 && all(abs(centre.xy - g_cull.envelope_centre.xy) <= radius + g_cull.envelope_radius.xy))
+	{
+		// The segment covers the original centre and the deformation's height interval.
+		float lo = min(centre.z, g_cull.envelope_centre.z - g_cull.envelope_radius.z);
+		float hi = max(centre.z, g_cull.envelope_centre.z + g_cull.envelope_radius.z);
+		cull_centre.z = (lo + hi) * 0.5f;
+		half_sweep = (hi - lo) * 0.5f;
+	}
+
+	// Project the vertical reach onto each plane normal.
 	[unroll] for (uint p = 0; p != 4; ++p)
 	{
-		if (dot(g_cull.planes[p].xyz, centre) + g_cull.planes[p].w < -radius)
+		if (dot(g_cull.planes[p].xyz, cull_centre) + g_cull.planes[p].w < -radius - half_sweep * abs(g_cull.planes[p].z))
 			return result;
 	}
 
 	// Reject instances beyond the draw distance, measured to the closest point of the bounding sphere.
-	float range = length(centre - g_cull.range_origin.xyz);
+	float3 separation = cull_centre - g_cull.range_origin.xyz;
+	separation.z = max(0, abs(separation.z) - half_sweep);
+	float range = length(separation);
 	if (radius < range * g_cull.range_origin.w)
 		return result;
 

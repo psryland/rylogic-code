@@ -2717,6 +2717,10 @@ extern "C"
 	// must contain the bounding sphere of every live instance. Blocks outside the view are skipped without testing their instances.
 	VIEW3D_API void __stdcall View3D_PopulationBlockSet(pr::view3d::Population population, int index, pr::view3d::BBox bbox, int first, int capacity, int live_count);
 
+	// Extend culling to the world Z interval of 'envelope' wherever its XY footprint overlaps a block or instance.
+	// Pass null to clear. Does not affect LOD sizes, instance data or live counts.
+	VIEW3D_API void __stdcall View3D_PopulationHeightEnvelopeSet(pr::view3d::Population population, pr::view3d::BBox const* envelope);
+
 	// Define 'count' consecutive blocks starting at 'first_block'. Invalid input leaves every block unchanged.
 	VIEW3D_API void __stdcall View3D_PopulationBlocksSet(pr::view3d::Population population, int first_block, pr::view3d::PopulationBlockDesc const* blocks, int count);
 

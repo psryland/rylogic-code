@@ -333,6 +333,7 @@ namespace pr::rdr12
 		int m_instance_capacity;                     // The number of instance slots.
 		int m_payload_size;                          // The size of the caller payload buffer in bytes. Zero means no payload.
 		float m_coverage;                            // The fraction of each instance's pixels that are drawn, in [0,1]. See 'SetCoverage'.
+		BBox m_height_envelope = BBox::Reset();
 		std::atomic<bool> m_reflected;               // True if the population is drawn in reflection views. Read by the render thread without the lock.
 		D3DPtr<ID3D12Resource> m_instances;          // StructuredBuffer<View3DPopulationInstance>[m_instance_capacity]
 		D3DPtr<ID3D12Resource> m_live_counts;        // StructuredBuffer<uint>[block capacity]
@@ -385,6 +386,9 @@ namespace pr::rdr12
 		// and zero draws nothing. Within LOD transitions and fade bands, each entry keeps 'coverage' of its own pixels, so complementary entries still
 		// never cover a pixel twice. Throws std::invalid_argument for values outside [0,1].
 		void SetCoverage(float coverage);
+
+		// Extend intersecting blocks and instances vertically for draw-time deformation. A reset box clears the extension.
+		void SetHeightEnvelope(BBox const& envelope);
 
 		// True if the population is drawn in reflection views. Populations are reflected by default.
 		bool Reflected() const;

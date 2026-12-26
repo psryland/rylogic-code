@@ -638,7 +638,7 @@ float3 WetAlbedo(float3 albedo, float metallic, float wet)
 }
 
 // Direct-lighting PBR pixel shader path using the supplied UV coordinates for each texture slot. 'detail' adjusts the material per fragment.
-PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail, float tint_mask)
+PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 metallic_uv, float2 roughness_uv, float2 emissive_uv, float2 normal_uv, PbrFragmentDetail detail, float tint_mask, bool normal_resolved, float3 normal)
 {
 	// Population LOD transitions discard their dithered pixels first. Ordinary draws keep every pixel.
 	if (ForwardPixelMayDiscard)
@@ -717,7 +717,10 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 		return Out;
 	}
 
-	float3 normal = ResolvePbrWorldNormal(In, is_front_face, normal_uv);
+	// A caller that evaluated the base surface already supplies its normal before material relief.
+	if (!normal_resolved)
+		normal = ResolvePbrWorldNormal(In, is_front_face, normal_uv);
+
 	if (dot(normal, normal) == 0.0f)
 	{
 		Out.diff = float4(saturate(albedo + emissive), alpha);
@@ -766,7 +769,7 @@ PSOut PSForwardPbrSampledUV(PSIn In, bool is_front_face, float2 base_uv, float2 
 // Direct-lighting PBR pixel shader path shared by concrete fast-path and optional texture-coordinate entry points.
 // 'detail' adjusts the material per fragment; see PbrFragmentDetail.
 template <typename TIn>
-PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail)
+PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail, bool normal_resolved = false, float3 normal = float3(0, 0, 0))
 {
 	// Resolve the appearance mask once for both multiplicative tint and surface RGB blending.
 	float tint_mask;
@@ -780,7 +783,7 @@ PSOut PSForwardPbrImpl(TIn In, bool is_front_face, PbrFragmentDetail detail)
 		PbrSlotUV(In, g_pbr.emissive_texcoord, g_pbr.emissive_uv_transform),
 		PbrSlotUV(In, g_pbr.normal_texcoord, g_pbr.normal_uv_transform),
 		detail,
-		tint_mask);
+		tint_mask, normal_resolved, normal);
 }
 
 // Direct-lighting PBR pixel shader path with the material's own roughness.

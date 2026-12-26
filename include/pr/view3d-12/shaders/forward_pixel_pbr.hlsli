@@ -65,6 +65,13 @@ PSOut ForwardShadePbr(PSIn In, bool is_front_face, PbrFragmentDetail detail)
 	return PSForwardPbrImpl(In, is_front_face, detail);
 }
 
+// Shade with a resolved, face-oriented world normal in place of the normal map. Material relief still applies.
+PSOut ForwardShadePbr(PSIn In, bool is_front_face, PbrFragmentDetail detail, float3 normal)
+{
+	// The constant flag removes the normal texture lookup even when the supplied normal is zero.
+	return PSForwardPbrImpl(In, is_front_face, detail, true, normal);
+}
+
 // Return the RT reflection attributes for a PBR fragment with final colour 'diff'.
 float4 ForwardPbrReflectionAttrs(PSIn In, float4 diff, bool is_front_face)
 {

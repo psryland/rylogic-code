@@ -35,8 +35,25 @@ namespace pr::rdr12
 			v4 projection_x;
 			v4 projection_y;
 			v4 projection_w;
+			v4 envelope_centre;
+			v4 envelope_radius;
 		};
-		static_assert(sizeof(CullConstants) == 176, "Must match CullConstants in population_cull.hlsl");
+		static_assert(sizeof(CullConstants) == 208, "Must match CullConstants in population_cull.hlsl");
+
+		// Include displaced geometry in both view rejection and shadow bounds without changing the stored block.
+		BBox BlockBounds(BBox box, BBox const& envelope)
+		{
+			// Only vertical motion is allowed within the footprint.
+			if (envelope.m_radius.x >= 0 && std::abs(box.m_centre.x - envelope.m_centre.x) <= box.m_radius.x + envelope.m_radius.x && std::abs(box.m_centre.y - envelope.m_centre.y) <= box.m_radius.y + envelope.m_radius.y)
+			{
+				// Keep the horizontal extent and cover both ends of the displacement.
+				auto const lo = std::min(box.m_centre.z - box.m_radius.z, envelope.m_centre.z - envelope.m_radius.z);
+				auto const hi = std::max(box.m_centre.z + box.m_radius.z, envelope.m_centre.z + envelope.m_radius.z);
+				box.m_centre.z = (lo + hi) * 0.5f;
+				box.m_radius.z = (hi - lo) * 0.5f;
+			}
+			return box;
+		}
 
 		// The classification constants of one prototype. Mirrors 'PrototypeConstants' in 'population_cull.hlsl'.
 		struct PrototypeConstants
@@ -504,6 +521,15 @@ namespace pr::rdr12
 		++m_revision;
 	}
 
+	// Publish the same transient bounds to the block and instance cullers.
+	void Population::SetHeightEnvelope(BBox const& envelope)
+	{
+		// Invalidate cached views without staging a new GPU live count.
+		std::lock_guard lock(m_mutex);
+		m_height_envelope = envelope;
+		++m_revision;
+	}
+
 	// True if the population is drawn in reflection views.
 	bool Population::Reflected() const
 	{
@@ -524,7 +550,7 @@ namespace pr::rdr12
 		for (auto const& blk : m_blocks)
 		{
 			if (blk.m_active)
-				fn(blk.m_bbox);
+				fn(BlockBounds(blk.m_bbox, m_height_envelope));
 		}
 		return m_revision;
 	}
@@ -1087,10 +1113,12 @@ namespace pr::rdr12
 		auto max_capacity = 0;
 		auto cpu_stats = PopulationViewStats{};
 		auto coverage = 1.0f;
+		auto envelope = BBox::Reset();
 		{
 			// Index the raw block array, because checked vector indexing dominates this loop in unoptimised builds.
 			std::lock_guard lock(pop.m_mutex);
 			coverage = pop.m_coverage;
+			envelope = pop.m_height_envelope;
 			auto const* blocks = pop.m_blocks.data();
 			visible.reserve(std::min<size_t>(pop.m_blocks.size(), MaxVisibleBlocks));
 			block_depth.reserve(visible.capacity());
@@ -1099,7 +1127,7 @@ namespace pr::rdr12
 				auto const& blk = blocks[b];
 				if (!blk.m_active)
 					continue;
-				if (!BlockVisible(planes, view.m_range_origin, pop.m_block_near, pop.m_block_far, blk.m_bbox))
+				if (!BlockVisible(planes, view.m_range_origin, pop.m_block_near, pop.m_block_far, BlockBounds(blk.m_bbox, envelope)))
 				{
 					++cpu_stats.m_blocks_rejected;
 					continue;
@@ -1196,6 +1224,8 @@ namespace pr::rdr12
 		cb.prototype_count = s_cast<uint32_t>(pop.m_prototypes.size());
 		cb.header_size = s_cast<uint32_t>(header_size);
 		cb.coverage = coverage;
+		cb.envelope_centre = envelope.m_centre;
+		cb.envelope_radius = envelope.m_radius;
 		cb.min_lod = s_cast<uint32_t>(view.m_min_lod);
 		cb.projection_x = v4{ view.m_w2s.x.x, view.m_w2s.y.x, view.m_w2s.z.x, view.m_w2s.w.x };
 		cb.projection_y = v4{ view.m_w2s.x.y, view.m_w2s.y.y, view.m_w2s.z.y, view.m_w2s.w.y };
