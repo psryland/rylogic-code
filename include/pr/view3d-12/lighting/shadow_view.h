@@ -154,8 +154,9 @@ namespace pr::rdr12
 		bool Sees(BBox const& mesh, m4x4 const& m2root, m4x4 const& o2w) const;
 
 		// True if the world space box with corners 'lower' and 'upper' may be visible in the volume.
-		// 'rounding' is the relative error allowed in the clip coordinates that each plane compares before the box is rejected.
-		bool Sees(v4 lower, v4 upper, float rounding = 0) const;
+		// 'error' is a per-axis bound on the absolute error of the positions the clip coordinates are computed from (w for the constant term).
+		// A plane only rejects the box when it is further outside than that error can move a clip coordinate.
+		bool Sees(v4 lower, v4 upper, v4 error = v4::Zero()) const;
 	};
 
 	// Tracks the content of each shadow atlas region so that unchanged views are not rendered again
@@ -260,6 +261,12 @@ namespace pr::rdr12::tests
 		auto const rotated = ShadowViewVolume(proj * InvertOrthonormal(c2w));
 		PR_EXPECT(rotated.Sees(BBox{ c2w * v4{0, 0, -1000.05f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
 		PR_EXPECT(!rotated.Sees(BBox{ c2w * v4{0, 0, -1100.0f, 1}, v4{0.01f, 0.01f, 0.01f, 0} }, m4x4::Identity(), m4x4::Identity()));
+
+		// Large mesh coordinates or hierarchy translations that cancel in the placement put the box at z = -2000, beyond the far plane, but the
+		// shader rounds the large intermediate values so clip z == w. The box must be retained in both cases.
+		auto const cancel_o2w = m4x4::Translation(0, 0, -100002000.0f);
+		PR_EXPECT(ShadowViewVolume(proj).Sees(BBox{ v4{0, 0, 100000000.0f, 1}, v4{50.0f, 50.0f, 0, 0} }, m4x4::Identity(), cancel_o2w));
+		PR_EXPECT(ShadowViewVolume(proj).Sees(BBox{ v4::Origin(), v4{50.0f, 50.0f, 0, 0} }, m4x4::Translation(0, 0, 100000000.0f), cancel_o2w));
 	}
 
 	PRUnitTest(ShadowViewTests, Quick)
