@@ -554,6 +554,14 @@ namespace Rylogic.Gfx
 				View3D_WindowAddObject(Handle, obj.Handle);
 			}
 
+			/// <summary>Exchange an attached root for a detached root. Keep both alive until the removal and addition notifications return.
+			/// Both notifications see the replacement already attached.</summary>
+			public void ReplaceObject(Object current, Object replacement)
+			{
+				// Reuse the native membership node rather than removing and adding two separate entries.
+				View3D_WindowReplaceObject(Handle, current.Handle, replacement.Handle);
+			}
+
 			/// <summary>Add a gizmo to the window</summary>
 			public void AddGizmo(Gizmo giz)
 			{

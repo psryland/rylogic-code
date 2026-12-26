@@ -916,6 +916,22 @@ VIEW3D_API void __stdcall View3D_WindowRemoveObject(view3d::Window window, view3
 	CatchAndReport(View3D_WindowRemoveObject, window,);
 }
 
+// Exchange an attached root for a detached root in one window.
+VIEW3D_API void __stdcall View3D_WindowReplaceObject(view3d::Window window, view3d::Object current, view3d::Object replacement)
+{
+	// Keep membership changes under the same lock as other window operations.
+	try
+	{
+		// Reject invalid handles at the DLL boundary.
+		Validate(window);
+		Validate(current);
+		Validate(replacement);
+		DllLockGuard;
+		window->Replace(current, replacement);
+	}
+	CatchAndReport(View3D_WindowReplaceObject, window,);
+}
+
 // Add/Remove an gizmo to/from a window
 VIEW3D_API void __stdcall View3D_WindowAddGizmo(view3d::Window window, view3d::Gizmo gizmo)
 {

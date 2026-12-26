@@ -2146,6 +2146,7 @@ namespace Rylogic.Gfx
 		// Add/Remove an object to/from a window
 		[DllImport(Dll)] private static extern void View3D_WindowAddObject(HWindow window, HObject obj);
 		[DllImport(Dll)] private static extern void View3D_WindowRemoveObject(HWindow window, HObject obj);
+		[DllImport(Dll)] private static extern void View3D_WindowReplaceObject(HWindow window, HObject current, HObject replacement);
 
 		// Add/Remove a gizmo to/from a window
 		[DllImport(Dll)] private static extern void View3D_WindowAddGizmo(HWindow window, HGizmo giz);

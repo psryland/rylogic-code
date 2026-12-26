@@ -1037,6 +1037,29 @@ namespace pr::rdr12
 		}
 	}
 
+	// Exchange an attached root for a detached root. Both notifications see the completed exchange.
+	void V3dWindow::Replace(ldraw::LdrObject* current, ldraw::LdrObject* replacement)
+	{
+		// The caller owns both roots. Keep the outgoing hierarchy alive for any outstanding GPU work.
+		assert(std::this_thread::get_id() == m_main_thread_id);
+		auto iter = m_objects.find(current);
+		if (current->m_parent != nullptr || replacement->m_parent != nullptr)
+			throw std::invalid_argument("Expected root objects. A child is drawn through its parent's hierarchy.");
+		if (iter == m_objects.end() || m_objects.contains(replacement))
+			throw std::invalid_argument("Expected an attached object and a detached replacement.");
+
+		// Register new groups before extracting the node. Empty groups remain registered as in Remove.
+		m_guids.insert(replacement->m_context_id);
+		RetireObject(current);
+		auto node = m_objects.extract(iter);
+		node.value() = replacement;
+		m_objects.insert(std::move(node));
+
+		// Clear borrowed draw pointers and invalidate bounds before observers inspect the new membership.
+		ObjectContainerChanged(view3d::ESceneChanged::ObjectsRemoved, { &current->m_context_id, 1 }, current);
+		ObjectContainerChanged(view3d::ESceneChanged::ObjectsAdded, { &replacement->m_context_id, 1 }, replacement);
+	}
+
 	// Add/Remove a gizmo to this window
 	void V3dWindow::Add(ldraw::LdrGizmo* gizmo)
 	{
