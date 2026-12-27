@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import time
 import urllib.parse
@@ -14,6 +13,17 @@ import uuid
 if __name__ == "__main__":
 	sys.path.insert(0, str(Path(__file__).resolve().parent))
 import studio
+
+
+_cancel_path = None
+
+
+def CheckCancelled():
+	"""Stop this worker at a safe boundary without abandoning an in-flight receipt."""
+	# One standalone worker owns one invocation, including when resuming an existing job.
+	if _cancel_path is not None and _cancel_path.exists():
+		print("Cancelled locally", flush=True)
+		raise SystemExit(0)
 
 
 def Call(send, name, **arguments):
@@ -34,6 +44,7 @@ def Call(send, name, **arguments):
 def Upload(send, path):
 	"""PUT the snapshot to Studio's signed destination without sending MCP credentials."""
 	# Only send generated file names, not the user's local source path.
+	CheckCancelled()
 	size = path.stat().st_size
 	if path.suffix == ".glb":
 		content_type = "application/octet-stream"
@@ -43,6 +54,7 @@ def Upload(send, path):
 		grant = Call(send, "tripo_create_image_upload_grant", size_bytes=size, content_type=content_type)["upload_grant"]
 
 	# urllib refuses redirects for PUT. Never forward the signed headers to a second destination.
+	CheckCancelled()
 	url = grant["upload_url"]
 	if urllib.parse.urlsplit(url).scheme != "https":
 		raise ValueError("Expected an HTTPS upload grant")
@@ -58,11 +70,12 @@ def Upload(send, path):
 def Task(send, folder, name, *, allow_submit=True, **arguments):
 	"""Start each operation once; recover an uncertain outcome by its original idempotency key."""
 	# Exclusive creation prevents overlapping workers from both submitting the same step.
+	CheckCancelled()
 	intent = folder / (name + ".key")
 	receipt = folder / (name + ".task")
 	label = {
-		"tripo_image_to_model": "Generating draft",
-		"tripo_multiview_to_model": "Generating multi-view draft",
+		"tripo_image_to_model": "Generating model",
+		"tripo_multiview_to_model": "Generating multi-view model",
 		"tripo_import_model": "Importing approved meshes",
 		"tripo_texture_model": "Texturing meshes",
 		"tripo_export_model": "Exporting GLB",
@@ -91,6 +104,8 @@ def Task(send, folder, name, *, allow_submit=True, **arguments):
 	# Wait only for this task. A timeout leaves its receipt available for Resume.
 	deadline = time.monotonic() + 1800
 	while time.monotonic() < deadline:
+		# Record the task ID before honouring cancellation so Resume never repeats a purchase.
+		CheckCancelled()
 		task = Call(send, "tripo_get_model_task", task_id=task_id)["task"]
 		status = task["status"]
 		print(f"{label}: {status} ({task_id})", flush=True)
@@ -106,13 +121,17 @@ def Task(send, folder, name, *, allow_submit=True, **arguments):
 def Download(folder, url):
 	"""Publish only a complete GLB, never a partial transfer or an error page."""
 	# Signed storage links are separate from the authenticated MCP transport.
+	CheckCancelled()
 	if urllib.parse.urlsplit(url).scheme != "https":
 		raise ValueError("Expected an HTTPS model download")
 	part = folder / f"model.{os.getpid()}.part"
 	try:
 		# A chunked read may reach EOF without raising even when the declared size is larger.
 		with studio.Open(urllib.request.Request(url), "Studio download", timeout=120) as response, part.open("wb") as stream:
-			shutil.copyfileobj(response, stream)
+			while chunk := response.read(1024 * 1024):
+				# Leave partial files to the same cleanup path as a failed download.
+				CheckCancelled()
+				stream.write(chunk)
 			expected = response.headers.get("Content-Length")
 			if expected is not None and stream.tell() != int(expected):
 				raise RuntimeError("Incomplete model download. Resume to download again.")
@@ -126,11 +145,11 @@ def Download(folder, url):
 
 
 def Run(folder, action):
-	"""Run a confirmed draft or import/texture job through GLB export and download."""
+	"""Run a confirmed generation or import/texture job through GLB export and download."""
 	# Resume uses uploaded object keys, never paths supplied by a saved project for new uploads.
 	job = json.loads((folder / "job.json").read_text())
 	stage = job["stage"]
-	if stage not in ("geometry", "texture"):
+	if stage not in ("combined", "geometry", "texture"):
 		raise ValueError("Unknown Studio stage")
 	uploads = folder / "uploads.json"
 	if action in ("studio_resume", "studio_retrieve"):
@@ -139,6 +158,7 @@ def Run(folder, action):
 		raise ValueError("Expected a new submission or an existing Studio job")
 
 	# Access tokens and signed URLs stay in this worker. All uploads finish before any paid task.
+	CheckCancelled()
 	send = studio.Connect(studio.Authorize())
 	if action == "studio_submit":
 		# The manifest contains only the views approved for this stage.
@@ -159,7 +179,7 @@ def Run(folder, action):
 	if action == "studio_retrieve":
 		# A submitted task already identifies its inputs. Never repeat the import or purchase.
 		task = Task(send, folder, tool, allow_submit=False)
-	elif stage == "geometry":
+	elif stage in ("combined", "geometry"):
 		# Geometry takes named views directly, unlike texturing's nested images field.
 		if "images" in keys:
 			# A saved upload record must not supply arbitrary generation options.
@@ -168,7 +188,12 @@ def Run(folder, action):
 				raise ValueError("Invalid Studio geometry views")
 		else:
 			views = dict(image_key=keys["image"])
-		task = Task(send, folder, tool, family="hd", model_version=job["model"], face_limit=job["faces"], texture=False, **views)
+		# Without an explicit target Studio defaults to one or two million triangles.
+		options = dict(texture=stage == "combined")
+		if stage == "combined":
+			# Traditional supports 4K; Studio's seamless mode is restricted to 2K. Parts require texture off.
+			options.update(geometry_quality=job["geometry_quality"], pbr=True, texture_mode="traditional", texture_quality=job["quality"], delight=job["delight"])
+		task = Task(send, folder, tool, family="hd", model_version=job["model"], face_limit=job["faces"], **options, **views)
 	else:
 		imported = Task(send, folder, "tripo_import_model", resource_key=keys["model"], skip_normalization=True, use_original_uv=job["keep_uv"])
 		source, = imported["model_ids"]
@@ -178,8 +203,11 @@ def Run(folder, action):
 
 	# Refresh the signed link for the same export on resume, not a new export.
 	model, = task["model_ids"]
-	export = Task(send, folder, "tripo_export_model", source_model_id=model, format="glb", pack_uv=False)
+	# Match Blender Front instead of Studio's +X. A retextured mesh already has artist-approved coordinates.
+	orientation = {} if stage == "texture" else dict(export_orientation="-y")
+	export = Task(send, folder, "tripo_export_model", source_model_id=model, format="glb", pack_uv=False, **orientation)
 	print("Downloading GLB", flush=True)
+	CheckCancelled()
 	result = Call(send, "tripo_get_model_export", export_id=export["export_id"])
 	Download(folder, result.get("export", result)["download_url"])
 
@@ -187,6 +215,7 @@ def Run(folder, action):
 if __name__ == "__main__":
 	# Do not print raw responses, signed URLs or traceback locals to the job log.
 	try:
+		_cancel_path = Path(sys.argv[3])
 		Run(Path(sys.argv[1]), sys.argv[2])
 	except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
 		sys.exit(f"Studio job failed: {error}")

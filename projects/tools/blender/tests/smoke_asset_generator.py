@@ -51,6 +51,16 @@ def Main(folder):
 		for index, loop in enumerate(uv):
 			loop.uv = ((index % 3) / 4, index / 64)
 	bpy.ops.export_scene.gltf(filepath=str(folder / "model.glb"), use_active_scene=True, use_selection=True, export_format="GLB")
+	# Direct generation has no approval snapshot. Pack the imported collection without hiding or exporting unrelated meshes.
+	combined = folder / "combined"
+	combined.mkdir()
+	(combined / "model.glb").write_bytes((folder / "model.glb").read_bytes())
+	(combined / "job.json").write_text(json.dumps({"stage": "combined"}))
+	assert "Verified asset.blend" in addon.Finish(context, combined)
+	assert not first.hide_get() and not second.hide_get()
+	assert set(context.selected_objects) == set(source.collection.children["Studio Model"].objects)
+
+	# The edited-mesh workflow still requires an exact transfer.
 	(folder / "job.json").write_text(json.dumps({"stage": "texture"}))
 	before = set(source.objects)
 	# Importing under the active draft collection would make both versions disappear together.
@@ -82,17 +92,29 @@ def Main(folder):
 
 	# A long-running task must show elapsed time and a readable phase, not a provider ID.
 	(folder / "progress.log").write_text("Texturing meshes: submit (private-task-id)\n")
-	addon._running = SimpleNamespace(poll=lambda: None), folder / "progress.log", source, False, 100
+	process = SimpleNamespace(poll=lambda: None)
+	cancel_path = folder / "cancel"
+	addon._running = process, folder / "progress.log", source, None, 100
+	assert not bpy.ops.rylogic.asset_cancel.poll()
+	addon._running = process, folder / "progress.log", source, cancel_path, 100
 	with patch.object(addon.time, "monotonic", return_value=182):
 		assert addon.Poll() == 1
 		assert addon._status == "Texturing meshes  1:22"
-	addon._running = None
+	# A completed download may race Cancel. Keep the result for Resume, but never auto-import it.
+	with patch.object(addon, "Finish") as finish:
+		assert bpy.ops.rylogic.asset_cancel() == {"FINISHED"}
+		assert cancel_path.exists() and not bpy.ops.rylogic.asset_cancel.poll()
+		assert addon.Poll() and not bpy.ops.rylogic.asset_job.poll()
+		process.poll = lambda: 0
+		assert addon.Poll() is None and bpy.ops.rylogic.asset_job.poll()
+		assert not cancel_path.exists() and "Cancelled locally" in addon._status
+		finish.assert_not_called()
 
 	# Exercise the standalone interpreter without submitting any job or using a real key.
 	with patch.dict("os.environ", {}, clear=False), patch.object(addon, "__file__", str(folder / "__init__.py")):
 		# A Studio job never needs the developer platform key.
 		addon.os.environ.pop("TRIPO_API_KEY", None)
-		(folder / "tripo.py").write_text("print('offline worker')")
+		(folder / "tripo.py").write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[3]).parent == Path(sys.argv[1])\n")
 		with patch.object(addon, "bpy") as host:
 			host.app.online_access = True
 			addon.Start(context, folder, "studio_resume")
@@ -100,6 +122,10 @@ def Main(folder):
 	addon.unregister()
 
 	# Prove this is a standalone file rather than a library of unlinked datablocks.
+	bpy.ops.wm.open_mainfile(filepath=str(combined / "asset.blend"))
+	assert len(bpy.context.scene.objects) == 2
+	for obj in bpy.context.scene.objects:
+		assert obj.data.uv_layers.active and any(node.image.packed_file for node in obj.data.materials[0].node_tree.nodes if node.type == "TEX_IMAGE")
 	bpy.ops.wm.open_mainfile(filepath=str(folder / "verified.blend"))
 	assert len(bpy.context.scene.objects) == 2
 	for obj in bpy.context.scene.objects:

@@ -2,18 +2,25 @@
 
 Choose a PNG/JPEG using the file picker or drop it in the 3D View with the sidebar visible. Pasted references last only until Blender exits.
 Each submitted job keeps its own reference copies. Choose a file instead of pasting to reuse the reference across sessions.
-The primary image is the front view. Additional Views lets you include back, left and right independently for each stage.
-By default only texturing uses extra views. Enable them for geometry when the views agree on shape and pose.
+Choose Single for a front reference or select the layout of one turnaround image for both geometry and texturing.
+Copy 4 Views uses the active viewport's visibility and shading at a common orthographic scale: front, facing left, facing right, back.
+During capture, studio lighting follows the camera instead of using fixed scene lights or world lighting. The editor settings are restored afterwards.
+Use four equal columns, or a 2x2 grid (front/left above right/back). Ask the image generator to keep the layout without labels or gutters.
+Check the labelled crops below Reference or in the credit confirmation. Each approved job splits its own full-resolution views.
 Enable online access and connect once through the browser. Windows DPAPI protects the renewable Studio grant in local app data.
 Disconnect revokes the grant at Tripo and removes the local credential. Listing Studio tools never submits jobs.
-Generation and texturing use Studio credits and require separate approval.
-Generate an editable draft or start with your own meshes. In Object Mode, select the parts to keep and approve them
-for texturing. Each submission creates a new job folder. The final asset.blend contains just the approved static
-surfaces (evaluated, triangulated, world transforms baked) and packed materials. The editing file is never saved over.
-The textured return appears in its own collection. Toggle visibility in the Outliner to compare it with the hidden source meshes.
+Geometry & Texture generates a finished model in one Studio request. Triangle target controls mesh density independently of texture resolution.
+Defaults: H3.5, Ultra mesh quality, 50,000 triangles, 4K traditional PBR textures with lighting removed, no part segmentation.
+New models and drafts request Blender Front (-Y) on export. Texture Selected preserves the approved mesh orientation.
+Disable Remove baked lighting to retain the reference shading. For edits before texturing, choose Editable Draft, then Texture Selected in Object Mode.
+Each submission requires credit approval and creates a new job folder. The finished asset.blend contains the generated model
+or the approved static surfaces with packed materials. The editing file is never saved over.
+Texture Selected hides the submitted meshes after import. Toggle visibility in the Outliner to compare them with the return.
 To recover after uploads finish, select the job directory containing uploads.json and resume. Remaining steps may spend Studio credits.
+Cancel stops local processing after the current request and prevents import. Accepted Studio tasks can still finish and cost credits.
 """
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -23,18 +30,20 @@ import sys
 import tempfile
 import textwrap
 import time
+import uuid
 
 import bpy
+import bpy.utils.previews
 
-from . import asset, studio
+from . import asset, studio, turnaround
 
 bl_info = {
 	"name": "Rylogic Asset Generator",
 	"author": "Rylogic",
-	"version": (1, 6, 1),
+	"version": (1, 8, 2),
 	"blender": (4, 2, 0),
 	"location": "View3D > Sidebar > Rylogic",
-	"description": "Generate editable Tripo drafts and texture approved static meshes",
+	"description": "Generate textured Tripo models, editable drafts or textures for selected meshes",
 	"category": "Object",
 }
 
@@ -42,87 +51,202 @@ _running = None
 _status = ""
 _studio_status = ""
 _submitted = {}
-GUIDES = ("back", "left", "right")
+_previews = {}
+WORKFLOWS = [
+	("combined", "Geometry & Texture", "Generate geometry and PBR textures together from the reference"),
+	("geometry", "Editable Draft", "Generate untextured geometry with a triangle limit for editing"),
+	("texture", "Texture Selected", "Upload selected meshes for a separate texture pass"),
+]
 
 
 class RylogicAssetSettings(bpy.types.PropertyGroup):
 	"""Per-scene authoring choices without Studio credentials."""
 	reference: bpy.props.StringProperty(name="Reference", subtype="FILE_PATH")
-	back: bpy.props.StringProperty(name="Back", subtype="FILE_PATH")
-	left: bpy.props.StringProperty(name="Left", subtype="FILE_PATH")
-	right: bpy.props.StringProperty(name="Right", subtype="FILE_PATH")
-	geometry_views: bpy.props.BoolProperty(name="Use for geometry", description="Generate the draft from all populated views. Use consistent shapes and poses", default=False)
-	texture_views: bpy.props.BoolProperty(name="Use for texturing", description="Guide texturing of the selected meshes with all populated views", default=True)
+	reference_layout: bpy.props.EnumProperty(name="Layout", items=[("SINGLE", "Single", "Front only"), ("ROW", "4 x 1", "Front, left, right, back"), ("GRID", "2 x 2", "Front and left above right and back")])
 	output: bpy.props.StringProperty(name="Output", subtype="DIR_PATH")
+	workflow: bpy.props.EnumProperty(name="Workflow", items=WORKFLOWS)
 	model: bpy.props.EnumProperty(name="Geometry", items=[("v3.5-20261108", "H3.5", ""), ("v3.1-20260211", "H3.1", "")])
-	faces: bpy.props.IntProperty(name="Triangle target", default=20000, min=500, max=2000000)
-	quality: bpy.props.EnumProperty(name="Textures", items=[("standard", "Standard (2K)", ""), ("detailed", "Detailed (4K)", ""), ("extreme", "Extreme (8K)", "")])
+	ultra: bpy.props.BoolProperty(name="Ultra Mesh Quality", description="Use detailed geometry generation independently of the requested triangle count", default=True)
+	faces: bpy.props.IntProperty(name="Triangle target", default=50000, min=500, max=5000000)
+	quality: bpy.props.EnumProperty(name="Textures", items=[("standard", "Standard (2K)", ""), ("detailed", "Detailed (4K)", ""), ("extreme", "Extreme (8K)", "")], default="detailed")
 	keep_uv: bpy.props.BoolProperty(name="Keep active UVs on import", description="Requires an active UV map on every selected mesh")
-	delight: bpy.props.BoolProperty(name="Remove baked lighting", default=True)
+	delight: bpy.props.BoolProperty(name="Remove baked lighting", description="Ask Tripo to remove lighting from the reference before texturing. Disable to retain the original shading", default=True)
 	job: bpy.props.StringProperty(name="Job", subtype="DIR_PATH", options={"SKIP_SAVE"})
 
 
-def References(settings, stage):
-	"""List exactly the views shown for approval and included in a new job."""
-	# Ignore unused paths even if a guide from another stage no longer exists.
-	views = {"front": settings.reference}
-	if {"geometry": settings.geometry_views, "texture": settings.texture_views}[stage]:
-		views.update((side, getattr(settings, side)) for side in GUIDES if getattr(settings, side))
-	return views
-
-
-def Reference(path):
+def Reference(path, layout="SINGLE"):
 	"""Validate the local reference before selecting or submitting it."""
 	# Recheck at submission because the file may have changed since selection.
 	image = Path(bpy.path.abspath(path))
-	if not image.is_file() or image.suffix.lower() not in (".png", ".jpg", ".jpeg") or not 0 < image.stat().st_size <= 20 * 1024**2:
-		raise ValueError("Choose a PNG or JPEG up to 20 MiB")
+	if not image.is_file() or image.suffix.lower() not in (".png", ".jpg", ".jpeg") or not image.stat().st_size:
+		raise ValueError("Choose a non-empty PNG or JPEG")
+	if layout == "SINGLE" and image.stat().st_size > 20 * 1024**2:
+		raise ValueError("Each uploaded view must be at most 20 MiB")
 	return image
 
 
-def SavePaste(image):
+def PreviewKey(settings):
+	"""Identify the source and cropping choice, including edits made outside Blender."""
+	# A missing file must never retain the old thumbnails.
+	path = bpy.path.abspath(settings.reference)
+	try:
+		info = Path(path).stat()
+		return path, settings.reference_layout, info.st_mtime_ns, info.st_size
+	except OSError:
+		return path, settings.reference_layout, None, None
+
+
+def RefreshPreviews():
+	"""Decode changed references outside panel drawing, where Blender permits image data changes."""
+	# Keep only the current small icons for each visible scene, even across file loads.
+	scenes = {window.scene.session_uid: window.scene for window in bpy.context.window_manager.windows}
+	for uid in list(_previews):
+		if uid not in scenes or not scenes[uid].rylogic_asset.reference:
+			bpy.utils.previews.remove(_previews.pop(uid)[1])
+	for uid, scene in scenes.items():
+		settings = scene.rylogic_asset
+		if not settings.reference:
+			continue
+		key = PreviewKey(settings)
+		if uid in _previews:
+			if _previews[uid][0] == key:
+				continue
+			bpy.utils.previews.remove(_previews.pop(uid)[1])
+
+		# Cache errors too, so an unreadable image is not retried on every draw.
+		icons = bpy.utils.previews.new()
+		try:
+			source = Reference(settings.reference, settings.reference_layout)
+			turnaround.Thumbnails(source, settings.reference_layout, icons)
+			_previews[uid] = (key, icons, "")
+		except (OSError, RuntimeError, ValueError) as error:
+			icons.clear()
+			_previews[uid] = (key, icons, str(error))
+	RedrawViews()
+
+
+def DrawPreviews(layout, scene, columns):
+	"""Show only the views matching the current reference and layout."""
+	# File selection, paste, undo and layout changes all invalidate the same preview.
+	settings = scene.rylogic_asset
+	preview = _previews.get(scene.session_uid)
+	if not settings.reference and not preview:
+		return
+	if not settings.reference or not preview or preview[0] != PreviewKey(settings):
+		if not bpy.app.timers.is_registered(RefreshPreviews):
+			bpy.app.timers.register(RefreshPreviews)
+		if settings.reference:
+			layout.label(text="Loading views...")
+		return
+	_, icons, error = preview
+	if error:
+		layout.label(text=error, icon="ERROR")
+		return
+
+	# A narrow sidebar fits two columns; the confirmation can show all four side by side.
+	grid = layout.grid_flow(columns=min(columns, len(icons)), row_major=True, even_columns=True)
+	for side, icon in icons.items():
+		cell = grid.column(align=True)
+		cell.alignment = "CENTER"
+		cell.template_icon(icon_value=icon.icon_id, scale=4)
+		cell.label(text=side.title())
+
+
+def References(source, layout, folder):
+	"""Snapshot the approved image as one or four named uploads."""
+	# Preserve single images without re-encoding them.
+	if layout == "SINGLE":
+		name = "front" + source.suffix.lower()
+		shutil.copyfile(source, folder / name)
+		return {"front": name}
+
+	# A sheet is local only. Apply Studio's file size limit to each actual upload.
+	sheet = bpy.data.images.load(str(source), check_existing=False)
+	try:
+		views = turnaround.Split(sheet, layout, folder)
+		for name in views.values():
+			Reference(str(folder / name))
+		return views
+	finally:
+		bpy.data.images.remove(sheet)
+
+
+def SavePaste(image, layout="SINGLE"):
 	"""Keep a pasted reference available for the current Blender session."""
-	# Blender removes its session directory on exit. Give each paste a distinct path so replacing one view never overwrites another.
+	# Blender removes its session directory on exit. Keep previous pastes intact.
+	if layout != "SINGLE":
+		turnaround.CheckSize(*image.size, layout)
 	with tempfile.NamedTemporaryFile(dir=bpy.app.tempdir, prefix="clipboard-", suffix=".png", delete=False) as file:
 		path = Path(file.name)
 	try:
 		image.file_format = "PNG"
 		image.save(filepath=str(path))
-		return Reference(str(path))
+		return Reference(str(path), layout)
 	except (OSError, RuntimeError, ValueError):
 		path.unlink(missing_ok=True)
 		raise
 
 
-def Paste(context):
-	"""Capture a native clipboard image without changing the user's editor or image selection."""
+@contextmanager
+def ClipboardEditor(context):
+	"""Provide the Image Editor context required for native clipboard operations."""
 	# Blender's clipboard operator polls for an Image Editor, even when invoked from the sidebar.
 	area = context.area
 	if not area or area.type != "VIEW_3D":
-		raise ValueError("Paste a reference from the 3D View")
+		raise ValueError("Use the clipboard from the 3D View")
 	previous = area.ui_type
-	image = None
 	try:
 		area.type = "IMAGE_EDITOR"
 		editor = area.spaces.active
 		original = editor.image
 		try:
-			# The sidebar region belongs to the previous editor. Use the new editor's own window for the native paste.
+			# The sidebar region belongs to the previous editor. Use the new editor's own window.
 			window = next(region for region in area.regions if region.type == "WINDOW")
 			with context.temp_override(area=area, region=window):
-				# An empty clipboard is not a request to reuse the editor's previous image.
-				if not bpy.ops.image.clipboard_paste.poll() or "FINISHED" not in bpy.ops.image.clipboard_paste():
-					raise ValueError("No compatible image on the clipboard")
-			if not editor.image or editor.image == original:
-				raise ValueError("Blender did not create a clipboard image")
-			image = editor.image
-			return SavePaste(image)
+				yield editor
 		finally:
 			editor.image = original
 	finally:
 		area.ui_type = previous
-		if image:
-			bpy.data.images.remove(image)
+
+
+def Paste(context):
+	"""Save the clipboard reference without retaining image data blocks."""
+	# An empty clipboard is not a request to reuse the editor's previous image.
+	with ClipboardEditor(context) as editor:
+		original = editor.image
+		if not bpy.ops.image.clipboard_paste.poll() or "FINISHED" not in bpy.ops.image.clipboard_paste():
+			raise ValueError("No compatible image on the clipboard")
+		image = editor.image
+		if not image or image == original:
+			raise ValueError("Blender did not create a clipboard image")
+	try:
+		return SavePaste(image, context.scene.rylogic_asset.reference_layout)
+	finally:
+		bpy.data.images.remove(image)
+
+
+class RYLOGIC_OT_asset_turnaround(bpy.types.Operator):
+	"""Copy front, facing left, facing right and back with this viewport's visibility, shading and camera-relative studio lighting"""
+	bl_idname = "rylogic.asset_turnaround"
+	bl_label = "Copy 4 Views"
+
+	def execute(self, context):
+		"""Copy the current scene using the chosen sheet layout."""
+		# Rendering and clipboard access are local and do not require Studio access.
+		settings = context.scene.rylogic_asset
+		try:
+			if settings.reference_layout == "SINGLE":
+				raise ValueError("Choose a four-view layout first")
+			with turnaround.Render(context, settings.reference_layout) as sheet, ClipboardEditor(context) as editor:
+				editor.image = sheet
+				if not bpy.ops.image.clipboard_copy.poll() or "FINISHED" not in bpy.ops.image.clipboard_copy():
+					raise RuntimeError("Could not copy the turnaround to the clipboard")
+			self.report({"INFO"}, "Copied front, left, right, back")
+		except (OSError, ValueError, RuntimeError) as error:
+			self.report({"ERROR"}, str(error))
+			return {"CANCELLED"}
+		return {"FINISHED"}
 
 
 class RYLOGIC_OT_asset_reference(bpy.types.Operator):
@@ -132,7 +256,6 @@ class RYLOGIC_OT_asset_reference(bpy.types.Operator):
 	filepath: bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
 	filter_glob: bpy.props.StringProperty(default="*.png;*.jpg;*.jpeg", options={"HIDDEN"})
 	paste: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
-	slot: bpy.props.EnumProperty(items=[(name, name.title(), "") for name in ("reference", *GUIDES)], default="reference", options={"HIDDEN", "SKIP_SAVE"})
 
 	def invoke(self, context, event):
 		"""A drop supplies the path directly; a click opens Blender's file picker."""
@@ -144,10 +267,11 @@ class RYLOGIC_OT_asset_reference(bpy.types.Operator):
 
 	def execute(self, context):
 		"""Keep the previous reference if the new selection fails."""
-		# Each slot holds a path, whether the image is temporary or chosen from disk.
+		# File selection, drop and paste all replace the same reference.
+		settings = context.scene.rylogic_asset
 		try:
-			path = Paste(context) if self.paste else Reference(self.filepath)
-			setattr(context.scene.rylogic_asset, self.slot, str(path))
+			path = Paste(context) if self.paste else Reference(self.filepath, settings.reference_layout)
+			settings.reference = str(path)
 		except (OSError, ValueError, RuntimeError) as error:
 			self.report({"ERROR"}, str(error))
 			return {"CANCELLED"}
@@ -184,10 +308,16 @@ def Start(context, folder, action):
 	env.pop("TRIPO_API_KEY", None)
 	# Connection actions share a data folder but not another Blender instance's status.
 	log_path = folder / (f"studio-{os.getpid()}.log" if is_check else "progress.log")
+	# Each resume gets a fresh signal, even if Blender exited before cleaning up a previous cancellation.
+	args = [str(python), "-I", str(worker), str(folder), action]
+	cancel_path = None
+	if not is_check:
+		cancel_path = folder / f"cancel-{uuid.uuid4().hex}"
+		args.append(str(cancel_path))
 	with log_path.open("wb") as log:
-		process = subprocess.Popen([str(python), "-I", str(worker), str(folder), action], env=env,
+		process = subprocess.Popen(args, env=env,
 			stdout=log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-	_running = process, log_path, context.scene, is_check, time.monotonic()
+	_running = process, log_path, context.scene, cancel_path, time.monotonic()
 	if is_check:
 		_studio_status = "Disconnecting..." if action.startswith("disconnect") else "Connecting to Studio..."
 	else:
@@ -199,7 +329,7 @@ def Finish(context, folder):
 	"""Load an editable draft or publish the checked result, never both."""
 	# The job manifest, not the current panel choices, describes the downloaded asset.
 	job = json.loads((folder / "job.json").read_text())
-	name = {"geometry": "Studio Draft", "texture": "Studio Textured"}[job["stage"]]
+	name = {"combined": "Studio Model", "geometry": "Studio Draft", "texture": "Studio Textured"}[job["stage"]]
 
 	# The importer scales by the scene's unit scale, but approved snapshots are exported at unit scale 1.
 	# Import texture returns at that scale so an unchanged surface matches the approved coordinates.
@@ -216,7 +346,7 @@ def Finish(context, folder):
 		obj.select_set(True)
 	context.view_layer.objects.active = meshes[0]
 	if job["stage"] == "geometry":
-		return "Draft ready. Edit or texture the selected meshes."
+		return "Draft ready. Edit the meshes, then choose Texture Selected."
 
 	# Only hide the actual submitted objects after a successful import. Never infer them from names or the current selection on resume.
 	submitted = _submitted.pop((context.scene.session_uid, folder), set())
@@ -226,7 +356,7 @@ def Finish(context, folder):
 	if (folder / "asset.blend").exists():
 		return f"Imported {collection.name}. Existing asset.blend unchanged."
 	try:
-		asset.Package(folder, meshes)
+		asset.Package(folder, meshes, context.scene.unit_settings, generated=collection if job["stage"] == "combined" else None)
 	except ValueError as error:
 		return f"Review {collection.name}. No asset.blend: {error}"
 	return f"{collection.name} ready. Verified asset.blend saved."
@@ -236,9 +366,20 @@ def Poll():
 	"""Update the sidebar and finish on Blender's main thread only in the submitting scene."""
 	# A user may have changed scenes or entered Edit Mode while waiting.
 	global _running, _status, _studio_status
-	process, log_path, scene, is_check, started = _running
+	process, log_path, scene, cancel_path, started = _running
+	is_check = cancel_path is None
 	try:
 		code = process.poll()
+		if not is_check and cancel_path.exists():
+			# Cancellation also wins if the download finished just before the next timer tick.
+			if code is None:
+				return 0.25
+			_running = None
+			cancel_path.unlink()
+			_status = "Cancelled locally. Accepted Studio tasks may still cost credits."
+			if (log_path.parent / "uploads.json").is_file():
+				_status += " Use Job Details > Resume Job to continue."
+			return None
 		lines = log_path.read_text(errors="replace").splitlines()
 		if is_check:
 			# Connection actions never import a model or change a resumable job's status.
@@ -277,17 +418,48 @@ def Poll():
 		_running = None
 		raise
 	finally:
-		for window in bpy.context.window_manager.windows:
-			for area in window.screen.areas:
-				if area.type == "VIEW_3D":
-					area.tag_redraw()
+		RedrawViews()
+
+
+def RedrawViews():
+	"""Refresh the asset sidebar after a timer updates its contents."""
+	# A scene may be visible in several windows.
+	for window in bpy.context.window_manager.windows:
+		for area in window.screen.areas:
+			if area.type == "VIEW_3D":
+				area.tag_redraw()
+
+
+class RYLOGIC_OT_asset_cancel(bpy.types.Operator):
+	"""Stop local processing and skip import. Tripo may still finish and charge for accepted tasks"""
+	bl_idname = "rylogic.asset_cancel"
+	bl_label = "Cancel"
+
+	@classmethod
+	def poll(cls, context):
+		"""Allow cancellation in any mode, but never during connection management."""
+		# Only model workers receive a cancellation path.
+		return _running is not None and _running[3] is not None and not _running[3].exists()
+
+	def execute(self, context):
+		"""Ask the worker to stop without interrupting receipt writes."""
+		# Keep the job locked until the timer observes the worker's exit.
+		global _status
+		try:
+			_running[3].touch()
+		except OSError as error:
+			self.report({"ERROR"}, f"Cannot cancel job: {error}")
+			return {"CANCELLED"}
+		_status = "Cancelling locally after the current request..."
+		RedrawViews()
+		return {"FINISHED"}
 
 
 class RYLOGIC_OT_asset_job(bpy.types.Operator):
-	"""Generate a new draft, approve selected meshes for texturing, or resume a known task."""
+	"""Generate a model, texture selected meshes, or resume a known task."""
 	bl_idname = "rylogic.asset_job"
 	bl_label = "Rylogic Asset Generator"
-	stage: bpy.props.EnumProperty(items=[("geometry", "Geometry", ""), ("texture", "Texture", ""), ("resume", "Resume", ""), ("connect", "Connect", ""), ("disconnect", "Disconnect", ""), ("studio_assets", "List Studio Asset Tools", "")])
+	stage: bpy.props.EnumProperty(items=[*WORKFLOWS, ("resume", "Resume", ""), ("connect", "Connect", ""), ("disconnect", "Disconnect", ""), ("studio_assets", "List Studio Asset Tools", "")])
 	confirmed: bpy.props.BoolProperty(name="I approve these Studio steps and credit use", options={"SKIP_SAVE"})
 	retrieve: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -323,6 +495,9 @@ class RYLOGIC_OT_asset_job(bpy.types.Operator):
 			self.retrieve = action == "studio_retrieve"
 			if self.retrieve:
 				return context.window_manager.invoke_props_dialog(self, width=440, confirm_text="Retrieve Result")
+		if self.stage != "resume" and context.scene.rylogic_asset.reference:
+			# Show the current crops immediately, even if a sidebar refresh is pending.
+			RefreshPreviews()
 		return context.window_manager.invoke_props_dialog(self, width=500, confirm_text="Continue with Studio")
 
 	def draw(self, context):
@@ -338,9 +513,16 @@ class RYLOGIC_OT_asset_job(bpy.types.Operator):
 				return
 			self.layout.label(text="Generation or texturing still needs to be submitted.")
 		else:
-			# Include hidden panel selections so approval covers every upload.
-			for side, path in References(settings, self.stage).items():
-				self.layout.label(text=f"Upload {side}: {bpy.path.abspath(path)}")
+			# Identify the source and the exact layout that will be uploaded.
+			self.layout.label(text=bpy.path.abspath(settings.reference))
+			self.layout.label(text={"SINGLE": "Upload front only", "ROW": "Upload 4 x 1: front, left, right, back", "GRID": "Upload 2 x 2: front, left above right, back"}[settings.reference_layout])
+			DrawPreviews(self.layout, context.scene, 4)
+		if self.stage == "combined":
+			# Confirm the saved scene's actual choices, which can differ from the defaults.
+			resolution = {"standard": "2K", "detailed": "4K", "extreme": "8K"}[settings.quality]
+			self.layout.label(text=f"{settings.model}, {'Ultra' if settings.ultra else 'Standard'} mesh, target {settings.faces:,} triangles.")
+			self.layout.label(text=f"{resolution} PBR, Remove Lighting: {'On' if settings.delight else 'Off'}, Generate in Parts: Off.")
+			self.layout.label(text="No selected meshes will be uploaded.")
 		if self.stage == "geometry":
 			self.layout.label(text=f"Generate {settings.model}, target {settings.faces:,} triangles, then export GLB.")
 		if self.stage == "texture":
@@ -382,29 +564,32 @@ class RYLOGIC_OT_asset_job(bpy.types.Operator):
 				return {"FINISHED"}
 
 			# Snapshot the reference as well as the geometry, so later source edits cannot affect this task.
-			images = {}
-			for side, path in References(settings, self.stage).items():
-				# Identify the invalid view before creating a job or uploading anything.
-				try:
-					images[side] = Reference(path)
-				except ValueError as error:
-					raise ValueError(f"{side.title()}: {error}") from error
-			if self.stage == "geometry" and settings.model.startswith("v3.1-") and settings.faces > 1000000:
-				raise ValueError("HD v3.1 standard supports at most 1,000,000 triangles")
+			source = Reference(settings.reference, settings.reference_layout)
+			if self.stage != "texture":
+				# Studio limits depend on both the HD model and the geometry detail tier.
+				ultra = self.stage == "combined" and settings.ultra
+				limit = {"v3.1-20260211": 2000000 if ultra else 1000000, "v3.5-20261108": 5000000 if ultra else 2000000}[settings.model]
+				if settings.faces > limit:
+					raise ValueError(f"The selected model and mesh quality support at most {limit:,} triangles")
 			output = Path(bpy.path.abspath(settings.output))
 			if not settings.output or not output.is_dir():
 				raise ValueError("Choose an existing output directory")
 			folder = Path(tempfile.mkdtemp(prefix=self.stage + "-", dir=output))
-			# Name snapshots by view so files from different folders cannot collide.
-			references = {}
-			for side, image in images.items():
-				references[side] = side + image.suffix.lower()
-				shutil.copyfile(image, folder / references[side])
+			references = References(source, settings.reference_layout, folder)
 			if self.stage == "texture":
 				submitted = asset.Snapshot(context, folder, settings.keep_uv)
 				if (folder / "approved.glb").stat().st_size > 100 * 1024**2:
 					raise ValueError("Approved GLB exceeds Studio's 100 MiB limit")
-			job = dict(stage=self.stage, references=references, model=settings.model, faces=settings.faces, quality=settings.quality, delight=settings.delight, keep_uv=settings.keep_uv)
+			# Record only the options that affect the approved operation.
+			job = dict(stage=self.stage, references=references)
+			if self.stage == "combined":
+				job.update(geometry_quality="detailed" if settings.ultra else "standard")
+			if self.stage != "texture":
+				job.update(model=settings.model, faces=settings.faces)
+			else:
+				job.update(keep_uv=settings.keep_uv)
+			if self.stage != "geometry":
+				job.update(quality=settings.quality, delight=settings.delight)
 			(folder / "job.json").write_text(json.dumps(job, indent=2))
 			Start(context, folder, action)
 			if self.stage == "texture":
@@ -446,38 +631,38 @@ class RYLOGIC_PT_asset_generator(bpy.types.Panel):
 		for line in textwrap.wrap(_studio_status, width=width):
 			layout.label(text=line)
 		layout.prop(settings, "output", text="Output Folder")
-		layout.prop(settings, "reference", text="Reference (Front)")
-		row = layout.row(align=True)
-		row.operator("rylogic.asset_reference", text="Open", icon="FILE_FOLDER")
-		row.operator("rylogic.asset_reference", text="Paste", icon="PASTEDOWN").paste = True
-
-		# FILE_PATH supplies a native Open button beside each editable path.
-		header, body = layout.panel("rylogic_asset_guides", default_closed=True)
-		count = sum(bool(getattr(settings, side)) for side in GUIDES)
-		header.label(text=f"Additional Views ({count})")
-		if body:
-			# Rough texture guides need not constrain the shape of a new draft.
-			for side in GUIDES:
-				row = body.row(align=True)
-				row.prop(settings, side)
-				paste = row.operator("rylogic.asset_reference", text="", icon="PASTEDOWN")
-				paste.slot = side
-				paste.paste = True
-			body.prop(settings, "geometry_views")
-			body.prop(settings, "texture_views")
-
-		# Keep all authoring choices together before the two submission buttons.
 		box = layout.box()
-		box.label(text="Settings")
-		box.prop(settings, "model")
-		box.prop(settings, "faces", text="Triangle Limit")
-		box.prop(settings, "quality", text="Resolution")
-		box.prop(settings, "keep_uv")
-		box.prop(settings, "delight")
-		jobs = layout.column()
-		jobs.enabled = connected
-		jobs.operator("rylogic.asset_job", text="Generate Draft").stage = "geometry"
-		jobs.operator("rylogic.asset_job", text="Approve Draft").stage = "texture"
+		box.prop(settings, "reference_layout", expand=True)
+		if settings.reference_layout != "SINGLE":
+			box.label(text="Front / Left / Right / Back")
+			box.operator("rylogic.asset_turnaround", icon="COPYDOWN")
+		# The file path already includes Blender's native browse button.
+		row = box.row(align=True)
+		row.prop(settings, "reference")
+		row.operator("rylogic.asset_reference", text="Paste", icon="PASTEDOWN").paste = True
+		DrawPreviews(box, context.scene, 2)
+
+		# Mesh density and texture resolution are independent choices.
+		box = layout.box()
+		box.prop(settings, "workflow")
+		if settings.workflow != "texture":
+			box.prop(settings, "model")
+			if settings.workflow == "combined":
+				box.prop(settings, "ultra")
+			box.prop(settings, "faces")
+		else:
+			box.prop(settings, "keep_uv")
+		if settings.workflow != "geometry":
+			box.prop(settings, "quality")
+			box.prop(settings, "delight")
+		if _running is not None and _running[3] is not None:
+			# The active worker is independent of the current selection, workflow and connection.
+			layout.operator("rylogic.asset_cancel", icon="CANCEL")
+		else:
+			jobs = layout.column()
+			jobs.enabled = connected
+			label = {"combined": "Generate Model", "geometry": "Generate Draft", "texture": "Texture Selected"}[settings.workflow]
+			jobs.operator("rylogic.asset_job", text=label).stage = settings.workflow
 
 		# Keep the active step and completion message visible without expanding job details.
 		status = layout.box()
@@ -508,7 +693,7 @@ class RYLOGIC_PT_asset_generator(bpy.types.Panel):
 				body.operator("wm.path_open", text="Open Studio Report Folder").filepath = report
 
 
-_classes = (RylogicAssetSettings, RYLOGIC_OT_asset_reference, RYLOGIC_FH_asset_reference, RYLOGIC_OT_asset_job, RYLOGIC_PT_asset_generator)
+_classes = (RylogicAssetSettings, RYLOGIC_OT_asset_reference, RYLOGIC_OT_asset_turnaround, RYLOGIC_FH_asset_reference, RYLOGIC_OT_asset_job, RYLOGIC_OT_asset_cancel, RYLOGIC_PT_asset_generator)
 
 
 def register():
@@ -525,6 +710,11 @@ def unregister():
 	global _running
 	if bpy.app.timers.is_registered(Poll):
 		bpy.app.timers.unregister(Poll)
+	if bpy.app.timers.is_registered(RefreshPreviews):
+		bpy.app.timers.unregister(RefreshPreviews)
+	for _, icons, _ in _previews.values():
+		bpy.utils.previews.remove(icons)
+	_previews.clear()
 	_running = None
 	_submitted.clear()
 	del bpy.types.Scene.rylogic_asset

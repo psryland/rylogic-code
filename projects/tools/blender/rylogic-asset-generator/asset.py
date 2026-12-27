@@ -173,22 +173,36 @@ def Transfer(approved, returned):
 		raise ValueError("Texture result contains additional triangles")
 
 
-def Package(folder, returned):
-	"""Write an isolated packed scene from the approval snapshot and downloaded textures."""
+def Package(folder, returned, units, *, generated=None):
+	"""Pack a directly generated collection or transfer textures to the approved mesh snapshot, saved with the source scene's 'units'."""
 	# Keep the editing scene, selection, and unrelated datablocks out of the output.
 	collections = (bpy.data.scenes, bpy.data.collections, bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images,
 		bpy.data.textures, bpy.data.cameras, bpy.data.lights, bpy.data.armatures, bpy.data.actions, bpy.data.node_groups)
 	before = {item for group in collections for item in group}
 	try:
-		with bpy.data.libraries.load(str(folder / "approved.blend")) as (available, target):
-			target.scenes = available.scenes
-		scene, = target.scenes
-		Transfer(list(scene.objects), returned)
+		if generated is not None:
+			# Preserve the downloaded hierarchy, UVs and materials without copying or matching triangles.
+			scene = bpy.data.scenes.new("Generated")
+			scene.collection.children.link(generated)
+		else:
+			# A separately textured result must still match the artist's approved surfaces.
+			with bpy.data.libraries.load(str(folder / "approved.blend")) as (available, target):
+				target.scenes = available.scenes
+			scene, = target.scenes
+			Transfer(list(scene.objects), returned)
+
+		# Both paths hold coordinates in the source scene's Blender units, so keep its unit system and scale to preserve physical size.
+		for name in ("system", "system_rotation", "length_unit", "mass_unit", "time_unit", "temperature_unit", "scale_length", "use_separate"):
+			setattr(scene.unit_settings, name, getattr(units, name))
 
 		# The GLB importer packs embedded images. Never publish missing maps or external dependencies.
 		for obj in scene.objects:
+			if obj.type != "MESH":
+				continue
+			if not obj.data.materials:
+				raise ValueError("Expected textured meshes")
 			for material in obj.data.materials:
-				images = [node.image for node in material.node_tree.nodes if node.type == "TEX_IMAGE"] if material.node_tree else []
+				images = [node.image for node in material.node_tree.nodes if node.type == "TEX_IMAGE"] if material and material.node_tree else []
 				if not images or any(not image or not image.packed_file for image in images):
 					raise ValueError("Expected a material with packed texture maps")
 		bpy.data.libraries.write(str(folder / "asset.blend"), {scene}, compress=True)
