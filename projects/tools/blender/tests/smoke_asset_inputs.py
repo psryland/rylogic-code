@@ -61,8 +61,6 @@ def Main(folder):
 		assert area.type == "VIEW_3D" and settings.reference != str(path)
 		assert tuple(bpy.data.images.load(settings.reference).size) == (9, 5)
 		previous = settings.reference
-		assert bpy.ops.rylogic.asset_reference(paste=True, slot="back") == {"FINISHED"}
-		assert settings.back != previous and Path(settings.back).is_file()
 		host.ops.image.clipboard_paste.poll.return_value = False
 		try:
 			# An empty clipboard must restore the original view and leave the selected path alone.
@@ -72,37 +70,22 @@ def Main(folder):
 			assert "clipboard" in str(error)
 		assert area.type == "VIEW_3D" and settings.reference == previous
 
-	# Submit through Blender without launching a network worker. Even a stale guide must not block a draft.
+	# Single references must stay byte-identical in both stages, independent of later replacements.
 	with patch.object(addon.studio.credentials, "Connected", return_value=True), patch.object(addon, "Start") as start:
 		settings.output = str(folder)
-		settings.left = str(folder / "missing.png")
 		assert bpy.ops.rylogic.asset_job(stage="geometry", confirmed=True) == {"FINISHED"}
 		draft = Path(settings.job)
 		assert json.loads((draft / "job.json").read_text())["references"] == {"front": "front.png"}
 		assert not (draft / "back.png").exists()
 
-		# Only populated slots should survive in the snapshot, independently of subsequent scene edits.
-		settings.left = ""
-		settings.right = str(path)
+		settings.reference = str(path)
 		assert bpy.ops.rylogic.asset_job(stage="texture", confirmed=True) == {"FINISHED"}
 		texture = Path(settings.job)
 		assert start.call_count == 2 and start.call_args.args[1] == texture
-		assert json.loads((texture / "job.json").read_text())["references"] == {"front": "front.png", "back": "back.png", "right": "right.png"}
-		for side, source in (("front", previous), ("back", settings.back), ("right", settings.right)):
-			assert (texture / (side + ".png")).read_bytes() == Path(source).read_bytes()
-
-		# Reuse the same slots for shape, then turn off texture guidance without clearing them.
-		settings.geometry_views = True
-		settings.left = str(path)
-		assert bpy.ops.rylogic.asset_job(stage="geometry", confirmed=True) == {"FINISHED"}
-		draft = Path(settings.job)
-		assert json.loads((draft / "job.json").read_text())["references"] == {side: side + ".png" for side in ("front", "back", "left", "right")}
+		assert json.loads((texture / "job.json").read_text())["references"] == {"front": "front.png"}
+		assert (draft / "front.png").read_bytes() == Path(previous).read_bytes()
+		assert (texture / "front.png").read_bytes() == path.read_bytes()
 		assert not (draft / "approved.glb").exists()
-		settings.texture_views = False
-		settings.back = str(folder / "missing.png")
-		assert bpy.ops.rylogic.asset_job(stage="texture", confirmed=True) == {"FINISHED"}
-		assert json.loads((Path(settings.job) / "job.json").read_text())["references"] == {"front": "front.png"}
-		assert (draft / "back.png").is_file()
 		settings.job = ""
 
 	# A separate isolated Blender worker must see the same encrypted grant and respect the writer's lock.

@@ -28,14 +28,14 @@ ASSET_SCOPES = "asset:read task:read asset:upload asset:create asset:edit asset:
 SCOPES = ASSET_SCOPES + " offline_access"
 CONNECTION_ACTIONS = ("connect", "disconnect", "disconnect_local", "studio_assets")
 CLIENT = "Rylogic Blender Asset Generator"
-VERSION = "1.6.0"
+VERSION = "1.8.2"
 
 
 def CreationTool(stage, keys):
 	"""Identify the paid operation from the saved uploads, including for receipt lookup."""
 	# Studio requires the exact original tool name to recover an interrupted submission.
-	draft = "tripo_multiview_to_model" if "images" in keys else "tripo_image_to_model"
-	return {"geometry": draft, "texture": "tripo_texture_model"}[stage]
+	generate = "tripo_multiview_to_model" if "images" in keys else "tripo_image_to_model"
+	return {"combined": generate, "geometry": generate, "texture": "tripo_texture_model"}[stage]
 
 
 def ResumeAction(folder):
@@ -296,7 +296,7 @@ def Report(folder, tools):
 	expected = {
 		"tripo_create_image_upload_grant": ("size_bytes", "content_type"),
 		"tripo_image_to_model": ("image_key",),
-		"tripo_multiview_to_model": ("front", "back", "left", "right"),
+		"tripo_multiview_to_model": ("front", "left", "right", "back"),
 		"tripo_create_model_upload_grant": ("size_bytes", "format"),
 		"tripo_import_model": ("resource_key", "skip_normalization"),
 		"tripo_texture_model": ("source_model_id",),

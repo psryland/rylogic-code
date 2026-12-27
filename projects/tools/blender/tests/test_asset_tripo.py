@@ -224,7 +224,7 @@ class TripoTests(unittest.TestCase):
 	"""Check request contents and interruption recovery without network access."""
 
 	def test_draft_and_texture(self):
-		"""Route approved geometry through import, and export only the completed result."""
+		"""Generate models directly or texture approved geometry, and export only the completed result."""
 		# Capture actual PUT bytes and signed headers, never contact Studio.
 		model = b"glTF\x02\x00\x00\x00\x10\x00\x00\x00test"
 		def Storage(request, stage, timeout):
@@ -242,12 +242,12 @@ class TripoTests(unittest.TestCase):
 			return response
 
 		# Model identifiers must not be confused with the upload, task or export identifiers.
-		for stage, guides in product(("geometry", "texture"), ((), ("back",), ("left", "right"), ("left", "right", "back"))):
+		for stage, guides in product(("combined", "geometry", "texture"), ((), ("back",), ("left", "right"), ("left", "right", "back"))):
 			with self.subTest(stage=stage, guides=guides), tempfile.TemporaryDirectory() as directory:
 				folder = Path(directory)
 				views = {"front": "front.png", **{side: side + ".jpg" for side in guides}}
-				(folder / "job.json").write_text(json.dumps(dict(stage=stage, references=views, faces=20000,
-					model="v3.5-20261108", quality="detailed", delight=True, keep_uv=True)))
+				(folder / "job.json").write_text(json.dumps(dict(stage=stage, references=views, faces=50000,
+					model="v3.5-20261108", geometry_quality="detailed", quality="detailed", delight=True, keep_uv=True)))
 				(folder / "front.png").write_bytes(b"concept")
 				(folder / "approved.glb").write_bytes(b"edited model")
 				uploads = []
@@ -269,14 +269,23 @@ class TripoTests(unittest.TestCase):
 					connect.assert_called_once_with(authorize.return_value)
 				calls = {call.args[1]["name"]: call.args[1]["arguments"] for call in send.call_args_list}
 				self.assertEqual(calls["tripo_export_model"]["source_model_id"], "result")
+				if stage == "texture":
+					# Preserve the uploaded mesh's coordinate frame for surface matching.
+					self.assertNotIn("export_orientation", calls["tripo_export_model"])
+				else:
+					# New geometry should face the same camera as the front reference.
+					self.assertEqual(calls["tripo_export_model"]["export_orientation"], "-y")
 				self.assertEqual(calls["tripo_get_model_export"], dict(export_id="file"))
 				self.assertEqual((folder / "model.glb").read_bytes(), model)
 				expected = {"front": "image", **{side: side for side in guides}}
-				if stage == "geometry":
-					# Draft views are top-level arguments; no texture settings or model upload belong here.
+				if stage != "texture":
+					# Both generation modes use named views without a mesh import or a separate texture purchase.
 					self.assertEqual(uploads, [b"concept", *(side.encode() for side in guides)])
+					self.assertNotIn("tripo_import_model", calls)
+					self.assertNotIn("tripo_texture_model", calls)
 					params = calls["tripo_multiview_to_model" if guides else "tripo_image_to_model"]
-					self.assertEqual(params, dict(idempotency_key=params["idempotency_key"], family="hd", model_version="v3.5-20261108", face_limit=20000, texture=False, **(expected if guides else {"image_key": "image"})))
+					options = dict(face_limit=50000, texture=True, geometry_quality="detailed", pbr=True, texture_mode="traditional", texture_quality="detailed", delight=True) if stage == "combined" else dict(face_limit=50000, texture=False)
+					self.assertEqual(params, dict(idempotency_key=params["idempotency_key"], family="hd", model_version="v3.5-20261108", **options, **(expected if guides else {"image_key": "image"})))
 
 					# A missing download should recover the paid draft instead of starting a new job.
 					(folder / "model.glb").unlink()
@@ -360,6 +369,35 @@ class TripoTests(unittest.TestCase):
 				call.return_value = dict(task=dict(status=status))
 				with self.assertRaisesRegex(RuntimeError, status):
 					tripo.Task(None, folder, "tripo_image_to_model")
+
+	def test_cancel_during_submission(self):
+		"""Cancel after purchase without losing the receipt or advancing to export."""
+		# Simulate a click while the first paid request is already on the wire.
+		with tempfile.TemporaryDirectory() as directory, patch.object(tripo, "Call") as call:
+			folder = Path(directory)
+			signal = folder / "cancel"
+			name = "tripo_multiview_to_model"
+
+			def Accepted(*args, **kwargs):
+				"""Return a task ID after cancellation was requested."""
+				# Studio has already accepted the job.
+				signal.touch()
+				return {"task_id": "paid"}
+
+			call.side_effect = Accepted
+			with patch.object(tripo, "_cancel_path", signal):
+				with self.assertRaises(SystemExit):
+					tripo.Task(None, folder, name)
+				with self.assertRaises(SystemExit):
+					tripo.Task(None, folder, "tripo_export_model")
+			call.assert_called_once()
+			self.assertFalse((folder / "tripo_export_model.key").exists())
+
+			# A fresh worker uses the saved ID, not a second submission.
+			call.side_effect = None
+			call.return_value = {"task": {"status": "success"}}
+			tripo.Task(None, folder, name)
+			call.assert_called_with(None, "tripo_get_model_task", task_id="paid")
 
 	def test_lost_response(self):
 		"""Recover an ambiguous submission without a second write, then resume by receipt."""
