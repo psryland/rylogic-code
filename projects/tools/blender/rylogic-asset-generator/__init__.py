@@ -356,7 +356,7 @@ def Finish(context, folder):
 	if (folder / "asset.blend").exists():
 		return f"Imported {collection.name}. Existing asset.blend unchanged."
 	try:
-		asset.Package(folder, meshes, generated=collection if job["stage"] == "combined" else None)
+		asset.Package(folder, meshes, context.scene.unit_settings, generated=collection if job["stage"] == "combined" else None)
 	except ValueError as error:
 		return f"Review {collection.name}. No asset.blend: {error}"
 	return f"{collection.name} ready. Verified asset.blend saved."

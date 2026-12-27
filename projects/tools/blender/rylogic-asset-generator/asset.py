@@ -173,8 +173,8 @@ def Transfer(approved, returned):
 		raise ValueError("Texture result contains additional triangles")
 
 
-def Package(folder, returned, *, generated=None):
-	"""Pack a directly generated collection or transfer textures to the approved mesh snapshot."""
+def Package(folder, returned, units, *, generated=None):
+	"""Pack a directly generated collection or transfer textures to the approved mesh snapshot, saved with the source scene's 'units'."""
 	# Keep the editing scene, selection, and unrelated datablocks out of the output.
 	collections = (bpy.data.scenes, bpy.data.collections, bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images,
 		bpy.data.textures, bpy.data.cameras, bpy.data.lights, bpy.data.armatures, bpy.data.actions, bpy.data.node_groups)
@@ -190,6 +190,10 @@ def Package(folder, returned, *, generated=None):
 				target.scenes = available.scenes
 			scene, = target.scenes
 			Transfer(list(scene.objects), returned)
+
+		# Both paths hold coordinates in the source scene's Blender units, so keep its unit system and scale to preserve physical size.
+		for name in ("system", "system_rotation", "length_unit", "mass_unit", "time_unit", "temperature_unit", "scale_length", "use_separate"):
+			setattr(scene.unit_settings, name, getattr(units, name))
 
 		# The GLB importer packs embedded images. Never publish missing maps or external dependencies.
 		for obj in scene.objects:
