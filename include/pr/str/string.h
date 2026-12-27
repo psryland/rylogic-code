@@ -13,8 +13,7 @@ namespace pr
 	template <typename Type = char, int LocalCount = 244, bool Fixed = false, typename Allocator = aligned_alloc<Type>>
 	struct string : vector<Type, LocalCount, Fixed, alignof(Type), Allocator>
 	{
-		// Note: 
-		//  - no "c_str()". That requires null termination which is not guaranteed by this class. 
+		// Only c_str() guarantees a trailing null, not the underlying vector.
 		using base = vector<Type, LocalCount, Fixed, alignof(Type), Allocator>;
 
 		// Bring in the constructors 
@@ -39,13 +38,15 @@ namespace pr
 			return *this;
 		}
 
-		// Support c_str()
+		// Return null-terminated text, including for an empty string.
 		Type const* c_str() const
 		{
-			// This is a bit hacky, but it allows us to support c_str() without the overhead of always maintaining a null terminator.
-			const_cast<string*>(this)->reserve(base::size() + 1);
-			const_cast<string*>(this)->data()[base::size()] = 0;
-			return base::data();
+			// Reserve the terminator on demand. The iterator addresses the reserved buffer even when data() returns null for an empty vector.
+			auto& str = *const_cast<string*>(this);
+			str.reserve(str.size() + 1);
+			auto ptr = std::to_address(str.begin());
+			ptr[str.size()] = Type{};
+			return ptr;
 		}
 
 		// Assign to the string
@@ -187,6 +188,25 @@ namespace pr::str::tests
 {
 	PRUnitTestClass(PrStringTests)
 	{
+		// A C string must include a terminator even when there are no characters.
+		PRUnitTestMethod(NullTermination, Quick, char, wchar_t)
+		{
+			// A new string has no elements to expose through vector::data().
+			auto str = pr::string<T>{};
+			auto ptr = str.c_str();
+			PR_EXPECT(ptr != nullptr && ptr[0] == T{} && str.empty());
+
+			// The terminator follows the text without contributing to its length.
+			str.push_back(T('x'));
+			ptr = str.c_str();
+			PR_EXPECT(ptr != nullptr && ptr[0] == T('x') && ptr[1] == T{} && str.size() == 1);
+
+			// Clearing the string must not expose the previous text.
+			str.clear();
+			ptr = str.c_str();
+			PR_EXPECT(ptr != nullptr && ptr[0] == T{} && str.empty());
+		}
+
 		PRUnitTestMethod(ConstructorsAndAssignment, Quick)
 		{
 			// TODO: Test the basic pr::string functionality
