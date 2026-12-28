@@ -74,8 +74,10 @@ struct Main
 			"        Pack opaque 8-bit PNG data with white channels in glTF normal and metallic-roughness slots.\n"
 			"        Requires a P3D renderer that supports packed material views. Unset by default.\n"
 			"    Environment: P3D_COMPRESS_MATERIAL_MAPS=1\n"
-			"        Try quality-screened BC7 colour/XYZ and BC4/5 packed linear data. Retain lossless on rejection.\n"
+			"        Cook model PNG/JPEG as DDS: BC7 sRGB colour, BC5 normal XY, packed linear data or lossless DDS.\n"
 			"        Optional P3D_TEXTURE_CACHE=<directory> shares encoding decisions and DDS bytes between cooks.\n"
+			"    p3d.exe -CookTexture bgra <WIC-image> <output.dds>\n"
+			"        Write one uncompressed linear BGRA8 level with straight alpha.\n"
 			"    p3d.exe -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]\n"
 			"        Cook red-only masks, linear XYZ normals or sRGB colour. WIC images get a full mip chain;\n"
 			"        uncompressed DDS inputs retain their levels. Optional same-size roughness red replaces colour alpha before filtering.\n"
@@ -344,14 +346,16 @@ struct Main
 
 		try
 		{
+			// DirectXTex caches one WIC factory across all images and models. Ending COM between decodes can unload the factory's code.
+			InitCom com;
+
 			// An authored DDS cook is independent of model and script state.
 			if (argc >= 2 && str::EqualI(argv[1], L"-CookTexture"))
 			{
 				// Format names specify the sampled channels, not a generic RGB-to-luminance conversion.
-				if (argc != 5 && argc != 6) throw std::invalid_argument("Expected -CookTexture mask|normal|colour <input> <output.dds> [roughness-image]");
+				if (argc != 5 && argc != 6) throw std::invalid_argument("Expected -CookTexture bgra|mask|normal|colour <input> <output.dds> [roughness-image]");
 				auto format = str::EqualI(argv[2], L"mask") ? DXGI_FORMAT_BC4_UNORM : str::EqualI(argv[2], L"normal") ? DXGI_FORMAT_BC7_UNORM :
-					str::EqualI(argv[2], L"colour") ? DXGI_FORMAT_BC7_UNORM_SRGB : throw std::invalid_argument("Unknown texture cook purpose");
-				InitCom com;
+					str::EqualI(argv[2], L"colour") ? DXGI_FORMAT_BC7_UNORM_SRGB : str::EqualI(argv[2], L"bgra") ? DXGI_FORMAT_B8G8R8A8_UNORM : throw std::invalid_argument("Unknown texture cook purpose");
 				auto hr = CookTextureFile(argv[3], argv[4], format, argc == 6 ? argv[5] : nullptr);
 				if (FAILED(hr)) throw std::runtime_error(std::format("Texture cook failed (HRESULT 0x{:08x})", uint32_t(hr)));
 				std::cout << (hr == S_FALSE ? "Uncompressed DDS" : "Block-compressed DDS") << '\n';
@@ -471,7 +475,7 @@ struct Main
 
 			m_model =
 				str::EqualI(extn, ".p3d") ? CreateFromP3D(m_infile, texture_dir) :
-				str::EqualI(extn, ".3ds") ? CreateFrom3DS(m_infile) :
+				str::EqualI(extn, ".3ds") ? CreateFrom3DS(m_infile, texture_dir) :
 				str::EqualI(extn, ".stl") ? CreateFromSTL(m_infile) :
 				str::EqualI(extn, ".gltf") ? CreateFromGLTF(m_infile, texture_dir, m_key_tol) :
 				str::EqualI(extn, ".glb") ? CreateFromGLTF(m_infile, texture_dir, m_key_tol) :

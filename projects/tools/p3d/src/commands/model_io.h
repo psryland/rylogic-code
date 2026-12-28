@@ -10,7 +10,7 @@
 std::unique_ptr<pr::geometry::p3d::File> CreateFromP3D(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir);
 
 // Populates the p3d data structures from a 3ds file
-std::unique_ptr<pr::geometry::p3d::File> CreateFrom3DS(std::filesystem::path const& filepath);
+std::unique_ptr<pr::geometry::p3d::File> CreateFrom3DS(std::filesystem::path const& filepath, std::filesystem::path const& texture_dir);
 
 // Populates the p3d data structures from a stl file
 std::unique_ptr<pr::geometry::p3d::File> CreateFromSTL(std::filesystem::path const& filepath);

@@ -67,21 +67,27 @@ They are offline tools, not game runtime dependencies. `Build.csx` prepares Dire
 For a direct Visual Studio/MSBuild build, run `dotnet-script sdk\directxtex\_get.csx -- x64` first (use `x86` for Win32).
 The script uses Git, CMake with the VS 2026 generator, and v145 to build only the optimized static CPU/OpenMP library, also used by Debug cooks.
 
-- Set `P3D_COMPRESS_MATERIAL_MAPS=1` **for the converter process** to try BC7 sRGB for diffuse/emissive and BC7 linear for full XYZ normals.
-  Packed scalar lanes use BC4/BC5, keeping the P3D view's original lane order and white-component flags; compact normals require constant white Z.
-  Unsupported pixel layouts keep the lossless backing. `P3D_PACK_LINEAR_MAPS=1` alone still selects lossless material packing.
+- Set `P3D_COMPRESS_MATERIAL_MAPS=1` **for the converter process** to cook model PNG/JPEG images to single-level DDS. Diffuse and emissive
+  use BC7 sRGB with up to four codes RMS across RGB. Opaque views ignore source alpha; mask and blend views require every alpha code to
+  match. Model normals use BC5 XY: both stock PBR paths reconstruct positive Z. At unit scale each level must average at most 2° of error,
+  with at least 99% of texels within 10°. This does not apply to detail slope or height maps that use additional components.
+  Opaque colour and normal bitmaps are filtered up to the next multiple of four on each axis as needed before screening. A failed quality
+  check or incompatible layout writes uncompressed DDS at the original size, preserving single-channel grayscale and high-bit-depth data.
+  Packed scalar lanes use BC4/BC5 with the P3D view's original lane order and white-component flags. `P3D_PACK_LINEAR_MAPS=1` alone still
+  selects lossless material packing. Existing DDS inputs keep their levels and can reuse the original DDS on rejection.
 - Set `P3D_TEXTURE_CACHE` to a writable directory to reuse encoded backings and rejection decisions across model conversions. Entries are
-  content- and recipe-addressed. The source-built encoder uses a new recipe because compressed blocks can differ from the prebuilt library;
-  existing entries do not need to be deleted. Ordinary local and UNC cache paths support long filenames, including the temporary suffix used before publishing.
+  content- and recipe-addressed. The `dxtex211-v4` recipe separates opaque and alpha-bearing uses of the same source; identical output bytes
+  still share a backing. Existing entries do not need to be deleted. Ordinary local and UNC cache paths support long filenames, including the temporary suffix used before publishing.
   It is safe to remove the directory between runs. This cache is not part of the shipped game assets.
-- For standalone assets, run `p3d -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]`. `mask` uses **red**
+- For a single uncompressed linear `B8G8R8A8_UNORM` level with straight alpha, run `p3d -CookTexture bgra <WIC-image> <output.dds>`.
+- For standalone assets with mips, run `p3d -CookTexture mask|normal|colour <WIC-image|input.dds> <output.dds> [roughness-WIC]`. `mask` uses **red**
   (not luminance); `normal` preserves linear XYZ without reconstructing or normalizing Z. `colour` uses sRGB RGB and straight linear A.
   A same-size roughness bitmap can supply the alpha channel for a WIC colour input. Supported sources are 8-bit RGB(A) bitmaps or compatible
   uncompressed 2D DDS; a mask/roughness source can also be 8-bit grayscale. WIC bitmaps get a full chain (box filtering for power-of-two
   dimensions); every DDS level is retained rather than regenerated. Model conversion does not add levels to material bitmaps.
-- Compression is accepted only if all levels pass round-trip checks: exact alpha, at most 16 codes peak error and 3 codes RMS per stored
-  RGB/data component, and at most 3° normal direction error at each texel. A quality failure or non-block-aligned base size keeps the
-  source/losslessly packed backing for models, or writes an uncompressed full DDS for standalone assets. Both standalone outcomes succeed;
+- Standalone compression and model scalar maps require exact alpha, at most 16 codes peak error and 3 codes RMS per stored
+  RGB/data component, and for standalone XYZ normals at most 3° direction error at each texel. A quality failure or non-block-aligned base
+  size writes an uncompressed DDS with the same levels. Both standalone outcomes succeed;
   decoding, unsupported input and I/O errors fail. Use `View3d.Texture.FromMemory(dds, options)` to upload the result without restating its layout.
 
 ## Opting out
