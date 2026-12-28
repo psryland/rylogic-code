@@ -1856,8 +1856,21 @@ namespace pr::rdr12
 				cmd_list.SetGraphicsRootShaderResourceView(shaders::fwd::ERootParam::PopulationView, GpuAddress(instance_view, InstanceCuller::ListOffset));
 			}
 
-			// Draw the nugget.
+			// The opaque sub-pass also records mirror and post-alpha draws. Only the main opaque range can opt into coarse shading.
+			D3DPtr<ID3D12GraphicsCommandList5> vrs;
+			if (AnySet(nugget.m_nflags, ENuggetFlag::Shade2x2) && !m_mirrored && sub_pass == ESubPass::Opaque &&
+				dle.m_sort_key.Group() < ESortGroup::Alpha && nugget.m_variant == DefaultNugget && desc.Get<EPipeState::SampleDesc>().Count <= 4 &&
+				rdr().Features().Options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_1)
+			{
+				// Tier 1 supports a uniform per-draw rate. Four pixels at 4x MSAA reach the limit of 16 samples per invocation.
+				Check(cmd_list.get()->QueryInterface(__uuidof(ID3D12GraphicsCommandList5), (void**)vrs.address_of()));
+				vrs->RSSetShadingRate(D3D12_SHADING_RATE_2X2, nullptr);
+			}
+
+			// Draw the nugget. The rate belongs to the command list, not the pipeline state, so restore it before any subsequent draw.
 			DrawNugget(cmd_list, nugget, desc, pipe_state_bound, bound_pipe_state, population, instance_view);
+			if (vrs != nullptr)
+				vrs->RSSetShadingRate(D3D12_SHADING_RATE_1X1, nullptr);
 		}
 
 		// Mirror batches share the command list. The next batch assumes stock bindings even if this one ended with an overlay.
