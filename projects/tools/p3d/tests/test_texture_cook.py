@@ -255,45 +255,71 @@ class CookTests(unittest.TestCase):
                        [a, b] + [round(((5-j)*a+j*b)/5) for j in range(1, 5)] + [0, 255])
             self.assertLessEqual(abs(palette[body[i*8+2] & 7] - sample), 1)
 
+    def test_bgra(self):
+        """Keep exact unassociated colour codes in a single BGRA8 level."""
+        # Include hidden RGB, partial opacity and a block-aligned size eligible for BC in other modes.
+        original = bytes([13, 34, 52, 0, 211, 12, 233, 76, 19, 69, 17, 255, 4, 3, 2, 1]) * 4
+        (self.work / "input.png").write_bytes(png(4, 4, original))
+        self.run_tool("-CookTexture", "bgra", "input.png", "out.dds")
+        data = (self.work / "out.dds").read_bytes()
+        self.assertEqual(layout(data), (87, 1, bytes([52, 34, 13, 0, 233, 12, 211, 76, 17, 69, 19, 255, 2, 3, 4, 1]) * 4))
+        self.assertEqual(struct.unpack_from("<I", data, 144)[0], 1)
+
     def test_material_uses_and_cache(self):
-        # One GB bitmap is both a scalar view and a colour view. The non-white-Z normal must never be treated as XY.
+        # One GB bitmap is both a scalar view and a colour view. Model normals use XY regardless of the source's blue lane.
         gb = bytes([255, 62, 181, 255])*16
-        assets = [gb, bytes([138, 139, 255, 255])*16, bytes([255, 129, 128, 255])*16,
-                  bytes((i*97 + (i*i)*13) % 256 for i in range(64)), bytes(127 for _ in range(16))]
+        alpha = bytes(v for i in range(16) for v in (73, 99, 154, (i*97 + (i*i)*13) % 256))
+        assets = [gb, bytes([138, 139, 255, 255])*16, bytes([148, 162, 212, 255])*16, alpha, bytes([127])*16]
         for i, samples in enumerate(assets):
             (self.work / f"{i}.png").write_bytes(png(4, 4, samples, 1 if i == 4 else 4))
+
+        # The same odd-size source must resize for opaque colour, but not change the dimensions of mask coverage.
+        odd = bytes([100, 200, 80, 0, 101, 201, 81, 255])*12
+        (self.work / "5.png").write_bytes(png(4, 6, odd))
+
+        # Baseline 8x8 grayscale JPEG: one all-zero DCT block, with a single code each for DC zero and end of block.
+        table = b"\x01" + bytes(16)
+        jpeg = (b"\xff\xd8\xff\xdb\x00\x43\x00" + bytes([1])*64 + b"\xff\xc0\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00"
+                + b"\xff\xc4\x00\x26\x00" + table + b"\x10" + table + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x3f\xff\xd9")
+        (self.work / "6.jpeg").write_bytes(jpeg)
         positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
         mats = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 0}},
                  "normalTexture": {"index": 1}, "emissiveTexture": {"index": 0}},
                 {"normalTexture": {"index": 2}}, {"alphaMode": "MASK", "pbrMetallicRoughness": {"baseColorTexture": {"index": 3}}},
                 {"pbrMetallicRoughness": {"baseColorTexture": {"index": 4}}}]
+        mats.extend({"alphaMode": mode, "pbrMetallicRoughness": {"baseColorTexture": {"index": index}}}
+                    for index, mode in [(3, "OPAQUE"), (3, "BLEND"), (5, "OPAQUE"), (5, "MASK"), (6, "OPAQUE")])
         scene = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
                  "buffers": [{"uri": "data:application/octet-stream;base64," + base64.b64encode(positions).decode(), "byteLength": len(positions)}],
                  "bufferViews": [{"buffer": 0, "byteLength": len(positions)}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
                  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": i} for i in range(len(mats))]}], "materials": mats,
-                 "images": [{"uri": f"{i}.png"} for i in range(len(assets))], "textures": [{"source": i} for i in range(len(assets))]}
+                 "images": [{"uri": f"{i}.png"} for i in range(6)] + [{"uri": "6.jpeg"}], "textures": [{"source": i} for i in range(7)]}
         (self.work / "model.gltf").write_text(json.dumps(scene))
         # A normal caller path, not a verbatim path: both cold staging files and warm records exceed legacy MAX_PATH.
         cache = Path("cache", "first-" + "a"*74, "second-" + "b"*74, "third-" + "c"*74)
-        self.env.update(P3D_COMPRESS_MATERIAL_MAPS="1", P3D_TEXTURE_CACHE=str(Path("unused", "..") / cache))
+        self.env.update(P3D_PACK_LINEAR_MAPS="1", P3D_COMPRESS_MATERIAL_MAPS="1", P3D_TEXTURE_CACHE=str(Path("unused", "..") / cache))
         cache_dir = self.verbatim_work / cache
         self.run_tool("-TextureDir", "payloads", "-fi", "model.gltf", "-fo", "model.p3d")
         model = (self.work / "model.p3d").read_bytes()
-        entries = [(m[0].decode(), *struct.unpack_from("<BxH", model, m.end())) for m in re.finditer(rb"[0-9a-f]{16}\.(?:dds|png)", model)]
-        by_slot = [(slot, flags, name[-3:], layout((self.work/"payloads"/name).read_bytes())[0] if name.endswith("dds") else 0)
-                   for name, slot, flags in entries]
-        self.assertIn((7, 4, "dds", 83), by_slot)       # GB from BC5, force red white
-        self.assertIn((4, 2|16, "dds", 83), by_slot)    # XY from BC5, force Z white, green-up retained
-        self.assertTrue(any(t == 4 and fmt == 98 and f == 2 for t, f, _, fmt in by_slot), by_slot)
-        self.assertIn((1, 1, "png", 0), by_slot)       # alpha rejection retains original bytes
-        self.assertIn((1, 0, "png", 0), by_slot)       # true grayscale colour keeps the original shading
-        self.assertIn((1, 0, "dds", 99), by_slot)
-        self.assertEqual(next(n for n, t, f in entries if t == 1 and n.endswith("dds")), next(n for n, t, f in entries if t == 8))
+        entries = [(m[0].decode(), *struct.unpack_from("<BxH", model, m.end())) for m in re.finditer(rb"[0-9a-f]{16}\.dds", model)]
+        self.assertEqual(len(entries), 12)
+        payloads = {p.name: p.read_bytes() for p in (self.work / "payloads").iterdir()}
+        self.assertEqual(set(payloads), {n for n, _, _ in entries})
+        by_slot = [(slot, flags, layout(payloads[name])[0]) for name, slot, flags in entries]
+        self.assertIn((7, 4, 83), by_slot)       # GB from BC5, force red white
+        self.assertEqual(by_slot.count((4, 2, 83)), 2)  # XY from BC5, green-up retained
+        self.assertEqual(by_slot.count((1, 0, 61)), 2)  # grayscale PNG and JPEG stay single-channel
+        self.assertEqual(by_slot.count((1, 0, 99)), 3)
+        self.assertIn(next(n for n, t, f in entries if t == 8), [n for n, t, f in entries if t == 1])
+        strict = [layout(payloads[n]) for n, t, f in entries if t == 1 and f == 1]
+        self.assertCountEqual(strict, [(29, 1, alpha), (29, 1, alpha), (29, 1, odd)])
+        self.assertIn((8, 4), [struct.unpack_from("<II", data, 12) for data in payloads.values() if layout(data)[0] == 99])
         stamps = {p.name: p.stat().st_mtime_ns for p in cache_dir.glob("*.cook")}
         self.run_tool("-TextureDir", "fresh", "-fi", "model.gltf", "-fo", "again.p3d")
         self.assertTrue(stamps)
         self.assertEqual(stamps, {p.name: p.stat().st_mtime_ns for p in cache_dir.glob("*.cook")})
         self.assertEqual((self.work/"again.p3d").read_bytes(), model)
+        self.assertEqual({p.name: p.read_bytes() for p in (self.work / "fresh").iterdir()}, payloads)
 
         # A previous-generation P3D references a lossless RG backing, but the material actually consumes those bytes as GB.
         image = (self.work/"0.png").read_bytes()
