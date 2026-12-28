@@ -105,6 +105,10 @@ namespace Rylogic.Gfx
 			// For direct draws that do not sample the reflection plane and do not require sorted layers.
 			MirrorWeighted = 1 << 7,
 
+			// Allow one pixel shader invocation per 2x2 block for main-view opaques with up to 4x MSAA on devices with variable rate shading.
+			// Use only with shaders that tolerate shared results and coarser derivatives. Coverage and depth remain full resolution.
+			Shade2x2 = 1 << 8,
+
 			_flags_enum = 0,
 			// PR_CODE_SYNC_END()
 		}
