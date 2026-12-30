@@ -48,7 +48,7 @@ Enabling detail adds
 markers, small counter copies, and their resource transitions, not a different solver,
 sort algorithm, dispatch count, or queue policy; compare runs with the same setting.
 
-The three physics sort purposes are `Physics::SortBroadphaseEndpoints`,
+The three physics sort purposes are `Physics::SortBroadphaseProjections`,
 `Physics::SortContactPriority`, and `Physics::SortCoupledContactEndpoints`.
 Their current inputs are respectively twice the body count, the live contact count clamped
 to the current pass's contact capacity, and twice the coupled-contact capacity. Broadphase and
@@ -68,13 +68,23 @@ Coupled-contact endpoint sorting still includes inactive entries; do not mistake
 count for its sorted range. Broadphase and coupled endpoints use CPU-known sort lengths.
 
 Rigid-contact colouring records the occupied-colour mask during the existing greedy pass.
-A fixed table of 32 dispatch-only records supplies zero groups for empty colours and the
-unchanged full live-contact grid for occupied colours. The same table is reused by warm
-start, position and velocity sweeps. Colour overflow runs only the existing serial thread
-in colour zero; it does not discard contacts. Solver kernels, sorted contact order,
-iterations and inter-colour dependencies are unchanged. There is no contact-list
-compaction, object-count threshold, extra dispatch, or CPU count readback. Recorded CPU
-colour commands and barriers remain even for zero-group entries.
+Each warm start, position and velocity sweep then uses one of two forms, chosen per step
+from the previous step's contact count (`EngineConfig::fused_colour_sweep_limit`, default 256;
+zero or less disables fusing; an unknown count selects the per-colour form). Both forms give the same results.
+
+- Fused: when the expected contact count is at or below the limit, one single-group dispatch
+  walks every colour in order, followed by one barrier. Captures show one colour region per sweep.
+- Per-colour: a fixed table of 32 dispatch-only records supplies zero groups for empty colours
+  and the full live-contact grid for occupied colours. Only an estimated head of colours is
+  recorded this way, with one indirect dispatch and barrier each. The head is the highest occupied
+  colour from the previous step's readback plus one spare colour (all 32 when unknown). One
+  single-group tail dispatch and barrier (marker `colour_tail`) then finishes any remaining
+  colours from the current GPU occupancy, so growth beyond the estimate cannot omit contacts.
+  Recorded head commands and barriers remain even for zero-group entries.
+
+Colour overflow runs only the existing serial thread in colour zero; it does not discard
+contacts. Solver kernels, sorted contact order, iterations and inter-colour dependencies are
+unchanged. There is no contact-list compaction or CPU count readback on the recording path.
 
 Stable `RadixSort::Pass`, `SweepUp`, `Scan`, `SweepDown`, dispatch and barrier regions
 separate the four byte passes. Associated PIX markers carry radix shift, input count,
