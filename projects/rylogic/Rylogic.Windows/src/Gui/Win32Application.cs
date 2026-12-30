@@ -919,14 +919,23 @@ public sealed class Win32Application : IDisposable
 		FitBorderlessToMonitor(Win32.SWP_FRAMECHANGED);
 	}
 
-	/// <summary>Restore the exact styles, placement, and show state captured before borderless mode.</summary>
+	/// <summary>Restore windowed chrome and placement without changing the window's current visibility.</summary>
 	private void LeaveBorderlessFullscreen()
 	{
+		// Borderless startup captures a hidden window before Show. Visibility belongs to the live window, not its saved chrome.
 		var state = m_windowed_state ?? throw new InvalidOperationException("No windowed restore state has been captured.");
-		User32.SetWindowPlacement(m_hwnd, state.Placement);
-		User32.SetWindowLongPtr(m_hwnd, Win32.GWL_STYLE, state.Style);
+		var visible = User32.GetWindowLongPtr(m_hwnd, Win32.GWL_STYLE).ToInt64() & Win32.WS_VISIBLE;
+		var style = new IntPtr((state.Style.ToInt64() & ~Win32.WS_VISIBLE) | visible);
+		var placement = state.Placement;
+		if (visible == 0)
+			placement.showCmd = Win32.SW_HIDE;
+
+		// Keep placement and style consistent so restoring the bounds cannot briefly show a hidden window.
+		User32.SetWindowPlacement(m_hwnd, placement);
+		User32.SetWindowLongPtr(m_hwnd, Win32.GWL_STYLE, style);
 		User32.SetWindowLongPtr(m_hwnd, Win32.GWL_EXSTYLE, state.StyleEx);
 
+		// Recalculate the non-client area without moving the restored window.
 		if (!User32.SetWindowPos(
 			m_hwnd,
 			IntPtr.Zero,
@@ -937,6 +946,7 @@ public sealed class Win32Application : IDisposable
 			Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOOWNERZORDER | Win32.SWP_FRAMECHANGED))
 			throw new Win32Exception("SetWindowPos failed while restoring window chrome.");
 
+		// The restored bounds may belong to a different display.
 		m_windowed_state = null;
 		UpdateMonitor();
 	}

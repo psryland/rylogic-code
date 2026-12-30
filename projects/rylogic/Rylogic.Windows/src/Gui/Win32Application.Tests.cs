@@ -351,6 +351,54 @@ public class TestWin32Application
 		Assert.Equal(EMouseBtns.Left, observed.ChangedButton);
 	}
 
+	/// <summary>Leaving borderless startup must not undo the first Show or reveal an intentionally hidden window.</summary>
+	[Test, TestFlags(EUnitTestFlags.Stress)]
+	public void BorderlessStartupPreservesVisibility()
+	{
+		// Startup captures windowed chrome before the application shows its first frame.
+		using var application = new Win32Application(new Win32ApplicationOptions
+		{
+			Title = "Rylogic borderless startup test",
+			WindowMode = EWindowMode.BorderlessFullscreen,
+		});
+		Assert.Equal(false, User32.IsWindowVisible(application.Handle));
+		application.Show(Win32.SW_SHOWNOACTIVATE);
+		Assert.Equal(true, User32.IsWindowVisible(application.Handle));
+		application.WindowMode = EWindowMode.Windowed;
+		Assert.Equal(true, User32.IsWindowVisible(application.Handle));
+
+		// A later hide also belongs to the caller, not the captured window style.
+		application.WindowMode = EWindowMode.BorderlessFullscreen;
+		User32.ShowWindow(application.Handle, Win32.SW_HIDE);
+
+		// Watch native show notifications because the final style alone cannot detect a temporary reveal during the transition.
+		var shown = false;
+		void ObserveShow(object? sender, WndProcEventArgs args)
+		{
+			// Record any request or notification that would make the hidden window visible.
+			switch (args.Message)
+			{
+				case Win32.WM_SHOWWINDOW:
+				{
+					shown |= args.WParam != IntPtr.Zero;
+					break;
+				}
+				case Win32.WM_WINDOWPOSCHANGING:
+				case Win32.WM_WINDOWPOSCHANGED:
+				{
+					var pos = Marshal.PtrToStructure<Win32.WINDOWPOS>(args.LParam);
+					shown |= pos.flags.HasFlag(Win32.EWindowPos.ShowWindow);
+					break;
+				}
+			}
+		}
+		application.Message += ObserveShow;
+		application.WindowMode = EWindowMode.Windowed;
+		application.Message -= ObserveShow;
+		Assert.Equal(false, shown);
+		Assert.Equal(false, User32.IsWindowVisible(application.Handle));
+	}
+
 	/// <summary>Prove borderless desktop fullscreen restores native window styles and placement.</summary>
 	[Test, TestFlags(EUnitTestFlags.Stress)]
 	public void BorderlessFullscreenRestoresWindowedState()
