@@ -1,175 +1,99 @@
-# Rylogic Lib project organisation
+# Rylogic Code
 
-This repository contains the Rylogic Ltd code.
+This repository contains the Rylogic Ltd libraries, desktop applications, and development tools.
+It is public so that the source for released Rylogic projects is available, alongside experiments
+and work in progress. The code is actively developed and frequently refactored; not every project
+is a finished product or maintained to the same level.
+
+## Where to start
+
+- **C++ libraries:** [include/pr](include/pr) contains the public headers for utilities, maths,
+  geometry, collision, GPU compute, physics, audio, and the DirectX 12 renderer.
+- **.NET libraries:** [projects/rylogic](projects/rylogic) contains assemblies such as
+  `Rylogic.Core`, `Rylogic.Windows`, `Rylogic.Gui.WPF`, `Rylogic.D3D12`, `Rylogic.Gfx`,
+  `Rylogic.Audio`, and `Rylogic.Physics`, together with the native library projects.
+- **Applications:** [LDraw](projects/apps/LDraw) is the 3D visualisation application;
+  [RyLogViewer](projects/apps/RyLogViewer) is the log viewer. Other applications and experiments
+  live in [projects/apps](projects/apps).
+- **Editor extensions:** [typescript/projects](typescript/projects) includes the VS Code
+  text-aligner and LDraw script tooling.
+- **Python:** [py-rylogic](projects/rylogic/py-rylogic) contains the Python bindings.
 
 ## Project structure
 
-	rylogic_code
-	|-- art
-	|   |-- icons       - Art assets
-	|   |-- pngs        - Art assets
-	|   |-- 3d models   - Model assets
-	|   |-- etc...
-	|
-	|-- build           - Project files and property sheets
-	|   |-- props       - Property sheets
-	|   |-- target      - msbuild target files
-	|   |-- etc...      - Miscellaneous files
-	|
-	|-- include         - Public headers and interfaces. Users of this library should add this directory as an include path.
-	|   |-- pr            All rylogic library code uses includes relative to '/rylogic_code/include', e.g. #include "pr/common/..."
-	|       |-- common
-	|       |-- etc...
-	|
-	|-- projects        - C/C++/C# Projects
-	|   |-- apps        - Applications/ideas some complete, most half baked
-	|   |   |-- LDraw
-	|   |   |-- RyLogViewer
-	|   |   |-- Rylogic.TextAligner
-	|   |   |-- etc...
-	|   |-- rylogic     - Rylogic core libraries and assemblies
-	|   |   |-- Rylogic.Core
-	|   |   |-- Rylogic.Gui.WPF
-	|   |   |-- view3d
-	|   |   |-- etc...
-	|   |-- tests       - Unit test projects and other tests
-	|   |-- tools       - Helper utility projects
-	|
-	|-- typescript      - Typescript Projects
-	|   |-- Rylogic.TextAligner
-	|   |-- etc...
-	|
-	|-- script            - Scripts used in the build process.
-	|   |-- UserVars.csx  - User variables required to build the library.
-	|   |-- UserVars.json - Local customisation of user variables.
-	|   |-- Tools.csx     - Helper functions
-	|   |-- etc...
-	|
-	|-- sdk             - Third party libraries and source
-	|-- tools           - Handy binaries
-	|-- miscellaneous   - HowTos, binary templates, licenses, and other random stuff
-	|
-	|-- obj             - Generated directory containing all object files for native projects
-	|-- lib             - Generated directory containing compiled libraries
-	|-- bin             - Generated directory containing compiled executables
-	|
-    |-- Rylogic.sln - "Everything" solution file
+```text
+rylogic-code
+|-- include/pr         Public C++ headers and interfaces
+|-- projects
+|   |-- rylogic        Native libraries and .NET assemblies
+|   |-- apps           Desktop applications and experiments
+|   |-- tests          Test runners, testbeds, and sample applications
+|   |-- tools          Command-line tools and development utilities
+|-- typescript
+|   |-- projects       TypeScript projects and VS Code extensions
+|   |-- rylogic        Shared TypeScript code
+|-- script             Build, setup, packaging, and deployment scripts
+|-- tooling
+|   |-- props          Shared MSBuild property sheets
+|   |-- targets        Shared MSBuild targets
+|   |-- tasks          Build-task implementations
+|   |-- nuget          NuGet packaging projects and templates
+|-- docs               Development guides and subsystem plans
+|-- sdk                Third-party libraries and dependency-fetch scripts
+|-- tools              Supporting binaries and utilities
+|-- miscellaneous      How-tos, templates, licences, and other resources
+|-- obj                Generated build intermediates and logs
+|-- lib                Built libraries and local package feeds
+|-- bin                Application outputs
+|-- Rylogic.sln        Repository-wide Visual Studio solution
+```
+
+C++ consumers should add `include` to their include path. Rylogic headers use paths relative
+to that directory, for example `#include "pr/math/math.h"`. Native implementations and their
+project files live under `projects/rylogic`.
 
 ## Building
 
-This project is only used on windows. Compiling requires MSBuild, dotnet, dotnet-script.
-Follow these steps to build:
+The main build targets Windows. Install Visual Studio 2026 with the C++ desktop workload
+(MSBuild and the v145 toolset), a Windows 10 SDK, the .NET 10 SDK, and PowerShell.
+Managed libraries generally target `net10.0-windows` and .NET Framework 4.8.1 (`net481`).
 
-- Pull to a clean directory,
-- Run the first-run bootstrap: `pwsh -File ./script/Setup.ps1`
-  This installs the `dotnet-script` tool (if missing) and ensures it is on PATH.
-- Customise _/script/UserVars.csx_ or _/script/UserVars.json_ as needed,
-- Run `dotnet-script ./script/Build.csx` to build projects from the command line, or, open _Rylogic.sln_ in Visual Studio.
+From the repository root:
 
-SDK dependencies are fetched automatically: `Build.csx` pre-fetches the core SDKs, and each
-native project's pre-build step runs the relevant `sdk/<name>/_get.csx` via dotnet-script if
-its SDK is missing (the AI stack, Vulkan + llama.cpp, additionally requires CMake on PATH).
+1. Run `pwsh -File .\script\Setup.ps1` to check the .NET SDK and install or update `dotnet-script`.
+2. Review `script\UserVars.csx` and use `script\UserVars.json` for local build-path customisation
+   where needed.
+3. Build with `dotnet-script .\script\Build.csx -project All -platform x64 -config Debug -build`,
+   or open `Rylogic.sln` in Visual Studio.
 
-For faster local Visual Studio builds, copy `Directory.Build.user.props.template` to `Directory.Build.user.props` and enable the opt-in settings there.
+The build script builds native projects before managed projects. SDK dependencies are fetched
+automatically on the first build; individual native projects also fetch their required SDKs
+when missing. The optional AI stack (Vulkan and llama.cpp) additionally requires CMake on PATH.
+For a fresh Visual Studio setup, build the native projects first so managed Debug restores can
+use their local packages; see [local development packages](docs/local-dev-packages.md).
 
-This repo is actively developed, often refactored, and frequently broken. It is public so that the source for my released projects is publicly available.
+To build a smaller selection or list the available project names:
 
-### PIX instrumentation and capture modes
+```powershell
+dotnet-script .\script\Build.csx -project LDraw -platform x64 -config Debug -build
+dotnet-script .\script\Build.csx -project
+```
 
-`tooling\targets\WinPixEventRuntime.targets` enables `PR_PIX_ENABLED` by default in Debug.
-This enables CPU and command-list event instrumentation, not a capture engine.
-`pr::compute::pix::LoadDll()` loads only the optional `WinPixEventRuntime.dll`;
-neither renderer nor standalone compute-device construction loads a capturer.
+For faster local Visual Studio builds, copy `Directory.Build.user.props.template` to
+`Directory.Build.user.props` and review its opt-in settings. Build logs are written under
+`obj\build`; the `native.errors.log` and `managed.errors.log` files isolate failures.
 
-- **External timing capture:** run the application normally and attach PIX in timing-capture mode.
-  Keep GPU timings enabled. Neither `WinPixGpuCapturer.dll` nor an application-loaded
-  `WinPixTimingCapturer.dll` is needed for this workflow.
-- **GPU capture:** launch through PIX for GPU capture, or explicitly call
-  `pr::compute::pix::LoadLatestWinPixGpuCapturer()` at application startup, before
-  **any** D3D12 API call. This includes adapter capability checks, `DefaultAdapter()`
-  with software fallback, and construction of a renderer or standalone `Gpu`.
-  Existing `BeginCapture`/`CaptureScope` call sites require this startup setup;
-  they cannot load the capturer after the device already exists.
-- **Programmatic timing capture:** explicitly load `WinPixTimingCapturer.dll` using
-  `PIXLoadLatestWinPixTimingCapturerLibrary()` and follow PIX's timing-capture
-  elevation requirements. Do not also load the GPU capturer.
+## Further documentation
 
-Choose the capture mode before creating GPU objects and use a fresh process when
-changing modes; do not unload a capture engine while its wrapped objects remain alive.
-The debugger-controlled captures in `window.cpp` and physics `engine.cpp`, and the
-`PR_RDR12_DEBUG_RAYCAST` path, retain the same explicit GPU-capture prerequisite.
-Separating capture engines does not itself prove that a particular driver/runtime
-produces named GPU intervals: verify those in a fresh timing capture.
+- [Local development packages](docs/local-dev-packages.md): native/.NET development builds and package flow.
+- [NuGet releases](.github/nuget-release.md): release packaging and publishing.
+- [PIX instrumentation and capture modes](docs/pix-instrumentation.md): renderer, compute, and physics diagnostics.
+- [Subsystem plans](docs): design and implementation notes for audio, physics, and particles.
 
-See Microsoft's [instrumentation documentation](https://devblogs.microsoft.com/pix/winpixeventruntime/)
-and [programmatic capture prerequisites](https://devblogs.microsoft.com/pix/programmatic-capture/).
-
-#### Detailed PIX instrumentation
-
-Detailed PIX instrumentation is retained as a supported diagnostic capability and is **off by default**.
-Set `PR_PIX_DETAIL=1` **before process startup** in a PIX-enabled build (enabled by default in Debug)
-to enable the fine-grained regions. Leave it unset or set it to `0` for ordinary instrumentation.
-Only the exact value `1` enables detail, and the setting is cached on first use; restart the process after changing it.
-When `PR_PIX_ENABLED=0`, detail is disabled regardless of the environment setting.
-With detail disabled, no detail events, markers, diagnostic counter copies or associated readback allocations are recorded.
-Ordinary PIX regions, including purpose-specific sort names, remain available independently of detailed instrumentation.
-Enabling detail adds
-markers, small counter copies, and their resource transitions, not a different solver,
-sort algorithm, dispatch count, or queue policy; compare runs with the same setting.
-
-The three physics sort purposes are `Physics::SortBroadphaseEndpoints`,
-`Physics::SortContactPriority`, and `Physics::SortCoupledContactEndpoints`.
-Their current inputs are respectively twice the body count, the live contact count clamped
-to the current pass's contact capacity, and twice the coupled-contact capacity. Broadphase and
-contact-priority sorting use the stable GPU merge sort (`pr/compute/merge_sort`): each
-4096-element tile is sorted in group-shared memory, then each merge pass doubles the sorted
-run width, so its work and dispatch count grow with the active length rather than a fixed
-13 radix dispatches. Coupled-contact endpoint sorting uses the radix sort because it always
-sorts its full fixed capacity. Contact-priority sorting is GPU-counted; its inactive suffix is
-neither initialized nor sorted. Scratch retains its high-water allocation across smaller pass capacities.
-GPU-counted passes read the same four shader constants through GPU-written, 256-byte-aligned
-constant-buffer views. One shared dispatch-only indirect signature replaces root-argument
-updates; no counter readback is needed. A GPU-counted merge sort records one merge record per
-pass its bound capacity could need; passes not needed for the live count have zero groups.
-CPU-known passes retain root constants. Both parameter sources compile the same sorting
-kernels; count-source pipeline variants are created only when that capability is first used.
-Coupled-contact endpoint sorting still includes inactive entries; do not mistake its live
-count for its sorted range. Broadphase and coupled endpoints use CPU-known sort lengths.
-
-Rigid-contact colouring records the occupied-colour mask during the existing greedy pass.
-A fixed table of 32 dispatch-only records supplies zero groups for empty colours and the
-unchanged full live-contact grid for occupied colours. The same table is reused by warm
-start, position and velocity sweeps. Colour overflow runs only the existing serial thread
-in colour zero; it does not discard contacts. Solver kernels, sorted contact order,
-iterations and inter-colour dependencies are unchanged. There is no contact-list
-compaction, object-count threshold, extra dispatch, or CPU count readback. Recorded CPU
-colour commands and barriers remain even for zero-group entries.
-
-Stable `RadixSort::Pass`, `SweepUp`, `Scan`, `SweepDown`, dispatch and barrier regions
-separate the four byte passes. Associated PIX markers carry radix shift, input count,
-partition size and dispatch dimensions. Merge sorts use `MergeSort::TileSort` and
-`MergeSort::MergePass` regions whose markers carry the tile count, pass count and dispatch
-dimensions (or the indirect record index for GPU-counted sorts). `Resolve::*` regions distinguish cache clearing,
-key generation, priority propagation, colouring, warm start, position and velocity
-iterations, colour batches and their barriers. Changing indices are markers, not region names.
-
-`Physics::Step` carries engine identity, simulation time, elapsed time and substep count;
-`Physics::Substep` carries its index. After the existing completion fence,
-`Physics::ResolveCounts` CPU markers identify the same engine/time/substep and report
-the main solve's GPU-generated pair/contact counts, resolve dispatch dimensions, and the
-clamped `sort_keys` / `sort_tiles` (4096-key merge-sort tiles). Empty counts generate zero-group
-merge records; argument setup and the tile-sort record remain fixed costs.
-These diagnostic copies share the already submitted job and its completion fence;
-there is no extra submission or CPU/GPU synchronization round trip. They do not describe
-selective-refresh subsets. `Physics::Completed` reports frame maxima and must not be
-mistaken for individual substep counts.
-
-Aggregate durations by stable purpose/phase and match their metadata before comparing.
-GPU event spans include possible preemption, resource ordering and queue interference;
-they are not exclusive shader instruction time. Inspect the marked dispatches and barriers
-in a separate GPU capture if an expensive phase persists with rendering submissions disabled.
-Verify actual viewport size, capture loss, unrelated GPU consumers and clock state for each run.
+Detailed setup, diagnostics, and subsystem internals belong in `docs` or the associated project
+folder; this README is the starting point for navigating the repository.
 
 ## License
 
-- [licence](miscellaneous/licenses/license.txt)
+See the [repository licence](miscellaneous/licenses/license.txt) and any project-specific or
+third-party licence notices.
