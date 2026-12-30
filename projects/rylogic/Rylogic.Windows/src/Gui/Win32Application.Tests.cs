@@ -351,6 +351,29 @@ public class TestWin32Application
 		Assert.Equal(EMouseBtns.Left, observed.ChangedButton);
 	}
 
+	/// <summary>Leaving borderless startup must not undo the first Show or reveal an intentionally hidden window.</summary>
+	[Test, TestFlags(EUnitTestFlags.Stress)]
+	public void BorderlessStartupPreservesVisibility()
+	{
+		// Startup captures windowed chrome before the application shows its first frame.
+		using var application = new Win32Application(new Win32ApplicationOptions
+		{
+			Title = "Rylogic borderless startup test",
+			WindowMode = EWindowMode.BorderlessFullscreen,
+		});
+		Assert.Equal(false, User32.IsWindowVisible(application.Handle));
+		application.Show(Win32.SW_SHOWNOACTIVATE);
+		Assert.Equal(true, User32.IsWindowVisible(application.Handle));
+		application.WindowMode = EWindowMode.Windowed;
+		Assert.Equal(true, User32.IsWindowVisible(application.Handle));
+
+		// A later hide also belongs to the caller, not the captured window style.
+		application.WindowMode = EWindowMode.BorderlessFullscreen;
+		User32.ShowWindow(application.Handle, Win32.SW_HIDE);
+		application.WindowMode = EWindowMode.Windowed;
+		Assert.Equal(false, User32.IsWindowVisible(application.Handle));
+	}
+
 	/// <summary>Prove borderless desktop fullscreen restores native window styles and placement.</summary>
 	[Test, TestFlags(EUnitTestFlags.Stress)]
 	public void BorderlessFullscreenRestoresWindowedState()
