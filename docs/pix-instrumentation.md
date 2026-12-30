@@ -1,0 +1,103 @@
+# PIX instrumentation and capture modes
+
+This guide covers PIX diagnostics for the native renderer and compute/physics libraries.
+See the [repository guide](../readme.md) for project organisation and building.
+
+## Choosing a capture mode
+
+`tooling\targets\WinPixEventRuntime.targets` enables `PR_PIX_ENABLED` by default in Debug.
+This enables CPU and command-list event instrumentation, not a capture engine.
+`pr::compute::pix::LoadDll()` loads only the optional `WinPixEventRuntime.dll`;
+neither renderer nor standalone compute-device construction loads a capturer.
+
+- **External timing capture:** run the application normally and attach PIX in timing-capture mode.
+  Keep GPU timings enabled. Neither `WinPixGpuCapturer.dll` nor an application-loaded
+  `WinPixTimingCapturer.dll` is needed for this workflow.
+- **GPU capture:** launch through PIX for GPU capture, or explicitly call
+  `pr::compute::pix::LoadLatestWinPixGpuCapturer()` at application startup, before
+  **any** D3D12 API call. This includes adapter capability checks, `DefaultAdapter()`
+  with software fallback, and construction of a renderer or standalone `Gpu`.
+  Existing `BeginCapture`/`CaptureScope` call sites require this startup setup;
+  they cannot load the capturer after the device already exists.
+- **Programmatic timing capture:** explicitly load `WinPixTimingCapturer.dll` using
+  `PIXLoadLatestWinPixTimingCapturerLibrary()` and follow PIX's timing-capture
+  elevation requirements. Do not also load the GPU capturer.
+
+Choose the capture mode before creating GPU objects and use a fresh process when
+changing modes; do not unload a capture engine while its wrapped objects remain alive.
+The debugger-controlled captures in `window.cpp` and physics `engine.cpp`, and the
+`PR_RDR12_DEBUG_RAYCAST` path, retain the same explicit GPU-capture prerequisite.
+Separating capture engines does not itself prove that a particular driver/runtime
+produces named GPU intervals: verify those in a fresh timing capture.
+
+See Microsoft's [instrumentation documentation](https://devblogs.microsoft.com/pix/winpixeventruntime/)
+and [programmatic capture prerequisites](https://devblogs.microsoft.com/pix/programmatic-capture/).
+
+## Detailed PIX instrumentation
+
+Detailed PIX instrumentation is retained as a supported diagnostic capability and is **off by default**.
+Set `PR_PIX_DETAIL=1` **before process startup** in a PIX-enabled build (enabled by default in Debug)
+to enable the fine-grained regions. Leave it unset or set it to `0` for ordinary instrumentation.
+Only the exact value `1` enables detail, and the setting is cached on first use; restart the process after changing it.
+Detail regions require either PIX events (`PR_PIX_ENABLED`) or the GPU timestamp profiler
+(`gpu_stamps::Enabled()`; see `include\pr\compute\utility\gpu_stamps.h`). With neither enabled,
+detail is disabled regardless of the environment setting. PIX markers still require PIX events.
+With detail disabled, no detail events, markers, diagnostic counter copies or associated readback allocations are recorded.
+Ordinary PIX regions, including purpose-specific sort names, remain available independently of detailed instrumentation.
+Enabling detail adds
+markers, small counter copies, and their resource transitions, not a different solver,
+sort algorithm, dispatch count, or queue policy; compare runs with the same setting.
+
+The three physics sort purposes are `Physics::SortBroadphaseEndpoints`,
+`Physics::SortContactPriority`, and `Physics::SortCoupledContactEndpoints`.
+Their current inputs are respectively twice the body count, the live contact count clamped
+to the current pass's contact capacity, and twice the coupled-contact capacity. Broadphase and
+contact-priority sorting use the stable GPU merge sort (`pr/compute/merge_sort`): each
+4096-element tile is sorted in group-shared memory, then each merge pass doubles the sorted
+run width, so its work and dispatch count grow with the active length rather than a fixed
+13 radix dispatches. Coupled-contact endpoint sorting uses the radix sort because it always
+sorts its full fixed capacity. Contact-priority sorting is GPU-counted; its inactive suffix is
+neither initialized nor sorted. Scratch retains its high-water allocation across smaller pass capacities.
+GPU-counted passes read the same four shader constants through GPU-written, 256-byte-aligned
+constant-buffer views. One shared dispatch-only indirect signature replaces root-argument
+updates; no counter readback is needed. A GPU-counted merge sort records one merge record per
+pass its bound capacity could need; passes not needed for the live count have zero groups.
+CPU-known passes retain root constants. Both parameter sources compile the same sorting
+kernels; count-source pipeline variants are created only when that capability is first used.
+Coupled-contact endpoint sorting still includes inactive entries; do not mistake its live
+count for its sorted range. Broadphase and coupled endpoints use CPU-known sort lengths.
+
+Rigid-contact colouring records the occupied-colour mask during the existing greedy pass.
+A fixed table of 32 dispatch-only records supplies zero groups for empty colours and the
+unchanged full live-contact grid for occupied colours. The same table is reused by warm
+start, position and velocity sweeps. Colour overflow runs only the existing serial thread
+in colour zero; it does not discard contacts. Solver kernels, sorted contact order,
+iterations and inter-colour dependencies are unchanged. There is no contact-list
+compaction, object-count threshold, extra dispatch, or CPU count readback. Recorded CPU
+colour commands and barriers remain even for zero-group entries.
+
+Stable `RadixSort::Pass`, `SweepUp`, `Scan`, `SweepDown`, dispatch and barrier regions
+separate the four byte passes. Associated PIX markers carry radix shift, input count,
+partition size and dispatch dimensions. Merge sorts use `MergeSort::TileSort` and
+`MergeSort::MergePass` regions whose markers carry the tile count, pass count and dispatch
+dimensions (or the indirect record index for GPU-counted sorts). `Resolve::*` regions distinguish cache clearing,
+key generation, priority propagation, colouring, warm start, position and velocity
+iterations, colour batches and their barriers. Changing indices are markers, not region names.
+
+`Physics::Step` carries engine identity, simulation time, elapsed time and substep count;
+`Physics::Substep` carries its index. After the existing completion fence,
+`Physics::ResolveCounts` CPU markers identify the same engine/time/substep and report
+the main solve's GPU-generated pair/contact counts, resolve dispatch dimensions, and the
+clamped `sort_keys` / `sort_tiles` (4096-key merge-sort tiles). Empty counts generate zero-group
+merge records; argument setup and the tile-sort record remain fixed costs.
+These diagnostic copies share the already submitted job and its completion fence;
+there is no extra submission or CPU/GPU synchronization round trip. They do not describe
+selective-refresh subsets. `Physics::Completed` reports frame maxima and must not be
+mistaken for individual substep counts.
+
+Aggregate durations by stable purpose/phase and match their metadata before comparing.
+GPU event spans include possible preemption, resource ordering and queue interference;
+they are not exclusive shader instruction time. Inspect the marked dispatches and barriers
+in a separate GPU capture if an expensive phase persists with rendering submissions disabled.
+Verify actual viewport size, capture loss, unrelated GPU consumers and clock state for each run.
+
