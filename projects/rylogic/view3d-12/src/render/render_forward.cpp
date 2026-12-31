@@ -215,6 +215,7 @@ namespace pr::rdr12
 		// The mirror view's colour and depth, and the drawn size in pixels. They use the main target's formats and sampling, so the scene's
 		// pipeline states draw into them.
 		Texture2DPtr m_mirror_colour;
+		Colour m_mirror_clear;
 		Texture2DPtr m_mirror_depth;
 		iv2 m_mirror_size;
 
@@ -248,6 +249,7 @@ namespace pr::rdr12
 			, m_final()
 			, m_size()
 			, m_mirror_colour()
+			, m_mirror_clear()
 			, m_mirror_depth()
 			, m_mirror_size()
 			, m_view()
@@ -1114,7 +1116,9 @@ namespace pr::rdr12
 		rp.m_mirror_size = iv2(cw, ch);
 
 		// Size the textures. They match the main target's formats and sampling, so the scene's pipeline states can draw into them.
-		auto const resize = rp.m_mirror_colour == nullptr ||
+		// The optimised clear colour is fixed at creation, but the window background can change without a resize.
+		auto const background = wnd().BkgdColour();
+		auto const resize = rp.m_mirror_colour == nullptr || rp.m_mirror_clear != background ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Width) != cw ||
 			s_cast<int>(rp.m_mirror_colour->m_res->GetDesc().Height) != ch ||
 			rp.m_mirror_colour->m_res->GetDesc().SampleDesc.Count != ms.Count;
@@ -1123,16 +1127,18 @@ namespace pr::rdr12
 			// Colour is written and read through sRGB views, like the main target
 			ResourceFactory factory(rdr());
 			auto const rt_format = wnd().m_rt_props.Format;
+			auto const rtv_format = ToSRGB(rt_format);
 			auto const ds_format = wnd().m_ds_props.Format;
 			auto col_desc = ResDesc::Tex2D(Image{ cw, ch, nullptr, rt_format }, 1U, EUsage::RenderTarget)
 				.multisamp(ms)
-				.clear(wnd().m_rt_props)
+				.clear(rtv_format, background)
 				.def_state(D3D12_RESOURCE_STATE_RENDER_TARGET);
 			auto dep_desc = ResDesc::Tex2D(Image{ cw, ch, nullptr, DepthResourceFormat(ds_format) }, 1U, EUsage::DepthStencil)
 				.multisamp(ms)
 				.clear(wnd().m_ds_props)
 				.def_state(D3D12_RESOURCE_STATE_DEPTH_WRITE);
-			rp.m_mirror_colour = factory.CreateTexture2D(TextureDesc(AutoId, col_desc).rtv_format(ToSRGB(rt_format)).srv_format(ToSRGB(rt_format)).name("ReflectionMirrorColour"));
+			rp.m_mirror_colour = factory.CreateTexture2D(TextureDesc(AutoId, col_desc).rtv_format(rtv_format).srv_format(rtv_format).name("ReflectionMirrorColour"));
+			rp.m_mirror_clear = background;
 			rp.m_mirror_depth = factory.CreateTexture2D(TextureDesc(AutoId, dep_desc).dsv_format(ds_format).srv_format(DepthSrvFormat(ds_format)).name("ReflectionMirrorDepth"));
 		}
 
