@@ -981,9 +981,11 @@ namespace pr::rdr12
 
 		// Render target
 		{
+			// The optimised clear describes the view that receives the linear colour, not the storage format used for resolves.
+			auto const rtv_format = ::pr::compute::ToSRGB(rt_clear.Format);
 			ResDesc rtdesc = ResDesc::Tex2D(Image{ size.x, size.y, nullptr, rt_clear.Format }, 1U, EUsage::RenderTarget)
 				.multisamp(ms)
-				.clear(rt_clear);
+				.clear(rtv_format, Colour(rt_clear.Color));
 			assert(rtdesc.Check());
 			Check(device->CreateCommittedResource(
 				&HeapProps::Default(), D3D12_HEAP_FLAG_NONE, &rtdesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -1002,7 +1004,7 @@ namespace pr::rdr12
 			// linear -> sRGB gamma encode automatically when shaders write to the RTV. The MSAA resource stays UNORM so
 			// it can be resolved into the UNORM swap-chain buffer with a UNORM resolve format.
 			auto rtvdesc = D3D12_RENDER_TARGET_VIEW_DESC{
-				.Format = ::pr::compute::ToSRGB(m_rt_props.Format),
+				.Format = rtv_format,
 				.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS,
 			};
 			device->CreateRenderTargetView(bb.m_render_target.get(), &rtvdesc, bb.m_rtv);
